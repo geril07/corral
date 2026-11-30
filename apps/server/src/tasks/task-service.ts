@@ -35,6 +35,7 @@ import type { NamingPlan, NamingSettingsSource } from "../naming/naming.ts";
 import { sanitizeGeneratedSlug } from "../naming/naming-output.ts";
 import type { NamingName } from "../naming/naming-output.ts";
 import { newId } from "../storage/ids.ts";
+import { allocatedTaskTitle, generatedTaskName } from "./generated-name.ts";
 import {
   BlankTaskTitleError,
   SettledTaskSnoozeError,
@@ -252,19 +253,24 @@ export class TaskService implements ProjectTasks {
     // and accepted. Only a prompt-only task gets the seed.
     const named = input.title ?? input.source?.title;
     const title = named ?? (prompt === null ? undefined : seedTitle(prompt));
-    // The contract requires one of the three; this guard keeps direct callers honest too.
-    if (title === undefined)
-      throw new Error("a title is required unless the task comes from an issue source or a prompt");
-    const titleSource = named === undefined ? "seed" : "user";
+    const explicitTerminal = input.agent?.view === "terminal";
+    // The contract requires one of the three, or an explicit terminal launch; this guard keeps
+    // direct callers honest too.
+    if (title === undefined && !explicitTerminal)
+      throw new Error(
+        "a title is required unless the task comes from an issue source, a prompt or an explicit terminal launch",
+      );
+    const titleSource: Task["titleSource"] = named === undefined ? "seed" : "user";
     if (workspace.type === "scratch") {
       if (input.projectId !== null) throw new Error("scratch cannot have a project");
       return this.#mutations.run(async () => {
+        const allocated = title ?? this.#allocateTitle();
         const id = newId();
         const date = new Date().toISOString().slice(0, 10);
         const path = join(
           this.#dataDir,
           "scratch",
-          `${date}-${slugifyTitle(title)}-${id.replaceAll("-", "").slice(0, 12)}`,
+          `${date}-${slugifyTitle(allocated)}-${id.replaceAll("-", "").slice(0, 12)}`,
         );
         await mkdir(join(this.#dataDir, "scratch"), { recursive: true });
         // Exclusive creation refuses a collision instead of ever reusing another task's files.
@@ -272,8 +278,8 @@ export class TaskService implements ProjectTasks {
         const task: Task = {
           id,
           projectId: null,
-          title,
-          titleSource,
+          title: allocated,
+          titleSource: title === undefined ? "generated" : titleSource,
           prompt,
           primarySessionId: null,
           branch: null,
@@ -305,10 +311,25 @@ export class TaskService implements ProjectTasks {
       const plan = namingPlan(this.#naming, { generatedSlug });
       if (plan !== undefined) naming = { plan, prompt };
     }
+    // A prompt-free worktree gets one local readable base when neither branch nor directory names
+    // it. Allocation happens on the mutation queue below, after the actual plan, so title,
+    // branch and directory come from what git accepted, not from a proposal.
+    const automaticSlug =
+      title === undefined &&
+      workspace.type === "new-branch" &&
+      workspace.branch === undefined &&
+      workspace.directory === undefined
+        ? generatedTaskName()
+        : undefined;
 
     if (workspace.type === "main-worktree") {
       return this.#mutations.run(async () => {
-        const task = this.#newTask(input, project, { title, titleSource, prompt });
+        const allocated = title ?? this.#allocateTitle();
+        const task = this.#newTask(input, project, {
+          title: allocated,
+          titleSource: title === undefined ? "generated" : titleSource,
+          prompt,
+        });
         task.branch = (await currentBranch(project.path)) ?? "HEAD";
         const recorded = await this.#record(task, input.agent);
         // The task is visible with its seed title now; a slow naming call must not hold the
@@ -330,8 +351,15 @@ export class TaskService implements ProjectTasks {
         prompt,
         name,
         generatedSlug: naming?.plan.generatedSlug === true,
+        automaticSlug,
       }),
     );
+  }
+
+  /** A generated title no stored task already uses; read and allocated on the mutation queue. */
+  #allocateTitle(): string {
+    const taken = new Set(this.#store.list().map((task) => task.title.toLocaleLowerCase()));
+    return allocatedTaskTitle((candidate) => taken.has(candidate.toLocaleLowerCase()));
   }
 
   #newTask(
@@ -363,20 +391,32 @@ export class TaskService implements ProjectTasks {
     workspace: Exclude<CreateTaskInput["workspace"], { type: "main-worktree" | "scratch" }>,
     project: Project,
     fields: {
-      title: string;
+      title: string | undefined;
       titleSource: Task["titleSource"];
       prompt: string | null;
       name: NamingName | undefined;
       generatedSlug: boolean;
+      automaticSlug: string | undefined;
     },
   ): Promise<Task> {
-    const task = this.#newTask(input, project, fields);
     const branchPrefix = this.#settings.branchPrefix(project);
     const slug =
       fields.generatedSlug && fields.name !== undefined
         ? this.#generatedSlugOf(fields.name, branchPrefix)
-        : undefined;
-    const plan = await this.#planWorktree(workspace, project, fields.title, slug);
+        : fields.automaticSlug;
+    const plan = await this.#planWorktree(
+      workspace,
+      project,
+      fields.title ?? fields.automaticSlug ?? "task",
+      slug,
+    );
+    // An unnamed prompt-free task is labeled by the branch git actually allocated, not by the
+    // proposed base; collision suffixes therefore appear in the title too.
+    const task = this.#newTask(input, project, {
+      title: fields.title ?? plan.branch,
+      titleSource: fields.title === undefined ? "generated" : fields.titleSource,
+      prompt: fields.prompt,
+    });
     // The picker's list is a snapshot; the worktree list is read again immediately before the
     // branch is checked out, so a branch taken since then is named instead of echoing git stderr.
     if (plan.kind !== "new-branch") {

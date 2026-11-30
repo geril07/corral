@@ -69,16 +69,41 @@ function chosenBranchProblem(name: string, existing: ReadonlySet<string>): strin
     : `a branch named '${conflict}' blocks '${name}'`;
 }
 
+/** Why a custom worktree directory cannot be used, if it cannot. */
+export function worktreeDirectoryProblem(directory: string): string | undefined {
+  const name = directory.trim();
+  if (name === "") return "a worktree directory name cannot be blank";
+  // The override is one basename under the configured root, never a path of its own; accepting a
+  // separator would move the worktree outside the root the user configured.
+  if (name.includes("/") || name.includes("\\"))
+    return `'${directory}' is a path; a worktree directory name is a single basename`;
+  if (name === "." || name === "..")
+    return `'${directory}' is not a usable worktree directory name`;
+  return undefined;
+}
+
 /** What to do for a `new-branch` or `existing-branch` workspace; `main-worktree` has no plan. */
 export function planWorktree(
   workspace: Exclude<CreateTaskInput["workspace"], { type: "main-worktree" | "scratch" }>,
   context: { defaultBaseBranch: string; branches: BranchCatalog } & WorktreeNaming,
 ): WorktreePlan | PlanFailure {
+  if (workspace.directory !== undefined) {
+    const problem = worktreeDirectoryProblem(workspace.directory);
+    if (problem !== undefined) return { problem };
+  }
   const local = new Set(context.branches.local);
   if (workspace.type === "new-branch") {
     const base = workspace.baseBranch ?? context.defaultBaseBranch;
     if (workspace.branch === undefined) {
-      const slug = taskSlug(context);
+      // A supplied directory names the worktree, so the new branch follows it; only without one
+      // does the generated slug or the title supply both names.
+      const directorySlug =
+        workspace.directory === undefined ? undefined : sanitizeSlug(workspace.directory);
+      if (workspace.directory !== undefined && directorySlug === "")
+        return {
+          problem: `'${workspace.directory}' has no usable worktree directory name`,
+        };
+      const slug = directorySlug ?? taskSlug(context);
       const prefix = normalizedBranchPrefix(context.branchPrefix);
       // Every candidate shares the prefix, so a branch the prefix would sit under blocks them all.
       const blocking = takenAncestor(`${prefix}${slug}`, local);
@@ -87,22 +112,33 @@ export function planWorktree(
           problem: `a branch named '${blocking}' blocks every branch under the prefix '${prefix}'`,
         };
       const branch = uniqueName(`${prefix}${slug}`, (name) => branchNameTaken(name, local));
-      return { kind: "new-branch", branch, base, slug };
+      return { kind: "new-branch", branch, base, slug: workspace.directory ?? slug };
     }
     const problem = chosenBranchProblem(workspace.branch, local);
     if (problem !== undefined) return { problem };
-    return { kind: "new-branch", branch: workspace.branch, base, slug: workspace.branch };
+    return {
+      kind: "new-branch",
+      branch: workspace.branch,
+      base,
+      slug: workspace.directory ?? workspace.branch,
+    };
   }
 
   const { branch } = workspace;
-  if (local.has(branch)) return { kind: "existing-branch", branch, slug: branch };
+  if (local.has(branch))
+    return { kind: "existing-branch", branch, slug: workspace.directory ?? branch };
   if (context.branches.remote.includes(branch)) {
     const localName = localNameOfRemote(branch);
     if (local.has(localName))
-      return { kind: "existing-branch", branch: localName, slug: localName };
+      return { kind: "existing-branch", branch: localName, slug: workspace.directory ?? localName };
     const problem = chosenBranchProblem(localName, local);
     if (problem !== undefined) return { problem };
-    return { kind: "track-remote", branch: localName, remoteBranch: branch, slug: localName };
+    return {
+      kind: "track-remote",
+      branch: localName,
+      remoteBranch: branch,
+      slug: workspace.directory ?? localName,
+    };
   }
   return { problem: `no such branch: ${branch}` };
 }

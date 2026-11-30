@@ -21,6 +21,18 @@
   min-width: 0;
 }
 
+/* The terminal surface has fields instead of a prompt; the card keeps the composer's frame. */
+.terminal-task-form {
+  gap: 10px;
+}
+
+.terminal-task-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 12px 0;
+}
+
 .task-composer-row {
   display: flex;
   align-items: center;

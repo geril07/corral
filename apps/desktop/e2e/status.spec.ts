@@ -2,7 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import {
   addProject,
   createRepo,
-  createTask,
+  createTerminalTask,
   openedWindow,
   screenText,
   sessionTab,
@@ -50,7 +50,7 @@ test("a blocked agent shows on its task card and session, and done updates both"
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
-  await createTask(window, "Alpha");
+  await createTerminalTask(window, "Alpha");
   const claude = sessionTab(window, /^claude/);
   await expect(claude).toHaveAttribute("aria-selected", "true");
   await expect.poll(() => screenText(window)).toContain("fake claude ready");
@@ -63,7 +63,7 @@ test("a blocked agent shows on its task card and session, and done updates both"
 
   // Beta takes the screen. Alpha's agent keeps running, as a background agent does, and reports
   // through its own channel: there is no Alpha terminal on screen to type into.
-  await createTask(window, "Beta");
+  await createTerminalTask(window, "Beta");
   await expect(sessionTab(window, /^claude/)).toHaveAttribute("aria-selected", "true");
   await reportStatus(stateDir, { state: "done", message: "All green" });
 

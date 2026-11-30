@@ -136,8 +136,9 @@ export const TaskSource = z.object({
 export type TaskSource = z.infer<typeof TaskSource>;
 
 /**
- * Where a task's current title came from: the prompt-derived seed, the naming request, or the
- * user. Kept so generation never overwrites a title the user chose.
+ * Where a task's current title came from: the prompt-derived seed, a generated name (the naming
+ * request or a server-allocated readable base), or the user. Kept so generation never overwrites
+ * a title the user chose.
  */
 export const TaskTitleSource = z.enum(["seed", "generated", "user"]);
 export type TaskTitleSource = z.infer<typeof TaskTitleSource>;
@@ -420,6 +421,7 @@ export const CreateTaskInput = z
     projectId: ProjectId.nullable(),
     /**
      * Defaults to `source.title`, then to the prompt's seed title (its first line, shortened).
+     * A prompt-free explicit terminal create without one gets a server-allocated readable name.
      * An explicit title always wins and is the user's.
      */
     title: z.string().trim().min(1).optional(),
@@ -429,14 +431,24 @@ export const CreateTaskInput = z
     /** Starts this agent as the task's primary session, with `prompt`; absent starts no session. */
     agent: TaskAgent.optional(),
     workspace: z.discriminatedUnion("type", [
-      /** New branch (named from the title unless given) off `baseBranch` (default: the project's), in a new worktree. */
+      /**
+       * New branch (named from `branch`, else the worktree directory, else the title) off
+       * `baseBranch` (default: the project's), in a new worktree.
+       */
       z.object({
         type: z.literal("new-branch"),
         branch: z.string().min(1).optional(),
         baseBranch: z.string().min(1).optional(),
+        /** A basename under the configured worktree root; it never changes the branch's name. */
+        directory: z.string().trim().min(1).optional(),
       }),
       /** An existing local or remote-tracking branch, checked out in a new worktree. */
-      z.object({ type: z.literal("existing-branch"), branch: z.string().min(1) }),
+      z.object({
+        type: z.literal("existing-branch"),
+        branch: z.string().min(1),
+        /** A basename under the configured worktree root; the existing branch keeps its name. */
+        directory: z.string().trim().min(1).optional(),
+      }),
       /** No worktree: the task works in the project's main working tree. */
       z.object({ type: z.literal("main-worktree") }),
       z.strictObject({ type: z.literal("scratch") }),
@@ -450,9 +462,13 @@ export const CreateTaskInput = z
     (input) =>
       input.title !== undefined ||
       input.source !== undefined ||
-      (input.prompt !== undefined && input.prompt !== ""),
+      (input.prompt !== undefined && input.prompt !== "") ||
+      input.agent?.view === "terminal",
     {
-      message: "a title is required unless the task comes from an issue source or a prompt",
+      // An explicit terminal start needs no first prompt or title: the server allocates a
+      // readable task name, and the user works inside the agent's native TUI.
+      message:
+        "a title is required unless the task comes from an issue source, a prompt or an explicit terminal launch",
       path: ["title"],
     },
   );

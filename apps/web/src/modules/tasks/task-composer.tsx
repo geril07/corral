@@ -1,4 +1,3 @@
-import { describeError } from "@corral/client/rpc-errors";
 import {
   taskSettingsFor,
   type AgentKind,
@@ -15,10 +14,8 @@ import {
   Combobox,
   ComboboxButton,
   ComboboxContent,
-  ComboboxEmpty,
   ComboboxItem,
   ComboboxList,
-  ComboboxSearch,
   ComposerSurface,
   Hint,
   Icon,
@@ -36,6 +33,8 @@ import {
   launchView,
 } from "../sessions/index.ts";
 import { defaultWorkspace } from "./new-task-defaults.ts";
+import { configuredDefaultProblem, configuredProfileProblem } from "./configured-problem.ts";
+import { BranchControl, useProjectBaseRefs } from "./project-base-refs.tsx";
 import type { TaskComposerDraft } from "./task-composer-draft.ts";
 
 /** The two ways a project draft can run: the checkout it starts on, or a fresh worktree. */
@@ -48,15 +47,6 @@ const COMPOSER_WORKSPACES: readonly {
 ];
 
 const WORKTREE = "new-worktree";
-
-interface BaseRefState {
-  projectId: string;
-  status: "loaded" | "failed";
-  local: readonly string[];
-  remote: readonly string[];
-  currentBranch: string | null;
-  error?: string | undefined;
-}
 
 export interface TaskComposerProps {
   projects: readonly Project[];
@@ -110,7 +100,6 @@ export function TaskComposer({
   const agentAnchor = useRef<HTMLButtonElement>(null);
   const [pickingAgent, setPickingAgent] = useState(false);
   const [pickingProject, setPickingProject] = useState(false);
-  const [baseRefs, setBaseRefs] = useState<BaseRefState>();
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [branchOpen, setBranchOpen] = useState(false);
   const guard = useEnterGuard();
@@ -143,12 +132,12 @@ export function TaskComposer({
     configuredProfileProblem(configProblems, settingsPath, settings.profile.value) ??
     configuredDefaultProblem(settings, config.agents);
   const view = launchView(settings, agent?.kind, chatDrivers);
+  const baseRefState = useProjectBaseRefs(loadBaseRefs, projectId);
   const workspace =
     COMPOSER_WORKSPACES.find((choice) => choice.key === draft.workspaceKey) ??
     workspaceFromSettings(settings);
   // `Current checkout` is the main tree's checked-out branch, read with the base refs; the base a
   // new worktree starts from is a separate value, so choosing one never changes the read-only row.
-  const baseRefState = baseRefs?.projectId === projectId ? baseRefs : undefined;
   const checkoutBranch =
     baseRefState?.status === "loaded" ? (baseRefState.currentBranch ?? "HEAD") : undefined;
   const worktreeBase = draft.baseBranch ?? project?.defaultBaseBranch ?? "";
@@ -160,37 +149,6 @@ export function TaskComposer({
     worktreeBase === ""
       ? baseRefNames
       : [worktreeBase, ...baseRefNames.filter((name) => name !== worktreeBase)];
-
-  // OpenCode preloads branches before its picker opens; the project is the only key, so one read
-  // serves the picker and a change of project cannot mix two lists.
-  useEffect(() => {
-    if (projectId === undefined) return undefined;
-    const controller = new AbortController();
-    loadBaseRefs(projectId, controller.signal).then(
-      ({ local, remote, currentBranch }) => {
-        if (!controller.signal.aborted)
-          setBaseRefs({
-            projectId,
-            status: "loaded",
-            local,
-            remote,
-            currentBranch,
-          });
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted)
-          setBaseRefs({
-            projectId,
-            status: "failed",
-            local: [],
-            remote: [],
-            currentBranch: null,
-            error: describeError(error),
-          });
-      },
-    );
-    return () => controller.abort();
-  }, [loadBaseRefs, projectId]);
 
   // The pickers restore focus to their triggers after a popup closes; hand it back to the prompt
   // afterwards, so a project/workspace/branch switch keeps typing where the user left it.
@@ -513,96 +471,6 @@ export function TaskComposer({
       )}
     </div>
   );
-}
-
-function BranchControl({
-  names,
-  remote,
-  status,
-  error,
-  value,
-  onChange,
-  onOpenChange,
-}: {
-  names: readonly string[];
-  remote: ReadonlySet<string>;
-  status: "loading" | BaseRefState["status"];
-  error: string | undefined;
-  value: string;
-  onChange: (branch: string) => void;
-  onOpenChange: (open: boolean) => void;
-}) {
-  return (
-    <Combobox
-      items={names}
-      value={value}
-      onOpenChange={onOpenChange}
-      onValueChange={(next) => {
-        if (next === null) return;
-        onChange(next);
-      }}
-      autoHighlight
-    >
-      <ComboboxButton layout="text" aria-label={`Base branch ${value}`}>
-        <Icon name="branch" size="row" />
-        <span className="min-w-0 truncate">from {value}</span>
-      </ComboboxButton>
-      <ComboboxContent align="start" skin="visual">
-        <ComboboxSearch
-          variant="band"
-          aria-label="Search branches"
-          placeholder="Search branches"
-          autoFocus
-        />
-        {status === "failed" ? (
-          <p className="task-composer-branch-error" role="alert">
-            {error}
-          </p>
-        ) : (
-          <ComboboxEmpty>No results found</ComboboxEmpty>
-        )}
-        <ComboboxList scrollbar="visible">
-          {(name: string) => (
-            <ComboboxItem key={name} value={name}>
-              <span className="min-w-0 flex-1 truncate">{name}</span>
-              {remote.has(name) && <span className="task-composer-ref-tag">remote</span>}
-            </ComboboxItem>
-          )}
-        </ComboboxList>
-      </ComboboxContent>
-    </Combobox>
-  );
-}
-
-/** The parser's own refusal of a configured profile, which resolved settings cannot carry. */
-function configuredProfileProblem(
-  problems: readonly ConfigProblem[],
-  settingsPath: string,
-  effectiveProfile: string | null,
-): string | undefined {
-  const project =
-    settingsPath === "tasks"
-      ? undefined
-      : problems.find((problem) => problem.path === `${settingsPath}.profile`);
-  const problem =
-    project ??
-    (effectiveProfile === null
-      ? problems.find((candidate) => candidate.path === "tasks.profile")
-      : undefined);
-  if (problem === undefined) return undefined;
-  return `The configured profile cannot be used: ${problem.message}. Choose another agent.`;
-}
-
-/** A configured agent survives the parser only when enabled; a profile's agent is checked there. */
-function configuredDefaultProblem(
-  settings: ResolvedTaskSettings,
-  agents: ClientConfig["agents"],
-): string | undefined {
-  if (settings.profile.value !== null) return undefined;
-  const kind = settings.agent.value;
-  if (kind !== null && !agents[kind].enabled.value)
-    return `The configured ${kind} agent is disabled in the config file; choose another.`;
-  return undefined;
 }
 
 function workspaceFromSettings(settings: ResolvedTaskSettings) {

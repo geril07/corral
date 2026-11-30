@@ -72,6 +72,9 @@ export async function addProject(window: Page, repo: string) {
 export const newTaskView = (window: Page) => window.getByRole("form", { name: "New task" });
 export const promptField = (window: Page) =>
   newTaskView(window).getByRole("textbox", { name: "Prompt" });
+/** The terminal creation surface has no prompt; its title is the only free-text field. */
+export const titleField = (window: Page) =>
+  newTaskView(window).getByRole("textbox", { name: "Title (optional)" });
 
 /** TUI scenarios opt out of the chat default through the same visible control as a user. */
 export async function openAgentSessionPicker(window: Page, view: "chat" | "terminal") {
@@ -121,6 +124,27 @@ export async function createTask(window: Page, prompt: string, options: CreateTa
   await promptField(window).fill(prompt);
   await promptField(window).press("Enter");
   await expect(taskCard(window, prompt)).toHaveAttribute("aria-current", "true");
+}
+
+/**
+ * Creates a prompt-free terminal task from the routed creation form. The native TUI owns the
+ * conversation, so a test that needs text types it into the terminal after this.
+ */
+export async function createTerminalTask(
+  window: Page,
+  title: string,
+  options: CreateTaskOptions = {},
+) {
+  await window.keyboard.press("Alt+KeyA");
+  await window.keyboard.press("KeyT");
+  await expect(titleField(window)).toBeFocused();
+  if (options.workspace === "new-worktree") {
+    await newTaskView(window).getByText("Current checkout", { exact: true }).click();
+    await window.getByRole("option", { name: "New worktree", exact: true }).click();
+  }
+  await titleField(window).fill(title);
+  await newTaskView(window).getByRole("button", { name: "Create task" }).click();
+  await expect(taskCard(window, title)).toHaveAttribute("aria-current", "true");
 }
 
 /** Adds a shell session to the current task with the new-terminal binding. */

@@ -49,12 +49,13 @@ function idOf(): string {
 export function newTaskDraft(
   projectId: string | null,
   agent: LaunchSelection | undefined,
+  surface?: TaskComposerDraft["surface"],
 ): TaskDraft {
   nextKey += 1;
   return {
     id: idOf(),
     key: nextKey,
-    composer: { ...emptyTaskComposerDraft(projectId), agent },
+    composer: { ...emptyTaskComposerDraft(projectId), agent, surface },
   };
 }
 
@@ -117,7 +118,13 @@ export function updateDraftComposer(
  * when it is closed or the page reloads; choices alone do not make it a draft.
  */
 export function draftHasContent(draft: Pick<TaskDraft, "composer">): boolean {
-  return draft.composer.prompt.trim() !== "";
+  const { composer } = draft;
+  return (
+    composer.prompt.trim() !== "" ||
+    (composer.title?.trim() ?? "") !== "" ||
+    (composer.branchName?.trim() ?? "") !== "" ||
+    (composer.worktreeDirectory?.trim() ?? "") !== ""
+  );
 }
 
 interface StoredDraft {
@@ -148,6 +155,10 @@ function storedComposer(composer: TaskComposerDraft): TaskComposerDraft {
     agent: composer.agent,
     workspaceKey: composer.workspaceKey,
     baseBranch: composer.baseBranch,
+    surface: composer.surface,
+    title: composer.title,
+    branchName: composer.branchName,
+    worktreeDirectory: composer.worktreeDirectory,
   };
 }
 
@@ -189,7 +200,19 @@ function readComposer(entry: Record<string, unknown>): TaskComposerDraft | undef
   if (typeof prompt !== "string") return undefined;
   const workspaceKey = composer["workspaceKey"];
   const baseBranch = composer["baseBranch"];
-  if (!isOptionalString(workspaceKey) || !isOptionalString(baseBranch)) return undefined;
+  const surface = composer["surface"];
+  const title = composer["title"];
+  const branchName = composer["branchName"];
+  const worktreeDirectory = composer["worktreeDirectory"];
+  if (
+    !isOptionalString(workspaceKey) ||
+    !isOptionalString(baseBranch) ||
+    !isOptionalView(surface) ||
+    !isOptionalString(title) ||
+    !isOptionalString(branchName) ||
+    !isOptionalString(worktreeDirectory)
+  )
+    return undefined;
   const agent = readLaunchSelection(composer["agent"]);
   if (composer["agent"] !== undefined && agent === undefined) return undefined;
   return {
@@ -198,11 +221,19 @@ function readComposer(entry: Record<string, unknown>): TaskComposerDraft | undef
     agent,
     workspaceKey,
     baseBranch,
+    surface,
+    title,
+    branchName,
+    worktreeDirectory,
   };
 }
 
 function isOptionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === "string";
+}
+
+function isOptionalView(value: unknown): value is TaskComposerDraft["surface"] {
+  return value === undefined || value === "chat" || value === "terminal";
 }
 
 /** A pinned launch survives a reload; an unknown agent or a malformed profile is dropped. */

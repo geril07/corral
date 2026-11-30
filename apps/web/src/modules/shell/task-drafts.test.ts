@@ -11,6 +11,7 @@ import {
   updateDraftComposer,
   type TaskDraft,
 } from "./task-drafts.ts";
+import { draftSurface } from "../tasks/index.ts";
 
 const AGENT: LaunchSelection = {
   kind: "pi",
@@ -35,6 +36,28 @@ test("a draft round-trips its prompt, project and composer choices", () => {
   expect(parsed).toHaveLength(1);
   expect(parsed?.[0]?.id).toBe(original.id);
   expect(parsed?.[0]?.composer).toEqual(original.composer);
+});
+
+test("a terminal draft round-trips its surface and optional names", () => {
+  const original = draft("project-a", {
+    surface: "terminal",
+    title: "Release notes",
+    branchName: "feature/notes",
+    worktreeDirectory: "notes-work",
+  });
+
+  const parsed = parseDrafts(serializeDrafts([original]));
+
+  expect(parsed?.[0]?.composer).toEqual(original.composer);
+});
+
+test("a chat draft with text stays chat when its project now defaults to terminal", () => {
+  const chat = draft("project-a", { prompt: "Already typed" });
+  const blank = draft("project-b", { surface: "terminal" });
+
+  expect(draftSurface(chat.composer, "terminal")).toBe("chat");
+  expect(draftSurface(blank.composer, "chat")).toBe("terminal");
+  expect(draftSurface(draft("project-c").composer, "terminal")).toBe("terminal");
 });
 
 test("a draft with nothing typed is not written", () => {

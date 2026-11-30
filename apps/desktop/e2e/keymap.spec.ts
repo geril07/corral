@@ -1,7 +1,14 @@
 import { expect } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { addProject, createRepo, openedWindow, promptField, sessionTabs } from "./app-helpers.ts";
+import {
+  addProject,
+  createRepo,
+  newTaskView,
+  openedWindow,
+  sessionTabs,
+  titleField,
+} from "./app-helpers.ts";
 import { test } from "./fixtures.ts";
 
 const shellTabs = (window: Awaited<ReturnType<typeof openedWindow>>) =>
@@ -25,8 +32,8 @@ test("a config file rebinds an action before launch, and the old key does nothin
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
   await window.getByRole("button", { name: "New task", exact: true }).click();
-  await promptField(window).fill("Keymap task");
-  await promptField(window).press("Enter");
+  await titleField(window).fill("Keymap task");
+  await newTaskView(window).getByRole("button", { name: "Create task" }).click();
   await expect(sessionTabs(window).getByRole("tab", { name: /^pi/ })).toBeVisible();
 
   await window.keyboard.press("Alt+KeyA");

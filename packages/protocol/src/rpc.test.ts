@@ -7,6 +7,11 @@ const creating = (prompt: string) => ({
   prompt,
   workspace: { type: "main-worktree" as const },
 });
+const namingFrom = (workspace: unknown) => ({
+  projectId: "p",
+  title: "Named",
+  workspace,
+});
 
 test("a task prompt is capped by its UTF-8 bytes, not by its characters", () => {
   // 32 000 characters, 64 000 UTF-16 units — under the old character count — but 128 000 bytes of
@@ -34,6 +39,31 @@ test("a prompt up to the byte limit is accepted, one byte over is not, and paddi
   expect(utf8(twoByte)).toBe(MAX_TASK_PROMPT);
   expect(CreateTaskInput.safeParse(creating(twoByte)).success).toBe(true);
   expect(CreateTaskInput.safeParse(creating(`${twoByte}é`)).success).toBe(false);
+});
+
+test("a prompt-free create is allowed only as an explicit terminal launch", () => {
+  const terminal = {
+    projectId: "p",
+    agent: { kind: "claude" as const, view: "terminal" as const },
+    workspace: { type: "new-branch" as const },
+  };
+  expect(CreateTaskInput.safeParse(terminal).success).toBe(true);
+  expect(CreateTaskInput.safeParse({ ...terminal, agent: { kind: "claude" } }).success).toBe(false);
+  expect(CreateTaskInput.safeParse({ ...terminal, agent: undefined }).success).toBe(false);
+});
+
+test("a worktree directory is an optional basename on a worktree workspace", () => {
+  expect(
+    CreateTaskInput.safeParse(namingFrom({ type: "new-branch", directory: "oauth-work" })).success,
+  ).toBe(true);
+  expect(
+    CreateTaskInput.safeParse(
+      namingFrom({ type: "existing-branch", branch: "main", directory: "main-checkout" }),
+    ).success,
+  ).toBe(true);
+  expect(
+    CreateTaskInput.safeParse(namingFrom({ type: "new-branch", directory: "  " })).success,
+  ).toBe(false);
 });
 
 test("a session's view may be omitted, reads back as terminal, and is only terminal or chat", () => {

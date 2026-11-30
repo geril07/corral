@@ -5,6 +5,7 @@ import {
   addProject,
   createRepo,
   createTask,
+  createTerminalTask,
   git,
   newTaskView,
   openedWindow,
@@ -42,7 +43,7 @@ test("a task gets a worktree and a terminal in it, and removing it leaves the br
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
-  await createTask(window, "Fix login", { workspace: "new-worktree" });
+  await createTerminalTask(window, "Fix login", { workspace: "new-worktree" });
   const task = taskCard(window, "Fix login");
   await expect(task).toHaveAttribute("aria-current", "true");
 
@@ -92,8 +93,9 @@ test("projects and tasks are still there when the app is opened again", async ({
   await expect(sessionTab(secondWindow, "shell")).toHaveCount(1);
 });
 
-// The composer starts the task's primary agent with the prompt as its launch argument.
-test("a prompt creates the task and the fake agent receives it", async ({
+// A terminal task has no first prompt: the native TUI owns the conversation, so the title only
+// names the task and never reaches the agent's command line.
+test("a prompt-free terminal task starts its native agent without a first prompt", async ({
   launchApp,
   stateDir,
 }) => {
@@ -102,16 +104,15 @@ test("a prompt creates the task and the fake agent receives it", async ({
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
 
-  await createTask(window, "Explain the build");
+  await createTerminalTask(window, "Explain the build");
 
-  // The task is listed at once under its seed title, with the agent's session selected.
   await expect(taskCard(window, "Explain the build")).toHaveAttribute("aria-current", "true");
   await expect(sessionTab(window, "claude")).toHaveAttribute("aria-selected", "true");
   await expect.poll(() => screenText(window)).toContain("fake claude ready");
   // No shell opened on its own.
   await expect(sessionTab(window, "shell")).toHaveCount(0);
 
-  // The fake received the prompt on its command line, as one argument, never through a shell.
   const launch = readLaunches(stateDir).find((each) => each.agent === "claude");
-  expect(launch?.argv.some((argument) => argument.trim() === "Explain the build")).toBe(true);
+  expect(launch?.argv[0]).toBe("--session-id");
+  expect(launch?.argv.some((argument) => argument.trim() === "Explain the build")).toBe(false);
 });

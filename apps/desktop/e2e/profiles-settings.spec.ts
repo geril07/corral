@@ -5,7 +5,7 @@ import {
   openAgentSessionPicker,
   addProject,
   createRepo,
-  createTask,
+  createTerminalTask,
   openedWindow,
   sessionTabs,
   taskCard,
@@ -43,7 +43,7 @@ view = "terminal"
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
-  await createTask(window, "Profiles");
+  await createTerminalTask(window, "Profiles");
 
   await openAgentSessionPicker(window, "terminal");
   const picker = window.getByRole("dialog", { name: "New agent session" });

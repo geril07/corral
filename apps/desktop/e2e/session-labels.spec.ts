@@ -4,10 +4,11 @@ import path from "node:path";
 import {
   addProject,
   createRepo,
+  newTaskView,
   openedWindow,
-  promptField,
   screenText,
   sessionTab,
+  titleField,
   unwrappedScreenText,
 } from "./app-helpers.ts";
 import { isAlive, readEndpoint, readLaunches, test } from "./fixtures.ts";
@@ -42,8 +43,8 @@ test("a renamed task session keeps its name, its process and its conversation ac
   const window = await openedWindow(first);
   await addProject(window, repo);
   await window.getByRole("button", { name: "New task", exact: true }).click();
-  await promptField(window).fill("Labels");
-  await promptField(window).press("Enter");
+  await titleField(window).fill("Labels");
+  await newTaskView(window).getByRole("button", { name: "Create task" }).click();
   await expect.poll(() => screenText(window)).toContain("fake claude ready");
   await window.keyboard.type("first-prompt");
   await window.keyboard.press("Enter");

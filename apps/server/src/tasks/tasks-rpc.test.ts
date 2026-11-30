@@ -2,7 +2,7 @@ import { ConfigState } from "@corral/protocol/config";
 import { Task } from "@corral/protocol/rpc";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
 import { useFakeAgents } from "../../test/fake-agents.ts";
 import { sh } from "../../test/programs.ts";
@@ -338,6 +338,104 @@ test("two tasks created at once do not fight over a name", async () => {
   ).toEqual(["same", "same-2", "same-3"]);
 });
 
+test("a prompt-free terminal create names a new branch, its directory and the task from one base", async () => {
+  const { project } = await addProject(server);
+  const api = await server.rpc();
+
+  const task = await api.tasks.create({
+    projectId: project.id,
+    agent: { kind: "claude", view: "terminal" },
+    workspace: { type: "new-branch" },
+  });
+
+  expect(task.prompt).toBeNull();
+  expect(task.titleSource).toBe("generated");
+  expect(task.title).toBe(task.branch);
+  expect(task.branch).toMatch(/^[a-z]+-[a-z]+$/);
+  expect(basename(task.workspacePath)).toBe(task.branch);
+  expect(task.primarySessionId).not.toBeNull();
+  expect(
+    (await sessionsOf(api)).find((session) => session.id === task.primarySessionId)?.view,
+  ).toBe("terminal");
+  const [launch] = await launchesOf(agents, "claude", 1);
+  expect(launch!.cwd).toBe(task.workspacePath);
+});
+
+test("a supplied branch or directory names the other new worktree name without renaming an existing branch", async () => {
+  const { project } = await addProject(server);
+  const api = await server.rpc();
+  const create = (workspace: { type: "new-branch"; branch?: string; directory?: string }) =>
+    api.tasks.create({
+      projectId: project.id,
+      agent: { kind: "claude", view: "terminal" },
+      workspace,
+    });
+
+  const branchOnly = await create({ type: "new-branch", branch: "feature/oauth" });
+  expect(branchOnly.title).toBe("feature/oauth");
+  expect(basename(branchOnly.workspacePath)).toBe("feature-oauth");
+
+  const directoryOnly = await create({ type: "new-branch", directory: "oauth-sso" });
+  expect(directoryOnly.title).toBe("oauth-sso");
+  expect(directoryOnly.branch).toBe("oauth-sso");
+  expect(basename(directoryOnly.workspacePath)).toBe("oauth-sso");
+
+  // The title labels the task; the supplied directory still names the new branch and worktree.
+  const titled = await api.tasks.create({
+    projectId: project.id,
+    title: "My own label",
+    workspace: { type: "new-branch", directory: "oauth-work" },
+  });
+  expect(titled).toMatchObject({
+    title: "My own label",
+    titleSource: "user",
+    branch: "oauth-work",
+  });
+  expect(basename(titled.workspacePath)).toBe("oauth-work");
+
+  // Both explicit names are honored, and the existing branch keeps its own name.
+  runGit(project.path, "branch", "keep-me");
+  const existing = await api.tasks.create({
+    projectId: project.id,
+    agent: { kind: "claude", view: "terminal" },
+    workspace: { type: "existing-branch", branch: "keep-me", directory: "keep-checkout" },
+  });
+  expect(existing).toMatchObject({ title: "keep-me", branch: "keep-me", titleSource: "generated" });
+  expect(basename(existing.workspacePath)).toBe("keep-checkout");
+  expect(branches(project.path)).toContain("keep-me");
+});
+
+test("two unnamed common-checkout terminal tasks get distinct labels that survive a restart", async () => {
+  const { project, repo } = await addProject(server);
+  let api = await server.rpc();
+  const create = () =>
+    api.tasks.create({
+      projectId: project.id,
+      agent: { kind: "claude", view: "terminal" },
+      workspace: { type: "main-worktree" },
+    });
+
+  const [first, second] = await Promise.all([create(), create()]);
+
+  expect(first.title).not.toBe(second.title);
+  expect([first.title, second.title]).not.toContain("main");
+  expect([first.title, second.title]).not.toContain(basename(repo));
+  expect([first.titleSource, second.titleSource]).toEqual(["generated", "generated"]);
+  expect([first.prompt, second.prompt]).toEqual([null, null]);
+
+  await server.restart();
+  api = await server.rpc();
+  const updates = await api.tasks.watch();
+  const stored = await within(updates.next(), "the stored common-checkout labels");
+  await updates.return?.();
+  expect(stored.value).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: first.id, title: first.title }),
+      expect.objectContaining({ id: second.id, title: second.title }),
+    ]),
+  );
+});
+
 test("a worktree directory that already exists is never reused", async () => {
   const { project } = await addProject(server);
   const occupied = join(server.dataDir, "worktrees", "app", "taken");
@@ -353,6 +451,17 @@ test("a worktree directory that already exists is never reused", async () => {
   expect(task.branch).toBe("taken");
   expect(task.workspacePath).toBe(`${occupied}-2`);
   expect(existsSync(join(occupied, "keep.txt"))).toBe(true);
+
+  // A custom directory is a request, not a claim: the existing directory is kept and the new
+  // task gets the same `-2` collision suffix, while its branch keeps the requested basename.
+  const custom = await api.tasks.create({
+    projectId: project.id,
+    agent: { kind: "claude", view: "terminal" },
+    workspace: { type: "new-branch", directory: "taken" },
+  });
+  expect(custom).toMatchObject({ title: "taken-2", branch: "taken-2", titleSource: "generated" });
+  expect(basename(custom.workspacePath)).toBe("taken-3");
+  expect(existsSync(join(occupied, "keep.txt"))).toBe(true);
 });
 
 test("an invalid, existing or unresolvable branch or base fails with GIT_FAILED and leaves nothing behind", async () => {
@@ -365,6 +474,7 @@ test("an invalid, existing or unresolvable branch or base fails with GIT_FAILED 
     { type: "new-branch", branch: "-leading-dash" },
     { type: "new-branch", branch: "main" },
     { type: "new-branch", baseBranch: "no-such-base" },
+    { type: "new-branch", directory: "a/b" },
     { type: "existing-branch", branch: "no-such-branch" },
   ] as const;
   for (const workspace of attempts) {

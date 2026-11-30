@@ -120,6 +120,66 @@ test("a chosen branch that git could not store next to the existing ones fails w
   });
 });
 
+test("a directory-only new branch derives both names from that basename", () => {
+  expect(planWorktree({ type: "new-branch", directory: "OAuth SSO" }, context(["main"]))).toEqual({
+    kind: "new-branch",
+    branch: "oauth-sso",
+    base: "main",
+    slug: "OAuth SSO",
+  });
+  expect(
+    planWorktree({ type: "new-branch", directory: "oauth-sso" }, context(["main", "oauth-sso"])),
+  ).toMatchObject({ branch: "oauth-sso-2", slug: "oauth-sso" });
+});
+
+test("a branch-only new branch names its worktree after the branch unless a directory overrides it", () => {
+  expect(planWorktree({ type: "new-branch", branch: "feature/oauth" }, context(["main"]))).toEqual({
+    kind: "new-branch",
+    branch: "feature/oauth",
+    base: "main",
+    slug: "feature/oauth",
+  });
+  expect(
+    planWorktree(
+      { type: "new-branch", branch: "feature/oauth", directory: "oauth-work" },
+      context(["main"]),
+    ),
+  ).toEqual({
+    kind: "new-branch",
+    branch: "feature/oauth",
+    base: "main",
+    slug: "oauth-work",
+  });
+});
+
+test("a custom worktree directory must be one basename, not a path", () => {
+  for (const directory of ["a/b", "a\\b", ".", ".."]) {
+    expect(planWorktree({ type: "new-branch", directory }, context(["main"]))).toMatchObject({
+      problem: expect.stringContaining("worktree directory name"),
+    });
+  }
+});
+
+test("an existing branch keeps its name and takes the custom worktree directory", () => {
+  expect(
+    planWorktree(
+      { type: "existing-branch", branch: "dev", directory: "dev-checkout" },
+      context(["main", "dev"]),
+    ),
+  ).toEqual({ kind: "existing-branch", branch: "dev", slug: "dev-checkout" });
+  expect(
+    planWorktree(
+      { type: "existing-branch", branch: "origin/feat/x", directory: "feature-x" },
+      context(["main"], ["origin/feat/x"]),
+    ),
+  ).toEqual({
+    kind: "track-remote",
+    branch: "feat/x",
+    remoteBranch: "origin/feat/x",
+    slug: "feature-x",
+  });
+});
+
 test("an existing local branch is used; a remote-tracking one gets a tracking local branch unless that exists", () => {
   expect(
     planWorktree({ type: "existing-branch", branch: "dev" }, context(["main", "dev"])),

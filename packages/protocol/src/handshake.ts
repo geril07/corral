@@ -59,8 +59,12 @@ import { z } from "zod";
  * client's live `Working` row would carry no time and its last `Worked` row no duration, and the
  * refusal names the version instead. Version 18 carries per-model reasoning capabilities:
  * an older server would silently omit capabilities that the picker needs for a candidate model.
+ * Version 19 adds the optional `CreateTaskInput.workspace.directory` basename and allows a create
+ * with no title, source or prompt when the agent's view is explicitly `terminal`: a version 18
+ * daemon strips the directory and creates under a different path, and refuses the promptless
+ * create outright, so neither side may treat the other's answer as its own.
  */
-export const PROTOCOL_VERSION = 18;
+export const PROTOCOL_VERSION = 19;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

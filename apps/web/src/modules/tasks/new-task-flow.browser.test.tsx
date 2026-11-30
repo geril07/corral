@@ -37,13 +37,6 @@ async function pickAgent(name: string) {
   await userEvent.keyboard("{Escape}");
 }
 
-/** A fake agent's launch with the prompt as the agent would read it on its own command line. */
-async function launchWithPrompt(prompt: string) {
-  return (await agentLaunches()).find((launch) =>
-    launch.argv.some((argument) => argument.trim() === prompt),
-  );
-}
-
 test("a prompt typed into the composer creates the task and its agent works on it", async () => {
   const { client, project } = await appWithProject(newClient());
   await openDraft(project.name);
@@ -75,7 +68,7 @@ test("each project's own defaults prefill the composer and name the agent the ta
 
   // A global default and an override for this project: the composer renders what A0 resolved.
   await writeConfig(
-    `[tasks]\nview = "terminal"\nagent = "codex"\nworkspace = "new-worktree"\n\n[projects."${repo}"]\nagent = "pi"\n`,
+    `[tasks]\nview = "chat"\nagent = "codex"\nworkspace = "new-worktree"\n\n[projects."${repo}"]\nagent = "pi"\n`,
   );
   await vi.waitFor(() =>
     expect(client.config.getSnapshot().config.projects[repo]?.agent.value).toBe("pi"),
@@ -93,9 +86,11 @@ test("each project's own defaults prefill the composer and name the agent the ta
   const task = client.tasks.getSnapshot().tasks.find((each) => each.projectId === project.id)!;
   expect(task.ownsWorktree).toBe(true);
   expect(task.prompt).toBe("Prefilled work");
-  await vi.waitFor(async () =>
-    expect((await launchWithPrompt("Prefilled work"))?.agent).toBe("pi"),
-  );
+  expect(
+    client.sessions
+      .getSnapshot()
+      .sessions.find((candidate) => candidate.id === task.primarySessionId)?.kind,
+  ).toBe("pi");
   await expect.element(shellTabs()).toHaveLength(0);
 
   // The config file is the server's for the whole suite: leave the other files their defaults.
