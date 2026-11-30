@@ -393,6 +393,19 @@ test("a supplied branch or directory names the other new worktree name without r
   });
   expect(basename(titled.workspacePath)).toBe("oauth-work");
 
+  const onlyTitle = await api.tasks.create({
+    projectId: project.id,
+    agent: { kind: "claude", view: "terminal" },
+    title: "Write OAuth notes",
+    workspace: { type: "new-branch" },
+  });
+  expect(onlyTitle).toMatchObject({
+    title: "Write OAuth notes",
+    titleSource: "user",
+    branch: expect.stringMatching(/^[a-z]+-[a-z]+(?:-\d+)?$/),
+  });
+  expect(basename(onlyTitle.workspacePath)).toBe(onlyTitle.branch);
+
   // Both explicit names are honored, and the existing branch keeps its own name.
   runGit(project.path, "branch", "keep-me");
   const existing = await api.tasks.create({

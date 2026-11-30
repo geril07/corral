@@ -1,6 +1,6 @@
 import { defaultClientConfig } from "@corral/protocol/config";
 import { expect, test } from "vite-plus/test";
-import { defaultWorkspace, isBranchKey, workspaceChoices } from "./new-task-defaults.ts";
+import { branchKey, defaultWorkspace, isBranchKey, workspaceChoices } from "./new-task-defaults.ts";
 
 test("the workspace picker offers the main tree, a new worktree and every existing branch", () => {
   expect(workspaceChoices(["main", "feature/x"]).map((choice) => choice.label)).toEqual([
@@ -23,4 +23,15 @@ test("the workspace default is the project's configured mode", () => {
     defaultWorkspace({ ...settings, workspace: { value: "new-worktree", source: "global" } }).input,
   ).toEqual({ type: "new-branch" });
   expect(defaultWorkspace(settings).input).toEqual({ type: "main-worktree" });
+});
+
+test("a saved branch stays selectable before its refs load", () => {
+  const key = branchKey("feature/x");
+  expect(workspaceChoices([], key).find((choice) => choice.key === key)?.input).toEqual({
+    type: "existing-branch",
+    branch: "feature/x",
+  });
+  expect(workspaceChoices(["feature/x"], key).filter((choice) => choice.key === key)).toHaveLength(
+    1,
+  );
 });

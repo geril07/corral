@@ -117,7 +117,7 @@ export function TerminalTaskComposer({
     () => [...(baseRefState?.local ?? []), ...(baseRefState?.remote ?? [])],
     [baseRefState],
   );
-  const choices = useMemo(() => workspaceChoices(branchNames), [branchNames]);
+  const choices = workspaceChoices(branchNames, draft.workspaceKey);
   const workspace: ComposerWorkspace =
     choices.find((choice) => choice.key === draft.workspaceKey) ?? defaultWorkspace(settings);
   const checkoutBranch =

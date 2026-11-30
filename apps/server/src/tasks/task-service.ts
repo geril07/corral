@@ -315,7 +315,9 @@ export class TaskService implements ProjectTasks {
     // it. Allocation happens on the mutation queue below, after the actual plan, so title,
     // branch and directory come from what git accepted, not from a proposal.
     const automaticSlug =
-      title === undefined &&
+      explicitTerminal &&
+      prompt === null &&
+      input.source === undefined &&
       workspace.type === "new-branch" &&
       workspace.branch === undefined &&
       workspace.directory === undefined

@@ -30,7 +30,6 @@ import {
   launchModel,
   launchName,
   launchProblem,
-  launchView,
 } from "../sessions/index.ts";
 import { defaultWorkspace } from "./new-task-defaults.ts";
 import { configuredDefaultProblem, configuredProfileProblem } from "./configured-problem.ts";
@@ -131,7 +130,8 @@ export function TaskComposer({
   const configuredDisabled =
     configuredProfileProblem(configProblems, settingsPath, settings.profile.value) ??
     configuredDefaultProblem(settings, config.agents);
-  const view = launchView(settings, agent?.kind, chatDrivers);
+  // This surface already resolved to Chat. The project's default can change while the draft is open.
+  const view = agent !== undefined && chatDrivers.includes(agent.kind) ? "chat" : "terminal";
   const baseRefState = useProjectBaseRefs(loadBaseRefs, projectId);
   const workspace =
     COMPOSER_WORKSPACES.find((choice) => choice.key === draft.workspaceKey) ??
