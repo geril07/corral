@@ -109,6 +109,40 @@ test("switching to a project whose effective view is chat opens the chat compose
   await screen.unmount();
 });
 
+test("moving a written chat draft to a terminal-default project still sends from chat", async () => {
+  const { client, project, rendered: screen } = await appWithProject(newClient());
+  const terminalRepo = await createGitRepo("chat-switch-terminal");
+  const terminalProject = await client.connection.api.projects.add({ path: terminalRepo });
+  await vi.waitFor(() =>
+    expect(
+      client.projects.getSnapshot().projects.some((each) => each.id === terminalProject.id),
+    ).toBe(true),
+  );
+  await writeConfig(
+    `[tasks]\nview = "chat"\nagent = "pi"\n\n[projects."${terminalRepo}"]\nview = "terminal"\n`,
+  );
+  await waitForProjectView(client, terminalRepo, "terminal");
+
+  await openForProject(project.name);
+  await promptField().fill("Keep this prompt in Chat");
+  await composer()
+    .getByRole("button", { name: /^Project / })
+    .click();
+  await page.getByRole("option", { name: terminalProject.name, exact: true }).click();
+
+  await expect.element(promptField()).toHaveValue("Keep this prompt in Chat");
+  await expect.element(createButton()).toBeEnabled();
+  await createButton().click();
+  await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
+  await vi.waitFor(() =>
+    expect(client.tasks.getSnapshot().tasks[0]).toMatchObject({
+      projectId: terminalProject.id,
+      prompt: "Keep this prompt in Chat",
+    }),
+  );
+  await screen.unmount();
+});
+
 test("a terminal task creates without a prompt while chat capabilities never load", async () => {
   const base = newClient();
   const client = awaitingChatCapabilities(base);

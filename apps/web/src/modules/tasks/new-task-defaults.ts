@@ -10,13 +10,23 @@ export interface ComposerWorkspace {
 
 export const MAIN_TREE = "main-tree";
 export const NEW_WORKTREE = "new-worktree";
+const BRANCH_KEY_PREFIX = "branch:";
 
-/** The main working tree, a new worktree, then every existing branch, in that order. */
-export function workspaceChoices(branches: readonly string[]): ComposerWorkspace[] {
+/** Keep a draft's explicit branch while its catalog loads; creation revalidates it on the server. */
+export function workspaceChoices(
+  branches: readonly string[],
+  retainedKey?: string,
+): ComposerWorkspace[] {
+  const retained =
+    retainedKey !== undefined && isBranchKey(retainedKey)
+      ? retainedKey.slice(BRANCH_KEY_PREFIX.length)
+      : undefined;
+  const available =
+    retained !== undefined && !branches.includes(retained) ? [...branches, retained] : branches;
   return [
     { key: MAIN_TREE, label: "Current checkout", input: { type: "main-worktree" } },
     { key: NEW_WORKTREE, label: "New worktree", input: { type: "new-branch" } },
-    ...branches.map((branch): ComposerWorkspace => ({
+    ...available.map((branch): ComposerWorkspace => ({
       key: branchKey(branch),
       label: branch,
       input: { type: "existing-branch", branch },
@@ -32,10 +42,10 @@ export function defaultWorkspace(settings: ResolvedTaskSettings): ComposerWorksp
 
 /** The picker value of an existing branch. */
 export function branchKey(branch: string): string {
-  return `branch:${branch}`;
+  return `${BRANCH_KEY_PREFIX}${branch}`;
 }
 
 /** Whether the workspace choice is an existing branch, which belongs to the project it came from. */
 export function isBranchKey(key: string): boolean {
-  return key.startsWith("branch:");
+  return key.startsWith(BRANCH_KEY_PREFIX);
 }
