@@ -16,10 +16,9 @@ describe("protocol version in the URL", () => {
     expect(checkProtocolVersion(url)).toBeNull();
   });
 
-  test("the protocol is version 19 and a previous version is rejected", () => {
-    expect(PROTOCOL_VERSION).toBe(19);
-    expect(checkProtocolVersion(new URL("ws://h/rpc?protocol=18"))).toEqual({
-      serverProtocolVersion: 19,
+  test("rejects a version 19 peer that could switch away from a busy terminal", () => {
+    expect(checkProtocolVersion(new URL("ws://h/rpc?protocol=19"))).toEqual({
+      serverProtocolVersion: PROTOCOL_VERSION,
     });
   });
 

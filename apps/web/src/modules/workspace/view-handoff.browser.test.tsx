@@ -325,9 +325,10 @@ test("a both-live agent opens the other view beside the running one: no handoff,
   }
 });
 
-test("a busy terminal says its turn is cut, not aborted, because it has no abort channel", async () => {
-  const { client, real, tasks, sessions, setView, chatStore } = seededClient({
-    drivers: "claude",
+test("a busy terminal keeps its chat action discoverable but refuses it until idle", async () => {
+  const { client, real, tasks, sessions, setView, chatStore, releaseSetView } = seededClient({
+    drivers: "opencode",
+    bothLive: true,
     turn: "idle",
   });
   const { repo } = await appWithProject(client);
@@ -337,59 +338,67 @@ test("a busy terminal says its turn is cut, not aborted, because it has no abort
     return found;
   });
   await vi.waitFor(() => expect(real.sessions.getSnapshot().loaded).toBe(true));
-  const task = seededTask(project.id, project.path);
+  const task = { ...seededTask(project.id, project.path), primarySessionId: "agent-oc" };
+  const showStatus = (status: AgentStatus) =>
+    sessions.set({
+      loaded: true,
+      sessions: [
+        {
+          ...seededSession("agent-oc", task.id, "opencode", "terminal", status),
+          terminalId: "terminal-oc",
+        },
+      ],
+    });
 
   try {
     tasks.set({ loaded: true, tasks: [task] });
-    sessions.set({
-      loaded: true,
-      sessions: [
-        seededSession("agent-claude", task.id, "claude", "terminal", {
-          state: "working",
-          updatedAt: 1,
-        }),
-      ],
-    });
+    showStatus({ state: "working", updatedAt: 1 });
     await openSeededTask("Handoff");
-    await expect.element(page.getByRole("tab", { name: /^claude/ })).toBeVisible();
+    const tab = page.getByRole("tab", { name: /^opencode/ });
+    const menu = page.getByRole("menu", { name: "Session actions for opencode" });
+    const action = menu.getByRole("menuitem", { name: "Open the chat view" });
+    const working = "Wait for the agent to finish in the terminal.";
+    const blocked = "Answer the agent in the terminal first.";
+    await expect.element(tab).toHaveAccessibleName("opencode working");
 
-    // A terminal's status is what the server hears from the agent; a working one asks first, but
-    // the wording must not promise an abort this direction does not have (the PTY is closed).
-    await prefixThen("v");
-    const confirm = page.getByRole("alertdialog");
-    await expect.element(confirm).toBeVisible();
-    await expect
-      .element(confirm)
-      .toMatchTextContent(
-        "The agent is working. Switching closes its terminal first; what it has not written is lost.",
-      );
+    await tab.click({ button: "right" });
+    await expect.element(action).toBeDisabled();
+    await userEvent.hover(action);
+    await expect.element(page.getByRole("tooltip").getByText(working)).toBeVisible();
+    await action.click({ force: true });
+    await expect.element(menu).toBeVisible();
     expect(setView).not.toHaveBeenCalled();
     await userEvent.keyboard("{Escape}");
-    await expect.element(confirm).not.toBeInTheDocument();
+    await expect.element(menu).not.toBeInTheDocument();
 
-    // A terminal that is *blocked* waits for an answer: the request dies with the PTY, and the
-    // confirmation says that instead of "cancels that request with the frontend".
-    sessions.set({
-      loaded: true,
-      sessions: [
-        seededSession("agent-claude", task.id, "claude", "terminal", {
-          state: "blocked",
-          kind: "question",
-          message: "Run the migration?",
-          updatedAt: 1,
-        }),
-      ],
-    });
+    tab.element().focus();
     await prefixThen("v");
-    await expect.element(confirm).toBeVisible();
-    await expect
-      .element(confirm)
-      .toMatchTextContent(
-        "The agent is waiting for your answer. Switching closes its terminal and the request is lost.",
-      );
+    await expect.element(page.getByText(working)).toBeVisible();
     expect(setView).not.toHaveBeenCalled();
-    await userEvent.keyboard("{Escape}");
-    await expect.element(confirm).not.toBeInTheDocument();
+
+    showStatus({ state: "blocked", kind: "permission", updatedAt: 2 });
+    await expect.element(tab).toHaveAccessibleName("opencode blocked · permission");
+    tab.element().focus();
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    await expect.element(menu).toBeVisible();
+    await userEvent.keyboard("{Home}{ArrowDown}");
+    await expect.element(action).toHaveFocus();
+    await expect.element(action).toBeDisabled();
+    await expect.element(page.getByRole("tooltip").getByText(blocked)).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(menu).toBeVisible();
+    expect(setView).not.toHaveBeenCalled();
+
+    showStatus({ state: "idle", updatedAt: 3 });
+    await expect.element(action).toBeEnabled();
+    await expect.element(action).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(setView).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "agent-oc", view: "chat" }),
+      ),
+    );
+    releaseSetView();
   } finally {
     tasks.set({ loaded: true, tasks: [] });
     sessions.set({ loaded: true, sessions: [] });

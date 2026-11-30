@@ -178,6 +178,12 @@ test("an OpenCode chat task streams on the one server it starts, and opens its t
     .toBe(2);
   const prompts = (await openCodeJournal()).filter((entry) => entry["action"] === "prompt");
   expect(prompts.map((entry) => entry["delivery"])).toEqual([null, "steer"]);
+  await untilChat(
+    api,
+    session.id,
+    (view) => textOf(view).includes("echo: a steer") && view.state.turn === "settled",
+    "the turn settling before the switch back",
+  );
 
   // Opening the chat again adds no frontend: both legs are already live.
   const back = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
@@ -330,7 +336,7 @@ test("a chat view opened after the terminal never repeats the prompt of a sessio
   expect(await promptsOf()).toHaveLength(1);
 });
 
-test("opening the terminal keeps the live chat driver's status, and its later reports still land", async () => {
+test("OpenCode keeps a blocked turn and its request when switching back to chat is refused", async () => {
   const { api, session } = await openCodeTask("ask");
   await untilChat(
     api,
@@ -346,6 +352,21 @@ test("opening the terminal keeps the live chat driver's status, and its later re
   expect(opened).toMatchObject({ view: "terminal", terminalId: expect.any(String) });
   // The terminal leg must not erase what the chat driver reported or stop its future reports.
   expect((await sessionNow(api, session.id))?.status?.state).toBe("blocked");
+  const chat = { id: session.id, view: "chat", size: SIZE } as const;
+  await expect(api.sessions.setView(chat)).rejects.toMatchObject({
+    code: "BAD_REQUEST",
+    data: { message: "Answer the agent in the terminal first." },
+  });
+  expect(await sessionNow(api, session.id)).toMatchObject({
+    view: "terminal",
+    terminalId: opened.terminalId,
+    state: "running",
+  });
+  expect(
+    (await openCodeJournal()).some(
+      (entry) => entry["action"] === "interrupt" || entry["action"] === "permission-reply",
+    ),
+  ).toBe(false);
 
   const pending = await untilChat(
     api,
@@ -362,4 +383,9 @@ test("opening the terminal keeps the live chat driver's status, and its later re
   await expect
     .poll(async () => (await sessionNow(api, session.id))?.status?.state, { timeout: 10_000 })
     .toBe("done");
+  expect(await api.sessions.setView(chat)).toMatchObject({
+    view: "chat",
+    terminalId: opened.terminalId,
+    state: "running",
+  });
 });

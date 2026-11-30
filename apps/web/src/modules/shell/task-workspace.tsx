@@ -17,6 +17,7 @@ import type {
   TerminalInfo,
   TerminalSize,
 } from "@corral/protocol/rpc";
+import { terminalToChatRefusal } from "@corral/protocol/session-view";
 import {
   useCallback,
   useEffect,
@@ -97,21 +98,37 @@ function terminalLabel(terminal: TerminalInfo): string {
   const folder = terminal.cwd.replace(/\/+$/, "").split("/").pop() || "/";
   return `${program} · ${folder}`;
 }
-/** The view `prefix v` offers this session, or the existing sentence saying why it cannot. */
+type ViewOffer = { label: string } & (
+  | { target: SessionView; live: boolean; reason?: undefined }
+  | { reason: string }
+);
+
+/** The view `prefix v` offers this session, or the reason the action is unavailable. */
 function viewOffer(
   session: Session,
   drivers: readonly { kind: AgentKind; terminalView: string }[],
   capabilitiesReady: boolean,
-): { target: SessionView; live: boolean } | { reason: string } {
-  if (session.kind === "shell") return { reason: "A shell runs in a terminal only." };
-  if (!capabilitiesReady) return { reason: "Waiting for the server's chat drivers." };
+  terminals: ReadonlyMap<string, TerminalInfo>,
+): ViewOffer {
+  const genericLabel = ACTION_LABELS["switch-view"];
+  if (session.kind === "shell")
+    return { label: genericLabel, reason: "A shell runs in a terminal only." };
+  if (!capabilitiesReady)
+    return { label: genericLabel, reason: "Waiting for the server's chat drivers." };
   const driver = drivers.find((candidate) => candidate.kind === session.kind);
   if (driver === undefined)
-    return { reason: `The ${session.kind} agent has no chat driver in this build.` };
-  return {
-    target: session.view === "chat" ? "terminal" : "chat",
-    live: driver.terminalView === "both-live",
-  };
+    return {
+      label: genericLabel,
+      reason: `The ${session.kind} agent has no chat driver in this build.`,
+    };
+  const target = session.view === "chat" ? "terminal" : "chat";
+  const live = driver.terminalView === "both-live";
+  const label = live ? `Open the ${target} view` : `Switch to ${target}`;
+  if (session.terminalId !== null && !terminals.get(session.terminalId)?.exit) {
+    const reason = terminalToChatRefusal(session);
+    if (reason !== undefined) return { label, reason };
+  }
+  return { label, target, live };
 }
 
 type DialogOrigin = "menu" | "key";
@@ -629,42 +646,37 @@ export function useTaskWorkspace({
 
   const switchSession = useCallback(
     async (session: Session, origin: DialogOrigin = "key") => {
-      const offer = viewOffer(session, drivers, capabilitiesReady);
-      if ("reason" in offer) {
+      const offer = viewOffer(session, drivers, capabilitiesReady, terminalById);
+      if (offer.reason !== undefined) {
         setFailure(offer.reason);
         return;
       }
-      const chat =
-        session.id === mainSession?.id
-          ? mainChat
-          : session.id === companionSession?.id
-            ? companionChat
-            : undefined;
-      // Only the active tab in each group has an open chat store. A menu action on another
-      // running chat cannot know its turn, so it asks instead of claiming the turn is idle.
-      const unknownChat =
-        session.view === "chat" && session.state === "running" && chat === undefined;
-      const working =
-        session.view === "chat"
-          ? chat !== undefined && chat.store.getSnapshot().state.turn === "working"
-          : ["working", "blocked"].includes(sessionStatus(session)?.state ?? "");
-      const waiting =
-        session.view === "chat"
-          ? (chat?.store
-              .getSnapshot()
-              .items.some((item) => item.kind === "user-request" && item.status === "pending") ??
-            false)
-          : sessionStatus(session)?.state === "blocked";
-      if (!offer.live && (unknownChat || working || waiting)) {
-        setDialog({
-          kind: "switch-view",
-          session,
-          target: offer.target,
-          working: unknownChat ? false : working,
-          waiting: unknownChat ? false : waiting,
-          origin,
-        });
-        return;
+      if (!offer.live && session.view === "chat" && session.state === "running") {
+        const chat =
+          session.id === mainSession?.id
+            ? mainChat
+            : session.id === companionSession?.id
+              ? companionChat
+              : undefined;
+        const snapshot = chat?.store.getSnapshot();
+        const working = snapshot?.state.turn === "working";
+        const waiting =
+          snapshot?.items.some(
+            (item) => item.kind === "user-request" && item.status === "pending",
+          ) ?? false;
+        // Only the active tab in each group has an open chat store. A menu action on another
+        // running chat cannot know its turn, so it asks instead of claiming the turn is idle.
+        if (snapshot === undefined || working || waiting) {
+          setDialog({
+            kind: "switch-view",
+            session,
+            target: offer.target,
+            working,
+            waiting,
+            origin,
+          });
+          return;
+        }
       }
       await setView(session, offer.target);
     },
@@ -678,6 +690,7 @@ export function useTaskWorkspace({
       setDialog,
       setFailure,
       setView,
+      terminalById,
     ],
   );
 
@@ -969,13 +982,7 @@ export function useTaskWorkspace({
         const label = labels.get(session.id) ?? session.kind;
         const badge = described.badge === undefined ? undefined : described.badge;
         const stateWord = badge ?? (shown === undefined ? undefined : describeStatus(shown));
-        const offer = viewOffer(session, drivers, capabilitiesReady);
-        const viewLabel =
-          "target" in offer
-            ? offer.live
-              ? `Open the ${offer.target} view`
-              : `Switch to ${offer.target}`
-            : ACTION_LABELS["switch-view"];
+        const offer = viewOffer(session, drivers, capabilitiesReady, terminalById);
         return [
           {
             id,
@@ -1002,11 +1009,14 @@ export function useTaskWorkspace({
                   </DropdownMenuItem>
                 ) : null}
                 <DropdownMenuItem
-                  disabled={"reason" in offer}
-                  title={"reason" in offer ? offer.reason : undefined}
+                  availability={
+                    offer.reason === undefined
+                      ? { enabled: true }
+                      : { enabled: false, reason: offer.reason }
+                  }
                   onClick={() => void switchSession(session, "menu")}
                 >
-                  {viewLabel}
+                  {offer.label}
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() =>
@@ -1413,10 +1423,10 @@ export function useTaskWorkspace({
           `This task has only ${focusedSessionCount} session${focusedSessionCount === 1 ? "" : "s"}.`,
         );
   };
-  const offeredView: { reason: string } | { target: SessionView } =
+  const switchViewReason =
     focusedSession === undefined
-      ? { reason: "Select an agent session." }
-      : viewOffer(focusedSession, drivers, capabilitiesReady);
+      ? "Select an agent session."
+      : viewOffer(focusedSession, drivers, capabilitiesReady, terminalById).reason;
   const actionAvailability: Partial<Record<ActionId, ActionAvailability>> = {
     "new-terminal": availabilityOf(hasTask, "Select a task first."),
     "new-agent": availabilityOf(hasTask, "Select a task first."),
@@ -1456,7 +1466,7 @@ export function useTaskWorkspace({
       "Only a running chat session has a reasoning control.",
     ),
     "switch-view":
-      "target" in offeredView ? { enabled: true } : availabilityOf(false, offeredView.reason),
+      switchViewReason === undefined ? { enabled: true } : availabilityOf(false, switchViewReason),
     "close-tab": availabilityOf(focusedTab !== undefined, "Select an agent session."),
     "toggle-companion": { enabled: true },
     "move-tab": availabilityOf(focusedTab !== undefined, "Select an agent session."),

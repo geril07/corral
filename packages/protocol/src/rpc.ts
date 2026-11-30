@@ -1015,14 +1015,16 @@ export const contract = {
     /**
      * Moves a session between terminal and chat. A handoff-only driver stops the live frontend
      * before starting the other; a both-live driver can attach both to the same agent server.
-     * The session keeps its id, label and tab. A handoff can end an in-flight turn or request.
+     * The session keeps its id, label and tab. A live terminal reporting work or a pending request
+     * cannot switch to chat. A handoff to the terminal can end an in-flight turn or request.
      * Chat requires a driver and cannot be used by a shell. On a stopped session only the stored
-     * view changes; a failed handoff start leaves it stopped with `launchError`. A running session
-     * can switch even when its task is settled.
+     * view changes; a failed handoff start leaves it stopped with `launchError`. A settled task
+     * follows the same rules as an active one.
      */
     setView: oc
       .errors({
         ...sessionNotFound,
+        ...badRequest,
         AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
         ...launchRefused,
       })

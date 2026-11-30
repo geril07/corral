@@ -11,6 +11,7 @@ import type {
   TerminalSize,
 } from "@corral/protocol/rpc";
 import { normalizeLabel } from "@corral/protocol/label";
+import { terminalToChatRefusal } from "@corral/protocol/session-view";
 import type { StatusReport } from "@corral/protocol/status-report";
 import { homedir } from "node:os";
 import { AGENTS } from "../agents/agents.ts";
@@ -53,6 +54,7 @@ import {
   LaunchSpawnError,
   LaunchViewUnsupportedError,
   SessionNotFoundError,
+  SessionViewBusyError,
   ShellPromptError,
   TerminalCloseFailedError,
 } from "./errors.ts";
@@ -393,7 +395,7 @@ export class SessionService {
    * frontend to the same agent server; handoff-only drivers stop the previous frontend before
    * starting the next on the same agent session id.
    *
-   * During a handoff, a working turn is aborted first so the transcript settles before exit.
+   * During a handoff from chat, a working turn is aborted first so the transcript settles before exit.
    * The conversation is the agent's, so history survives the frontend; in-flight output and pending
    * requests do not, which is what the confirmation in the client says. A handoff whose second
    * start fails leaves the session `stopped` (and settled, so a dead session does not keep its task
@@ -411,6 +413,7 @@ export class SessionService {
       const stored = this.#stored(id);
       const target = this.#viewFor(stored.kind, view);
       if (stored.view === target) return this.#withTerminal(stored);
+      this.#requireViewSwitchAvailable(stored, target);
       if (stored.state === "running" && this.#bothLive(stored.kind)) {
         // This agent's two frontends are clients of one server, so opening the other view starts a
         // client beside the live one instead of stopping what the user is looking at. The session
@@ -436,6 +439,8 @@ export class SessionService {
             );
             throw error;
           }
+          // A terminal can report new work while the other frontend is attaching.
+          this.#requireViewSwitchAvailable(stored, target);
         }
         this.#store.setView(id, target);
         this.#changes.notify();
@@ -443,7 +448,7 @@ export class SessionService {
       }
       if (stored.state === "running") {
         const prompt = this.#taskPrompt(stored) ?? null;
-        await this.#chat.abortWorking(id);
+        if (stored.view === "chat") await this.#chat.abortWorking(id);
         await this.#halt(id);
         try {
           await this.#launch(
@@ -472,6 +477,16 @@ export class SessionService {
       this.#changes.notify();
       return this.#withTerminal(this.#stored(id));
     });
+  }
+
+  #requireViewSwitchAvailable(stored: StoredSession, target: SessionView): void {
+    if (target !== "chat" || !this.#terminalAlive(stored.id)) return;
+    const reason = terminalToChatRefusal({
+      view: stored.view,
+      state: stored.state,
+      status: this.#statuses.get(stored.id) ?? null,
+    });
+    if (reason !== undefined) throw new SessionViewBusyError(reason);
   }
 
   stop(id: string): Promise<Session> {

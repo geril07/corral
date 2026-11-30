@@ -143,15 +143,34 @@ test(
 );
 
 test(
-  "a terminal-first Codex session opens chat beside its terminal without a second app-server",
+  "Codex refuses chat while the terminal is working, then opens chat beside the same terminal when idle",
   { timeout: 30_000 },
   async () => {
     const { api, session } = await codexTask("terminal");
     expect(session).toMatchObject({ view: "terminal", kind: "codex", state: "running" });
     expect(await appServerLaunches()).toHaveLength(1);
+    const terminal = await server.attach(session.terminalId!);
+    await terminal.waitForScreen("fake codex ready");
+    const current = async () => (await sessionsOf(api)).find((each) => each.id === session.id);
+    const chat = { id: session.id, view: "chat", size: SIZE } as const;
 
-    const switched = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
-    expect(switched).toMatchObject({ view: "chat", state: "running" });
+    terminal.type("osc state=working\n");
+    await expect.poll(async () => (await current())?.status?.state).toBe("working");
+    await expect(api.sessions.setView(chat)).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Wait for the agent to finish in the terminal.",
+    });
+    const unchanged = { view: "terminal", state: "running", terminalId: session.terminalId };
+    expect(await current()).toMatchObject(unchanged);
+    expect(await api.sessions.setView({ ...chat, view: "terminal" })).toMatchObject(unchanged);
+    await expect(api.chat.watch({ sessionId: session.id })).rejects.toMatchObject({
+      code: "CHAT_UNAVAILABLE",
+    });
+
+    terminal.type("osc state=idle\n");
+    await expect.poll(async () => (await current())?.status?.state).toBe("idle");
+    const switched = await api.sessions.setView(chat);
+    expect(switched).toMatchObject({ ...unchanged, view: "chat" });
     await untilChat(
       api,
       session.id,
@@ -159,8 +178,7 @@ test(
       "the chat frontend on the terminal's app-server",
     );
     expect(await appServerLaunches()).toHaveLength(1);
-    const stored = (await sessionsOf(api)).find((each) => each.id === session.id);
-    expect(stored?.agentSessionId).toMatch(/^thr-/);
+    expect((await current())?.agentSessionId).toMatch(/^thr-/);
   },
 );
 

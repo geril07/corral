@@ -63,8 +63,10 @@ import { z } from "zod";
  * with no title, source or prompt when the agent's view is explicitly `terminal`: a version 18
  * daemon strips the directory and creates under a different path, and refuses the promptless
  * create outright, so neither side may treat the other's answer as its own.
+ * Version 20 refuses a switch from a busy terminal to chat at `sessions.setView`; an older daemon
+ * would accept that write if the client's status was stale.
  */
-export const PROTOCOL_VERSION = 19;
+export const PROTOCOL_VERSION = 20;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in
