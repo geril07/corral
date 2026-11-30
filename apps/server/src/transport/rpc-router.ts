@@ -70,6 +70,7 @@ import {
   LaunchSpawnError,
   LaunchViewUnsupportedError,
   SessionNotFoundError,
+  SessionViewBusyError,
   TerminalCloseFailedError,
 } from "../sessions/errors.ts";
 import { MissingEnvRefError, ReservedEnvRefError } from "../agents/launch-env.ts";
@@ -616,6 +617,11 @@ export function createRpcRouter({
           (error) => {
             if (error instanceof SessionNotFoundError)
               return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
+            if (error instanceof SessionViewBusyError)
+              return errors.BAD_REQUEST({
+                message: error.message,
+                data: { message: error.message },
+              });
             if (error instanceof AgentNotFoundError)
               return errors.AGENT_NOT_FOUND({ data: { command: error.command } });
             return launchError(error, errors);
