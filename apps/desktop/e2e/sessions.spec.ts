@@ -3,7 +3,7 @@ import {
   openAgentSessionPicker,
   addProject,
   createRepo,
-  createTask,
+  createTerminalTask,
   openedWindow,
   screenText,
   sessionTab,
@@ -25,7 +25,7 @@ test("an agent session is started, stopped and restarted, and a running one come
   const first = await launchApp();
   const window = await openedWindow(first);
   await addProject(window, repo);
-  await createTask(window, "Agents");
+  await createTerminalTask(window, "Agents");
   await startShell(window);
   const session = (name: string) => sessionTab(window, name);
 
@@ -57,7 +57,7 @@ test("an agent session is started, stopped and restarted, and a running one come
         .map((launch) => launch.argv),
     )
     .toEqual([
-      ["--session-id", claudeId, " Agents"],
+      ["--session-id", claudeId],
       ["--resume", claudeId],
     ]);
   await expect.poll(() => screenText(window)).toContain("fake claude ready");
@@ -96,7 +96,7 @@ test("an agent session is started, stopped and restarted, and a running one come
         .map((launch) => launch.argv),
     )
     .toEqual([
-      ["--session-id", claudeId, " Agents"],
+      ["--session-id", claudeId],
       ["--resume", claudeId],
       ["--resume", claudeId],
     ]);
@@ -124,7 +124,7 @@ test("two sessions of one task are tabs that switch by click and by key", async 
   const window = await openedWindow(await launchApp());
   // The window takes keys only once the workspace has loaded.
   await addProject(window, repo);
-  await createTask(window, "Tabbed", { workspace: "new-worktree" });
+  await createTerminalTask(window, "Tabbed", { workspace: "new-worktree" });
   await startShell(window);
 
   // The main strip holds the primary agent and the shell; the companion stays hidden until a tab
@@ -166,7 +166,7 @@ test("dragging and expanding groups keeps the agent and shell alive", async ({
   writeConfig(stateDir, '[tasks]\nview = "terminal"\n');
   const window = await openedWindow(await launchApp());
   await addProject(window, createRepo(stateDir));
-  await createTask(window, "Movable tabs");
+  await createTerminalTask(window, "Movable tabs");
   await startShell(window);
   await window.keyboard.type("CORRAL_KEEP=alive");
   await window.keyboard.press("Enter");

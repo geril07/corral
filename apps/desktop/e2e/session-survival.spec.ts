@@ -5,8 +5,9 @@ import path from "node:path";
 import {
   addProject,
   createRepo,
+  newTaskView,
   openedWindow,
-  promptField,
+  titleField,
   unwrappedScreenText,
 } from "./app-helpers.ts";
 import { isAlive, readEndpoint, test } from "./fixtures.ts";
@@ -27,8 +28,8 @@ test("a terminal and its screen are still there after closing the app and openin
   const firstWindow = await openedWindow(first);
   await addProject(firstWindow, repo);
   await firstWindow.getByRole("button", { name: "New task", exact: true }).click();
-  await promptField(firstWindow).fill("Terminal survival");
-  await promptField(firstWindow).press("Enter");
+  await titleField(firstWindow).fill("Terminal survival");
+  await newTaskView(firstWindow).getByRole("button", { name: "Create task" }).click();
   await expect(firstWindow.getByRole("tab", { name: /^pi/ })).toBeVisible();
   await firstWindow.keyboard.press("Alt+KeyA");
   await firstWindow.keyboard.press("KeyC");

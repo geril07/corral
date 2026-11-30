@@ -14,8 +14,8 @@ export const NEW_WORKTREE = "new-worktree";
 /** The main working tree, a new worktree, then every existing branch, in that order. */
 export function workspaceChoices(branches: readonly string[]): ComposerWorkspace[] {
   return [
-    { key: MAIN_TREE, label: "main tree", input: { type: "main-worktree" } },
-    { key: NEW_WORKTREE, label: "new worktree", input: { type: "new-branch" } },
+    { key: MAIN_TREE, label: "Current checkout", input: { type: "main-worktree" } },
+    { key: NEW_WORKTREE, label: "New worktree", input: { type: "new-branch" } },
     ...branches.map((branch): ComposerWorkspace => ({
       key: branchKey(branch),
       label: branch,

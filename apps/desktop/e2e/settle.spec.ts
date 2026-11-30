@@ -4,9 +4,10 @@ import path from "node:path";
 import {
   addProject,
   createRepo,
+  newTaskView,
   openedWindow,
-  promptField,
   screenText,
+  titleField,
   unwrappedScreenText,
 } from "./app-helpers.ts";
 import { isAlive, readLaunches, test } from "./fixtures.ts";
@@ -25,8 +26,8 @@ test("settling a task shelves it while its agent keeps working, and unsettling s
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
   await window.getByRole("button", { name: "New task", exact: true }).click();
-  await promptField(window).fill("Finished");
-  await promptField(window).press("Enter");
+  await titleField(window).fill("Finished");
+  await newTaskView(window).getByRole("button", { name: "Create task" }).click();
   const tabs = window.getByRole("tablist", { name: "Sessions" });
   const claudeTab = () => tabs.getByRole("tab", { name: /^claude/ });
   const shellTab = () => tabs.getByRole("tab", { name: /^shell/ });
@@ -69,7 +70,7 @@ test("settling a task shelves it while its agent keeps working, and unsettling s
   // Un-settling starts nothing: the agent process was never stopped, so it is still the first launch.
   await expect
     .poll(() => claudeLaunches().map((launch) => launch.argv))
-    .toEqual([["--session-id", claudeId, " Finished"]]);
+    .toEqual([["--session-id", claudeId]]);
   expect(isAlive(started!.pid)).toBe(true);
   await claudeTab().click();
   await expect.poll(() => screenText(window)).toContain("fake claude ready");

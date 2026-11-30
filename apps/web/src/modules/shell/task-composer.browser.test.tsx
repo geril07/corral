@@ -784,7 +784,7 @@ test("Settings opens the existing screen over the shell and returns to the draft
 });
 
 test("a disabled instance is filtered from new choices and invalidates the current pick", async () => {
-  await writeConfig('[tasks]\nagent = "pi"\nview = "terminal"\n[agents.pi]\nenabled = true\n');
+  await writeConfig('[tasks]\nagent = "pi"\nview = "chat"\n[agents.pi]\nenabled = true\n');
   const { client, screen } = await appWithProject("composer-disabled-instance");
   await expect.poll(() => client.config.getSnapshot().config.tasks.agent.value).toBe("pi");
 
@@ -797,7 +797,7 @@ test("a disabled instance is filtered from new choices and invalidates the curre
   await expect.element(rail.getByRole("radio", { name: "pi" })).toBeChecked();
   await userEvent.keyboard("{Escape}");
 
-  await writeConfig('[tasks]\nagent = "pi"\nview = "terminal"\n[agents.pi]\nenabled = false\n');
+  await writeConfig('[tasks]\nagent = "pi"\nview = "chat"\n[agents.pi]\nenabled = false\n');
   await expect.poll(() => client.config.getSnapshot().config.agents.pi.enabled.value).toBe(false);
   await expect
     .element(composer().getByRole("alert"))

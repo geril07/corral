@@ -19,10 +19,12 @@ import { AddProjectDialog, ProjectChoiceDialog } from "../projects/index.ts";
 import { defaultLaunch, describeLaunchError } from "../sessions/index.ts";
 import { useAppearance } from "../settings/index.ts";
 import {
+  draftSurface,
   RemoveTaskDialog,
   SnoozeDialog,
   TaskComposer,
   TaskSourceDialog,
+  TerminalTaskComposer,
   workspaceGoneNotice,
   type TaskComposerDraft,
 } from "../tasks/index.ts";
@@ -144,6 +146,18 @@ export function VisualWorkspace({
     [setActiveDraftIdState],
   );
   const activeDraft = drafts.find((entry) => entry.id === activeDraftId);
+  const activeDraftProject =
+    activeDraft === undefined || activeDraft.composer.projectId === null
+      ? undefined
+      : projects.projects.find((project) => project.id === activeDraft.composer.projectId);
+  const activeDraftSettings =
+    activeDraftProject === undefined
+      ? config.tasks
+      : taskSettingsFor(config, activeDraftProject.path);
+  const draftView =
+    activeDraft === undefined
+      ? undefined
+      : draftSurface(activeDraft.composer, activeDraftSettings.view.value);
   const [focusRequest, setFocusRequest] = useState(0);
   const [composerModal, setComposerModal] = useState(false);
   // Creates in flight, by draft incarnation. A draft's busy state is its own: a create from a
@@ -419,7 +433,15 @@ export function VisualWorkspace({
     (next: TaskComposerDraft) => {
       const id = activeDraftIdRef.current;
       if (id === undefined) return;
-      const update = updateDraftComposer(draftsRef.current, id, next);
+      const previous = draftsRef.current.find((entry) => entry.id === id);
+      // A project switch asks the new project's effective view again; keeping the previous
+      // project's surface would apply its inherited default to this one. A chat draft with text
+      // still resolves to chat, so the switch cannot hide what was typed.
+      const moved =
+        previous !== undefined && previous.composer.projectId !== next.projectId
+          ? { ...next, surface: undefined }
+          : next;
+      const update = updateDraftComposer(draftsRef.current, id, moved);
       // A project has one draft, and the one that already has text is the one you get: the
       // composer opens it instead of moving this draft onto it.
       if (update.openId !== undefined) {
@@ -448,8 +470,13 @@ export function VisualWorkspace({
       setProjectChoice(false);
       if (existing === undefined) {
         // Pin the launch the draft opened with. A later config edit then shows an invalidation
-        // instead of silently swapping the runtime under the same prompt.
-        const opened = newTaskDraft(projectId, opening);
+        // instead of silently swapping the runtime under the same prompt. The creation surface is
+        // pinned too once the config is known; before that it follows the effective view.
+        const opened = newTaskDraft(
+          projectId,
+          opening,
+          configLoaded ? settings.view.value : undefined,
+        );
         changeDrafts((current) => [...current, opened]);
         setActiveDraftId(opened.id);
       } else {
@@ -813,25 +840,45 @@ export function VisualWorkspace({
             <>
               <VisualTabPanel id={DRAFT_PANE_ID} labelledBy={`tab-${activeDraft.id}`} fill>
                 <div className="visual-draft-pane">
-                  <TaskComposer
-                    key={activeDraft.id}
-                    projects={projects.projects}
-                    config={config}
-                    configProblems={configProblems}
-                    profiles={profiles}
-                    chatDrivers={chatCapabilities.drivers.map((driver) => driver.kind)}
-                    capabilitiesReady={chatCapabilities.loaded}
-                    draft={activeDraft.composer}
-                    onDraftChange={updateDraft}
-                    onCreate={createTask}
-                    onCancel={hideDraft}
-                    onSetPinned={setProjectPinned}
-                    loadBaseRefs={loadBaseRefs}
-                    focusRequest={focusRequest}
-                    onModalChange={setComposerModal}
-                    creating={creating}
-                    failure={createError}
-                  />
+                  {draftView === "terminal" ? (
+                    <TerminalTaskComposer
+                      key={activeDraft.id}
+                      projects={projects.projects}
+                      config={config}
+                      configProblems={configProblems}
+                      profiles={profiles}
+                      draft={activeDraft.composer}
+                      onDraftChange={updateDraft}
+                      onCreate={createTask}
+                      onCancel={hideDraft}
+                      onSetPinned={setProjectPinned}
+                      loadBaseRefs={loadBaseRefs}
+                      focusRequest={focusRequest}
+                      onModalChange={setComposerModal}
+                      creating={creating}
+                      failure={createError}
+                    />
+                  ) : (
+                    <TaskComposer
+                      key={activeDraft.id}
+                      projects={projects.projects}
+                      config={config}
+                      configProblems={configProblems}
+                      profiles={profiles}
+                      chatDrivers={chatCapabilities.drivers.map((driver) => driver.kind)}
+                      capabilitiesReady={chatCapabilities.loaded}
+                      draft={activeDraft.composer}
+                      onDraftChange={updateDraft}
+                      onCreate={createTask}
+                      onCancel={hideDraft}
+                      onSetPinned={setProjectPinned}
+                      loadBaseRefs={loadBaseRefs}
+                      focusRequest={focusRequest}
+                      onModalChange={setComposerModal}
+                      creating={creating}
+                      failure={createError}
+                    />
+                  )}
                 </div>
               </VisualTabPanel>
               {appearance.tabPosition === "bottom" && draftStrip}

@@ -4,8 +4,8 @@ import { defaultWorkspace, isBranchKey, workspaceChoices } from "./new-task-defa
 
 test("the workspace picker offers the main tree, a new worktree and every existing branch", () => {
   expect(workspaceChoices(["main", "feature/x"]).map((choice) => choice.label)).toEqual([
-    "main tree",
-    "new worktree",
+    "Current checkout",
+    "New worktree",
     "main",
     "feature/x",
   ]);
