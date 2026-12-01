@@ -21,7 +21,7 @@ export interface ChatCapabilitiesSnapshot {
 
 export interface ChatCapabilitiesStore extends ReadableStore<ChatCapabilitiesSnapshot> {
   /** Asks again after a failure; coalesced with a question already in flight. */
-  retry(): void;
+  retry: () => void;
   close(): void;
 }
 
@@ -53,19 +53,21 @@ export function createChatCapabilitiesStore(source: ChatCapabilitiesSource): Cha
   const store = new Store<ChatCapabilitiesSnapshot>({ loaded: false, failed: false, drivers: [] });
   /** The request allowed to write; a dropped connection replaces it so a late answer cannot win. */
   let asking: object | undefined;
+  let closed = false;
 
   const ask = () => {
     if (source.state.getSnapshot().status !== "connected") {
       asking = undefined;
       return;
     }
-    if (asking !== undefined) return;
+    if (closed || asking !== undefined) return;
+    const token = {};
+    asking = token;
     const snapshot = store.getSnapshot();
     // A new question is loading again, not the previous failure: every attempt re-asks in the
     // open, and only its own refusal restores Retry.
     if (snapshot.failed) store.set({ ...snapshot, failed: false });
-    const token = {};
-    asking = token;
+    if (asking !== token) return;
     source.capabilities().then(
       ({ drivers }) => {
         if (asking !== token) return;
@@ -88,12 +90,10 @@ export function createChatCapabilitiesStore(source: ChatCapabilitiesSource): Cha
     subscribe: store.subscribe,
     getSnapshot: store.getSnapshot,
     retry: () => {
-      if (asking !== undefined) return;
-      if (source.state.getSnapshot().status !== "connected") return;
-      if (!store.getSnapshot().failed) return;
-      ask();
+      if (store.getSnapshot().failed) ask();
     },
     close: () => {
+      closed = true;
       unsubscribe();
       asking = undefined;
     },

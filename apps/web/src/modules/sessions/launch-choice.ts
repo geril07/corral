@@ -208,16 +208,14 @@ export function launchProblem(
   return modelProblem(selection.kind, selection.model);
 }
 
-/** Explicit user/project settings win; only a missing driver falls back to the terminal. */
-export function launchView(
-  settings: ResolvedTaskSettings,
-  kind: AgentKind | undefined,
-  chatDrivers: readonly AgentKind[],
-): TaskView {
-  return settings.view.value === "chat" && kind !== undefined && chatDrivers.includes(kind)
-    ? "chat"
-    : "terminal";
+/** A known unsupported Chat launch falls back; an unanswered check cannot choose a view. */
+export function launchView(wanted: TaskView, support: ChatSupport): TaskView | undefined {
+  if (wanted === "terminal" || support === "unsupported") return "terminal";
+  return support === "supported" ? "chat" : undefined;
 }
+
+export const CHAT_SUPPORT_CHECK_FAILED = "Could not check Chat availability.";
+export const CHAT_SUPPORT_CHECK_PENDING = "Checking Chat availability…";
 
 /**
  * Whether chat can be offered for an agent, and whether that is a fact or still unknown.

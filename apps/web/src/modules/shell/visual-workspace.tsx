@@ -632,6 +632,7 @@ export function VisualWorkspace({
     (input: CreateTaskInput) => {
       const submitted = activeDraft;
       if (submitted === undefined) return;
+      const keepChatDraft = draftView === "terminal" && submitted.composer.prompt.trim() !== "";
       setCreatingKeys((pending) => [...pending, submitted.key]);
       setCreateErrors((errors) => withoutError(errors, submitted.key));
       void client.connection.api.tasks
@@ -650,9 +651,26 @@ export function VisualWorkspace({
           // Only the draft that sent this create may close, and only while it is untouched: a
           // draft opened or edited after the submit keeps its text and its selection.
           if (current?.key !== submitted.key || current.composer !== submitted.composer) return;
-          // The create clears the draft that sent it and no other; its tab is replaced by the
-          // task's working area in the same place.
-          changeDrafts((all) => all.filter((entry) => entry.key !== submitted.key));
+          // A recovery launch in Terminal did not send the Chat prompt; New Task must still
+          // return to it. Only the Terminal fields were consumed by this create.
+          changeDrafts((all) =>
+            keepChatDraft
+              ? all.map((entry) =>
+                  entry.key !== submitted.key
+                    ? entry
+                    : {
+                        ...entry,
+                        composer: {
+                          ...entry.composer,
+                          surface: "chat",
+                          title: undefined,
+                          branchName: undefined,
+                          worktreeDirectory: undefined,
+                        },
+                      },
+                )
+              : all.filter((entry) => entry.key !== submitted.key),
+          );
           if (activeDraftIdRef.current !== submitted.id) return;
           selectTask(task.id);
         })
@@ -674,6 +692,7 @@ export function VisualWorkspace({
       activeDraft,
       changeDrafts,
       client,
+      draftView,
       draftsRef,
       selectTask,
       setCreateErrors,
@@ -732,7 +751,7 @@ export function VisualWorkspace({
     drivers: chatCapabilities.drivers,
     capabilitiesReady: chatCapabilities.loaded,
     capabilitiesFailed: chatCapabilities.failed,
-    retryCapabilities: () => client.chatCapabilities.retry(),
+    retryCapabilities: client.chatCapabilities.retry,
     agentAvailability,
     projectPath: selectedProject?.path,
     position: appearance.tabPosition,
@@ -877,7 +896,7 @@ export function VisualWorkspace({
                       chatDrivers={chatCapabilities.drivers.map((driver) => driver.kind)}
                       capabilitiesReady={chatCapabilities.loaded}
                       capabilitiesFailed={chatCapabilities.failed}
-                      onRetryCapabilities={() => client.chatCapabilities.retry()}
+                      onRetryCapabilities={client.chatCapabilities.retry}
                       agentAvailability={agentAvailability}
                       draft={activeDraft.composer}
                       onDraftChange={updateDraft}

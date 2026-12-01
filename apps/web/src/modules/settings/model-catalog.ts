@@ -81,11 +81,11 @@ export function useModelCatalog(
             key,
             refreshing: false,
             catalog:
-              previous?.key === key
+              previous?.key === key && previous.catalog.models.length > 0
                 ? {
                     ...previous.catalog,
                     status: "stale",
-                    message: "Connection lost; showing the previous catalog.",
+                    message: "Could not load models. Showing the previous catalog.",
                   }
                 : {
                     models: [],

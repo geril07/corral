@@ -437,8 +437,9 @@ test("an unknown chat check offers Retry by Chat/Terminal and keeps Terminal usa
   await expect.element(dialog()).toBeVisible();
   await dialog().getByRole("radio", { name: "claude" }).click();
 
-  const notice = dialog().getByText("Could not check the server's chat drivers.");
+  const notice = dialog().getByText("Could not check Chat availability.");
   await expect.element(notice).toBeVisible();
+  await expect.element(dialog().getByRole("button", { name: "Open in chat" })).toBeDisabled();
   const retry = dialog().getByRole("button", { name: "Retry", exact: true });
   retry.element().focus();
   await userEvent.keyboard("{Enter}");
@@ -487,7 +488,7 @@ test("Terminal only is labelled after chat absence is confirmed, not on a failed
   await expect.element(dialog().getByText("Terminal only", { exact: true })).toBeVisible();
   await expect.element(dialog().getByRole("button", { name: "Open in chat" })).toBeDisabled();
   await expect
-    .element(dialog().getByText("Could not check the server's chat drivers."))
+    .element(dialog().getByText("Could not check Chat availability."))
     .not.toBeInTheDocument();
 
   await dialog().getByRole("radio", { name: "claude" }).click();
@@ -495,4 +496,29 @@ test("Terminal only is labelled after chat absence is confirmed, not on a failed
   await vi.waitFor(() =>
     expect(onStart).toHaveBeenCalledExactlyOnceWith({ kind: "claude", view: "terminal" }),
   );
+});
+
+test("quick launch checks Chat support for the agent the digit picks", async () => {
+  const onStart = vi.fn<(choice: AgentLaunchChoice) => Promise<void>>(async () => undefined);
+  const config = defaultClientConfig("");
+  await render(
+    <AgentPicker
+      profiles={profiles}
+      agents={config.agents}
+      settings={config.tasks}
+      chatDrivers={[]}
+      capabilitiesReady={false}
+      capabilitiesFailed
+      agentAvailability={[{ kind: "claude", found: true, chatDriver: true }]}
+      onStart={onStart}
+      onClose={() => undefined}
+    />,
+  );
+  await dialog().getByRole("radio", { name: "claude" }).click();
+  await userEvent.keyboard("3");
+  await expect.element(dialog().getByRole("radio", { name: "pi" })).toBeChecked();
+  expect(onStart).not.toHaveBeenCalled();
+
+  await userEvent.keyboard("1");
+  expect(onStart).toHaveBeenCalledExactlyOnceWith({ kind: "claude", view: "chat" });
 });

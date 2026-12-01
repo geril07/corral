@@ -18,6 +18,8 @@ import {
   launchOptions,
   modelOverride,
   launchCurrentModelRow,
+  CHAT_SUPPORT_CHECK_FAILED,
+  CHAT_SUPPORT_CHECK_PENDING,
   CURRENT_ROW_KEY,
   type ChatSupport,
   type LaunchSelection,
@@ -39,11 +41,9 @@ export function ChatSupportNotice({
   if (support === "unsupported")
     return <span className="text-xs text-muted-foreground">Terminal only</span>;
   return (
-    <span className="flex min-w-0 items-center gap-2" role="status">
-      <span className="truncate text-xs text-muted-foreground">
-        {failed === true
-          ? "Could not check the server's chat drivers."
-          : "Waiting for the server's chat drivers."}
+    <span className="flex min-w-0 flex-wrap items-center gap-2">
+      <span className="text-xs text-muted-foreground" role="status">
+        {failed === true ? CHAT_SUPPORT_CHECK_FAILED : CHAT_SUPPORT_CHECK_PENDING}
       </span>
       {failed === true && onRetry !== undefined && (
         <Button size="sm" variant="outline" onClick={onRetry}>
@@ -79,7 +79,7 @@ export function LaunchViewControls({
           variant={value === view ? "secondary" : "ghost"}
           aria-label={`Open in ${view}`}
           aria-pressed={value === view}
-          disabled={disabled || (view === "chat" && support === "unsupported")}
+          disabled={disabled || (view === "chat" && support !== "supported")}
           onClick={() => onChange(view)}
         >
           {view === "chat" ? "Chat" : "Terminal"}

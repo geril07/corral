@@ -281,6 +281,17 @@ export function TerminalTaskComposer({
                   </ComboboxList>
                 </ComboboxContent>
               </Combobox>
+              {draft.prompt.trim() !== "" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={creating}
+                  onClick={() => onDraftChange({ ...draft, surface: "chat" })}
+                >
+                  Back to Chat
+                </Button>
+              )}
             </div>
             <div className="task-composer-row-right">
               <Button

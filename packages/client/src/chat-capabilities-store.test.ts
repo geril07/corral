@@ -152,6 +152,8 @@ test("Retry asks on the same connection, coalesces while asking, and keeps a kno
     expect(store.getSnapshot()).toEqual({ loaded: true, failed: true, drivers: [PI] }),
   );
   store.close();
+  store.retry();
+  expect(calls()).toBe(4);
 });
 
 test("Retry does nothing while disconnected, and a closed store ignores a late answer", async () => {

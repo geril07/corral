@@ -229,28 +229,13 @@ test("prefix v is offered by what chat.capabilities says, and the palette says w
 });
 
 test("a failed chat check retries locally from the shortcut, menu and palette without switching", async () => {
-  const snapshot = new Store<ChatCapabilitiesSnapshot>({
+  const failed: ChatCapabilitiesSnapshot = {
     loaded: false,
     failed: true,
     drivers: [],
-  });
-  const retry = vi.fn<() => void>(() =>
-    snapshot.set({
-      loaded: true,
-      failed: false,
-      drivers: [
-        {
-          kind: "pi",
-          steer: true,
-          followUp: true,
-          approvals: true,
-          modelSwitch: true,
-          reasoningLevels: true,
-          terminalView: "handoff-only",
-        },
-      ],
-    }),
-  );
+  };
+  const snapshot = new Store(failed);
+  const retry = vi.fn<() => void>(() => snapshot.set({ ...failed, failed: false }));
   const capabilities: ChatCapabilitiesStore = {
     subscribe: snapshot.subscribe,
     getSnapshot: snapshot.getSnapshot,
@@ -269,7 +254,7 @@ test("a failed chat check retries locally from the shortcut, menu and palette wi
   });
   await vi.waitFor(() => expect(real.sessions.getSnapshot().loaded).toBe(true));
   const task = seededTask(project.id, project.path);
-  const reason = "Could not check the server's chat drivers.";
+  const reason = "Could not check Chat availability.";
 
   try {
     tasks.set({ loaded: true, tasks: [task] });
@@ -284,7 +269,11 @@ test("a failed chat check retries locally from the shortcut, menu and palette wi
     // The shortcut refuses into the task's own line with Retry, not a global notice or a switch.
     await prefixThen("v");
     await expect.element(page.getByText(reason)).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+    const retryShortcut = page.getByRole("button", { name: "Retry", exact: true });
+    await retryShortcut.click();
+    expect(retry).toHaveBeenCalledTimes(1);
+    await expect.element(page.getByText("Checking Chat availability…")).toBeVisible();
+    snapshot.set(failed);
     expect(setView).not.toHaveBeenCalled();
 
     // The same reason and recovery sit beside the action in the session menu.
@@ -295,23 +284,50 @@ test("a failed chat check retries locally from the shortcut, menu and palette wi
       .element(menu.getByRole("menuitem", { name: "Switch view (chat or terminal)" }))
       .toBeDisabled();
     await expect.element(menu.getByText(reason)).toBeVisible();
-    await expect.element(menu.getByRole("menuitem", { name: "Retry chat support" })).toBeVisible();
+    const retryMenu = menu.getByRole("menuitem", { name: "Retry chat support" });
+    await retryMenu.click();
+    expect(retry).toHaveBeenCalledTimes(2);
+    await expect.element(menu).toBeVisible();
+    snapshot.set(failed);
+    await expect.element(retryMenu).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(menu).not.toBeInTheDocument();
 
     // The palette keeps the action disabled with the same sentence and adds the retry row.
     await prefixThen(" ");
     const palette = page.getByRole("dialog", { name: "Command palette" });
+    const query = palette.getByPlaceholder("Type an action…");
+    await query.fill("Switch view");
     const viewAction = palette.getByRole("option", { name: /Switch view/ });
     await expect.element(viewAction).toBeDisabled();
     await expect.element(viewAction.getByText(reason)).toBeVisible();
     await palette.getByRole("option", { name: "Retry chat support" }).click();
-    expect(retry).toHaveBeenCalledTimes(1);
-    await expect.element(palette).not.toBeInTheDocument();
+    expect(retry).toHaveBeenCalledTimes(3);
+    await expect.element(viewAction.getByText("Checking Chat availability…")).toBeVisible();
+    snapshot.set({
+      loaded: true,
+      failed: false,
+      drivers: [
+        {
+          kind: "pi",
+          steer: true,
+          followUp: true,
+          approvals: true,
+          modelSwitch: true,
+          reasoningLevels: true,
+          terminalView: "handoff-only",
+        },
+      ],
+    });
     // Recovery removes the stale refusal and changes nothing else; the switch is still explicit.
+    await expect.element(palette).toBeVisible();
+    await expect.element(query).toHaveValue("Switch view");
+    await expect.element(viewAction).toBeEnabled();
     await expect.element(page.getByText(reason)).not.toBeInTheDocument();
     expect(setView).not.toHaveBeenCalled();
 
+    await userEvent.keyboard("{Escape}");
+    await expect.element(palette).not.toBeInTheDocument();
     await prefixThen("v");
     await vi.waitFor(() =>
       expect(setView).toHaveBeenCalledWith({

@@ -629,7 +629,7 @@ test("a failed driver check is Retry in the chat model picker, not a missing cap
     status: null,
     createdAt: 1,
   };
-  const reason = "Could not check the server's chat drivers.";
+  const reason = "Could not check Chat availability.";
 
   try {
     tasks.set({ loaded: true, tasks: [task] });
@@ -733,7 +733,7 @@ test("a failed driver check is Retry in the reasoning picker instead of a false 
     status: null,
     createdAt: 1,
   };
-  const reason = "Could not check the server's chat drivers.";
+  const reason = "Could not check Chat availability.";
 
   try {
     tasks.set({ loaded: true, tasks: [task] });

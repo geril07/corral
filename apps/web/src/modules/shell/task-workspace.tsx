@@ -60,6 +60,8 @@ import {
 } from "../keymap/index.ts";
 import {
   AgentPicker,
+  CHAT_SUPPORT_CHECK_FAILED,
+  CHAT_SUPPORT_CHECK_PENDING,
   describeLaunchError,
   RemoveSessionDialog,
   StoppedSession,
@@ -121,10 +123,10 @@ function viewOffer(
     return capabilitiesFailed
       ? {
           label: genericLabel,
-          reason: "Could not check the server's chat drivers.",
+          reason: CHAT_SUPPORT_CHECK_FAILED,
           retry: retryCapabilities,
         }
-      : { label: genericLabel, reason: "Waiting for the server's chat drivers." };
+      : { label: genericLabel, reason: CHAT_SUPPORT_CHECK_PENDING };
   const driver = drivers.find((candidate) => candidate.kind === session.kind);
   if (driver === undefined)
     return {
@@ -277,10 +279,16 @@ export function useTaskWorkspace({
       }
     | undefined
   >();
+  const taskFailure = failureState?.taskId === taskId ? failureState : undefined;
   const failure =
-    failureState !== undefined && failureState.taskId === taskId ? failureState.message : undefined;
-  const failureRetry =
-    failureState !== undefined && failureState.taskId === taskId ? failureState.retry : undefined;
+    taskFailure?.retry === undefined
+      ? taskFailure?.message
+      : capabilitiesReady
+        ? undefined
+        : capabilitiesFailed
+          ? taskFailure.message
+          : CHAT_SUPPORT_CHECK_PENDING;
+  const failureRetry = capabilitiesFailed && !capabilitiesReady ? taskFailure?.retry : undefined;
   const setFailure = useCallback(
     (message: string | undefined, retry?: () => void) =>
       setFailureState(
@@ -290,14 +298,6 @@ export function useTaskWorkspace({
       ),
     [],
   );
-  // A refusal that carried a check's Retry ends when that check answers: the local sentence and
-  // button must not outlive the failure they described, and no action follows on its own.
-  useEffect(() => {
-    if (!capabilitiesReady) return;
-    if (failureState === undefined || failureState.taskId !== taskId) return;
-    if (failureState.retry === undefined) return;
-    setFailure(undefined);
-  }, [capabilitiesReady, failureState, setFailure, taskId]);
   const fitSize = useRef<TerminalSize>(DEFAULT_SIZE);
   // A terminal id whose tab was just added: the watch may not list it for a frame, and cleanup
   // must not treat that gap as "closed elsewhere".
@@ -1105,7 +1105,9 @@ export function useTaskWorkspace({
                     <div className="max-w-64 px-1.5 py-1 text-xs whitespace-normal text-muted-foreground">
                       {offer.reason}
                     </div>
-                    <DropdownMenuItem onClick={offer.retry}>Retry chat support</DropdownMenuItem>
+                    <DropdownMenuItem closeOnClick={false} onClick={offer.retry}>
+                      Retry chat support
+                    </DropdownMenuItem>
                   </>
                 )}
                 <DropdownMenuItem

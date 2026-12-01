@@ -95,16 +95,8 @@ function PaletteCommands({
                       <Kbd>{formatBinding(config, action)}</Kbd>
                     </CommandItem>
                     {!enabled && retry !== undefined && (
-                      <CommandItem
-                        value={`${action} ${retry.label}`}
-                        onSelect={() => {
-                          retry.run();
-                          close?.();
-                        }}
-                      >
-                        <span data-palette-recovery="" className="truncate">
-                          {retry.label}
-                        </span>
+                      <CommandItem value={`${action} ${label} ${retry.label}`} onSelect={retry.run}>
+                        <span className="truncate">{retry.label}</span>
                       </CommandItem>
                     )}
                   </Fragment>
