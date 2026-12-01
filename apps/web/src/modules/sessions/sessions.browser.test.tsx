@@ -23,8 +23,7 @@ const { newClient } = realServerClients();
 const wrappedScreen = () => screenText().replaceAll("\n", "");
 const picker = () => page.getByRole("dialog", { name: "New agent session" });
 const removeDialog = () => page.getByRole("alertdialog");
-/** A session tab: `claude`, or `claude stopped` / `claude failed` / `claude unresumable` when it is
- * not running. */
+/** The session tab's accessible name includes the lifecycle badge or the reported agent status. */
 const sessionButton = (kind: string, state?: string) =>
   sessionTabs().getByRole("tab", { name: state ? `${kind} ${state}` : new RegExp(`^${kind}$`) });
 /** The pane of a session that is not running; its region is named by the state badge. */
@@ -78,12 +77,12 @@ async function argvOf(sessionId: string) {
 }
 
 /** Starts an agent from the keyboard and waits for the fake to print its banner. */
-async function startAgent(kind: string, keys: string) {
+async function startAgent(kind: string, keys: string, status?: string) {
   await openAgentSessionPicker("terminal");
   await expect.element(picker().getByRole("radio", { name: "claude" })).toHaveFocus();
   await userEvent.keyboard(keys);
   await expect.element(picker()).not.toBeInTheDocument();
-  await expect.element(sessionButton(kind)).toHaveAttribute("aria-selected", "true");
+  await expect.element(sessionButton(kind, status)).toHaveAttribute("aria-selected", "true");
   await expect.poll(wrappedScreen).toContain(`fake ${kind} ready`);
 }
 
@@ -188,7 +187,7 @@ test("Enter on the stopped session's pane starts it again", async () => {
 test("an agent that ends by itself shows its last screen and is stopped until prefix r", async () => {
   const { client, project } = await appWithProject(newClient());
   await taskWithShell(client, project.id);
-  await startAgent("opencode", "4");
+  await startAgent("opencode", "4", "idle");
 
   await userEvent.keyboard("exit{Enter}");
 
@@ -197,7 +196,7 @@ test("an agent that ends by itself shows its last screen and is stopped until pr
   expect(wrappedScreen()).toContain("fake opencode ready");
 
   await prefixThen("r");
-  await expect.element(sessionButton("opencode")).toBeVisible();
+  await expect.element(sessionButton("opencode", "idle")).toHaveAttribute("aria-selected", "true");
   await expect.element(exitedNotice()).not.toBeInTheDocument();
 });
 

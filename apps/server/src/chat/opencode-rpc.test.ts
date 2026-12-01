@@ -40,13 +40,13 @@ async function openCodeTask(
   return { api, task, session: session!, projectId: project.id };
 }
 
-/** A task whose primary session is an OpenCode terminal session with `prompt` as its argv. */
-async function openCodeTerminalTask(prompt = "terminal first prompt") {
+/** A task whose primary session is an OpenCode terminal. A launch prompt is optional. */
+async function openCodeTerminalTask(prompt: string | null = "terminal first prompt") {
   const project = (await addProject(server)).project;
   const api = await server.rpc();
   const task = await api.tasks.create({
     projectId: project.id,
-    prompt,
+    ...(prompt === null ? {} : { prompt }),
     agent: { kind: "opencode", view: "terminal" },
     workspace: { type: "new-branch" },
   });
@@ -217,8 +217,9 @@ test("an OpenCode chat task streams on the one server it starts, and opens its t
   expect((await agents.launches()).filter((launch) => launch.argv[0] !== "serve")).toHaveLength(1);
 });
 
-test("an idle OpenCode terminal hands off to chat after attaching, and returns on a new PTY", async () => {
-  const { api, session } = await openCodeTerminalTask();
+test("a prompt-free OpenCode terminal task continues in chat and returns on a new PTY", async () => {
+  const { api, task, session } = await openCodeTerminalTask(null);
+  expect(task).toMatchObject({ prompt: null, titleSource: "generated" });
   const client = await server.attach(session.terminalId!);
   await client.waitForScreen("fake opencode ready");
   const current = async () => sessionNow(api, session.id);
@@ -238,7 +239,7 @@ test("an idle OpenCode terminal hands off to chat after attaching, and returns o
     agentSessionId: session.agentSessionId,
   });
   await client.waitForClose();
-  // The task prompt was not handed over again: the attach rebuilt the terminal's own history.
+  // The attach rebuilds the terminal's history without resending the first message.
   expect((await promptsOf()).map((entry) => entry["text"])).toEqual(["from the terminal"]);
   const rebuilt = await untilChat(
     api,
