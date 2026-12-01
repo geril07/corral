@@ -428,7 +428,7 @@ export class TaskService implements ProjectTasks {
           `branch '${plan.branch}' is already checked out at ${held}; choose another branch`,
         );
     }
-    const path = this.#freeWorktreePath(project, plan.slug);
+    const path = this.#freeWorktreePath(project, plan.directory);
     await mkdir(join(path, ".."), { recursive: true });
     // The branch is created first, in one atomic git call: if another process already made it,
     // `createdBranch` stays false and undo leaves that branch alone. The row is the owner of the
@@ -589,11 +589,11 @@ export class TaskService implements ProjectTasks {
   }
 
   /** `<worktree root>/<repo>/<slug>`, in a directory that does not exist yet. */
-  #freeWorktreePath(project: Project, slug: string): string {
+  #freeWorktreePath(project: Project, basename: string): string {
     const projectDir = join(this.#settings.worktreeRoot(project), directoryName(project.name));
     return join(
       projectDir,
-      uniqueName(directoryName(slug), (name) => existsSync(join(projectDir, name))),
+      uniqueName(basename, (name) => existsSync(join(projectDir, name))),
     );
   }
 

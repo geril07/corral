@@ -14,10 +14,10 @@ test("a new branch is named from the title, off the project's default base unles
     kind: "new-branch",
     branch: "fix-login",
     base: "main",
-    slug: "fix-login",
+    directory: "fix-login",
   });
   expect(planWorktree({ type: "new-branch", baseBranch: "origin/dev" }, context(["main"]))).toEqual(
-    { kind: "new-branch", branch: "fix-login", base: "origin/dev", slug: "fix-login" },
+    { kind: "new-branch", branch: "fix-login", base: "origin/dev", directory: "fix-login" },
   );
 });
 
@@ -36,13 +36,18 @@ test("a title whose branch exists gets -2, -3, and a name blocked by a branch be
 test("a branch prefix from settings goes in front of the slug, and the worktree is named after the slug", () => {
   expect(
     planWorktree({ type: "new-branch" }, context(["main"], [], { branchPrefix: "corral/" })),
-  ).toEqual({ kind: "new-branch", branch: "corral/fix-login", base: "main", slug: "fix-login" });
+  ).toEqual({
+    kind: "new-branch",
+    branch: "corral/fix-login",
+    base: "main",
+    directory: "fix-login",
+  });
   expect(
     planWorktree(
       { type: "new-branch" },
       context(["corral/fix-login"], [], { branchPrefix: "corral/" }),
     ),
-  ).toMatchObject({ branch: "corral/fix-login-2", slug: "fix-login" });
+  ).toMatchObject({ branch: "corral/fix-login-2", directory: "fix-login" });
 });
 
 test("a generated slug wins over the title, so A4 can name the branch and worktree", () => {
@@ -51,7 +56,7 @@ test("a generated slug wins over the title, so A4 can name the branch and worktr
       { type: "new-branch" },
       context(["main"], [], { branchPrefix: "corral/", generatedSlug: "oauth-sso" }),
     ),
-  ).toMatchObject({ branch: "corral/oauth-sso", slug: "oauth-sso" });
+  ).toMatchObject({ branch: "corral/oauth-sso", directory: "oauth-sso" });
   expect(taskSlug({ title: "Fix login" })).toBe("fix-login");
   expect(taskSlug({ title: "Fix login", generatedSlug: "oauth-sso" })).toBe("oauth-sso");
 });
@@ -66,7 +71,7 @@ test("a generated slug is sanitized, and one with nothing usable falls back to t
       { type: "new-branch" },
       context(["main"], [], { branchPrefix: "corral/", generatedSlug: "OAuth SSO" }),
     ),
-  ).toMatchObject({ branch: "corral/oauth-sso", slug: "oauth-sso" });
+  ).toMatchObject({ branch: "corral/oauth-sso", directory: "oauth-sso" });
 });
 
 test("a prefix is trimmed, loses empty segments and joins the slug with one separator", () => {
@@ -83,7 +88,7 @@ test("a prefix is trimmed, loses empty segments and joins the slug with one sepa
   ] as const) {
     expect(
       planWorktree({ type: "new-branch" }, context(["main"], [], { branchPrefix })),
-    ).toMatchObject({ branch, slug: "fix-login" });
+    ).toMatchObject({ branch, directory: "fix-login" });
   }
 });
 
@@ -105,7 +110,7 @@ test("a local branch the prefix would sit under fails with that conflict, not wi
 test("a branch name given by the user is used as is, and refused when it exists", () => {
   expect(
     planWorktree({ type: "new-branch", branch: "Feature/X" }, context(["main"])),
-  ).toMatchObject({ branch: "Feature/X", slug: "Feature/X" });
+  ).toMatchObject({ branch: "Feature/X", directory: "Feature-X" });
   expect(planWorktree({ type: "new-branch", branch: "main" }, context(["main"]))).toEqual({
     problem: "a branch named 'main' already exists",
   });
@@ -125,11 +130,11 @@ test("a directory-only new branch derives both names from that basename", () => 
     kind: "new-branch",
     branch: "oauth-sso",
     base: "main",
-    slug: "OAuth SSO",
+    directory: "OAuth SSO",
   });
   expect(
     planWorktree({ type: "new-branch", directory: "oauth-sso" }, context(["main", "oauth-sso"])),
-  ).toMatchObject({ branch: "oauth-sso-2", slug: "oauth-sso" });
+  ).toMatchObject({ branch: "oauth-sso-2", directory: "oauth-sso" });
 });
 
 test("a branch-only new branch names its worktree after the branch unless a directory overrides it", () => {
@@ -137,7 +142,7 @@ test("a branch-only new branch names its worktree after the branch unless a dire
     kind: "new-branch",
     branch: "feature/oauth",
     base: "main",
-    slug: "feature/oauth",
+    directory: "feature-oauth",
   });
   expect(
     planWorktree(
@@ -148,7 +153,7 @@ test("a branch-only new branch names its worktree after the branch unless a dire
     kind: "new-branch",
     branch: "feature/oauth",
     base: "main",
-    slug: "oauth-work",
+    directory: "oauth-work",
   });
 });
 
@@ -166,7 +171,7 @@ test("an existing branch keeps its name and takes the custom worktree directory"
       { type: "existing-branch", branch: "dev", directory: "dev-checkout" },
       context(["main", "dev"]),
     ),
-  ).toEqual({ kind: "existing-branch", branch: "dev", slug: "dev-checkout" });
+  ).toEqual({ kind: "existing-branch", branch: "dev", directory: "dev-checkout" });
   expect(
     planWorktree(
       { type: "existing-branch", branch: "origin/feat/x", directory: "feature-x" },
@@ -176,14 +181,14 @@ test("an existing branch keeps its name and takes the custom worktree directory"
     kind: "track-remote",
     branch: "feat/x",
     remoteBranch: "origin/feat/x",
-    slug: "feature-x",
+    directory: "feature-x",
   });
 });
 
 test("an existing local branch is used; a remote-tracking one gets a tracking local branch unless that exists", () => {
   expect(
     planWorktree({ type: "existing-branch", branch: "dev" }, context(["main", "dev"])),
-  ).toEqual({ kind: "existing-branch", branch: "dev", slug: "dev" });
+  ).toEqual({ kind: "existing-branch", branch: "dev", directory: "dev" });
   expect(
     planWorktree(
       { type: "existing-branch", branch: "origin/feat/x" },
@@ -193,11 +198,11 @@ test("an existing local branch is used; a remote-tracking one gets a tracking lo
     kind: "track-remote",
     branch: "feat/x",
     remoteBranch: "origin/feat/x",
-    slug: "feat/x",
+    directory: "feat-x",
   });
   expect(
     planWorktree({ type: "existing-branch", branch: "origin/x" }, context(["x"], ["origin/x"])),
-  ).toEqual({ kind: "existing-branch", branch: "x", slug: "x" });
+  ).toEqual({ kind: "existing-branch", branch: "x", directory: "x" });
 });
 
 test("a remote whose derived local name conflicts with a local branch namespace is refused", () => {
