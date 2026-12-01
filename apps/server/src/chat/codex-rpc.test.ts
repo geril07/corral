@@ -317,7 +317,7 @@ test(
 );
 
 test(
-  "a Codex handoff refuses a request chat left to the terminal, without answering it for the user",
+  "a Codex request that only the terminal can answer keeps that terminal open",
   { timeout: 40_000 },
   async () => {
     const { api, task } = await codexTask("terminal");
@@ -338,6 +338,7 @@ test(
     const second = await server.attach(back.terminalId!);
     await second.waitForScreen("fake codex ready");
 
+    const decisionsBefore = await decisionsOf(server.dataDir, session.id);
     await api.chat.send({ sessionId: session.id, text: "ASK please", mode: "prompt" });
     await untilChat(
       api,
@@ -353,19 +354,18 @@ test(
       )
       .not.toBe("working");
 
-    // Closing that terminal leaves the request with no answerer; chat refuses it visibly instead
-    // of leaving the app-server waiting for a decision the user never made.
-    const switched = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
-    expect(switched).toMatchObject({ view: "chat", terminalId: null });
-    await second.waitForClose();
-    const refused = await untilChat(
-      api,
-      session.id,
-      (view) =>
-        view.items.some((item) => item.kind === "error" && item.text.includes("extra permissions")),
-      "the deferred request refused after its terminal went",
-    );
-    expect(refused.items.filter((item) => item.kind === "user-request")).toEqual([]);
+    await expect(
+      api.sessions.setView({ id: session.id, view: "chat", size: SIZE }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      data: { message: "Answer the agent in the terminal first." },
+    });
+    expect((await sessionsOf(api)).find((each) => each.id === session.id)).toMatchObject({
+      view: "terminal",
+      terminalId: back.terminalId,
+    });
+    expect(await decisionsOf(server.dataDir, session.id)).toEqual(decisionsBefore);
+    expect(second.closed).toBeUndefined();
     expect(await appServerLaunches()).toHaveLength(1);
   },
 );

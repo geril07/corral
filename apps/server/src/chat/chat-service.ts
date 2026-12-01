@@ -268,10 +268,10 @@ export class ChatService {
     }
   }
 
-  /** The shared terminal is gone; a driver that deferred a request to it refuses that request now. */
-  terminalClosed(sessionId: string): void {
+  /** The terminal cannot be retired while it is the only frontend that can answer a request. */
+  hasPendingTerminalRequests(sessionId: string): boolean {
     const driver = this.#drivers.get(sessionId);
-    if (driver !== undefined && !driver.closed) driver.terminalClosed?.();
+    return driver?.pendingTerminalRequests === true;
   }
 
   /**

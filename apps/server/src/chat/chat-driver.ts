@@ -227,12 +227,8 @@ export interface ChatDriver {
    * (a driver hydrates asynchronously). A driver that only replaces a stopped frontend may omit it.
    */
   whenReady?(): Promise<void>;
-  /**
-   * The terminal frontend this chat shared a server with is gone. A driver that left a request it
-   * cannot render to that terminal must refuse it visibly now, rather than leave the agent waiting
-   * for an answer no client can give.
-   */
-  terminalClosed?(): void;
+  /** Requests this driver cannot render still need the terminal that can answer them. */
+  readonly pendingTerminalRequests?: boolean;
   /** Stops it and resolves once it is gone. Called again after a stop, it just awaits. */
   stop(): Promise<void>;
   /** Sends a message and returns the id of the item it became. */
