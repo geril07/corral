@@ -29,6 +29,11 @@ export interface ChatChoiceDialogProps {
   /** Whether the running driver supports changing reasoning. */
   levelsSupported: boolean;
   modelSwitchSupported?: boolean | undefined;
+  /** No driver record yet, so support is unknown rather than absent. */
+  chatCapabilitiesUnknown?: boolean | undefined;
+  /** The latest capabilities question failed; Retry asks again without changing the chat. */
+  chatCapabilitiesFailed?: boolean | undefined;
+  onRetryChatCapabilities?: (() => void) | undefined;
   anchor: RefObject<HTMLElement | null>;
   onSetModel: (model: ChatModelRef, level?: string) => Promise<void>;
   onSetReasoning: (level: string) => Promise<void>;
@@ -48,6 +53,9 @@ export function ChatChoiceDialog({
   agents,
   levelsSupported,
   modelSwitchSupported = true,
+  chatCapabilitiesUnknown = false,
+  chatCapabilitiesFailed = false,
+  onRetryChatCapabilities,
   anchor,
   onSetModel,
   onSetReasoning,
@@ -135,6 +143,13 @@ export function ChatChoiceDialog({
     if (!model || key === reported) return;
     void apply(() => onSetModel({ provider: model.provider, id: model.id }));
   };
+  // An unanswered `chat.capabilities` is not a driver that declared "no": say which it is, and
+  // offer the check again in the same list instead of calling the control unsupported.
+  const capabilitiesStatus = chatCapabilitiesUnknown
+    ? chatCapabilitiesFailed
+      ? "Could not check the server's chat drivers."
+      : "Checking the server's chat drivers…"
+    : undefined;
   return (
     <ModelPicker
       title={kind === "model" ? "Chat model" : "Reasoning level"}
@@ -159,12 +174,17 @@ export function ChatChoiceDialog({
           : undefined
       }
       levelsPending={state.reasoningStatus === "loading"}
+      modelStatus={capabilitiesStatus}
+      onRetryStatus={
+        chatCapabilitiesUnknown && chatCapabilitiesFailed ? onRetryChatCapabilities : undefined
+      }
       reasoningStatus={
-        !levelsSupported
+        capabilitiesStatus ??
+        (!levelsSupported
           ? "This agent does not support changing reasoning."
           : state.reasoningStatus === "error"
             ? "Could not load reasoning levels."
-            : undefined
+            : undefined)
       }
       error={failure}
       busy={busy || state.modelSelectionPending === true}

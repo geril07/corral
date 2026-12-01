@@ -91,11 +91,13 @@ export interface ModelPickerProps {
   loading?: boolean | undefined;
   /** A catalog failure or unsupported discovery, shown in the model list. */
   modelStatus?: string | undefined;
+  /** Reloads the thing `modelStatus` reports, in place; the list, choice and dialog stay. */
+  onRetryStatus?: (() => void) | undefined;
   /** Why reasoning cannot be selected in this context. */
   reasoningStatus?: string | undefined;
   error?: string | undefined;
   busy?: boolean | undefined;
-  /** A stable bar under the columns; the new-launch view choice. It never carries status. */
+  /** A stable bar under the columns: the new-launch view choice and its local recovery. */
   footer?: React.ReactNode;
   focus?: "instance" | "search" | "thinking" | undefined;
   onQuickChoice?: ((index: number) => void) | undefined;
@@ -182,6 +184,7 @@ function PickerContent({
   levelsPending,
   loading,
   modelStatus,
+  onRetryStatus,
   reasoningStatus,
   error,
   busy,
@@ -267,6 +270,14 @@ function PickerContent({
   const canChooseCandidateLevel =
     !!selected && !selected.current && !selected.disabled && !!onModelLevel;
   const selectedIndex = selected ? visible.indexOf(selected) : -1;
+  // Loading, a catalog failure and an empty result read differently; a failed load keeps Retry
+  // next to its own sentence instead of looking like "no models" or waiting forever.
+  const noModels = query.trim() === "" ? "No models found." : "No models match your search.";
+  const listStatus =
+    error ??
+    (loading && visible.length === 0
+      ? "Loading models…"
+      : (modelStatus ?? (!loading && visible.length === 0 ? noModels : undefined)));
   // A chosen level keeps the picker open: focus stays there, and returns to it once an in-flight
   // apply has stopped disabling the column.
   useEffect(() => {
@@ -564,16 +575,21 @@ function PickerContent({
               )
             }
           />
-          {(error ||
-            (loading && visible.length === 0) ||
-            modelStatus ||
-            (!loading && visible.length === 0)) && (
+          {listStatus !== undefined && (
             <div
               className="model-picker-list-status"
               data-error={!!error || (!!modelStatus && visible.length > 0) || undefined}
               role={error ? "alert" : "status"}
             >
-              {error ?? (loading ? "Loading models…" : (modelStatus ?? "No models found."))}
+              <span className="min-w-0">{listStatus}</span>
+              {error === undefined &&
+                modelStatus !== undefined &&
+                onRetryStatus !== undefined &&
+                !loading && (
+                  <Button size="sm" variant="outline" onClick={onRetryStatus}>
+                    Retry
+                  </Button>
+                )}
             </div>
           )}
         </div>

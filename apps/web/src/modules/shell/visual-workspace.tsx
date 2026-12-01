@@ -102,7 +102,13 @@ export function VisualWorkspace({
 }) {
   const client = useCorralClient();
   const connection = useConnection();
-  const { config, profiles, loaded: configLoaded, problems: configProblems } = useConfig();
+  const {
+    config,
+    profiles,
+    loaded: configLoaded,
+    problems: configProblems,
+    agents: agentAvailability,
+  } = useConfig();
   const { appearance } = useAppearance();
   // Labels tick every 30 s; a wake also lands exactly, so a snoozed row returns on time.
   const [passedWake, setPassedWake] = useState(0);
@@ -725,6 +731,9 @@ export function VisualWorkspace({
     profiles,
     drivers: chatCapabilities.drivers,
     capabilitiesReady: chatCapabilities.loaded,
+    capabilitiesFailed: chatCapabilities.failed,
+    retryCapabilities: () => client.chatCapabilities.retry(),
+    agentAvailability,
     projectPath: selectedProject?.path,
     position: appearance.tabPosition,
     active,
@@ -867,6 +876,9 @@ export function VisualWorkspace({
                       profiles={profiles}
                       chatDrivers={chatCapabilities.drivers.map((driver) => driver.kind)}
                       capabilitiesReady={chatCapabilities.loaded}
+                      capabilitiesFailed={chatCapabilities.failed}
+                      onRetryCapabilities={() => client.chatCapabilities.retry()}
+                      agentAvailability={agentAvailability}
                       draft={activeDraft.composer}
                       onDraftChange={updateDraft}
                       onCreate={createTask}

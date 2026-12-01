@@ -1,6 +1,7 @@
 import { describeError } from "@corral/client/rpc-errors";
 import { profileChanged } from "@corral/client/launch-messages";
 import type {
+  AgentAvailability,
   AgentSettings,
   LaunchProfile,
   ResolvedTaskSettings,
@@ -9,17 +10,23 @@ import type {
 import type { ModelContext } from "@corral/protocol/models";
 import type { AgentKind } from "@corral/protocol/rpc";
 import { useState, type RefObject } from "react";
-import { AgentLaunchPicker, LaunchViewControls } from "./agent-launch-picker.tsx";
 import {
+  AgentLaunchPicker,
+  ChatSupportNotice,
+  LaunchViewControls,
+} from "./agent-launch-picker.tsx";
+import {
+  chatSupportFor,
   defaultLaunch,
   launchChoice,
   launchKey,
   launchProblem,
-  launchView,
   type AgentLaunchChoice,
   type LaunchSelection,
 } from "./launch-choice.ts";
 import { describeLaunchError, launchErrorCode } from "./launch-error.ts";
+
+const NO_AGENT_AVAILABILITY: readonly AgentAvailability[] = [];
 
 interface AgentPickerProps {
   context?: ModelContext | undefined;
@@ -28,6 +35,11 @@ interface AgentPickerProps {
   settings: ResolvedTaskSettings;
   chatDrivers: readonly AgentKind[];
   capabilitiesReady: boolean;
+  /** The latest capabilities question failed; `chatDrivers` may then be an earlier answer. */
+  capabilitiesFailed?: boolean | undefined;
+  onRetryCapabilities?: (() => void) | undefined;
+  /** What the host says each agent can be; support stays unknown without an entry. */
+  agentAvailability?: readonly AgentAvailability[] | undefined;
   anchor?: RefObject<HTMLElement | null> | undefined;
   onStart: (choice: AgentLaunchChoice) => Promise<void>;
   onClose: () => void;
@@ -40,6 +52,9 @@ export function AgentPicker({
   settings,
   chatDrivers,
   capabilitiesReady,
+  capabilitiesFailed = false,
+  onRetryCapabilities,
+  agentAvailability = NO_AGENT_AVAILABILITY,
   anchor,
   onStart,
   onClose,
@@ -52,33 +67,34 @@ export function AgentPicker({
   const [conflicted, setConflicted] = useState<string>();
   const [busy, setBusy] = useState(false);
   const wanted = view ?? settings.view.value;
-  const waiting = wanted === "chat" && !capabilitiesReady;
-  const effectiveView =
-    wanted === "chat"
-      ? launchView(
-          { ...settings, view: { ...settings.view, value: wanted } },
-          selection.kind,
-          chatDrivers,
-        )
-      : "terminal";
+  const support = chatSupportFor(selection.kind, chatDrivers, agentAvailability, capabilitiesReady);
+  // Unknown chat keeps the chosen view visible but unsendable; confirmed absence falls back to
+  // the terminal as before. Neither path waits for the detailed answer before offering Terminal.
+  const unknownChat = wanted === "chat" && support === "unknown";
+  const effectiveView = wanted === "terminal" || support === "unsupported" ? "terminal" : "chat";
   const error =
     launchProblem(selection, profiles, agents) ??
     (conflicted === launchKey(selection) ? profileChanged(selection.profile?.name ?? "") : failure);
   const submit = (target: LaunchSelection) => {
     if (
       busy ||
-      waiting ||
+      unknownChat ||
       launchProblem(target, profiles, agents) ||
       conflicted === launchKey(target)
     )
       return;
     setFailure(undefined);
     setBusy(true);
-    const targetView = launchView(
-      { ...settings, view: { ...settings.view, value: view ?? settings.view.value } },
+    const targetSupport = chatSupportFor(
       target.kind,
       chatDrivers,
+      agentAvailability,
+      capabilitiesReady,
     );
+    // `unknownChat` already held an unconfirmed Chat above; only a known support answer chooses
+    // Chat, and a known absence keeps the existing terminal fallback.
+    const targetView =
+      wanted === "terminal" || targetSupport === "unsupported" ? "terminal" : "chat";
     void onStart({ ...launchChoice(target), view: targetView })
       .catch((caught: unknown) => {
         if (launchErrorCode(caught) === "LAUNCH_PROFILE_CHANGED") setConflicted(launchKey(target));
@@ -109,15 +125,21 @@ export function AgentPicker({
         !!launchProblem({ ...selection, model: "" }, profiles, agents) ||
         conflicted === launchKey(selection)
       }
-      busy={busy || waiting}
+      busy={busy}
       footer={
-        <LaunchViewControls
-          value={effectiveView}
-          kind={selection.kind}
-          chatDrivers={chatDrivers}
-          disabled={busy}
-          onChange={setView}
-        />
+        <>
+          <LaunchViewControls
+            value={effectiveView}
+            support={support}
+            disabled={busy}
+            onChange={setView}
+          />
+          <ChatSupportNotice
+            support={support}
+            failed={capabilitiesFailed}
+            onRetry={onRetryCapabilities}
+          />
+        </>
       }
     />
   );

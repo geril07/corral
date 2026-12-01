@@ -1,5 +1,4 @@
 import type { AgentSettings, LaunchProfile, TaskView } from "@corral/protocol/config";
-import type { AgentKind } from "@corral/protocol/rpc";
 import type { RefObject } from "react";
 import type { ModelContext } from "@corral/protocol/models";
 import { modelKey } from "@corral/protocol/models";
@@ -20,23 +19,57 @@ import {
   modelOverride,
   launchCurrentModelRow,
   CURRENT_ROW_KEY,
+  type ChatSupport,
   type LaunchSelection,
 } from "./launch-choice.ts";
 
+export function ChatSupportNotice({
+  support,
+  failed,
+  onRetry,
+  action,
+}: {
+  support: ChatSupport;
+  failed?: boolean | undefined;
+  onRetry?: (() => void) | undefined;
+  /** The explicit way out when Chat cannot be confirmed; never submitted on its own. */
+  action?: { label: string; onClick: () => void } | undefined;
+}) {
+  if (support === "supported") return null;
+  if (support === "unsupported")
+    return <span className="text-xs text-muted-foreground">Terminal only</span>;
+  return (
+    <span className="flex min-w-0 items-center gap-2" role="status">
+      <span className="truncate text-xs text-muted-foreground">
+        {failed === true
+          ? "Could not check the server's chat drivers."
+          : "Waiting for the server's chat drivers."}
+      </span>
+      {failed === true && onRetry !== undefined && (
+        <Button size="sm" variant="outline" onClick={onRetry}>
+          Retry
+        </Button>
+      )}
+      {failed === true && action !== undefined && (
+        <Button size="sm" variant="ghost" onClick={action.onClick}>
+          {action.label}
+        </Button>
+      )}
+    </span>
+  );
+}
+
 export function LaunchViewControls({
   value,
-  kind,
-  chatDrivers,
+  support,
   onChange,
   disabled,
 }: {
   value: TaskView;
-  kind: AgentKind | undefined;
-  chatDrivers: readonly AgentKind[];
+  support: ChatSupport;
   onChange: (view: TaskView) => void;
   disabled?: boolean | undefined;
 }) {
-  const chat = kind !== undefined && chatDrivers.includes(kind);
   return (
     <div role="group" aria-label="Launch view" className="flex items-center gap-1">
       {(["chat", "terminal"] as const).map((view) => (
@@ -46,7 +79,7 @@ export function LaunchViewControls({
           variant={value === view ? "secondary" : "ghost"}
           aria-label={`Open in ${view}`}
           aria-pressed={value === view}
-          disabled={disabled || (view === "chat" && !chat)}
+          disabled={disabled || (view === "chat" && support === "unsupported")}
           onClick={() => onChange(view)}
         >
           {view === "chat" ? "Chat" : "Terminal"}
@@ -182,6 +215,7 @@ export function AgentLaunchPicker({
       busy={busy}
       loading={menu.pickerLoading}
       modelStatus={menu.pickerStatus}
+      onRetryStatus={menu.pickerRetry}
       reasoningStatus="Reasoning cannot be selected before launch."
       footer={footer}
       onInstanceEnter={() => onCommit(selection)}

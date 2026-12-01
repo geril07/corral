@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
-import { useRef, useState } from "react";
+import { useRef, useState, type ComponentProps } from "react";
 import { ModelPicker } from "./model-picker.tsx";
 
 test("number shortcuts do not select models; search and Enter still do", async () => {
@@ -297,6 +297,49 @@ test("filtering previews the visible candidate instead of the hidden current mod
   expect(page.getByRole("button", { name: "low" }).elements()).toHaveLength(0);
   await search.fill("nothing");
   expect(page.getByRole("button", { name: "high" }).elements()).toHaveLength(0);
+});
+
+test("a failed model load has its own sentence and Retry, not loading, empty or filtered", async () => {
+  const onRetryStatus = vi.fn<() => void>();
+  const onModel = vi.fn<(key: string) => void>();
+  const models = [{ key: "a", name: "Alpha" }];
+  const picker = (props: Partial<ComponentProps<typeof ModelPicker>> = {}) => (
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={models}
+      onModel={onModel}
+      onRetryStatus={onRetryStatus}
+      onClose={() => {}}
+      {...props}
+    />
+  );
+  const screen = await render(
+    picker({ loading: true, modelStatus: "Could not load models.", models: [] }),
+  );
+  await expect.element(page.getByText("Loading models…")).toBeVisible();
+  expect(page.getByRole("button", { name: "Retry", exact: true }).elements()).toHaveLength(0);
+
+  await screen.rerender(picker({ modelStatus: "Could not load models." }));
+  await expect.element(page.getByText("Could not load models.")).toBeVisible();
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect.element(retry).toBeVisible();
+  retry.element().focus();
+  await userEvent.keyboard("{Enter}");
+  expect(onRetryStatus).toHaveBeenCalledTimes(1);
+  expect(onModel).not.toHaveBeenCalled();
+  await expect.element(page.getByRole("dialog", { name: "Models" })).toBeVisible();
+
+  // An empty result is not a failure and has no Retry; a search miss says which it is.
+  await screen.rerender(picker({ models: [] }));
+  await expect.element(page.getByText("No models found.")).toBeVisible();
+  expect(page.getByRole("button", { name: "Retry", exact: true }).elements()).toHaveLength(0);
+  await screen.rerender(picker());
+  await page.getByRole("combobox", { name: "Search models" }).fill("nothing");
+  await expect.element(page.getByText("No models match your search.")).toBeVisible();
+  expect(page.getByText("No models found.").elements()).toHaveLength(0);
 });
 
 test("moving diagonally towards levels does not preview the adjacent model", async () => {
@@ -632,7 +675,7 @@ test("loading, empty and unsupported states are distinguishable", async () => {
   await expect.element(page.getByText("No models found.")).toBeVisible();
   expect(document.querySelector(".model-picker-levels-empty")).not.toBeNull();
   await page.getByRole("combobox", { name: "Search models" }).fill("nothing");
-  await expect.element(page.getByText("No models found.")).toBeVisible();
+  await expect.element(page.getByText("No models match your search.")).toBeVisible();
 
   await screen.rerender(
     <ModelPicker

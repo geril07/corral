@@ -352,10 +352,15 @@ test("the matched driver decides what Ctrl+Enter does: Codex steers, pi queues",
 });
 
 test("an unknown capability queues a follow-up, and a loaded Codex answer turns the chord into steer", async () => {
-  const capabilities = new Store<ChatCapabilitiesSnapshot>({ loaded: false, drivers: [] });
+  const capabilities = new Store<ChatCapabilitiesSnapshot>({
+    loaded: false,
+    failed: false,
+    drivers: [],
+  });
   const capabilityStore: ChatCapabilitiesStore = {
     subscribe: capabilities.subscribe,
     getSnapshot: capabilities.getSnapshot,
+    retry: () => undefined,
     close: () => {},
   };
   const { client, real, tasks, sessions, send, chatStore, chatSession } = seededClient(
@@ -427,7 +432,7 @@ test("an unknown capability queues a follow-up, and a loaded Codex answer turns 
 
     // The loaded record changes the chord in place; the chat stays selected and keeps its draft.
     await composer.fill("Keep this while the answer loads");
-    capabilities.set({ loaded: true, drivers: [codex] });
+    capabilities.set({ loaded: true, failed: false, drivers: [codex] });
     await expect.element(composer).toHaveValue("Keep this while the answer loads");
     await userEvent.keyboard("{Control>}{Enter}{/Control}");
     await vi.waitFor(() =>
@@ -544,6 +549,215 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     await expect.element(levelDialog).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(levelDialog).not.toBeInTheDocument();
+  } finally {
+    tasks.set({ loaded: true, tasks: [] });
+    sessions.set({ loaded: true, sessions: [] });
+    chatStore.close();
+  }
+});
+
+test("a failed driver check is Retry in the chat model picker, not a missing capability", async () => {
+  const state = workingChat({
+    model: { provider: "stub", id: "stub-1", name: "Stub One" },
+    models: [
+      { provider: "stub", id: "stub-1", name: "Stub One" },
+      { provider: "stub", id: "stub-2", name: "Stub Two" },
+    ],
+    reasoning: "medium",
+    reasoningLevels: ["off", "medium", "high"],
+  });
+  const capabilities = new Store<ChatCapabilitiesSnapshot>({
+    loaded: false,
+    failed: true,
+    drivers: [],
+  });
+  const driver: ChatDriverCapabilities = {
+    kind: "pi",
+    steer: true,
+    followUp: true,
+    approvals: true,
+    modelSwitch: true,
+    reasoningLevels: true,
+    terminalView: "handoff-only",
+  };
+  const retry = vi.fn<() => void>(() =>
+    capabilities.set({ loaded: true, failed: false, drivers: [driver] }),
+  );
+  const capabilityStore: ChatCapabilitiesStore = {
+    subscribe: capabilities.subscribe,
+    getSnapshot: capabilities.getSnapshot,
+    retry,
+    close: () => {},
+  };
+  const { client, real, tasks, sessions, setModel, chatStore, chatSession } = seededClient(
+    state,
+    undefined,
+    capabilityStore,
+  );
+  const { repo } = await appWithProject(client);
+  const project = await vi.waitFor(() => {
+    const found = real.projects.getSnapshot().projects.find((each) => each.path === repo);
+    if (found === undefined) throw new Error("the project is not in the list yet");
+    return found;
+  });
+  await vi.waitFor(() => expect(real.sessions.getSnapshot().loaded).toBe(true));
+
+  const task: Task = {
+    id: "task-chat-driver-retry",
+    projectId: project.id,
+    title: "Driver retry",
+    titleSource: "user",
+    prompt: null,
+    primarySessionId: chatSession,
+    branch: "main",
+    workspacePath: project.path,
+    ownsWorktree: false,
+    state: "active",
+    seenAt: null,
+    snoozedUntil: null,
+    snoozedAt: null,
+    createdAt: 1,
+  };
+  const session: Session = {
+    id: chatSession,
+    taskId: task.id,
+    kind: "pi",
+    view: "chat",
+    agentSessionId: "pi-seeded",
+    terminalId: null,
+    state: "running",
+    status: null,
+    createdAt: 1,
+  };
+  const reason = "Could not check the server's chat drivers.";
+
+  try {
+    tasks.set({ loaded: true, tasks: [task] });
+    sessions.set({ loaded: true, sessions: [session] });
+
+    await openSeededTask("Driver retry");
+    await page.getByRole("button", { name: "Model Stub One" }).click();
+    const dialog = page.getByRole("dialog", { name: "Chat model" });
+    await expect.element(dialog.getByText(reason)).toBeVisible();
+    const option = dialog.getByRole("option", { name: /Stub Two/ });
+    await expect.element(option).toHaveAttribute("aria-disabled", "true");
+    await option.click({ force: true });
+    expect(setModel).not.toHaveBeenCalled();
+
+    // Retry answers in place: the picker stays open and the same model becomes selectable.
+    await dialog.getByRole("button", { name: "Retry", exact: true }).click();
+    expect(retry).toHaveBeenCalledTimes(1);
+    await expect.element(dialog.getByText(reason)).not.toBeInTheDocument();
+    await expect.element(option).not.toHaveAttribute("aria-disabled", "true");
+    await option.click();
+    await vi.waitFor(() =>
+      expect(setModel).toHaveBeenCalledExactlyOnceWith({
+        sessionId: chatSession,
+        model: { provider: "stub", id: "stub-2" },
+      }),
+    );
+  } finally {
+    tasks.set({ loaded: true, tasks: [] });
+    sessions.set({ loaded: true, sessions: [] });
+    chatStore.close();
+  }
+});
+
+test("a failed driver check is Retry in the reasoning picker instead of a false unsupported answer", async () => {
+  const state = workingChat({
+    model: { provider: "stub", id: "stub-1", name: "Stub One" },
+    models: [{ provider: "stub", id: "stub-1", name: "Stub One" }],
+    reasoning: "medium",
+    reasoningLevels: ["off", "medium", "high"],
+  });
+  const capabilities = new Store<ChatCapabilitiesSnapshot>({
+    loaded: false,
+    failed: true,
+    drivers: [],
+  });
+  const driver: ChatDriverCapabilities = {
+    kind: "pi",
+    steer: true,
+    followUp: true,
+    approvals: true,
+    modelSwitch: true,
+    reasoningLevels: true,
+    terminalView: "handoff-only",
+  };
+  const retry = vi.fn<() => void>(() =>
+    capabilities.set({ loaded: true, failed: false, drivers: [driver] }),
+  );
+  const capabilityStore: ChatCapabilitiesStore = {
+    subscribe: capabilities.subscribe,
+    getSnapshot: capabilities.getSnapshot,
+    retry,
+    close: () => {},
+  };
+  const { client, real, tasks, sessions, setReasoning, chatStore, chatSession } = seededClient(
+    state,
+    undefined,
+    capabilityStore,
+  );
+  const { repo } = await appWithProject(client);
+  const project = await vi.waitFor(() => {
+    const found = real.projects.getSnapshot().projects.find((each) => each.path === repo);
+    if (found === undefined) throw new Error("the project is not in the list yet");
+    return found;
+  });
+  await vi.waitFor(() => expect(real.sessions.getSnapshot().loaded).toBe(true));
+
+  const task: Task = {
+    id: "task-chat-reasoning-retry",
+    projectId: project.id,
+    title: "Reasoning retry",
+    titleSource: "user",
+    prompt: null,
+    primarySessionId: chatSession,
+    branch: "main",
+    workspacePath: project.path,
+    ownsWorktree: false,
+    state: "active",
+    seenAt: null,
+    snoozedUntil: null,
+    snoozedAt: null,
+    createdAt: 1,
+  };
+  const session: Session = {
+    id: chatSession,
+    taskId: task.id,
+    kind: "pi",
+    view: "chat",
+    agentSessionId: "pi-seeded",
+    terminalId: null,
+    state: "running",
+    status: null,
+    createdAt: 1,
+  };
+  const reason = "Could not check the server's chat drivers.";
+
+  try {
+    tasks.set({ loaded: true, tasks: [task] });
+    sessions.set({ loaded: true, sessions: [session] });
+
+    await openSeededTask("Reasoning retry");
+    await page.getByRole("button", { name: "Reasoning medium" }).click();
+    const dialog = page.getByRole("dialog", { name: "Reasoning level" });
+    await expect.element(dialog.getByText(reason)).toBeVisible();
+    await expect
+      .element(dialog.getByText("This agent does not support changing reasoning."))
+      .not.toBeInTheDocument();
+
+    // Retry restores the driver's own levels; choosing one is still the user's action.
+    await dialog.getByRole("button", { name: "Retry", exact: true }).click();
+    expect(retry).toHaveBeenCalledTimes(1);
+    await expect.element(dialog.getByText(reason)).not.toBeInTheDocument();
+    await dialog.getByRole("button", { name: "high", exact: true }).click();
+    await vi.waitFor(() =>
+      expect(setReasoning).toHaveBeenCalledExactlyOnceWith({
+        sessionId: chatSession,
+        level: "high",
+      }),
+    );
   } finally {
     tasks.set({ loaded: true, tasks: [] });
     sessions.set({ loaded: true, sessions: [] });

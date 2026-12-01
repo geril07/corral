@@ -1268,6 +1268,7 @@ export function VisualShellView({
             group: ACTION_GROUP_OF[action],
             enabled: false,
             reason: availability.reason,
+            ...(availability.retry === undefined ? {} : { retry: availability.retry }),
             run: () => dispatch(action),
           };
     };
@@ -1296,7 +1297,10 @@ export function VisualShellView({
         return;
       }
       if (!entry.enabled) {
-        onActionRefused?.(entry.reason);
+        // A refusal with a local recovery keeps its shortcut: the action's own surface shows the
+        // sentence and its Retry, instead of a shell-wide notice with no way forward.
+        if (entry.retry !== undefined) entry.run();
+        else onActionRefused?.(entry.reason);
         return;
       }
       entry.run();

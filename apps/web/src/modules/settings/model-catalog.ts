@@ -91,7 +91,7 @@ export function useModelCatalog(
                     models: [],
                     status: "error",
                     fetchedAt: null,
-                    message: "Could not load models. Reconnect and retry.",
+                    message: "Could not load models.",
                   },
           }));
       });

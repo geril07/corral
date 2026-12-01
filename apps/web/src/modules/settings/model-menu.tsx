@@ -20,6 +20,9 @@ export function useModelMenu(input: ModelCatalogInput, known?: KnownModelCatalog
     : inventory.disconnected
       ? "Disconnected. Reconnect to load models."
       : undefined;
+  const catalogStatus = inventory.catalog?.status;
+  const catalogRetry =
+    catalogStatus === "error" || catalogStatus === "stale" ? inventory.refresh : undefined;
   return {
     ...inventory,
     all,
@@ -36,5 +39,6 @@ export function useModelMenu(input: ModelCatalogInput, known?: KnownModelCatalog
       inventory.catalog?.status === "partial"
         ? (inventory.catalog.message ?? undefined)
         : undefined),
+    pickerRetry: preferences.failure ? preferences.retry : catalogRetry,
   };
 }

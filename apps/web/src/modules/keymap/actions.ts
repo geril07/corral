@@ -10,8 +10,13 @@ interface ActionEntryFields {
 
 /** A disabled entry always carries the one sentence saying why it cannot run now. */
 export type ActionAvailability =
-  | { enabled: true; reason?: string }
-  | { enabled: false; reason: string };
+  | { enabled: true; reason?: string; retry?: undefined }
+  | {
+      enabled: false;
+      reason: string;
+      /** A local recovery for this action, offered beside it in the palette. */
+      retry?: { label: string; run: () => void };
+    };
 
 export type ActionEntry = ActionEntryFields & ActionAvailability;
 
