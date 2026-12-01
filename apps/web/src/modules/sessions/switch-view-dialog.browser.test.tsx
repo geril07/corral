@@ -32,6 +32,7 @@ for (const view of ["chat", "terminal"] as const) {
           target={view === "chat" ? "terminal" : "chat"}
           working={!waiting}
           waiting={waiting}
+          closingTerminal={false}
           onSwitch={() => Promise.resolve()}
           onClose={() => undefined}
         />,
@@ -52,6 +53,24 @@ for (const view of ["chat", "terminal"] as const) {
   }
 }
 
+test("a switch that closes an idle terminal names the unsent input it may lose", async () => {
+  await render(
+    <SwitchViewDialog
+      session={{ ...session, view: "terminal" }}
+      target="chat"
+      working={false}
+      waiting={false}
+      closingTerminal
+      onSwitch={() => Promise.resolve()}
+      onClose={() => undefined}
+    />,
+  );
+  await expect
+    .element(dialog())
+    .toMatchTextContent("Switching closes the terminal; unsent input may be lost.");
+  await expect.element(dialog()).not.toMatchTextContent("The agent is working.");
+});
+
 test("a handoff refused for a missing workspace names the sentence, not the wire code", async () => {
   const path = "/data/worktrees/repo/workspace-deleted-outside";
   await render(
@@ -60,6 +79,7 @@ test("a handoff refused for a missing workspace names the sentence, not the wire
       target="terminal"
       working
       waiting={false}
+      closingTerminal={false}
       onSwitch={() => Promise.reject(failed(workspaceMissingMessage(path)))}
       onClose={() => undefined}
     />,
@@ -80,6 +100,7 @@ test("another launch failure keeps its wrapped sentence in the dialog", async ()
       target="terminal"
       working
       waiting={false}
+      closingTerminal={false}
       onSwitch={() => Promise.reject(failed("spawn /usr/bin/claude EAGAIN"))}
       onClose={() => undefined}
     />,

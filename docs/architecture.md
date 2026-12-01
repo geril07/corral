@@ -51,7 +51,10 @@ Native agent behavior determines whether views can attach to one live agent serv
 off serially. A handoff-only driver must stop the previous writer before starting the next; pi,
 for example, does not lock its session file. Switching such a busy session can lose in-flight
 state. For a both-live driver, two frontends may instead be clients of the same agent server.
-Use the driver's declared capabilities rather than applying one rule to every agent.
+Switching such a session from an idle terminal to chat waits for chat's own readiness before the
+terminal leg is closed, so a failed attach leaves the terminal as it was; the terminal view then
+starts a fresh client on the same conversation. Use the driver's declared capabilities rather than
+applying one rule to every agent.
 
 OpenCode shares one server among sessions of a Corral run. The first client starts it with that
 launch's command, working directory and environment; subsequent clients join it. Sessions use

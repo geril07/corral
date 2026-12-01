@@ -65,6 +65,12 @@ export class CodexDriver implements ChatDriver {
     { method: string; resolve: (result: unknown) => void; reject: (error: Error) => void }
   >();
   readonly #dialogTimers = new Map<string, NodeJS.Timeout>();
+  readonly #ready = Promise.withResolvers<void>();
+  /**
+   * Requests this client left to a live terminal's dialog. The app-server sent them to every
+   * client and the first answer wins, so staying quiet is right only while that terminal is there.
+   */
+  readonly #terminalRequests = new Map<string, string>();
   #socket: WebSocket | undefined;
   #nextId = 1;
   #threadId: string | null;
@@ -74,12 +80,29 @@ export class CodexDriver implements ChatDriver {
 
   constructor(request: CodexDriverRequest) {
     this.#request = request;
+    // Ordinary chat consumers observe failure through onExit; readiness is for a handoff's wait.
+    void this.#ready.promise.catch(() => undefined);
     this.timeline = request.timeline;
     this.#threadId = request.agentSessionId;
     this.#projection = new CodexProjection(this.timeline, {
       now: () => Date.now(),
       dialogTimeoutMs: request.dialogTimeoutMs,
     });
+  }
+
+  /** Resolves once the thread is opened and its history rebuilt; rejects when the frontend exits. */
+  whenReady(): Promise<void> {
+    return this.#ready.promise;
+  }
+
+  /**
+   * The terminal that shared this app-server is gone. A request chat deferred to that terminal's
+   * dialog has no answerer left, so it is refused visibly instead of parking the turn.
+   */
+  terminalClosed(): void {
+    const deferred = [...this.#terminalRequests];
+    this.#terminalRequests.clear();
+    for (const [requestId, method] of deferred) this.#refuseUnanswerable(requestId, method);
   }
 
   get closed(): boolean {
@@ -243,6 +266,7 @@ export class CodexDriver implements ChatDriver {
       const actions = this.#projection.loadHistory(arrayOf(thread["turns"]));
       for (const action of actions) this.#apply(action);
       this.#clearReadyTimer();
+      this.#ready.resolve();
       if (this.timeline.state.turn === "idle") this.#report({ state: "done" });
       this.#sendPromptIfNeeded();
     } catch (error) {
@@ -446,7 +470,15 @@ export class CodexDriver implements ChatDriver {
    * whether Codex then fails the turn or continues is its business and C-verify's check.
    */
   #answerUnanswerable(requestId: string, method: string): void {
-    if (this.#terminalLive()) return;
+    if (this.#terminalLive()) {
+      this.#terminalRequests.set(requestId, method);
+      return;
+    }
+    this.#refuseUnanswerable(requestId, method);
+  }
+
+  #refuseUnanswerable(requestId: string, method: string): void {
+    this.#terminalRequests.delete(requestId);
     this.#send({
       jsonrpc: "2.0",
       id: numericId(requestId),
@@ -467,6 +499,10 @@ export class CodexDriver implements ChatDriver {
       // session, and a request resolved on another thread is not this chat's item.
       const threadId = stringOf(params["threadId"]);
       if (threadId !== undefined && threadId !== this.#threadId) return;
+      if (method === "serverRequest/resolved") {
+        const resolved = idOf(params["requestId"]);
+        if (resolved !== undefined) this.#terminalRequests.delete(resolved);
+      }
       for (const action of this.#projection.apply(method, params)) this.#apply(action);
       return;
     }
@@ -558,6 +594,8 @@ export class CodexDriver implements ChatDriver {
   #finish(reason: string | null): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#ready.reject(new Error(reason ?? "the codex chat frontend stopped"));
+    this.#terminalRequests.clear();
     this.#clearTimers();
     this.#failPending(new Error(reason ?? "the codex chat frontend stopped"));
     try {

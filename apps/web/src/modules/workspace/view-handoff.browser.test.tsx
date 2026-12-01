@@ -325,6 +325,79 @@ test("a both-live agent opens the other view beside the running one: no handoff,
   }
 });
 
+test("an idle both-live terminal asks before chat closes it, and Cancel leaves it open", async () => {
+  const { client, real, tasks, sessions, setView, chatStore, releaseSetView } = seededClient({
+    drivers: "opencode",
+    bothLive: true,
+    turn: "idle",
+  });
+  const { repo } = await appWithProject(client);
+  const project = await vi.waitFor(() => {
+    const found = real.projects.getSnapshot().projects.find((each) => each.path === repo);
+    if (found === undefined) throw new Error("the project is not in the list yet");
+    return found;
+  });
+  await vi.waitFor(() => expect(real.sessions.getSnapshot().loaded).toBe(true));
+  const task = { ...seededTask(project.id, project.path), primarySessionId: "agent-oc" };
+
+  try {
+    tasks.set({ loaded: true, tasks: [task] });
+    sessions.set({
+      loaded: true,
+      sessions: [
+        {
+          ...seededSession("agent-oc", task.id, "opencode", "terminal", {
+            state: "idle",
+            updatedAt: 1,
+          }),
+          terminalId: "terminal-oc",
+        },
+      ],
+    });
+    await openSeededTask("Handoff");
+    await expect.element(page.getByRole("tab", { name: /^opencode/ })).toBeVisible();
+
+    // The live TUI may hold unsent input that chat cannot carry over: ask before closing it.
+    await prefixThen("v");
+    const confirm = page.getByRole("alertdialog");
+    await expect.element(confirm).toBeVisible();
+    await expect
+      .element(confirm)
+      .toMatchTextContent("Switching closes the terminal; unsent input may be lost.");
+    await expect.element(confirm.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(setView).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(confirm).not.toBeInTheDocument();
+    expect(setView).not.toHaveBeenCalled();
+
+    await prefixThen("v");
+    await expect.element(confirm).toBeVisible();
+    await userEvent.keyboard("{Tab}{Enter}");
+    await vi.waitFor(() =>
+      expect(setView).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "agent-oc", view: "chat" }),
+      ),
+    );
+    releaseSetView();
+    await expect.element(confirm).not.toBeInTheDocument();
+
+    // A terminal the server already closed has nothing left to lose: no dialog.
+    sessions.set({
+      loaded: true,
+      sessions: [seededSession("agent-oc", task.id, "opencode", "terminal")],
+    });
+    await prefixThen("v");
+    await vi.waitFor(() => expect(setView).toHaveBeenCalledTimes(2));
+    await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+    releaseSetView();
+  } finally {
+    tasks.set({ loaded: true, tasks: [] });
+    sessions.set({ loaded: true, sessions: [] });
+    chatStore.close();
+    expect(real.sessions.getSnapshot().sessions).toEqual([]);
+  }
+});
+
 test("a busy terminal keeps its chat action discoverable but refuses it until idle", async () => {
   const { client, real, tasks, sessions, setView, chatStore, releaseSetView } = seededClient({
     drivers: "opencode",
@@ -357,7 +430,7 @@ test("a busy terminal keeps its chat action discoverable but refuses it until id
     await openSeededTask("Handoff");
     const tab = page.getByRole("tab", { name: /^opencode/ });
     const menu = page.getByRole("menu", { name: "Session actions for opencode" });
-    const action = menu.getByRole("menuitem", { name: "Open the chat view" });
+    const action = menu.getByRole("menuitem", { name: "Switch to chat" });
     const working = "Wait for the agent to finish in the terminal.";
     const blocked = "Answer the agent in the terminal first.";
     await expect.element(tab).toHaveAccessibleName("opencode working");
@@ -402,6 +475,14 @@ test("a busy terminal keeps its chat action discoverable but refuses it until id
     await expect.element(action).toBeEnabled();
     await expect.element(action).toHaveFocus();
     await userEvent.keyboard("{Enter}");
+    // Chat now closes the live TUI once it has attached, so the idle switch asks first.
+    const confirm = page.getByRole("alertdialog");
+    await expect.element(confirm).toBeVisible();
+    await expect
+      .element(confirm)
+      .toMatchTextContent("Switching closes the terminal; unsent input may be lost.");
+    expect(setView).not.toHaveBeenCalled();
+    await userEvent.click(confirm.getByRole("button", { name: "Switch to chat" }));
     await vi.waitFor(() =>
       expect(setView).toHaveBeenCalledWith(
         expect.objectContaining({ id: "agent-oc", view: "chat" }),

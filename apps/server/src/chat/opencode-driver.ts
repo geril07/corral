@@ -62,6 +62,7 @@ export class OpenCodeDriver implements ChatDriver {
   readonly #request: OpenCodeDriverRequest;
   readonly #projection: OpenCodeProjection;
   readonly #requestTimers = new Map<string, NodeJS.Timeout>();
+  readonly #ready = Promise.withResolvers<void>();
   #closed = false;
   #stopping = false;
   #readyTimer: NodeJS.Timeout | undefined;
@@ -75,11 +76,18 @@ export class OpenCodeDriver implements ChatDriver {
 
   constructor(request: OpenCodeDriverRequest) {
     this.#request = request;
+    // Ordinary chat consumers observe failure through onExit; readiness is for a handoff's wait.
+    void this.#ready.promise.catch(() => undefined);
     this.timeline = request.timeline;
     this.#projection = new OpenCodeProjection(this.timeline, {
       now: () => Date.now(),
       dialogTimeoutMs: request.dialogTimeoutMs,
     });
+  }
+
+  /** Resolves once the server answered the session and its transcript; rejects when it exits. */
+  whenReady(): Promise<void> {
+    return this.#ready.promise;
   }
 
   get closed(): boolean {
@@ -317,6 +325,7 @@ export class OpenCodeDriver implements ChatDriver {
       }
       if (!this.#hydrated) this.#hydrated = true;
       this.#clearReadyTimer();
+      this.#ready.resolve();
       const last = lastIdleOf(list);
       if (last === "failed") this.#report({ state: "error" });
       else if (last === "interrupted") this.#report({ state: "idle" });
@@ -434,6 +443,7 @@ export class OpenCodeDriver implements ChatDriver {
   #finish(reason: string | null): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#ready.reject(new Error(reason ?? "the opencode chat frontend stopped"));
     this.#clearTimers();
     this.#clearReadyTimer();
     void this.#body?.cancel().catch(() => undefined);

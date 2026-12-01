@@ -6,7 +6,7 @@
 // a tool call (`stream`), a turn that keeps running until it is interrupted (`hold`), or a turn
 // that asks for permission first (`ask`). No model is called and no network is touched.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "../../test/json.ts";
 
@@ -407,6 +407,21 @@ export function runFakeOpenCodeServer(options: {
         return;
       }
       if (request.method === "GET" && rest === "/message") {
+        // Attach scenarios: a read can fail while the terminal keeps its conversation, or wait
+        // until a test has made the terminal busy, so a handoff's readiness window is observable.
+        const scenario = (name: string) =>
+          options.stateDir === undefined ? undefined : join(options.stateDir, name);
+        const failing = scenario("message-read-fail");
+        if (failing !== undefined && existsSync(failing)) {
+          journal({ action: "message-read-failed", sessionID: session.id });
+          json(response, 500, { message: "the stub cannot rebuild this transcript" });
+          return;
+        }
+        const gate = scenario("message-read-gate");
+        if (gate !== undefined && existsSync(gate)) {
+          journal({ action: "message-read-wait", sessionID: session.id });
+          while (existsSync(gate)) await new Promise((resolve) => setTimeout(resolve, 10));
+        }
         json(response, 200, { data: session.messages, cursor: { previous: null, next: null } });
         return;
       }
