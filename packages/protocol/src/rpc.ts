@@ -558,6 +558,8 @@ export const Session = z.object({
    * persisted across a server restart.
    */
   status: AgentStatus.nullable(),
+  /** The live terminal's native activity has not been confirmed. */
+  terminalActivityUnconfirmed: z.literal(true).optional(),
   /**
    * The user's name for the session, shown instead of the natural label (its kind); `null`
    * means none. Persisted, so it survives stop, restart, settling and a server restart. Absent

@@ -64,7 +64,8 @@ import { z } from "zod";
  * daemon strips the directory and creates under a different path, and refuses the promptless
  * create outright, so neither side may treat the other's answer as its own.
  * Version 20 refuses a switch from a busy terminal to chat at `sessions.setView`; an older daemon
- * would accept that write if the client's status was stale.
+ * would accept that write if the client's status was stale. The session reports when OpenCode
+ * activity could not be confirmed, so the client can also explain that refusal.
  */
 export const PROTOCOL_VERSION = 20;
 

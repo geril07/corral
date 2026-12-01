@@ -165,15 +165,49 @@ if (name === "opencode" && argv[0] === "serve") {
 // The TUI attaching to a Corral server (`--server <url>`): announce itself to the fake server so
 // its journal shows two clients of one server, then behave like a TUI (the block below).
 const attachUrl = name === "opencode" ? argumentValue(argv, "--server") : undefined;
-if (attachUrl !== undefined) {
-  const sessionId = argumentValue(argv, "--session");
+const attachedSession = attachUrl === undefined ? undefined : argumentValue(argv, "--session");
+function openCodeTuiRequest(path: string, body?: object): Promise<Response> {
   const password = process.env["OPENCODE_SERVER_PASSWORD"] ?? "";
-  void fetch(`${attachUrl}/api/session/${sessionId ?? ""}`, {
+  return fetch(`${attachUrl}/api/session${path}`, {
     headers: {
       authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`,
       "x-fake-client": "tui",
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
     },
-  }).catch(() => undefined);
+    ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+  });
+}
+const openCodeTuiReady =
+  attachedSession === undefined
+    ? undefined
+    : openCodeTuiRequest(`/${attachedSession}`)
+        .then(async (response) => {
+          await response.body?.cancel();
+          if (response.status !== 404) return;
+          const created = await openCodeTuiRequest("", {
+            id: attachedSession,
+            location: { directory: process.cwd() },
+          });
+          await created.body?.cancel();
+        })
+        .catch(() => undefined);
+
+async function openCodeTuiInput(line: string): Promise<void> {
+  await openCodeTuiReady;
+  const prompt = /^prompt (.+)$/.exec(line)?.[1];
+  const session = `/${attachedSession}`;
+  let response: Response;
+  if (prompt !== undefined) {
+    response = await openCodeTuiRequest(`${session}/prompt`, { text: prompt });
+  } else if (line === "allow") {
+    response = await openCodeTuiRequest(`${session}/permission/per_1/reply`, { decision: "once" });
+  } else if (line === "interrupt") {
+    response = await openCodeTuiRequest(`${session}/interrupt`, {});
+  } else {
+    response = await openCodeTuiRequest(`${session}/fake-${line}`, {});
+  }
+  await response.body?.cancel();
+  console.log(`fake opencode accepted ${line}: ${response.status}`);
 }
 
 let rolloutWritten = false;
@@ -243,6 +277,13 @@ function startTuiFake(): void {
       const post = /^post (.+)$/.exec(line);
       if (post) {
         void postStatus(post[1]!);
+        continue;
+      }
+      if (
+        openCodeTuiReady !== undefined &&
+        /^(prompt .+|allow|interrupt|(?:dis|re)connect-events)$/.test(line)
+      ) {
+        void openCodeTuiInput(line).catch(() => console.log(`fake opencode failed ${line}`));
         continue;
       }
       if (rolloutMode === "lazy") writeRolloutOnce();

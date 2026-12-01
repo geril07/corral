@@ -297,6 +297,7 @@ export function runFakeOpenCodeServer(options: {
     setTimeout(() => finish(session, "succeeded"), 10).unref();
   };
 
+  let eventsAvailable = true;
   const server = createServer((request, response) => {
     void (async () => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -308,6 +309,10 @@ export function runFakeOpenCodeServer(options: {
       // able to prove two clients (the driver's stream and the TUI) share one server.
       const tui = request.headers["x-fake-client"] === "tui";
       if (request.method === "GET" && url.pathname === "/api/event") {
+        if (!eventsAvailable) {
+          json(response, 503, {});
+          return;
+        }
         response.writeHead(200, {
           "content-type": "text/event-stream",
           "cache-control": "no-cache",
@@ -322,6 +327,16 @@ export function runFakeOpenCodeServer(options: {
         request.on("close", () => {
           clearInterval(heartbeat);
           streams.delete(response);
+        });
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/session/active") {
+        json(response, 200, {
+          data: Object.fromEntries(
+            [...sessions.values()]
+              .filter((session) => session.busy)
+              .map((session) => [session.id, { type: "running" }]),
+          ),
         });
         return;
       }
@@ -368,6 +383,7 @@ export function runFakeOpenCodeServer(options: {
         sessions.set(id, session);
         save(session);
         journal({ action: "session-create", sessionID: id, directory: session.directory });
+        emit("session.created", { sessionID: id });
         json(response, 200, { data: sessionInfo(session) });
         return;
       }
@@ -396,6 +412,21 @@ export function runFakeOpenCodeServer(options: {
       }
       if (request.method === "GET" && rest === "/permission") {
         json(response, 200, { data: session.permissions });
+        return;
+      }
+      if (request.method === "GET" && rest === "/form") {
+        json(response, 200, { data: [] });
+        return;
+      }
+      if (tui && request.method === "POST" && rest === "/fake-disconnect-events") {
+        eventsAvailable = false;
+        for (const stream of streams) stream.end();
+        response.writeHead(204).end();
+        return;
+      }
+      if (tui && request.method === "POST" && rest === "/fake-reconnect-events") {
+        eventsAvailable = true;
+        response.writeHead(204).end();
         return;
       }
       if (request.method === "POST" && rest === "/prompt") {

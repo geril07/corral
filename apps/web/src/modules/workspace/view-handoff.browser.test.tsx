@@ -339,13 +339,14 @@ test("a busy terminal keeps its chat action discoverable but refuses it until id
   });
   await vi.waitFor(() => expect(real.sessions.getSnapshot().loaded).toBe(true));
   const task = { ...seededTask(project.id, project.path), primarySessionId: "agent-oc" };
-  const showStatus = (status: AgentStatus) =>
+  const showStatus = (status: AgentStatus | null) =>
     sessions.set({
       loaded: true,
       sessions: [
         {
           ...seededSession("agent-oc", task.id, "opencode", "terminal", status),
           terminalId: "terminal-oc",
+          ...(status === null ? { terminalActivityUnconfirmed: true } : {}),
         },
       ],
     });
@@ -388,6 +389,14 @@ test("a busy terminal keeps its chat action discoverable but refuses it until id
     await userEvent.keyboard("{Enter}");
     await expect.element(menu).toBeVisible();
     expect(setView).not.toHaveBeenCalled();
+
+    showStatus(null);
+    await expect.element(action).toBeDisabled();
+    await expect
+      .element(
+        page.getByRole("tooltip").getByText("Could not confirm that the terminal agent is idle."),
+      )
+      .toBeVisible();
 
     showStatus({ state: "idle", updatedAt: 3 });
     await expect.element(action).toBeEnabled();

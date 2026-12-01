@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { useFakeAgents } from "../../test/fake-agents.ts";
 import { isRecord } from "../../test/json.ts";
-import { addProject } from "../../test/project-fixture.ts";
+import { addProject, addTask } from "../../test/project-fixture.ts";
 import { useServer } from "../../test/server-fixture.ts";
 import { sessionsOf } from "../../test/session-helpers.ts";
 
@@ -324,6 +324,7 @@ test("a chat view opened after the terminal never repeats the prompt of a sessio
   await api.sessions.setView({ id: session.id, view: "terminal", size: SIZE });
   const terminal = await api.sessions.restart({ id: session.id, size: SIZE });
   expect(terminal).toMatchObject({ view: "terminal", terminalId: expect.any(String) });
+  await expect.poll(async () => (await sessionNow(api, session.id))?.status?.state).toBe("idle");
 
   const chat = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
   expect(chat).toMatchObject({ view: "chat", terminalId: expect.any(String) });
@@ -350,8 +351,9 @@ test("OpenCode keeps a blocked turn and its request when switching back to chat 
 
   const opened = await api.sessions.setView({ id: session.id, view: "terminal", size: SIZE });
   expect(opened).toMatchObject({ view: "terminal", terminalId: expect.any(String) });
-  // The terminal leg must not erase what the chat driver reported or stop its future reports.
-  expect((await sessionNow(api, session.id))?.status?.state).toBe("blocked");
+  await expect
+    .poll(async () => (await sessionNow(api, session.id))?.status?.state, { timeout: 10_000 })
+    .toBe("blocked");
   const chat = { id: session.id, view: "chat", size: SIZE } as const;
   await expect(api.sessions.setView(chat)).rejects.toMatchObject({
     code: "BAD_REQUEST",
@@ -382,10 +384,68 @@ test("OpenCode keeps a blocked turn and its request when switching back to chat 
   await untilChat(api, session.id, (view) => view.state.turn === "settled", "the settled turn");
   await expect
     .poll(async () => (await sessionNow(api, session.id))?.status?.state, { timeout: 10_000 })
-    .toBe("done");
+    .toBe("idle");
   expect(await api.sessions.setView(chat)).toMatchObject({
     view: "chat",
     terminalId: opened.terminalId,
     state: "running",
   });
 });
+
+test("a terminal-first OpenCode session blocks its first chat switch on native work and requests", async () => {
+  const { api, task } = await addTask(server, "Terminal first");
+  const start = () => api.sessions.start({ taskId: task.id, kind: "opencode", size: SIZE });
+  const terminal = await start();
+  const sibling = await start();
+  const client = await server.attach(terminal.terminalId!);
+  const current = () => sessionNow(api, terminal.id);
+  const openChat = () => api.sessions.setView({ id: terminal.id, view: "chat", size: SIZE });
+  const waitStatus = async (expected: { state: string; kind?: string }) => {
+    await expect
+      .poll(async () => (await current())?.status, { timeout: 10_000 })
+      .toMatchObject(expected);
+  };
+  await waitStatus({ state: "idle" });
+  await client.waitForScreen("fake opencode ready");
+
+  client.type("disconnect-events\n");
+  await expect.poll(async () => (await current())?.terminalActivityUnconfirmed).toBe(true);
+  await expect(openChat()).rejects.toMatchObject({
+    code: "BAD_REQUEST",
+    data: { message: "Could not confirm that the terminal agent is idle." },
+  });
+  client.type("prompt hold\n");
+  await client.waitForScreen("fake opencode accepted prompt hold: 200");
+  client.type("reconnect-events\n");
+  // The execution-start event was missed; the reconnect snapshot must still see the turn.
+  await waitStatus({ state: "working" });
+  await expect(openChat()).rejects.toMatchObject({
+    code: "BAD_REQUEST",
+    data: { message: "Wait for the agent to finish in the terminal." },
+  });
+  expect((await sessionNow(api, sibling.id))?.status?.state).toBe("idle");
+
+  client.type("interrupt\n");
+  await waitStatus({ state: "idle" });
+  client.type("prompt ask\n");
+  await waitStatus({ state: "blocked", kind: "permission" });
+  await expect(openChat()).rejects.toMatchObject({
+    code: "BAD_REQUEST",
+    data: { message: "Answer the agent in the terminal first." },
+  });
+  expect(await current()).toMatchObject({
+    view: "terminal",
+    terminalId: terminal.terminalId,
+    agentSessionId: terminal.agentSessionId,
+  });
+  expect((await openCodeJournal()).filter((row) => row["action"] === "permission-reply")).toEqual(
+    [],
+  );
+
+  client.type("allow\n");
+  await waitStatus({ state: "idle" });
+  expect(await openChat()).toMatchObject({
+    view: "chat",
+    agentSessionId: terminal.agentSessionId,
+  });
+}, 25_000);

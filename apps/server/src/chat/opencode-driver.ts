@@ -18,6 +18,8 @@ import {
   newOpenCodeMessageId,
   type OpenCodeAction,
 } from "./opencode-projection.ts";
+import { openCodeAuthHeaders } from "./opencode-server.ts";
+import { ServerSentEvents } from "./server-sent-events.ts";
 import type { ChatTimeline } from "./timeline.ts";
 
 /** What OpenCode's chat frontend is started with: the launch, its server and the deadlines. */
@@ -227,7 +229,7 @@ export class OpenCodeDriver implements ChatDriver {
       // a server that has not answered yet is bounded by the ready/request deadlines.
       const response = await fetch(this.#url("/api/event"), {
         headers: {
-          ...this.#authHeaders(),
+          ...openCodeAuthHeaders(this.#request.server!),
           accept: "text/event-stream",
           "cache-control": "no-cache",
         },
@@ -468,19 +470,12 @@ export class OpenCodeDriver implements ChatDriver {
     return `${this.#request.server!.url}${path}`;
   }
 
-  #authHeaders(): Record<string, string> {
-    const credentials = Buffer.from(`opencode:${this.#request.server!.password}`).toString(
-      "base64",
-    );
-    return { authorization: `Basic ${credentials}` };
-  }
-
   /** One JSON request to the server; a non-2xx answer is its typed error with the status. */
   async #json(method: string, path: string, body?: unknown): Promise<unknown> {
     const response = await fetch(this.#url(path), {
       method,
       headers: {
-        ...this.#authHeaders(),
+        ...openCodeAuthHeaders(this.#request.server!),
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         accept: "application/json",
       },
@@ -522,43 +517,6 @@ function detailOf(text: string, status: number): string {
     // Not JSON: the text itself is the best description there is.
   }
   return text === "" ? `the opencode server answered ${status}` : text;
-}
-
-/** A minimal SSE parser: LF frames, `data:` lines, `:` comments (the heartbeat) ignored. */
-class ServerSentEvents {
-  #buffer = "";
-
-  push(chunk: string): unknown[] {
-    this.#buffer += chunk;
-    const events: unknown[] = [];
-    let boundary = frameBoundary(this.#buffer);
-    while (boundary !== undefined) {
-      const frame = this.#buffer.slice(0, boundary.index);
-      this.#buffer = this.#buffer.slice(boundary.index + boundary.length);
-      const data = frame
-        .split("\n")
-        .filter((line) => line.startsWith("data:"))
-        .map((line) => line.slice(5).trimStart())
-        .join("\n");
-      if (data !== "") {
-        try {
-          events.push(JSON.parse(data));
-        } catch {
-          // A frame that is not JSON is not ours to interpret; the next one may be.
-        }
-      }
-      boundary = frameBoundary(this.#buffer);
-    }
-    return events;
-  }
-}
-
-function frameBoundary(text: string): { index: number; length: number } | undefined {
-  const lf = text.indexOf("\n\n");
-  const crlf = text.indexOf("\r\n\r\n");
-  if (lf < 0 && crlf < 0) return undefined;
-  if (crlf >= 0 && (lf < 0 || crlf < lf)) return { index: crlf, length: 4 };
-  return { index: lf, length: 2 };
 }
 
 function typeOfEvent(event: unknown): string | undefined {

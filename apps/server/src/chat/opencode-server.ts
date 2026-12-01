@@ -8,6 +8,11 @@ export interface OpenCodeServerAddress {
   password: string;
 }
 
+export function openCodeAuthHeaders(server: OpenCodeServerAddress): Record<string, string> {
+  const credentials = Buffer.from(`opencode:${server.password}`).toString("base64");
+  return { authorization: `Basic ${credentials}` };
+}
+
 /** What starting a client of the server needs; every leg of a session's launch supplies its own. */
 export interface OpenCodeServerLaunch {
   /** The `opencode` executable the server runs; the same one the session's clients run. */

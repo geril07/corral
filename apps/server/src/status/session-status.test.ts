@@ -186,7 +186,8 @@ test("the HTTP channel takes a report from the agent's launch and nothing else",
   expect(url.origin).toBe(`http://${new URL(server.url.replace("ws:", "http:")).host}`);
   expect(url.pathname).toBe(`/sessions/${session.id}/status`);
 
-  // Refused reports leave no trace; the accepted one after them is the only status ever seen.
+  await watcher.until((status) => status?.state === "idle", "the native status snapshot");
+  // Refused HTTP reports leave no trace after the native idle snapshot.
   expect((await post(agent, JSON.stringify({ state: "working" }), "wrong")).status).toBe(403);
   expect((await post(agent, JSON.stringify({ state: "working" }), null)).status).toBe(401);
   expect((await post(agent, "{not json")).status).toBe(400);
@@ -214,8 +215,7 @@ test("the HTTP channel takes a report from the agent's launch and nothing else",
   expect(accepted.status).toBe(204);
   await watcher.until((status) => status?.state === "blocked", "blocked");
 
-  expect(watcher.statuses).toEqual([
-    null,
+  expect(watcher.statuses.filter((status) => status !== null && status.state !== "idle")).toEqual([
     { state: "blocked", kind: "permission", message: "Run rm?", updatedAt: expect.any(Number) },
   ]);
   void api;
