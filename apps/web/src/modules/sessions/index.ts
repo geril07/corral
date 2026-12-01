@@ -21,6 +21,8 @@ export {
   launchProblem,
   launchView,
   chatSupportFor,
+  CHAT_SUPPORT_CHECK_FAILED,
+  CHAT_SUPPORT_CHECK_PENDING,
   launchCurrentModelRow,
   CONFIGURED_DEFAULT,
   CURRENT_ROW_KEY,

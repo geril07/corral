@@ -247,12 +247,11 @@ test("the configured default is one row in the edited scope and is skipped when 
   expect(CONFIGURED_DEFAULT).toBe("Configured default");
 });
 
-test("chat is the default, an explicit terminal setting wins and a missing driver falls back", () => {
-  expect(launchView(config.tasks, "pi", ["pi"])).toBe("chat");
-  expect(
-    launchView({ ...config.tasks, view: { value: "terminal", source: "project" } }, "pi", ["pi"]),
-  ).toBe("terminal");
-  expect(launchView(config.tasks, "claude", ["pi"])).toBe("terminal");
+test("an explicit terminal request works without a Chat answer; only known absence falls back", () => {
+  expect(launchView("chat", "supported")).toBe("chat");
+  expect(launchView("chat", "unsupported")).toBe("terminal");
+  expect(launchView("chat", "unknown")).toBeUndefined();
+  expect(launchView("terminal", "unknown")).toBe("terminal");
 });
 
 test("a launch names no model where nothing is configured or supported", () => {

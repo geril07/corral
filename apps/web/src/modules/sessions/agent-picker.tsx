@@ -21,6 +21,7 @@ import {
   launchChoice,
   launchKey,
   launchProblem,
+  launchView,
   type AgentLaunchChoice,
   type LaunchSelection,
 } from "./launch-choice.ts";
@@ -70,31 +71,27 @@ export function AgentPicker({
   const support = chatSupportFor(selection.kind, chatDrivers, agentAvailability, capabilitiesReady);
   // Unknown chat keeps the chosen view visible but unsendable; confirmed absence falls back to
   // the terminal as before. Neither path waits for the detailed answer before offering Terminal.
-  const unknownChat = wanted === "chat" && support === "unknown";
-  const effectiveView = wanted === "terminal" || support === "unsupported" ? "terminal" : "chat";
+  const effectiveView = launchView(wanted, support) ?? wanted;
   const error =
     launchProblem(selection, profiles, agents) ??
     (conflicted === launchKey(selection) ? profileChanged(selection.profile?.name ?? "") : failure);
   const submit = (target: LaunchSelection) => {
-    if (
-      busy ||
-      unknownChat ||
-      launchProblem(target, profiles, agents) ||
-      conflicted === launchKey(target)
-    )
-      return;
-    setFailure(undefined);
-    setBusy(true);
     const targetSupport = chatSupportFor(
       target.kind,
       chatDrivers,
       agentAvailability,
       capabilitiesReady,
     );
-    // `unknownChat` already held an unconfirmed Chat above; only a known support answer chooses
-    // Chat, and a known absence keeps the existing terminal fallback.
-    const targetView =
-      wanted === "terminal" || targetSupport === "unsupported" ? "terminal" : "chat";
+    const targetView = launchView(wanted, targetSupport);
+    if (
+      busy ||
+      targetView === undefined ||
+      launchProblem(target, profiles, agents) ||
+      conflicted === launchKey(target)
+    )
+      return;
+    setFailure(undefined);
+    setBusy(true);
     void onStart({ ...launchChoice(target), view: targetView })
       .catch((caught: unknown) => {
         if (launchErrorCode(caught) === "LAUNCH_PROFILE_CHANGED") setConflicted(launchKey(target));

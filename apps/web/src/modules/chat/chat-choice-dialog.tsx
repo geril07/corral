@@ -8,6 +8,8 @@ import type { AgentKind, LaunchSnapshot } from "@corral/protocol/rpc";
 import { useState, useSyncExternalStore, type RefObject } from "react";
 import { ModelPicker, type PickerModel } from "../../common/ui/index.ts";
 import {
+  CHAT_SUPPORT_CHECK_FAILED,
+  CHAT_SUPPORT_CHECK_PENDING,
   launchKey,
   launchOptions,
   launchPickerInstances,
@@ -147,8 +149,8 @@ export function ChatChoiceDialog({
   // offer the check again in the same list instead of calling the control unsupported.
   const capabilitiesStatus = chatCapabilitiesUnknown
     ? chatCapabilitiesFailed
-      ? "Could not check the server's chat drivers."
-      : "Checking the server's chat drivers…"
+      ? CHAT_SUPPORT_CHECK_FAILED
+      : CHAT_SUPPORT_CHECK_PENDING
     : undefined;
   return (
     <ModelPicker

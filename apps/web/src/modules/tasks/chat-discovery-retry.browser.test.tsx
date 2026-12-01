@@ -9,11 +9,11 @@ import type { ChatDriverCapabilities } from "@corral/protocol/chat";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { writeConfig } from "../../../test/config-command.ts";
-import { createGitRepo } from "../../../test/git-repo.ts";
 import { prefixThen, realServerClients } from "../../../test/real-client.ts";
 import { appWithProject, promptField, titleField } from "../../../test/task-flows.tsx";
 
 const { newClient } = realServerClients();
+const CHAT_CHECK_FAILED = "Could not check Chat availability.";
 
 const composer = () => page.getByRole("form", { name: "New task" });
 const createButton = () => composer().getByRole("button", { name: /Create task|Creating task/ });
@@ -88,10 +88,10 @@ function withCapabilities(client: CorralClient) {
   };
 }
 
-/** A model catalog that refuses once, then passes the next call to the real server. */
+/** A model catalog that refuses until the user has retried twice. */
 function withCatalogRetry(client: CorralClient): CorralClient {
   const catalog = client.connection.api.models.catalog.bind(client.connection.api.models);
-  let failures = 1;
+  let failures = 2;
   const api = new Proxy(client.connection.api, {
     get(target, property, receiver) {
       if (property !== "models") return Reflect.get(target, property, receiver);
@@ -138,57 +138,52 @@ test("an unknown Chat support failure keeps the prompt and offers Retry or Use T
 
     await agentButton().click();
     const dialog = agentDialog();
-    await expect
-      .element(dialog.getByText("Could not check the server's chat drivers."))
-      .toBeVisible();
+    await expect.element(dialog.getByText(CHAT_CHECK_FAILED)).toBeVisible();
     const retry = dialog.getByRole("button", { name: "Retry", exact: true });
     await retry.click();
     expect(capabilities.retry).toHaveBeenCalledTimes(1);
     // A repeated failure is still a failure with a way out, not a permanent block.
-    await expect
-      .element(dialog.getByText("Could not check the server's chat drivers."))
-      .toBeVisible();
+    await expect.element(dialog.getByText(CHAT_CHECK_FAILED)).toBeVisible();
 
-    // Use Terminal swaps the surface without creating or sending anything; the prompt waits in
-    // the same draft, so a later Chat-default project shows it again.
+    // Opening Terminal starts nothing and gives a direct way back to the same draft.
     await dialog.getByRole("button", { name: "Use Terminal" }).click();
     await expect.element(titleField()).toBeVisible();
     await expect.element(promptField()).not.toBeInTheDocument();
     await expect.element(createButton()).toBeEnabled();
     expect(client.tasks.getSnapshot().tasks).toEqual([]);
 
-    const secondRepo = await createGitRepo("chat-discovery-second");
-    const second = await client.connection.api.projects.add({ path: secondRepo });
-    await vi.waitFor(() =>
-      expect(client.projects.getSnapshot().projects.some((each) => each.id === second.id)).toBe(
-        true,
-      ),
-    );
-    await composer()
-      .getByRole("button", { name: /^Project / })
-      .click();
-    await page.getByRole("option", { name: second.name, exact: true }).click();
+    await composer().getByRole("button", { name: "Back to Chat" }).click();
     await expect.element(promptField()).toHaveValue(prompt);
     await expect.element(createButton()).toBeDisabled();
     expect(client.tasks.getSnapshot().tasks).toEqual([]);
 
+    await agentButton().click();
+    await agentDialog().getByRole("button", { name: "Use Terminal" }).click();
+    await createButton().click();
+    await expect.element(composer()).not.toBeInTheDocument();
+    const [terminalTask] = client.tasks.getSnapshot().tasks;
+    expect(terminalTask).toMatchObject({ prompt: null });
+    expect(
+      client.sessions
+        .getSnapshot()
+        .sessions.find((session) => session.id === terminalTask?.primarySessionId),
+    ).toMatchObject({ kind: "pi", view: "terminal" });
+    await openDraft(project.name);
+    await expect.element(promptField()).toHaveValue(prompt);
+
     // A successful Retry enables the same draft in place: no new selection, prompt or submit.
     await agentButton().click();
     const recovered = agentDialog();
-    await expect
-      .element(recovered.getByText("Could not check the server's chat drivers."))
-      .toBeVisible();
+    await expect.element(recovered.getByText(CHAT_CHECK_FAILED)).toBeVisible();
     capabilities.succeed();
     await recovered.getByRole("button", { name: "Retry", exact: true }).click();
-    await expect
-      .element(recovered.getByText("Could not check the server's chat drivers."))
-      .not.toBeInTheDocument();
+    await expect.element(recovered.getByText(CHAT_CHECK_FAILED)).not.toBeInTheDocument();
     await expect.element(recovered.getByRole("radio", { name: "pi" })).toBeChecked();
     await userEvent.keyboard("{Escape}");
     await expect.element(recovered).not.toBeInTheDocument();
     await expect.element(createButton()).toBeEnabled();
     await expect.element(promptField()).toHaveValue(prompt);
-    expect(client.tasks.getSnapshot().tasks).toEqual([]);
+    expect(client.tasks.getSnapshot().tasks.map((task) => task.id)).toEqual([terminalTask?.id]);
   } finally {
     await screen.unmount();
   }
@@ -210,9 +205,7 @@ test("a confirmed chat driver sends through a failed detailed capabilities reply
     await openDraft(project.name);
     await promptField().fill("Confirmed support still sends");
     await expect.element(createButton()).toBeEnabled();
-    await expect
-      .element(composer().getByText("Could not check the server's chat drivers."))
-      .not.toBeInTheDocument();
+    await expect.element(composer().getByText(CHAT_CHECK_FAILED)).not.toBeInTheDocument();
     await createButton().click();
     await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
     const task = await vi.waitFor(() => {
@@ -247,6 +240,8 @@ test("a failed launch model catalog retries in place without changing or submitt
     const dialog = agentDialog();
     await expect.element(dialog.getByText("Could not load models.")).toBeVisible();
     const retry = dialog.getByRole("button", { name: "Retry", exact: true });
+    await retry.click();
+    await expect.element(dialog.getByText("Could not load models.", { exact: true })).toBeVisible();
     await retry.click();
     await expect.element(dialog.getByRole("option", { name: /Stub Two/ })).toBeVisible();
     await expect.element(dialog).toBeVisible();

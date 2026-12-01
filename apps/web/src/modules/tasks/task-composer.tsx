@@ -26,6 +26,8 @@ import {
 import { ProjectChoiceDialog } from "../projects/index.ts";
 import {
   AgentLaunchPicker,
+  CHAT_SUPPORT_CHECK_FAILED,
+  CHAT_SUPPORT_CHECK_PENDING,
   ChatSupportNotice,
   chatSupportFor,
   defaultLaunch,
@@ -33,6 +35,7 @@ import {
   launchModel,
   launchName,
   launchProblem,
+  launchView,
 } from "../sessions/index.ts";
 import { defaultWorkspace } from "./new-task-defaults.ts";
 import { configuredDefaultProblem, configuredProfileProblem } from "./configured-problem.ts";
@@ -146,8 +149,8 @@ export function TaskComposer({
   // failed check) the config snapshot's build fact still confirms support, and an unlisted agent
   // stays unknown rather than falling back to the terminal.
   const support = chatSupportFor(agent?.kind, chatDrivers, agentAvailability, capabilitiesReady);
-  const chatUnknown = agent !== undefined && support === "unknown";
-  const view = agent !== undefined && support === "supported" ? "chat" : "terminal";
+  const view = launchView("chat", support);
+  const chatUnknown = agent !== undefined && view === undefined;
   const baseRefState = useProjectBaseRefs(loadBaseRefs, projectId);
   const workspace =
     COMPOSER_WORKSPACES.find((choice) => choice.key === draft.workspaceKey) ??
@@ -435,11 +438,9 @@ export function TaskComposer({
             {agentProblem}
           </p>
         )}
-        {chatUnknown && (
+        {chatUnknown && !pickingAgent && (
           <p className="task-composer-note">
-            {capabilitiesFailed
-              ? "Could not check the server's chat drivers."
-              : "Loading agent capabilities…"}
+            {capabilitiesFailed ? CHAT_SUPPORT_CHECK_FAILED : CHAT_SUPPORT_CHECK_PENDING}
           </p>
         )}
         {failure !== undefined && (
@@ -488,10 +489,10 @@ export function TaskComposer({
             launchProblem({ ...agent, model: "" }, profiles, config.agents) !== undefined
           }
           footer={
-            chatUnknown && capabilitiesFailed ? (
+            chatUnknown ? (
               <ChatSupportNotice
                 support={support}
-                failed
+                failed={capabilitiesFailed}
                 onRetry={onRetryCapabilities}
                 action={{
                   label: "Use Terminal",

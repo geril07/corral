@@ -586,7 +586,16 @@ function PickerContent({
                 modelStatus !== undefined &&
                 onRetryStatus !== undefined &&
                 !loading && (
-                  <Button size="sm" variant="outline" onClick={onRetryStatus}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={(event) => {
+                      // The Retry row may disappear while loading; keep the keyboard in this picker.
+                      if (document.activeElement === event.currentTarget)
+                        searchRef.current?.focus();
+                      onRetryStatus();
+                    }}
+                  >
                     Retry
                   </Button>
                 )}
