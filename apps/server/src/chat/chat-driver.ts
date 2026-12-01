@@ -56,6 +56,11 @@ export interface ChatLaunchRequest {
   agentSessionId: string | null;
   /** A new conversation under the id, or the recorded one resumed. */
   how: "start" | "resume";
+  /**
+   * A handoff attach: the conversation already exists, so the driver must join it and refuse
+   * rather than start a new one. A view switch must never silently discard the other view's.
+   */
+  existingConversation?: boolean;
   /** A candidate first prompt; only a launch that finds no conversation hands it over. */
   prompt: string | null;
   /**
@@ -152,6 +157,8 @@ export interface ChatDriverLaunch {
   model: string | null;
   /** The conversation this frontend opens, new or resumed (`Options.sessionId`/`resume`). */
   how: "start" | "resume";
+  /** Whether the conversation must already exist; see `ChatLaunchRequest.existingConversation`. */
+  existingConversation?: boolean;
   prompt: string | null;
   /**
    * The agent's own conversation id this frontend opens, after the driver's argv was built from it

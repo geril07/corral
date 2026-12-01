@@ -1238,6 +1238,9 @@ export class SessionService {
         agentSessionId: stored.agentSessionId,
         // The decision `#launch` already made for this launch, shared with the terminal leg.
         how: resume ? "resume" : "start",
+        // A handoff attaches to the conversation the other view already opened; the driver refuses
+        // rather than starting a new one, which would discard that conversation.
+        ...(awaitReady ? { existingConversation: true } : {}),
         prompt,
         ...(server === undefined ? {} : { server }),
         ...(socket === undefined ? {} : { socket }),
