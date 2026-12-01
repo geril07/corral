@@ -248,6 +248,30 @@ export class ChatService {
   }
 
   /**
+   * Waits until the live frontend has attached to its conversation; `launch` only spawns it.
+   * A frontend that exited before attaching is that launch's failure, with its own sentence.
+   */
+  async whenReady(sessionId: string): Promise<void> {
+    const driver = this.#drivers.get(sessionId);
+    if (driver === undefined)
+      throw new ChatLaunchError(
+        this.#lastExit.get(sessionId) ?? "the chat frontend stopped before it attached",
+      );
+    if (driver.whenReady === undefined) return;
+    try {
+      await driver.whenReady();
+    } catch (error) {
+      throw new ChatLaunchError(messageOf(error));
+    }
+  }
+
+  /** The shared terminal is gone; a driver that deferred a request to it refuses that request now. */
+  terminalClosed(sessionId: string): void {
+    const driver = this.#drivers.get(sessionId);
+    if (driver !== undefined && !driver.closed) driver.terminalClosed?.();
+  }
+
+  /**
    * `chat.watch`: the snapshot and events of a session's frontend. A cursor below the timeline's
    * start — from the frontend this one replaced — is a hole, so the client gets a snapshot; that
    * holds for every watcher and across a server restart because the start is persisted.

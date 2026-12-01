@@ -123,7 +123,9 @@ function viewOffer(
     };
   const target = session.view === "chat" ? "terminal" : "chat";
   const live = driver.terminalView === "both-live";
-  const label = live ? `Open the ${target} view` : `Switch to ${target}`;
+  // Opening the terminal adds a client beside live chat; the reverse retires that terminal once
+  // chat attached, so it replaces the view rather than adding one.
+  const label = live && target === "terminal" ? `Open the ${target} view` : `Switch to ${target}`;
   if (session.terminalId !== null && !terminals.get(session.terminalId)?.exit) {
     const reason = terminalToChatRefusal(session);
     if (reason !== undefined) return { label, reason };
@@ -142,6 +144,7 @@ type DialogState =
       target: SessionView;
       working: boolean;
       waiting: boolean;
+      closingTerminal: boolean;
       origin: DialogOrigin;
     }
   | { kind: "chat-model"; session: Session }
@@ -651,6 +654,29 @@ export function useTaskWorkspace({
         setFailure(offer.reason);
         return;
       }
+      // A both-live switch to chat retires an idle live terminal after chat attaches. Ask first:
+      // the terminal's unsent input cannot be carried over, and Cancel must leave it untouched.
+      const terminal =
+        session.terminalId === null ? undefined : terminalById.get(session.terminalId);
+      const liveTerminal =
+        session.terminalId !== null && (terminal === undefined || terminal.exit === null);
+      if (
+        offer.live &&
+        session.state === "running" &&
+        session.view === "terminal" &&
+        liveTerminal
+      ) {
+        setDialog({
+          kind: "switch-view",
+          session,
+          target: offer.target,
+          working: false,
+          waiting: false,
+          closingTerminal: true,
+          origin,
+        });
+        return;
+      }
       if (!offer.live && session.view === "chat" && session.state === "running") {
         const chat =
           session.id === mainSession?.id
@@ -673,6 +699,7 @@ export function useTaskWorkspace({
             target: offer.target,
             working,
             waiting,
+            closingTerminal: false,
             origin,
           });
           return;
@@ -1332,6 +1359,7 @@ export function useTaskWorkspace({
             target={dialog.target}
             working={dialog.working}
             waiting={dialog.waiting}
+            closingTerminal={dialog.closingTerminal}
             finalFocus={
               dialog.origin === "menu"
                 ? () => firstFocusable(tabFocus(dialog.session.id)) ?? false

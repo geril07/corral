@@ -13,6 +13,8 @@ interface SwitchViewDialogProps {
   working: boolean;
   /** The agent is waiting for an answer, which switching cancels with the frontend. */
   waiting: boolean;
+  /** The switch closes a live terminal, whose unsent input Corral cannot carry into chat. */
+  closingTerminal: boolean;
   /** Resolves once the session runs in the target view; a rejection stays in the dialog. */
   onSwitch: () => Promise<void>;
   /** The tab that opened the dialog; the caller names the live element. */
@@ -21,16 +23,17 @@ interface SwitchViewDialogProps {
 }
 
 /**
- * Asked only while the agent is busy (`prefix v` goes straight through when it is idle): the
- * handoff stops one frontend and starts the other, so an in-flight turn and a request the agent is
- * waiting on cannot survive it. The description names that consequence
- * (`docs/architecture.md`, **Terminal and chat**).
+ * Asked while the agent is busy (a handoff stops one frontend, so an in-flight turn and a pending
+ * request cannot survive it), and when switching to chat closes a live terminal — which may still
+ * hold unsent input. The description names that consequence (`docs/architecture.md`, **Terminal and
+ * chat**).
  */
 export function SwitchViewDialog({
   session,
   target,
   working,
   waiting,
+  closingTerminal,
   onSwitch,
   finalFocus,
   onClose,
@@ -47,7 +50,9 @@ export function SwitchViewDialog({
       ? fromChat
         ? "The agent is working. Switching aborts the turn first."
         : "The agent is working. Switching closes its terminal first; what it has not written is lost."
-      : "";
+      : closingTerminal
+        ? "Switching closes the terminal; unsent input may be lost."
+        : "";
   return (
     <DestructiveTaskDialog
       title={`Switch the ${session.kind} session to ${target}?`}

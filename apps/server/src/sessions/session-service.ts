@@ -394,8 +394,10 @@ export class SessionService {
 
   /**
    * Changes the session's view without recreating its row. Both-live drivers attach the other
-   * frontend to the same agent server; handoff-only drivers stop the previous frontend before
-   * starting the next on the same agent session id.
+   * frontend to the same agent server; switching to chat waits for that attach and then retires an
+   * idle terminal leg, while switching back opens a fresh terminal client on the same conversation.
+   * Handoff-only drivers stop the previous frontend before starting the next on the same agent
+   * session id.
    *
    * During a handoff from chat, a working turn is aborted first so the transcript settles before exit.
    * The conversation is the agent's, so history survives the frontend; in-flight output and pending
@@ -417,12 +419,13 @@ export class SessionService {
       if (stored.view === target) return this.#withTerminal(stored);
       await this.#requireViewSwitchAvailable(stored, target);
       if (stored.state === "running" && this.#bothLive(stored.kind)) {
-        // This agent's two frontends are clients of one server, so opening the other view starts a
-        // client beside the live one instead of stopping what the user is looking at. The session
-        // keeps one tab; the stored view says which frontend the main area shows, and the other
-        // stays live server-side.
-        const live = this.#live.get(id);
-        const attached = target === "chat" ? (live?.chat ?? false) : this.#terminalAlive(id);
+        // This agent's two frontends are clients of one server, so a view can be added beside the
+        // live one. The session keeps one tab; the stored view says which frontend the main area
+        // shows. A chat attach retires an idle terminal once it has joined the same conversation;
+        // the terminal view is then a fresh client, not the retired PTY.
+        const chatWasLive = this.#live.get(id)?.chat ?? false;
+        const terminalWasAlive = this.#terminalAlive(id);
+        const attached = target === "chat" ? chatWasLive : terminalWasAlive;
         if (!attached) {
           try {
             await this.#launch(
@@ -430,9 +433,16 @@ export class SessionService {
               this.#task(stored.taskId),
               size,
               "resume",
-              this.#taskPrompt(stored) ?? null,
+              // A switch attaches to a conversation the other view already opened; the task prompt
+              // belongs to the start that began it and must not be handed over again.
+              null,
+              undefined,
+              // Chat's own readiness is what proves it joined the terminal's conversation before
+              // that terminal may be retired.
+              target === "chat",
             );
           } catch (error) {
+            if (target === "chat" && !chatWasLive) await this.#rollbackChatAttach(id);
             const reason = launchFailureReason(error);
             this.#launchErrors.set(id, reason);
             console.error(
@@ -442,10 +452,20 @@ export class SessionService {
             throw error;
           }
           // A terminal can report new work while the other frontend is attaching.
-          await this.#requireViewSwitchAvailable(stored, target);
+          try {
+            await this.#requireViewSwitchAvailable(stored, target);
+          } catch (error) {
+            if (target === "chat" && !chatWasLive) await this.#rollbackChatAttach(id);
+            throw error;
+          }
+        }
+        if (target === "chat" && terminalWasAlive) {
+          await this.#retireTerminal(id);
+          // A request chat left to that terminal's dialog has no answerer left.
+          this.#chat.terminalClosed(id);
         }
         this.#store.setView(id, target);
-        const activity = live?.openCodeActivity;
+        const activity = this.#live.get(id)?.openCodeActivity;
         if (target === "terminal" && activity !== undefined)
           this.#setOpenCodeTerminalStatus(id, activity.status);
         this.#changes.notify();
@@ -889,6 +909,7 @@ export class SessionService {
     how: "start" | "resume",
     prompt: string | null = null,
     privateLaunch?: PrivateLaunchSpec | null,
+    awaitReady = false,
   ): Promise<void> {
     const adapter = stored.kind === "shell" ? undefined : AGENTS[stored.kind];
     // node-pty does not throw for a missing cwd: the child prints `chdir(2) failed` and exits 1.
@@ -929,6 +950,7 @@ export class SessionService {
         resumable,
         prompt,
         sensitiveValues,
+        awaitReady,
       );
       return;
     }
@@ -1136,6 +1158,7 @@ export class SessionService {
     resume: boolean,
     prompt: string | null,
     sensitiveValues: readonly string[],
+    awaitReady: boolean,
   ): Promise<void> {
     const command = spec.command;
     env["CORRAL_STATUS_URL"] = this.#statusUrl(stored.id);
@@ -1244,6 +1267,9 @@ export class SessionService {
           void this.#exitedByItself(stored.id, live, "chat");
         },
       });
+      // `launch` only spawns the frontend; a caller that retires another frontend needs the
+      // driver's own attach signal, not the return of `start`.
+      if (awaitReady) await this.#chat.whenReady(stored.id);
     } catch (error) {
       await this.#openCodeServers.release(owner);
       await this.#codexServers.release(codexOwnerId, stored.id);
@@ -1328,6 +1354,36 @@ export class SessionService {
       );
       this.#store.setState(stored.id, "stopped");
     }
+  }
+
+  /**
+   * Releases only the chat frontend this request attached. The terminal it was meant to replace
+   * stays as it was, with its PTY, activity observer and owners intact.
+   */
+  async #rollbackChatAttach(id: string): Promise<void> {
+    await this.#chat.stop(id);
+    await this.#openCodeServers.release(openCodeOwner("chat", id));
+    await this.#codexServers.release(codexOwner("chat", id), id);
+    const live = this.#live.get(id);
+    if (live !== undefined) live.chat = false;
+  }
+
+  /**
+   * Retires the terminal leg after chat has joined the same conversation: the PTY, the observer
+   * that reports its activity and that leg's server ownership. The session row and the native
+   * conversation stay. `terminalId` is cleared before the close, so a delayed exit report from
+   * this PTY can never match — and act on — a terminal opened later.
+   */
+  async #retireTerminal(id: string): Promise<void> {
+    const live = this.#live.get(id);
+    const terminalId = live?.terminalId;
+    if (live === undefined || terminalId === null || terminalId === undefined) return;
+    live.terminalId = null;
+    live.openCodeActivity?.close();
+    live.openCodeActivity = undefined;
+    await this.#terminals.close(terminalId);
+    await this.#openCodeServers.release(openCodeOwner("terminal", id));
+    await this.#codexServers.release(codexOwner("terminal", id), id);
   }
 
   /** Kills the session's frontend, closes its terminal and ends the search for its id. */

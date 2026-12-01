@@ -213,6 +213,19 @@ export interface ChatDriver {
    * anyway is treated as one that exited (`ChatService` reports the reason and frees the id).
    */
   start(): void;
+  /**
+   * Resolves once the frontend is attached to the conversation it names — its history rebuilt and
+   * its events subscribed — and rejects when it exits first. A both-live handoff waits for this
+   * before retiring the terminal it shares a server with; `start` returning is not that signal
+   * (a driver hydrates asynchronously). A driver that only replaces a stopped frontend may omit it.
+   */
+  whenReady?(): Promise<void>;
+  /**
+   * The terminal frontend this chat shared a server with is gone. A driver that left a request it
+   * cannot render to that terminal must refuse it visibly now, rather than leave the agent waiting
+   * for an answer no client can give.
+   */
+  terminalClosed?(): void;
   /** Stops it and resolves once it is gone. Called again after a stop, it just awaits. */
   stop(): Promise<void>;
   /** Sends a message and returns the id of the item it became. */
