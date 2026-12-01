@@ -376,6 +376,11 @@ export class OpenCodeDriver implements ChatDriver {
       await this.#json("GET", `/api/session/${encodeURIComponent(session)}`);
     } catch (error) {
       if (!(error instanceof OpenCodeHttpError) || error.status !== 404) throw error;
+      // A handoff must join the terminal's conversation, not recreate an empty one under its id.
+      if (this.#request.existingConversation === true)
+        throw new Error("the opencode server does not know this session's conversation", {
+          cause: error,
+        });
       await this.#json("POST", "/api/session", {
         id: session,
         location: { directory: this.#request.cwd },

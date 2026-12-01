@@ -93,6 +93,12 @@ if (codexRemote?.startsWith("unix://") && !existsSync(codexRemote.slice("unix://
 const rolloutMode = process.env["FAKE_CODEX_ROLLOUT"] ?? "eager";
 const rolloutId = startsConversation ? randomUUID() : undefined;
 
+// A Codex TUI with `--remote` is a client of the session's app-server, as the real one is: it
+// resumes the argv's thread or starts one, so a chat attaching later has a conversation to adopt.
+if (codexRemote?.startsWith("unix://")) {
+  void attachCodexTui(codexRemote.slice("unix://".length), argumentValue(argv, "resume"));
+}
+
 // What the real OpenCode would load from the inline config the server hands it.
 function openCodePlugin(): { configContent: string; pluginDir?: string; pluginPresent: boolean } {
   const configContent = process.env["OPENCODE_CONFIG_CONTENT"] ?? "";
@@ -228,6 +234,43 @@ if (name === "pi" && rpcModeRequested(argv)) {
   startFakePiRpc(argv);
 } else {
   startTuiFake();
+}
+
+/**
+ * Opens the TUI's thread on the app-server, the one thing the terminal leg owns before any turn.
+ * Server requests are the real TUI's dialogs; this stub does not render them, which is also how a
+ * handoff test leaves one for chat to refuse after the terminal goes.
+ */
+async function attachCodexTui(socketPath: string, resumeId: string | undefined): Promise<void> {
+  const { WebSocket: Client } = await import("ws");
+  const socket = new Client(`ws+unix://${socketPath}:/`, { handshakeTimeout: 5000 });
+  let initialized = false;
+  const send = (frame: Record<string, unknown>) => {
+    if (socket.readyState === Client.OPEN) socket.send(JSON.stringify(frame));
+  };
+  socket.on("error", () => undefined);
+  socket.on("open", () =>
+    send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { clientInfo: { name: "fake-tui", version: "0.166.0" } },
+    }),
+  );
+  socket.on("message", (data: Buffer) => {
+    let frame: unknown;
+    try {
+      frame = JSON.parse(data.toString());
+    } catch {
+      return;
+    }
+    if (initialized || typeof frame !== "object" || frame === null || Array.isArray(frame)) return;
+    if ((frame as { id?: unknown }).id !== 1) return;
+    initialized = true;
+    if (resumeId !== undefined)
+      send({ jsonrpc: "2.0", id: 2, method: "thread/resume", params: { threadId: resumeId } });
+    else send({ jsonrpc: "2.0", id: 2, method: "thread/start", params: { cwd: process.cwd() } });
+  });
 }
 
 /** `--mode rpc`, wherever it stands among the launch arguments. */

@@ -92,6 +92,19 @@ async function appServerLaunches(): Promise<Launch[]> {
   return (await agents.launches()).filter((launch) => launch.argv[0] === "app-server");
 }
 
+/** The thread the terminal leg opened on the session's app-server, once it is journaled. */
+async function terminalThread(sessionId: string): Promise<Record<string, unknown>> {
+  const [thread] = await until(
+    async () => {
+      const record = await threadRecord(server.dataDir, sessionId);
+      return record === undefined ? [] : [record];
+    },
+    1,
+    "the terminal's app-server thread",
+  );
+  return thread!;
+}
+
 test(
   "a Codex chat task streams, stores the assigned thread id, and opens its terminal as a second client of one app-server",
   { timeout: 30_000 },
@@ -153,6 +166,8 @@ test(
     await terminal.waitForScreen("fake codex ready");
     const current = async () => (await sessionsOf(api)).find((each) => each.id === session.id);
     const chat = { id: session.id, view: "chat", size: SIZE } as const;
+    // The terminal leg is a client of the app-server and has opened its thread.
+    const thread = await terminalThread(session.id);
 
     terminal.type("osc state=working\n");
     await expect.poll(async () => (await current())?.status?.state).toBe("working");
@@ -170,18 +185,16 @@ test(
     terminal.type("osc state=idle\n");
     await expect.poll(async () => (await current())?.status?.state).toBe("idle");
     const switched = await api.sessions.setView(chat);
-    // Chat joined the session's app-server first; only then is the idle TUI closed.
+    // Chat joined the terminal's thread first; only then is the idle TUI closed.
     expect(switched).toMatchObject({ view: "chat", state: "running" });
     expect(switched.terminalId).toBeNull();
+    expect(switched.agentSessionId).toBe(thread["id"]);
     await terminal.waitForClose();
-    await untilChat(
-      api,
-      session.id,
-      (view) => view.items.length > 0,
-      "the chat frontend on the terminal's app-server",
-    );
+    // The adopted conversation had no turn yet, and the task prompt was not handed over again.
+    const adopted = await timelineOf(api, session.id);
+    expect(adopted.items).toEqual([]);
     expect(await appServerLaunches()).toHaveLength(1);
-    expect((await current())?.agentSessionId).toMatch(/^thr-/);
+    expect((await current())?.agentSessionId).toBe(thread["id"]);
 
     // Back to the terminal: a new PTY, a client of the same app-server, resuming the thread chat
     // opened — the Corral session and the native conversation keep their ids.
@@ -304,39 +317,55 @@ test(
 );
 
 test(
-  "a Codex handoff refuses the requests chat left to the terminal, without answering them for it",
-  { timeout: 30_000 },
+  "a Codex handoff refuses a request chat left to the terminal, without answering it for the user",
+  { timeout: 40_000 },
   async () => {
     const { api, task } = await codexTask("terminal");
     const session = (await sessionsOf(api)).find((each) => each.id === task.primarySessionId)!;
-    const client = await server.attach(session.terminalId!);
-    await client.waitForScreen("fake codex ready");
+    const first = await server.attach(session.terminalId!);
+    await first.waitForScreen("fake codex ready");
+    const thread = await terminalThread(session.id);
 
-    // `thread/start` sends two requests the chat contract cannot render. The terminal was still
-    // attached when they arrived, so chat stayed quiet; when that terminal goes, it must refuse
-    // them visibly rather than leave the app-server waiting for an answer no client can give.
+    const chatView = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
+    expect(chatView).toMatchObject({ view: "chat", terminalId: null });
+    expect(chatView.agentSessionId).toBe(thread["id"]);
+    await first.waitForClose();
+
+    // Back to the terminal: a fresh client stays subscribed beside the live chat, which is when a
+    // request chat cannot render is left to the terminal's own dialog.
+    const back = await api.sessions.setView({ id: session.id, view: "terminal", size: SIZE });
+    expect(back).toMatchObject({ agentSessionId: thread["id"], view: "terminal" });
+    const second = await server.attach(back.terminalId!);
+    await second.waitForScreen("fake codex ready");
+
+    await api.chat.send({ sessionId: session.id, text: "ASK please", mode: "prompt" });
+    await untilChat(
+      api,
+      session.id,
+      (view) => textOf(view).includes("the stub answer") && view.state.turn !== "working",
+      "the turn with its request",
+    );
+    await expect
+      .poll(
+        async () =>
+          (await sessionsOf(api)).find((each) => each.id === session.id)?.status?.state ?? null,
+        { timeout: 10_000 },
+      )
+      .not.toBe("working");
+
+    // Closing that terminal leaves the request with no answerer; chat refuses it visibly instead
+    // of leaving the app-server waiting for a decision the user never made.
     const switched = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
-    expect(switched).toMatchObject({ view: "chat", state: "running" });
-    expect(switched.terminalId).toBeNull();
-    await client.waitForClose();
-    const chatId = switched.agentSessionId;
-    expect(chatId).toMatch(/^thr-/);
-
+    expect(switched).toMatchObject({ view: "chat", terminalId: null });
+    await second.waitForClose();
     const refused = await untilChat(
       api,
       session.id,
       (view) =>
-        view.items.filter((item) => item.kind === "error" && item.text.includes("cannot answer"))
-          .length === 2,
-      "the requests refused after their terminal went",
+        view.items.some((item) => item.kind === "error" && item.text.includes("extra permissions")),
+      "the deferred request refused after its terminal went",
     );
     expect(refused.items.filter((item) => item.kind === "user-request")).toEqual([]);
-
-    // The app-server and its thread survive the handoff: the terminal comes back as a new client
-    // resuming that same conversation.
-    const back = await api.sessions.setView({ id: session.id, view: "terminal", size: SIZE });
-    expect(back).toMatchObject({ id: session.id, agentSessionId: chatId, view: "terminal" });
-    expect(back.terminalId).not.toBe(session.terminalId);
     expect(await appServerLaunches()).toHaveLength(1);
   },
 );
@@ -408,10 +437,11 @@ test(
     const { api, session } = await codexTask("terminal");
     const terminal = await server.attach(session.terminalId!);
     await terminal.waitForScreen("fake codex ready");
+    await terminalThread(session.id);
     const switched = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
     expect(switched).toMatchObject({ view: "chat", terminalId: null });
     await terminal.waitForClose();
-    await untilChat(api, session.id, (view) => view.items.length > 0, "the chat frontend");
+    await timelineOf(api, session.id);
     await expect
       .poll(async () => (await sessionsOf(api)).find((each) => each.id === session.id)?.state, {
         timeout: 10_000,

@@ -25,7 +25,12 @@ function noop(): void {}
 
 /** A pool on a fresh data directory, one driver on it, and what it reported. */
 async function harness(
-  options: { prompt?: string | null; sessionId?: string } = {},
+  options: {
+    prompt?: string | null;
+    sessionId?: string;
+    existingConversation?: boolean;
+    awaitStatus?: boolean;
+  } = {},
 ): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), "corral-opencode-"));
   const servers = new OpenCodeServers({ dataDir: root, readyTimeoutMs: 10_000, exitGraceMs: 500 });
@@ -48,6 +53,7 @@ async function harness(
     env: processEnv(),
     model: null,
     how: "start",
+    existingConversation: options.existingConversation ?? false,
     prompt: options.prompt ?? null,
     agentSessionId: sessionId,
     server,
@@ -60,7 +66,8 @@ async function harness(
   };
   const driver = new OpenCodeDriver(request);
   driver.start();
-  await until(() => statuses.length > 0, "the frontend to report its first state");
+  if (options.awaitStatus !== false)
+    await until(() => statuses.length > 0, "the frontend to report its first state");
   return {
     driver,
     timeline,
@@ -76,6 +83,31 @@ async function harness(
     },
   };
 }
+
+test(
+  "a handoff attach refuses when the shared server lost the session instead of recreating it",
+  { timeout: 20_000 },
+  async () => {
+    const test1 = await harness({
+      sessionId: "ses_not_on_this_server",
+      existingConversation: true,
+      awaitStatus: false,
+    });
+    try {
+      expect(await test1.exited).toContain("does not know this session's conversation");
+      expect(test1.driver.closed).toBe(true);
+      // No empty session was created under the terminal's id behind the user's back.
+      expect(
+        (await journal()).filter(
+          (entry) =>
+            entry["action"] === "session-create" && entry["sessionID"] === "ses_not_on_this_server",
+        ),
+      ).toEqual([]);
+    } finally {
+      await test1.stop();
+    }
+  },
+);
 
 function processEnv(): Record<string, string> {
   return Object.fromEntries(

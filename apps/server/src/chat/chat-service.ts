@@ -185,6 +185,9 @@ export class ChatService {
       cwd: request.cwd,
       env: request.env,
       how: request.how,
+      ...(request.existingConversation === undefined
+        ? {}
+        : { existingConversation: request.existingConversation }),
       prompt: request.prompt,
       model: request.model,
       provider: request.provider,

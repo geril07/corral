@@ -29,6 +29,7 @@ interface Harness {
     provider?: string | null;
     terminalLive?: boolean;
     agentSessionId?: string | null;
+    existingConversation?: boolean;
     onAgentSessionId?: (id: string) => void;
   }): Promise<{
     driver: CodexDriver;
@@ -77,6 +78,7 @@ async function harness(sessionId = "corral-codex-session"): Promise<Harness> {
         env: processEnv(),
         prompt: options.prompt ?? null,
         how: options.agentSessionId === undefined ? "start" : "resume",
+        existingConversation: options.existingConversation ?? false,
         model: options.model ?? null,
         provider: options.provider ?? null,
         terminalLive: options.terminalLive ?? false,
@@ -275,6 +277,27 @@ test(
       });
       await until(() => timeline.state.turn !== "idle", "the adopted conversation");
       expect(reported).toEqual([terminalThread]);
+    } finally {
+      await test1.close();
+    }
+  },
+);
+
+test(
+  "a handoff attach refuses rather than starting a conversation the app-server does not hold",
+  { timeout: 20_000 },
+  async () => {
+    const test1 = await harness("corral-codex-attach");
+    const journalPath = join(test1.root, "server.jsonl");
+    process.env["FAKE_CODEX_SERVER_LOG"] = journalPath;
+    try {
+      const { exited } = await test1.open({
+        agentSessionId: "thr-not-on-this-server",
+        existingConversation: true,
+      });
+      expect(await exited).toContain("no conversation to attach");
+      // Nothing was started: the terminal's conversation is untouched for a retry.
+      expect((await journal(journalPath)).filter((entry) => isRecord(entry["thread"]))).toEqual([]);
     } finally {
       await test1.close();
     }

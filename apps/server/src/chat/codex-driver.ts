@@ -328,6 +328,10 @@ export class CodexDriver implements ChatDriver {
       const resumed = await this.#call("thread/resume", { threadId: adopted });
       return await this.#withTurns(resumed, adopted);
     }
+    // A handoff must join the conversation the terminal opened; starting another one here would
+    // close the terminal and silently replace what the user was talking to.
+    if (this.#request.existingConversation === true)
+      throw new Error("the app-server holds no conversation to attach to");
     const started = await this.#call("thread/start", {
       cwd: this.#request.cwd,
       // The launch's native model and provider, as the terminal's own flags carry them; without
