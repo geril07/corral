@@ -17,12 +17,13 @@ const projectChoice = () => page.getByRole("dialog", { name: "New task" });
 
 /** A client whose chat discovery never answers; a rejected request leaves the same unloaded state. */
 function awaitingChatCapabilities(client: CorralClient): CorralClient {
-  const snapshot = { loaded: false, drivers: [] };
+  const snapshot = { loaded: false, failed: false, drivers: [] };
   return {
     ...client,
     chatCapabilities: {
       subscribe: () => () => undefined,
       getSnapshot: () => snapshot,
+      retry: () => undefined,
       close: () => undefined,
     },
   };

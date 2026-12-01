@@ -1,5 +1,5 @@
 import { ActionId } from "@corral/protocol/config";
-import { useRef, type ComponentProps } from "react";
+import { Fragment, useRef, type ComponentProps } from "react";
 import {
   Command,
   CommandInput,
@@ -67,33 +67,47 @@ function PaletteCommands({
           return (
             <CommandGroup key={group} heading={group}>
               {groupActions.map((action) => {
-                const { label, enabled, reason } = actions[action];
+                const { label, enabled, reason, retry } = actions[action];
                 return (
-                  <CommandItem
-                    key={action}
-                    value={`${action} ${label}`}
-                    disabled={!enabled}
-                    onSelect={() => {
-                      if (!enabled) return;
-                      onChoose(action);
-                      close?.();
-                    }}
-                  >
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span data-palette-label="" className="truncate">
-                        {label}
-                      </span>
-                      {!enabled && reason && (
-                        <span
-                          data-palette-reason=""
-                          className="truncate text-xs text-muted-foreground"
-                        >
-                          {reason}
+                  <Fragment key={action}>
+                    <CommandItem
+                      value={`${action} ${label}`}
+                      disabled={!enabled}
+                      onSelect={() => {
+                        if (!enabled) return;
+                        onChoose(action);
+                        close?.();
+                      }}
+                    >
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span data-palette-label="" className="truncate">
+                          {label}
                         </span>
-                      )}
-                    </span>
-                    <Kbd>{formatBinding(config, action)}</Kbd>
-                  </CommandItem>
+                        {!enabled && reason && (
+                          <span
+                            data-palette-reason=""
+                            className="truncate text-xs text-muted-foreground"
+                          >
+                            {reason}
+                          </span>
+                        )}
+                      </span>
+                      <Kbd>{formatBinding(config, action)}</Kbd>
+                    </CommandItem>
+                    {!enabled && retry !== undefined && (
+                      <CommandItem
+                        value={`${action} ${retry.label}`}
+                        onSelect={() => {
+                          retry.run();
+                          close?.();
+                        }}
+                      >
+                        <span data-palette-recovery="" className="truncate">
+                          {retry.label}
+                        </span>
+                      </CommandItem>
+                    )}
+                  </Fragment>
                 );
               })}
             </CommandGroup>

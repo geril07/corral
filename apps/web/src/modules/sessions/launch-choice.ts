@@ -1,6 +1,7 @@
 import {
   AGENT_LAUNCH_CAPABILITY,
   NATIVE_MODEL_ID,
+  type AgentAvailability,
   type AgentSettings,
   type LaunchProfile,
   type ResolvedTaskSettings,
@@ -216,4 +217,25 @@ export function launchView(
   return settings.view.value === "chat" && kind !== undefined && chatDrivers.includes(kind)
     ? "chat"
     : "terminal";
+}
+
+/**
+ * Whether chat can be offered for an agent, and whether that is a fact or still unknown.
+ * `chat.capabilities` is authoritative once answered; before that (or after a failed retry) the
+ * config snapshot's build fact still confirms support or its absence. An agent the snapshot does
+ * not name stays unknown, so a failed lookup is never read as "terminal only".
+ */
+export type ChatSupport = "supported" | "unsupported" | "unknown";
+
+export function chatSupportFor(
+  kind: AgentKind | undefined,
+  chatDrivers: readonly AgentKind[],
+  availability: readonly AgentAvailability[],
+  capabilitiesReady: boolean,
+): ChatSupport {
+  if (kind === undefined) return "unknown";
+  if (capabilitiesReady) return chatDrivers.includes(kind) ? "supported" : "unsupported";
+  const host = availability.find((candidate) => candidate.kind === kind);
+  if (host === undefined) return "unknown";
+  return host.chatDriver ? "supported" : "unsupported";
 }

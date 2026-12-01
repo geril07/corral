@@ -6,6 +6,7 @@ import { sessionLabels } from "@corral/client/session-labels";
 import {
   taskSettingsFor,
   type ActionId,
+  type AgentAvailability,
   type ClientConfig,
   type LaunchProfile,
 } from "@corral/protocol/config";
@@ -29,6 +30,7 @@ import {
 } from "react";
 import { ADD_SESSION_SELECTOR, requestAreaFocus } from "../../common/focus/index.ts";
 import {
+  Button,
   DropdownMenuItem,
   firstFocusable,
   VisualAddMenu,
@@ -99,8 +101,8 @@ function terminalLabel(terminal: TerminalInfo): string {
   return `${program} · ${folder}`;
 }
 type ViewOffer = { label: string } & (
-  | { target: SessionView; live: boolean; reason?: undefined }
-  | { reason: string }
+  | { target: SessionView; live: boolean; reason?: undefined; retry?: undefined }
+  | { reason: string; retry?: (() => void) | undefined }
 );
 
 /** The view `prefix v` offers this session, or the reason the action is unavailable. */
@@ -108,13 +110,21 @@ function viewOffer(
   session: Session,
   drivers: readonly { kind: AgentKind; terminalView: string }[],
   capabilitiesReady: boolean,
+  capabilitiesFailed: boolean,
+  retryCapabilities: () => void,
   terminals: ReadonlyMap<string, TerminalInfo>,
 ): ViewOffer {
   const genericLabel = ACTION_LABELS["switch-view"];
   if (session.kind === "shell")
     return { label: genericLabel, reason: "A shell runs in a terminal only." };
   if (!capabilitiesReady)
-    return { label: genericLabel, reason: "Waiting for the server's chat drivers." };
+    return capabilitiesFailed
+      ? {
+          label: genericLabel,
+          reason: "Could not check the server's chat drivers.",
+          retry: retryCapabilities,
+        }
+      : { label: genericLabel, reason: "Waiting for the server's chat drivers." };
   const driver = drivers.find((candidate) => candidate.kind === session.kind);
   if (driver === undefined)
     return {
@@ -192,6 +202,9 @@ export function useTaskWorkspace({
   profiles,
   drivers,
   capabilitiesReady,
+  capabilitiesFailed,
+  retryCapabilities,
+  agentAvailability,
   projectPath,
   position,
   active,
@@ -212,6 +225,11 @@ export function useTaskWorkspace({
     terminalView: string;
   }[];
   capabilitiesReady: boolean;
+  /** The latest capabilities question failed; `drivers` may then be an earlier answer. */
+  capabilitiesFailed: boolean;
+  retryCapabilities: () => void;
+  /** What the host says each agent can be; support stays unknown without an entry. */
+  agentAvailability: readonly AgentAvailability[];
   projectPath: string | undefined;
   position: "top" | "bottom";
   active: boolean;
@@ -251,14 +269,35 @@ export function useTaskWorkspace({
     [],
   );
   const [failureState, setFailureState] = useState<
-    { taskId: string | undefined; message: string | undefined } | undefined
+    | {
+        taskId: string | undefined;
+        message: string;
+        /** A local recovery for the refused action, never a switch on its own. */
+        retry?: (() => void) | undefined;
+      }
+    | undefined
   >();
   const failure =
     failureState !== undefined && failureState.taskId === taskId ? failureState.message : undefined;
+  const failureRetry =
+    failureState !== undefined && failureState.taskId === taskId ? failureState.retry : undefined;
   const setFailure = useCallback(
-    (message: string | undefined) => setFailureState({ taskId: taskIdRef.current, message }),
+    (message: string | undefined, retry?: () => void) =>
+      setFailureState(
+        message === undefined
+          ? undefined
+          : { taskId: taskIdRef.current, message, ...(retry === undefined ? {} : { retry }) },
+      ),
     [],
   );
+  // A refusal that carried a check's Retry ends when that check answers: the local sentence and
+  // button must not outlive the failure they described, and no action follows on its own.
+  useEffect(() => {
+    if (!capabilitiesReady) return;
+    if (failureState === undefined || failureState.taskId !== taskId) return;
+    if (failureState.retry === undefined) return;
+    setFailure(undefined);
+  }, [capabilitiesReady, failureState, setFailure, taskId]);
   const fitSize = useRef<TerminalSize>(DEFAULT_SIZE);
   // A terminal id whose tab was just added: the watch may not list it for a frame, and cleanup
   // must not treat that gap as "closed elsewhere".
@@ -649,9 +688,16 @@ export function useTaskWorkspace({
 
   const switchSession = useCallback(
     async (session: Session, origin: DialogOrigin = "key") => {
-      const offer = viewOffer(session, drivers, capabilitiesReady, terminalById);
+      const offer = viewOffer(
+        session,
+        drivers,
+        capabilitiesReady,
+        capabilitiesFailed,
+        retryCapabilities,
+        terminalById,
+      );
       if (offer.reason !== undefined) {
-        setFailure(offer.reason);
+        setFailure(offer.reason, offer.retry);
         return;
       }
       // A both-live switch to chat retires an idle live terminal after chat attaches. Ask first:
@@ -708,12 +754,14 @@ export function useTaskWorkspace({
       await setView(session, offer.target);
     },
     [
+      capabilitiesFailed,
       capabilitiesReady,
       companionChat,
       companionSession?.id,
       drivers,
       mainChat,
       mainSession?.id,
+      retryCapabilities,
       setDialog,
       setFailure,
       setView,
@@ -1009,7 +1057,14 @@ export function useTaskWorkspace({
         const label = labels.get(session.id) ?? session.kind;
         const badge = described.badge === undefined ? undefined : described.badge;
         const stateWord = badge ?? (shown === undefined ? undefined : describeStatus(shown));
-        const offer = viewOffer(session, drivers, capabilitiesReady, terminalById);
+        const offer = viewOffer(
+          session,
+          drivers,
+          capabilitiesReady,
+          capabilitiesFailed,
+          retryCapabilities,
+          terminalById,
+        );
         return [
           {
             id,
@@ -1045,6 +1100,14 @@ export function useTaskWorkspace({
                 >
                   {offer.label}
                 </DropdownMenuItem>
+                {offer.reason !== undefined && offer.retry !== undefined && (
+                  <>
+                    <div className="max-w-64 px-1.5 py-1 text-xs whitespace-normal text-muted-foreground">
+                      {offer.reason}
+                    </div>
+                    <DropdownMenuItem onClick={offer.retry}>Retry chat support</DropdownMenuItem>
+                  </>
+                )}
                 <DropdownMenuItem
                   onClick={() =>
                     setDialog({
@@ -1333,6 +1396,9 @@ export function useTaskWorkspace({
             settings={taskSettingsFor(config, projectPath ?? "")}
             chatDrivers={drivers.map((driver) => driver.kind)}
             capabilitiesReady={capabilitiesReady}
+            capabilitiesFailed={capabilitiesFailed}
+            onRetryCapabilities={retryCapabilities}
+            agentAvailability={agentAvailability}
             onStart={async (choice) => {
               const started = await launch(choice.kind, choice, choice.view);
               addSession(started, task, dialog.group);
@@ -1373,6 +1439,7 @@ export function useTaskWorkspace({
           (() => {
             const chat = chatFor(dialog.session);
             if (chat === undefined || dialog.session.kind === "shell") return null;
+            const driver = drivers.find((candidate) => candidate.kind === dialog.session.kind);
             return (
               <ChatChoiceDialog
                 store={chat.store}
@@ -1381,14 +1448,11 @@ export function useTaskWorkspace({
                 launch={dialog.session.launch}
                 profiles={profiles}
                 agents={config.agents}
-                levelsSupported={
-                  drivers.find((driver) => driver.kind === dialog.session.kind)?.reasoningLevels ??
-                  false
-                }
-                modelSwitchSupported={
-                  drivers.find((driver) => driver.kind === dialog.session.kind)?.modelSwitch ??
-                  false
-                }
+                levelsSupported={driver?.reasoningLevels ?? false}
+                modelSwitchSupported={driver?.modelSwitch ?? false}
+                chatCapabilitiesUnknown={driver === undefined && !capabilitiesReady}
+                chatCapabilitiesFailed={capabilitiesFailed}
+                onRetryChatCapabilities={retryCapabilities}
                 anchor={
                   dialog.session.id === companionSession?.id
                     ? dialog.kind === "chat-model"
@@ -1451,10 +1515,17 @@ export function useTaskWorkspace({
           `This task has only ${focusedSessionCount} session${focusedSessionCount === 1 ? "" : "s"}.`,
         );
   };
-  const switchViewReason =
+  const focusedOffer =
     focusedSession === undefined
-      ? "Select an agent session."
-      : viewOffer(focusedSession, drivers, capabilitiesReady, terminalById).reason;
+      ? undefined
+      : viewOffer(
+          focusedSession,
+          drivers,
+          capabilitiesReady,
+          capabilitiesFailed,
+          retryCapabilities,
+          terminalById,
+        );
   const actionAvailability: Partial<Record<ActionId, ActionAvailability>> = {
     "new-terminal": availabilityOf(hasTask, "Select a task first."),
     "new-agent": availabilityOf(hasTask, "Select a task first."),
@@ -1494,7 +1565,17 @@ export function useTaskWorkspace({
       "Only a running chat session has a reasoning control.",
     ),
     "switch-view":
-      switchViewReason === undefined ? { enabled: true } : availabilityOf(false, switchViewReason),
+      focusedOffer === undefined
+        ? availabilityOf(false, "Select an agent session.")
+        : focusedOffer.reason === undefined
+          ? { enabled: true }
+          : {
+              enabled: false,
+              reason: focusedOffer.reason,
+              ...(focusedOffer.retry === undefined
+                ? {}
+                : { retry: { label: "Retry chat support", run: focusedOffer.retry } }),
+            },
     "close-tab": availabilityOf(focusedTab !== undefined, "Select an agent session."),
     "toggle-companion": { enabled: true },
     "move-tab": availabilityOf(focusedTab !== undefined, "Select an agent session."),
@@ -1513,9 +1594,14 @@ export function useTaskWorkspace({
   return {
     notice:
       failure === undefined && !chatDrafts.storageFailed ? null : (
-        <p className="visual-workspace-alert" role="alert">
-          {failure ?? DRAFT_STORAGE_NOTICE}
-        </p>
+        <div className="visual-workspace-alert flex flex-wrap items-center gap-2" role="alert">
+          <span>{failure ?? DRAFT_STORAGE_NOTICE}</span>
+          {failureRetry !== undefined && (
+            <Button size="sm" variant="outline" onClick={failureRetry}>
+              Retry
+            </Button>
+          )}
+        </div>
       ),
     main:
       layout === undefined ? null : (

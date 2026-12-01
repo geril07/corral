@@ -1,6 +1,7 @@
 export { AgentPicker } from "./agent-picker.tsx";
 export {
   AgentLaunchPicker,
+  ChatSupportNotice,
   LaunchViewControls,
   launchPickerInstances,
 } from "./agent-launch-picker.tsx";
@@ -19,9 +20,11 @@ export {
   launchName,
   launchProblem,
   launchView,
+  chatSupportFor,
   launchCurrentModelRow,
   CONFIGURED_DEFAULT,
   CURRENT_ROW_KEY,
+  type ChatSupport,
   type LaunchSelection,
   type AgentLaunchChoice,
 } from "./launch-choice.ts";

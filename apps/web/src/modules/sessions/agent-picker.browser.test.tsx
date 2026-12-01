@@ -415,3 +415,84 @@ test("a digit beyond the native list does nothing and Enter still starts claude"
 
   expect(onStart).toHaveBeenCalledExactlyOnceWith({ kind: "claude", view: "chat" });
 });
+
+test("an unknown chat check offers Retry by Chat/Terminal and keeps Terminal usable", async () => {
+  const onStart = vi.fn<(choice: AgentLaunchChoice) => Promise<void>>(async () => undefined);
+  const onRetry = vi.fn<() => void>();
+  const picker = (ready: boolean, failed: boolean, drivers: readonly "claude"[]) => (
+    <AgentPicker
+      profiles={profiles}
+      agents={defaultClientConfig("").agents}
+      settings={defaultClientConfig("").tasks}
+      chatDrivers={drivers}
+      capabilitiesReady={ready}
+      capabilitiesFailed={failed}
+      onRetryCapabilities={onRetry}
+      agentAvailability={[]}
+      onStart={onStart}
+      onClose={() => undefined}
+    />
+  );
+  const screen = await render(picker(false, true, []));
+  await expect.element(dialog()).toBeVisible();
+  await dialog().getByRole("radio", { name: "claude" }).click();
+
+  const notice = dialog().getByText("Could not check the server's chat drivers.");
+  await expect.element(notice).toBeVisible();
+  const retry = dialog().getByRole("button", { name: "Retry", exact: true });
+  retry.element().focus();
+  await userEvent.keyboard("{Enter}");
+  expect(onRetry).toHaveBeenCalledTimes(1);
+
+  // Chat is selected but unconfirmed, so Enter does not silently launch the terminal instead.
+  await dialog().getByRole("radio", { name: "claude" }).click();
+  await userEvent.keyboard("{Enter}");
+  expect(onStart).not.toHaveBeenCalled();
+
+  // Terminal is the explicit way out and starts with the same instance.
+  await dialog().getByRole("button", { name: "Open in terminal" }).click();
+  await dialog().getByRole("radio", { name: "claude" }).click();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(onStart).toHaveBeenCalledExactlyOnceWith({ kind: "claude", view: "terminal" }),
+  );
+
+  // The answer arriving enables Chat in place; the picker and its instance stay put.
+  await screen.rerender(picker(true, false, ["claude"]));
+  await expect.element(notice).not.toBeInTheDocument();
+  await expect.element(dialog().getByRole("radio", { name: "claude" })).toBeChecked();
+  await dialog().getByRole("button", { name: "Open in chat" }).click();
+  await dialog().getByRole("radio", { name: "claude" }).click();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(onStart).toHaveBeenLastCalledWith({ kind: "claude", view: "chat" }),
+  );
+});
+
+test("Terminal only is labelled after chat absence is confirmed, not on a failed lookup", async () => {
+  const onStart = vi.fn<(choice: AgentLaunchChoice) => Promise<void>>(async () => undefined);
+  await render(
+    <AgentPicker
+      profiles={profiles}
+      agents={defaultClientConfig("").agents}
+      settings={defaultClientConfig("").tasks}
+      chatDrivers={[]}
+      capabilitiesReady
+      onStart={onStart}
+      onClose={() => undefined}
+    />,
+  );
+  await expect.element(dialog()).toBeVisible();
+  await dialog().getByRole("radio", { name: "claude" }).click();
+  await expect.element(dialog().getByText("Terminal only", { exact: true })).toBeVisible();
+  await expect.element(dialog().getByRole("button", { name: "Open in chat" })).toBeDisabled();
+  await expect
+    .element(dialog().getByText("Could not check the server's chat drivers."))
+    .not.toBeInTheDocument();
+
+  await dialog().getByRole("radio", { name: "claude" }).click();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(onStart).toHaveBeenCalledExactlyOnceWith({ kind: "claude", view: "terminal" }),
+  );
+});

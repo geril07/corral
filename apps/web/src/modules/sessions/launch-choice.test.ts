@@ -10,6 +10,7 @@ import { modelKey } from "@corral/protocol/models";
 import {
   CONFIGURED_DEFAULT,
   CURRENT_ROW_KEY,
+  chatSupportFor,
   configuredDefaultRow,
   defaultLaunch,
   launchCurrentModelRow,
@@ -98,6 +99,22 @@ test("configured profiles win, model overrides stay explicit and payloads pin th
     'The profile "Gateway" is no longer in the config file. Choose an agent or another profile.',
   );
   expect(launchChoice(selection).expectedProfileRevision).toBe("3");
+});
+
+test("chat support is the detailed answer, else the config fact, and unlisted stays unknown", () => {
+  const availability = [
+    { kind: "pi", found: true, chatDriver: true },
+    { kind: "claude", found: true, chatDriver: false },
+  ] as const;
+  // Before the detailed answer, or after its failure, the config's build fact still confirms.
+  expect(chatSupportFor("pi", [], availability, false)).toBe("supported");
+  expect(chatSupportFor("claude", [], availability, false)).toBe("unsupported");
+  // No entry is not "terminal only": a failed lookup must keep the choice open.
+  expect(chatSupportFor("codex", [], availability, false)).toBe("unknown");
+  // An answered `chat.capabilities` is authoritative over the snapshot's own copy.
+  expect(chatSupportFor("pi", [], availability, true)).toBe("unsupported");
+  expect(chatSupportFor("pi", ["pi"], availability, true)).toBe("supported");
+  expect(chatSupportFor(undefined, [], availability, false)).toBe("unknown");
 });
 
 test("without a usable default profile the configured agent wins, then the first enabled native agent", () => {

@@ -1,5 +1,9 @@
 import type { ChatStoreSnapshot } from "@corral/client/chat-state";
 import type { ChatStore } from "@corral/client/chat-store";
+import type {
+  ChatCapabilitiesSnapshot,
+  ChatCapabilitiesStore,
+} from "@corral/client/chat-capabilities-store";
 import type { CorralClient } from "@corral/client/corral-client";
 import type { SessionsSnapshot } from "@corral/client/sessions-store";
 import { Store } from "@corral/client/store";
@@ -18,11 +22,14 @@ const { newClient } = realServerClients();
  * workspace asks for are recorded: `sessions.setView` and the two chat calls. The server's own
  * sessions are untouched, so this file leaves nothing behind on the shared server.
  */
-function seededClient(options: {
-  drivers: "claude" | "pi" | "opencode";
-  turn: "idle" | "working";
-  bothLive?: boolean;
-}) {
+function seededClient(
+  options: {
+    drivers: "claude" | "pi" | "opencode";
+    turn: "idle" | "working";
+    bothLive?: boolean;
+  },
+  capabilitiesStore?: ChatCapabilitiesStore,
+) {
   const real = newClient();
   // `sessions.setView` is recorded and answered by the test, which decides when the server's
   // reply lands: in between, the main area is the handoff notice.
@@ -58,6 +65,7 @@ function seededClient(options: {
   });
   const capabilities = {
     loaded: true,
+    failed: false,
     drivers: [
       {
         kind: options.drivers,
@@ -104,9 +112,10 @@ function seededClient(options: {
     connection: { ...real.connection, api },
     // The offer is the server's answer: this file flips it to prove the client does not decide
     // by agent kind on its own (D7). One snapshot object, as a real store holds one.
-    chatCapabilities: {
+    chatCapabilities: capabilitiesStore ?? {
       subscribe: () => () => {},
       getSnapshot: () => capabilities,
+      retry: () => {},
       close: () => {},
     },
     openChat: () => chatStore,
@@ -210,6 +219,107 @@ test("prefix v is offered by what chat.capabilities says, and the palette says w
       }),
     );
     // An idle session switches at once; the routed shell has no separate switching pane.
+    releaseSetView();
+  } finally {
+    tasks.set({ loaded: true, tasks: [] });
+    sessions.set({ loaded: true, sessions: [] });
+    chatStore.close();
+    expect(real.sessions.getSnapshot().sessions).toEqual([]);
+  }
+});
+
+test("a failed chat check retries locally from the shortcut, menu and palette without switching", async () => {
+  const snapshot = new Store<ChatCapabilitiesSnapshot>({
+    loaded: false,
+    failed: true,
+    drivers: [],
+  });
+  const retry = vi.fn<() => void>(() =>
+    snapshot.set({
+      loaded: true,
+      failed: false,
+      drivers: [
+        {
+          kind: "pi",
+          steer: true,
+          followUp: true,
+          approvals: true,
+          modelSwitch: true,
+          reasoningLevels: true,
+          terminalView: "handoff-only",
+        },
+      ],
+    }),
+  );
+  const capabilities: ChatCapabilitiesStore = {
+    subscribe: snapshot.subscribe,
+    getSnapshot: snapshot.getSnapshot,
+    retry,
+    close: () => {},
+  };
+  const { client, real, tasks, sessions, setView, chatStore, releaseSetView } = seededClient(
+    { drivers: "pi", turn: "idle" },
+    capabilities,
+  );
+  const { repo } = await appWithProject(client);
+  const project = await vi.waitFor(() => {
+    const found = real.projects.getSnapshot().projects.find((each) => each.path === repo);
+    if (found === undefined) throw new Error("the project is not in the list yet");
+    return found;
+  });
+  await vi.waitFor(() => expect(real.sessions.getSnapshot().loaded).toBe(true));
+  const task = seededTask(project.id, project.path);
+  const reason = "Could not check the server's chat drivers.";
+
+  try {
+    tasks.set({ loaded: true, tasks: [task] });
+    sessions.set({
+      loaded: true,
+      sessions: [seededSession("agent-pi", task.id, "pi", "terminal")],
+    });
+    await openSeededTask("Handoff");
+    const tab = page.getByRole("tab", { name: /^pi/ });
+    await expect.element(tab).toBeVisible();
+
+    // The shortcut refuses into the task's own line with Retry, not a global notice or a switch.
+    await prefixThen("v");
+    await expect.element(page.getByText(reason)).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+    expect(setView).not.toHaveBeenCalled();
+
+    // The same reason and recovery sit beside the action in the session menu.
+    await tab.click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "Session actions for pi" });
+    await expect.element(menu).toBeVisible();
+    await expect
+      .element(menu.getByRole("menuitem", { name: "Switch view (chat or terminal)" }))
+      .toBeDisabled();
+    await expect.element(menu.getByText(reason)).toBeVisible();
+    await expect.element(menu.getByRole("menuitem", { name: "Retry chat support" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+
+    // The palette keeps the action disabled with the same sentence and adds the retry row.
+    await prefixThen(" ");
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    const viewAction = palette.getByRole("option", { name: /Switch view/ });
+    await expect.element(viewAction).toBeDisabled();
+    await expect.element(viewAction.getByText(reason)).toBeVisible();
+    await palette.getByRole("option", { name: "Retry chat support" }).click();
+    expect(retry).toHaveBeenCalledTimes(1);
+    await expect.element(palette).not.toBeInTheDocument();
+    // Recovery removes the stale refusal and changes nothing else; the switch is still explicit.
+    await expect.element(page.getByText(reason)).not.toBeInTheDocument();
+    expect(setView).not.toHaveBeenCalled();
+
+    await prefixThen("v");
+    await vi.waitFor(() =>
+      expect(setView).toHaveBeenCalledWith({
+        id: "agent-pi",
+        view: "chat",
+        size: expect.objectContaining({ cols: expect.any(Number) }),
+      }),
+    );
     releaseSetView();
   } finally {
     tasks.set({ loaded: true, tasks: [] });

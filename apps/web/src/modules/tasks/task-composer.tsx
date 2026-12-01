@@ -1,5 +1,6 @@
 import {
   taskSettingsFor,
+  type AgentAvailability,
   type AgentKind,
   type ClientConfig,
   type ConfigProblem,
@@ -25,6 +26,8 @@ import {
 import { ProjectChoiceDialog } from "../projects/index.ts";
 import {
   AgentLaunchPicker,
+  ChatSupportNotice,
+  chatSupportFor,
   defaultLaunch,
   launchChoice,
   launchModel,
@@ -55,6 +58,11 @@ export interface TaskComposerProps {
   profiles: readonly LaunchProfile[];
   chatDrivers: readonly AgentKind[];
   capabilitiesReady: boolean;
+  /** The latest `chat.capabilities` question failed; the config's build fact may still answer. */
+  capabilitiesFailed: boolean;
+  onRetryCapabilities: () => void;
+  /** What the host says each agent can be; support stays unknown without an entry. */
+  agentAvailability: readonly AgentAvailability[];
   draft: TaskComposerDraft;
   onDraftChange: (draft: TaskComposerDraft) => void;
   onCreate: (input: CreateTaskInput) => void;
@@ -84,6 +92,9 @@ export function TaskComposer({
   profiles,
   chatDrivers,
   capabilitiesReady,
+  capabilitiesFailed,
+  onRetryCapabilities,
+  agentAvailability,
   draft,
   onDraftChange,
   onCreate,
@@ -131,7 +142,12 @@ export function TaskComposer({
     configuredProfileProblem(configProblems, settingsPath, settings.profile.value) ??
     configuredDefaultProblem(settings, config.agents);
   // This surface already resolved to Chat. The project's default can change while the draft is open.
-  const view = agent !== undefined && chatDrivers.includes(agent.kind) ? "chat" : "terminal";
+  // The detailed capabilities answer is authoritative when it exists; before that (or after a
+  // failed check) the config snapshot's build fact still confirms support, and an unlisted agent
+  // stays unknown rather than falling back to the terminal.
+  const support = chatSupportFor(agent?.kind, chatDrivers, agentAvailability, capabilitiesReady);
+  const chatUnknown = agent !== undefined && support === "unknown";
+  const view = agent !== undefined && support === "supported" ? "chat" : "terminal";
   const baseRefState = useProjectBaseRefs(loadBaseRefs, projectId);
   const workspace =
     COMPOSER_WORKSPACES.find((choice) => choice.key === draft.workspaceKey) ??
@@ -162,7 +178,7 @@ export function TaskComposer({
     !creating &&
     !projectMissing &&
     promptText !== "" &&
-    (agent === undefined || (agentProblem === undefined && capabilitiesReady));
+    (agent === undefined || (agentProblem === undefined && !chatUnknown));
 
   const submit = () => {
     if (!ready || projectMissing) return;
@@ -419,8 +435,12 @@ export function TaskComposer({
             {agentProblem}
           </p>
         )}
-        {!capabilitiesReady && agent !== undefined && (
-          <p className="task-composer-note">Loading agent capabilities…</p>
+        {chatUnknown && (
+          <p className="task-composer-note">
+            {capabilitiesFailed
+              ? "Could not check the server's chat drivers."
+              : "Loading agent capabilities…"}
+          </p>
         )}
         {failure !== undefined && (
           <p className="task-composer-error" role="alert">
@@ -466,6 +486,19 @@ export function TaskComposer({
           blocked={
             agentProblem !== undefined ||
             launchProblem({ ...agent, model: "" }, profiles, config.agents) !== undefined
+          }
+          footer={
+            chatUnknown && capabilitiesFailed ? (
+              <ChatSupportNotice
+                support={support}
+                failed
+                onRetry={onRetryCapabilities}
+                action={{
+                  label: "Use Terminal",
+                  onClick: () => onDraftChange({ ...draft, surface: "terminal" }),
+                }}
+              />
+            ) : undefined
           }
         />
       )}
