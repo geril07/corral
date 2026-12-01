@@ -384,14 +384,14 @@ test("a supplied branch or directory names the other new worktree name without r
   const titled = await api.tasks.create({
     projectId: project.id,
     title: "My own label",
-    workspace: { type: "new-branch", directory: "oauth-work" },
+    workspace: { type: "new-branch", directory: "OAuth Work" },
   });
   expect(titled).toMatchObject({
     title: "My own label",
     titleSource: "user",
     branch: "oauth-work",
   });
-  expect(basename(titled.workspacePath)).toBe("oauth-work");
+  expect(basename(titled.workspacePath)).toBe("OAuth Work");
 
   const onlyTitle = await api.tasks.create({
     projectId: project.id,
@@ -406,15 +406,23 @@ test("a supplied branch or directory names the other new worktree name without r
   });
   expect(basename(onlyTitle.workspacePath)).toBe(onlyTitle.branch);
 
-  // Both explicit names are honored, and the existing branch keeps its own name.
+  const both = await create({
+    type: "new-branch",
+    branch: "feature/both",
+    directory: "Both Names",
+  });
+  expect(both.branch).toBe("feature/both");
+  expect(basename(both.workspacePath)).toBe("Both Names");
+
+  // The existing branch keeps its own name.
   runGit(project.path, "branch", "keep-me");
   const existing = await api.tasks.create({
     projectId: project.id,
     agent: { kind: "claude", view: "terminal" },
-    workspace: { type: "existing-branch", branch: "keep-me", directory: "keep-checkout" },
+    workspace: { type: "existing-branch", branch: "keep-me", directory: "Keep Checkout" },
   });
   expect(existing).toMatchObject({ title: "keep-me", branch: "keep-me", titleSource: "generated" });
-  expect(basename(existing.workspacePath)).toBe("keep-checkout");
+  expect(basename(existing.workspacePath)).toBe("Keep Checkout");
   expect(branches(project.path)).toContain("keep-me");
 });
 
@@ -488,6 +496,7 @@ test("an invalid, existing or unresolvable branch or base fails with GIT_FAILED 
     { type: "new-branch", branch: "main" },
     { type: "new-branch", baseBranch: "no-such-base" },
     { type: "new-branch", directory: "a/b" },
+    { type: "new-branch", directory: "a\0b" },
     { type: "existing-branch", branch: "no-such-branch" },
   ] as const;
   for (const workspace of attempts) {

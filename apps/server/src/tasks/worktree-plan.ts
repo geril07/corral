@@ -2,6 +2,7 @@ import type { CreateTaskInput } from "@corral/protocol/rpc";
 import {
   branchConflict,
   branchNameTaken,
+  directoryName,
   localNameOfRemote,
   sanitizeSlug,
   slugifyTitle,
@@ -23,10 +24,10 @@ export interface WorktreeNaming {
 }
 
 /**
- * How a task's worktree gets its branch. `slug` names the worktree directory before sanitizing:
- * the task's slug when the branch name is derived, the branch name when the user chose one.
+ * The chosen branch and validated directory basename. Directory collision suffixes are allocated
+ * against the filesystem, separately from branch collisions.
  */
-export type WorktreePlan = { slug: string } & (
+export type WorktreePlan = { directory: string } & (
   | { kind: "new-branch"; branch: string; base: string }
   /** `remoteBranch` is `origin/x`; the new local branch `branch` tracks it. */
   | { kind: "track-remote"; branch: string; remoteBranch: string }
@@ -77,7 +78,7 @@ export function worktreeDirectoryProblem(directory: string): string | undefined 
   // separator would move the worktree outside the root the user configured.
   if (name.includes("/") || name.includes("\\"))
     return `'${directory}' is a path; a worktree directory name is a single basename`;
-  if (name === "." || name === "..")
+  if (name === "." || name === ".." || name.includes("\0"))
     return `'${directory}' is not a usable worktree directory name`;
   return undefined;
 }
@@ -112,7 +113,12 @@ export function planWorktree(
           problem: `a branch named '${blocking}' blocks every branch under the prefix '${prefix}'`,
         };
       const branch = uniqueName(`${prefix}${slug}`, (name) => branchNameTaken(name, local));
-      return { kind: "new-branch", branch, base, slug: workspace.directory ?? slug };
+      return {
+        kind: "new-branch",
+        branch,
+        base,
+        directory: workspace.directory ?? directoryName(slug),
+      };
     }
     const problem = chosenBranchProblem(workspace.branch, local);
     if (problem !== undefined) return { problem };
@@ -120,24 +126,32 @@ export function planWorktree(
       kind: "new-branch",
       branch: workspace.branch,
       base,
-      slug: workspace.directory ?? workspace.branch,
+      directory: workspace.directory ?? directoryName(workspace.branch),
     };
   }
 
   const { branch } = workspace;
   if (local.has(branch))
-    return { kind: "existing-branch", branch, slug: workspace.directory ?? branch };
+    return {
+      kind: "existing-branch",
+      branch,
+      directory: workspace.directory ?? directoryName(branch),
+    };
   if (context.branches.remote.includes(branch)) {
     const localName = localNameOfRemote(branch);
     if (local.has(localName))
-      return { kind: "existing-branch", branch: localName, slug: workspace.directory ?? localName };
+      return {
+        kind: "existing-branch",
+        branch: localName,
+        directory: workspace.directory ?? directoryName(localName),
+      };
     const problem = chosenBranchProblem(localName, local);
     if (problem !== undefined) return { problem };
     return {
       kind: "track-remote",
       branch: localName,
       remoteBranch: branch,
-      slug: workspace.directory ?? localName,
+      directory: workspace.directory ?? directoryName(localName),
     };
   }
   return { problem: `no such branch: ${branch}` };
