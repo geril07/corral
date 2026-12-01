@@ -1,4 +1,5 @@
 import type { StatusReport } from "@corral/protocol/status-report";
+import { get, type IncomingMessage } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { openCodeAuthHeaders, type OpenCodeServerAddress } from "./opencode-server.ts";
@@ -115,48 +116,49 @@ export class OpenCodeTerminalActivity {
   }
 
   async #stream(signal: AbortSignal): Promise<void> {
-    const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), READ_TIMEOUT_MS).unref();
-    const response = await fetch(`${this.#server.url}/api/event`, {
-      headers: { ...openCodeAuthHeaders(this.#server), accept: "text/event-stream" },
-      signal: AbortSignal.any([signal, deadline.signal]),
-    }).finally(() => clearTimeout(timer));
-    if (!response.ok || response.body === null) {
-      await response.body?.cancel();
+    // Aborting an open Undici response can emit an unhandled socket error.
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const request = get(
+        `${this.#server.url}/api/event`,
+        { headers: { ...openCodeAuthHeaders(this.#server), accept: "text/event-stream" }, signal },
+        resolve,
+      );
+      const timer = setTimeout(
+        () => request.destroy(new Error("OpenCode event stream timed out")),
+        READ_TIMEOUT_MS,
+      ).unref();
+      request.once("error", reject);
+      request.once("response", () => clearTimeout(timer));
+      request.once("close", () => clearTimeout(timer));
+    });
+    if (response.statusCode !== 200) {
+      response.destroy();
       return;
     }
-    const reader = response.body.getReader();
     const parser = new ServerSentEvents();
-    const decoder = new TextDecoder();
-    try {
-      for (;;) {
-        // oxlint-disable-next-line no-await-in-loop -- parse SSE chunks in stream order
-        const { done, value } = await reader.read();
-        if (done || signal.aborted) return;
-        let changed = false;
-        for (const raw of parser.push(decoder.decode(value, { stream: true }))) {
-          const { data: event } = Event.safeParse(raw);
-          if (event === undefined) continue;
-          if (event.type === "server.connected") {
-            this.#connected = true;
-          } else if (
-            !activityEvents.has(event.type) ||
-            (event.data.sessionID ?? event.data.form?.sessionID) !== this.#sessionId
-          ) {
-            continue;
-          }
-          changed = true;
+    const chunks: AsyncIterable<unknown> = response.setEncoding("utf8");
+    for await (const chunk of chunks) {
+      if (typeof chunk !== "string") continue;
+      let changed = false;
+      for (const raw of parser.push(chunk)) {
+        const { data: event } = Event.safeParse(raw);
+        if (event === undefined) continue;
+        if (event.type === "server.connected") {
+          this.#connected = true;
+        } else if (
+          !activityEvents.has(event.type) ||
+          (event.data.sessionID ?? event.data.form?.sessionID) !== this.#sessionId
+        ) {
+          continue;
         }
-        if (changed) void this.confirm();
+        changed = true;
       }
-    } finally {
-      await reader.cancel().catch(() => undefined);
-      reader.releaseLock();
+      if (changed) void this.confirm();
     }
   }
 
   async #readStatus(): Promise<StatusReport> {
-    const signal = AbortSignal.any([this.#lifetime.signal, AbortSignal.timeout(READ_TIMEOUT_MS)]);
+    const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
     const headers = { ...openCodeAuthHeaders(this.#server), accept: "application/json" };
     const get = async (path: string): Promise<unknown> => {
       const response = await fetch(`${this.#server.url}${path}`, { headers, signal });
