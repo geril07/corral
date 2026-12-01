@@ -21,7 +21,8 @@ import { openCodeServerArgs } from "../agents/opencode.ts";
 import type { ChatService } from "../chat/chat-service.ts";
 import { ChatLaunchError, type ChatSubject } from "../chat/chat-errors.ts";
 import type { CodexServers } from "../chat/codex-server.ts";
-import type { OpenCodeServers } from "../chat/opencode-server.ts";
+import type { OpenCodeServerAddress, OpenCodeServers } from "../chat/opencode-server.ts";
+import { OpenCodeTerminalActivity } from "../chat/opencode-terminal-activity.ts";
 import {
   codexHome,
   watchForCodexSession,
@@ -113,6 +114,7 @@ interface Live {
   chatStatusToken: string;
   /** Once this launch has had an HTTP report accepted, its OSC 7501 reports no longer change the status. */
   reportedOverHttp: boolean;
+  openCodeActivity?: OpenCodeTerminalActivity | undefined;
   /** A terminal leg that fell back to OpenCode's own private server because the shared one could not start. */
   standaloneOpenCode: boolean;
   /**
@@ -413,7 +415,7 @@ export class SessionService {
       const stored = this.#stored(id);
       const target = this.#viewFor(stored.kind, view);
       if (stored.view === target) return this.#withTerminal(stored);
-      this.#requireViewSwitchAvailable(stored, target);
+      await this.#requireViewSwitchAvailable(stored, target);
       if (stored.state === "running" && this.#bothLive(stored.kind)) {
         // This agent's two frontends are clients of one server, so opening the other view starts a
         // client beside the live one instead of stopping what the user is looking at. The session
@@ -440,9 +442,12 @@ export class SessionService {
             throw error;
           }
           // A terminal can report new work while the other frontend is attaching.
-          this.#requireViewSwitchAvailable(stored, target);
+          await this.#requireViewSwitchAvailable(stored, target);
         }
         this.#store.setView(id, target);
+        const activity = live?.openCodeActivity;
+        if (target === "terminal" && activity !== undefined)
+          this.#setOpenCodeTerminalStatus(id, activity.status);
         this.#changes.notify();
         return this.#withTerminal(this.#stored(id));
       }
@@ -479,12 +484,18 @@ export class SessionService {
     });
   }
 
-  #requireViewSwitchAvailable(stored: StoredSession, target: SessionView): void {
+  async #requireViewSwitchAvailable(stored: StoredSession, target: SessionView): Promise<void> {
     if (target !== "chat" || !this.#terminalAlive(stored.id)) return;
+    const activity = this.#live.get(stored.id)?.openCodeActivity;
+    const observed = activity === undefined ? undefined : await activity.confirm();
+    if (!this.#terminalAlive(stored.id)) return;
     const reason = terminalToChatRefusal({
       view: stored.view,
       state: stored.state,
-      status: this.#statuses.get(stored.id) ?? null,
+      status: observed
+        ? statusFromReport(observed, Date.now())
+        : (this.#statuses.get(stored.id) ?? null),
+      ...(observed === null ? { terminalActivityUnconfirmed: true } : {}),
     });
     if (reason !== undefined) throw new SessionViewBusyError(reason);
   }
@@ -657,6 +668,7 @@ export class SessionService {
   async shutDown(): Promise<void> {
     await this.#queue.run(async () => undefined);
     this.#shuttingDown = true;
+    for (const live of this.#live.values()) live.openCodeActivity?.close();
     // Closing stdin is pi's orderly shutdown; a child that outlives the server is killed with its
     // group, so no chat frontend keeps writing a session file after this server is gone.
     await this.#chat.closeAll();
@@ -681,10 +693,14 @@ export class SessionService {
   }
 
   #withTerminal(stored: StoredSession): Session {
+    const live = this.#live.get(stored.id);
     return {
       ...stored,
-      terminalId: this.#live.get(stored.id)?.terminalId ?? null,
+      terminalId: live?.terminalId ?? null,
       status: this.#statuses.get(stored.id) ?? null,
+      ...(stored.view === "terminal" && live?.openCodeActivity?.status === null
+        ? { terminalActivityUnconfirmed: true }
+        : {}),
       launchError: this.#launchErrors.get(stored.id) ?? null,
     };
   }
@@ -919,6 +935,7 @@ export class SessionService {
     const input: CreateTerminalInput = { cwd: task.workspacePath, size };
     const previous = liveBefore;
     let standalone = previous?.standaloneOpenCode ?? false;
+    let openCodeServer: OpenCodeServerAddress | undefined;
     let standaloneCodex = false;
     let codexChatReason: string | undefined;
     // The conversation this terminal leg opens: the recorded one when it can be resumed, else none
@@ -968,15 +985,13 @@ export class SessionService {
         // start falls back to OpenCode's own private one and its status plugin; that session cannot
         // open chat (two servers would be two writers on one conversation) until it is stopped and
         // started again.
-        let server: { url: string; password: string } | undefined;
         try {
-          server = await this.#openCodeServer("terminal", stored, task, command, env);
+          openCodeServer = await this.#openCodeServer("terminal", stored, task, command, env);
         } catch (error) {
           if (error instanceof ChatLaunchError)
             throw new LaunchSpawnError(stored.kind, error.message);
-          server = undefined;
         }
-        if (server === undefined) {
+        if (openCodeServer === undefined) {
           standalone = true;
           const plugin = this.#openCode.launch(env);
           if (plugin) {
@@ -984,8 +999,8 @@ export class SessionService {
             Object.assign(env, plugin.env);
           }
         } else {
-          env["OPENCODE_SERVER_PASSWORD"] = server.password;
-          args = [...openCodeServerArgs(server.url), ...args];
+          env["OPENCODE_SERVER_PASSWORD"] = openCodeServer.password;
+          args = [...openCodeServerArgs(openCodeServer.url), ...args];
         }
       }
       if (stored.kind === "codex") {
@@ -1085,6 +1100,16 @@ export class SessionService {
     live.standaloneCodex = standaloneCodex;
     live.codexChatReason = codexChatReason;
     this.#live.set(stored.id, live);
+    if (openCodeServer !== undefined && recordedConversationId !== null) {
+      live.openCodeActivity = new OpenCodeTerminalActivity(
+        openCodeServer,
+        recordedConversationId,
+        (status) => {
+          if (this.#live.get(stored.id) === live && this.#store.get(stored.id)?.view === "terminal")
+            this.#setOpenCodeTerminalStatus(stored.id, status);
+        },
+      );
+    }
     this.#launchErrors.delete(stored.id);
     void this.#terminals
       .get(info.id)
@@ -1203,7 +1228,11 @@ export class SessionService {
         },
         onStatus: (status) => {
           const current = this.#live.get(stored.id);
-          if (current?.chat && current.chatStatusToken === statusToken)
+          if (
+            current?.chat &&
+            current.chatStatusToken === statusToken &&
+            (current.openCodeActivity === undefined || this.#store.get(stored.id)?.view === "chat")
+          )
             this.#setStatus(stored.id, status);
         },
         onExit: (reason) => {
@@ -1238,6 +1267,8 @@ export class SessionService {
       await live.discovery?.finish();
       live.discovery = undefined;
       if (leg === "terminal") {
+        live.openCodeActivity?.close();
+        live.openCodeActivity = undefined;
         // The terminal keeps its place in the registry and this session's id: an exited terminal
         // is still listed until it is closed or the session starts again.
         await this.#openCodeServers.release(openCodeOwner("terminal", sessionId));
@@ -1304,6 +1335,7 @@ export class SessionService {
       await this.#codexServers.release(codexOwner("chat", id), id);
     }
     if (live.terminalId !== null) {
+      live.openCodeActivity?.close();
       await this.#terminals.close(live.terminalId);
       await this.#openCodeServers.release(openCodeOwner("terminal", id));
       await this.#codexServers.release(codexOwner("terminal", id), id);
@@ -1317,6 +1349,13 @@ export class SessionService {
     if (status) this.#statuses.set(id, status);
     else this.#statuses.delete(id);
     this.#changes.notify();
+  }
+
+  #setOpenCodeTerminalStatus(id: string, status: StatusReport | null): void {
+    const current = this.#statuses.get(id) ?? null;
+    const next = status === null ? null : statusFromReport(status, Date.now());
+    if (sameStatus(current, next)) this.#changes.notify();
+    else this.#setStatus(id, next);
   }
 
   /** A session whose process is gone: `stopped`, unless it is a Codex session whose id was never learned. */
