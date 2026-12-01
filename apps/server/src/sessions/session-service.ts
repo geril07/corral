@@ -1100,6 +1100,8 @@ export class SessionService {
     live.standaloneCodex = standaloneCodex;
     live.codexChatReason = codexChatReason;
     this.#live.set(stored.id, live);
+    live.openCodeActivity?.close();
+    live.openCodeActivity = undefined;
     if (openCodeServer !== undefined && recordedConversationId !== null) {
       live.openCodeActivity = new OpenCodeTerminalActivity(
         openCodeServer,
@@ -1114,7 +1116,7 @@ export class SessionService {
     void this.#terminals
       .get(info.id)
       ?.whenExitRecorded()
-      .then(() => this.#exitedByItself(stored.id, live, "terminal"));
+      .then(() => this.#exitedByItself(stored.id, live, { terminalId: info.id }));
   }
 
   /**
@@ -1261,12 +1263,17 @@ export class SessionService {
    * The session's process ended on its own: no status change from the server, only what the agent
    * reported. A chat session's frontend is gone with it; a terminal stays listed until it is closed.
    */
-  #exitedByItself(sessionId: string, live: Live, leg: "chat" | "terminal"): Promise<void> {
+  #exitedByItself(
+    sessionId: string,
+    live: Live,
+    leg: "chat" | { terminalId: string },
+  ): Promise<void> {
     return this.#queue.run(async () => {
       if (this.#shuttingDown || this.#live.get(sessionId) !== live) return;
+      if (leg !== "chat" && leg.terminalId !== live.terminalId) return;
       await live.discovery?.finish();
       live.discovery = undefined;
-      if (leg === "terminal") {
+      if (leg !== "chat") {
         live.openCodeActivity?.close();
         live.openCodeActivity = undefined;
         // The terminal keeps its place in the registry and this session's id: an exited terminal
