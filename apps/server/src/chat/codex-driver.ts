@@ -70,7 +70,7 @@ export class CodexDriver implements ChatDriver {
    * Requests this client left to a live terminal's dialog. The app-server sent them to every
    * client and the first answer wins, so staying quiet is right only while that terminal is there.
    */
-  readonly #terminalRequests = new Map<string, string>();
+  readonly #terminalRequests = new Set<string>();
   #socket: WebSocket | undefined;
   #nextId = 1;
   #threadId: string | null;
@@ -95,14 +95,8 @@ export class CodexDriver implements ChatDriver {
     return this.#ready.promise;
   }
 
-  /**
-   * The terminal that shared this app-server is gone. A request chat deferred to that terminal's
-   * dialog has no answerer left, so it is refused visibly instead of parking the turn.
-   */
-  terminalClosed(): void {
-    const deferred = [...this.#terminalRequests];
-    this.#terminalRequests.clear();
-    for (const [requestId, method] of deferred) this.#refuseUnanswerable(requestId, method);
+  get pendingTerminalRequests(): boolean {
+    return this.#terminalRequests.size > 0;
   }
 
   get closed(): boolean {
@@ -475,14 +469,9 @@ export class CodexDriver implements ChatDriver {
    */
   #answerUnanswerable(requestId: string, method: string): void {
     if (this.#terminalLive()) {
-      this.#terminalRequests.set(requestId, method);
+      this.#terminalRequests.add(requestId);
       return;
     }
-    this.#refuseUnanswerable(requestId, method);
-  }
-
-  #refuseUnanswerable(requestId: string, method: string): void {
-    this.#terminalRequests.delete(requestId);
     this.#send({
       jsonrpc: "2.0",
       id: numericId(requestId),

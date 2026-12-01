@@ -426,8 +426,8 @@ export class SessionService {
         const chatWasLive = this.#live.get(id)?.chat ?? false;
         const terminalWasAlive = this.#terminalAlive(id);
         const attached = target === "chat" ? chatWasLive : terminalWasAlive;
-        if (!attached) {
-          try {
+        try {
+          if (!attached) {
             await this.#launch(
               { ...stored, view: target },
               this.#task(stored.taskId),
@@ -441,28 +441,31 @@ export class SessionService {
               // that terminal may be retired.
               target === "chat",
             );
-          } catch (error) {
-            if (target === "chat" && !chatWasLive) await this.#rollbackChatAttach(id);
-            const reason = launchFailureReason(error);
-            this.#launchErrors.set(id, reason);
-            console.error(
-              `corral-server: could not open the ${target} view of session ${stored.id} (${stored.kind}): ${reason}`,
-              launchDiagnostic(error),
-            );
-            throw error;
           }
+          if (target === "chat") await this.#chat.whenReady(id);
+        } catch (error) {
+          if (target === "chat" && !chatWasLive) await this.#rollbackChatAttach(id);
+          const failure =
+            error instanceof ChatLaunchError
+              ? new LaunchSpawnError(stored.kind, error.message)
+              : error;
+          const reason = launchFailureReason(failure);
+          this.#launchErrors.set(id, reason);
+          console.error(
+            `corral-server: could not open the ${target} view of session ${stored.id} (${stored.kind}): ${reason}`,
+            launchDiagnostic(failure),
+          );
+          throw failure;
+        }
+        if (target === "chat" && terminalWasAlive) {
           // A terminal can report new work while the other frontend is attaching.
           try {
             await this.#requireViewSwitchAvailable(stored, target);
           } catch (error) {
-            if (target === "chat" && !chatWasLive) await this.#rollbackChatAttach(id);
+            if (!chatWasLive) await this.#rollbackChatAttach(id);
             throw error;
           }
-        }
-        if (target === "chat" && terminalWasAlive) {
           await this.#retireTerminal(id);
-          // A request chat left to that terminal's dialog has no answerer left.
-          this.#chat.terminalClosed(id);
         }
         this.#store.setView(id, target);
         const activity = this.#live.get(id)?.openCodeActivity;
@@ -509,11 +512,14 @@ export class SessionService {
     const activity = this.#live.get(stored.id)?.openCodeActivity;
     const observed = activity === undefined ? undefined : await activity.confirm();
     if (!this.#terminalAlive(stored.id)) return;
+    const report = this.#chat.hasPendingTerminalRequests(stored.id)
+      ? ({ state: "blocked" } as const)
+      : observed;
     const reason = terminalToChatRefusal({
       view: stored.view,
       state: stored.state,
-      status: observed
-        ? statusFromReport(observed, Date.now())
+      status: report
+        ? statusFromReport(report, Date.now())
         : (this.#statuses.get(stored.id) ?? null),
       ...(observed === null ? { terminalActivityUnconfirmed: true } : {}),
     });
@@ -909,7 +915,7 @@ export class SessionService {
     how: "start" | "resume",
     prompt: string | null = null,
     privateLaunch?: PrivateLaunchSpec | null,
-    awaitReady = false,
+    existingConversation = false,
   ): Promise<void> {
     const adapter = stored.kind === "shell" ? undefined : AGENTS[stored.kind];
     // node-pty does not throw for a missing cwd: the child prints `chdir(2) failed` and exits 1.
@@ -950,7 +956,7 @@ export class SessionService {
         resumable,
         prompt,
         sensitiveValues,
-        awaitReady,
+        existingConversation,
       );
       return;
     }
@@ -1158,7 +1164,7 @@ export class SessionService {
     resume: boolean,
     prompt: string | null,
     sensitiveValues: readonly string[],
-    awaitReady: boolean,
+    existingConversation: boolean,
   ): Promise<void> {
     const command = spec.command;
     env["CORRAL_STATUS_URL"] = this.#statusUrl(stored.id);
@@ -1240,7 +1246,7 @@ export class SessionService {
         how: resume ? "resume" : "start",
         // A handoff attaches to the conversation the other view already opened; the driver refuses
         // rather than starting a new one, which would discard that conversation.
-        ...(awaitReady ? { existingConversation: true } : {}),
+        ...(existingConversation ? { existingConversation: true } : {}),
         prompt,
         ...(server === undefined ? {} : { server }),
         ...(socket === undefined ? {} : { socket }),
@@ -1267,12 +1273,9 @@ export class SessionService {
           void this.#openCodeServers.release(owner);
           void this.#codexServers.release(codexOwnerId, stored.id);
           if (reason !== null) this.#launchErrors.set(stored.id, reason);
-          void this.#exitedByItself(stored.id, live, "chat");
+          void this.#exitedByItself(stored.id, live, { chatStatusToken: statusToken });
         },
       });
-      // `launch` only spawns the frontend; a caller that retires another frontend needs the
-      // driver's own attach signal, not the return of `start`.
-      if (awaitReady) await this.#chat.whenReady(stored.id);
     } catch (error) {
       await this.#openCodeServers.release(owner);
       await this.#codexServers.release(codexOwnerId, stored.id);
@@ -1295,14 +1298,19 @@ export class SessionService {
   #exitedByItself(
     sessionId: string,
     live: Live,
-    leg: "chat" | { terminalId: string },
+    leg: { chatStatusToken: string } | { terminalId: string },
   ): Promise<void> {
     return this.#queue.run(async () => {
       if (this.#shuttingDown || this.#live.get(sessionId) !== live) return;
-      if (leg !== "chat" && leg.terminalId !== live.terminalId) return;
+      if (
+        "terminalId" in leg
+          ? leg.terminalId !== live.terminalId
+          : leg.chatStatusToken !== live.chatStatusToken
+      )
+        return;
       await live.discovery?.finish();
       live.discovery = undefined;
-      if (leg !== "chat") {
+      if ("terminalId" in leg) {
         live.openCodeActivity?.close();
         live.openCodeActivity = undefined;
         // The terminal keeps its place in the registry and this session's id: an exited terminal
