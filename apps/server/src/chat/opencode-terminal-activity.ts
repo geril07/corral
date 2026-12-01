@@ -120,16 +120,18 @@ export class OpenCodeTerminalActivity {
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const request = get(
         `${this.#server.url}/api/event`,
-        { headers: { ...openCodeAuthHeaders(this.#server), accept: "text/event-stream" }, signal },
+        { headers: { ...openCodeAuthHeaders(this.#server), accept: "text/event-stream" } },
         resolve,
       );
-      const timer = setTimeout(
-        () => request.destroy(new Error("OpenCode event stream timed out")),
-        READ_TIMEOUT_MS,
-      ).unref();
+      const disconnect = () => request.destroy();
+      const timer = setTimeout(disconnect, READ_TIMEOUT_MS).unref();
       request.once("error", reject);
       request.once("response", () => clearTimeout(timer));
-      request.once("close", () => clearTimeout(timer));
+      request.once("close", () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", disconnect);
+      });
+      signal.addEventListener("abort", disconnect, { once: true });
     });
     if (response.statusCode !== 200) {
       response.destroy();
@@ -160,7 +162,7 @@ export class OpenCodeTerminalActivity {
   async #readStatus(): Promise<StatusReport> {
     const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
     const headers = { ...openCodeAuthHeaders(this.#server), accept: "application/json" };
-    const get = async (path: string): Promise<unknown> => {
+    const readJson = async (path: string): Promise<unknown> => {
       const response = await fetch(`${this.#server.url}${path}`, { headers, signal });
       if (response.ok) return response.json();
       await response.body?.cancel();
@@ -170,9 +172,9 @@ export class OpenCodeTerminalActivity {
     // The stream has no replay cursor. Snapshot on attach, reconnect and relevant events so a
     // missed start or approval cannot be mistaken for an idle session.
     const [active, permissions, forms] = await Promise.all([
-      get("/api/session/active").then((value) => ActiveSessions.parse(value).data),
-      get(`${session}/permission`).then((value) => PendingRequests.parse(value).data),
-      get(`${session}/form`).then((value) => PendingRequests.parse(value).data),
+      readJson("/api/session/active").then((value) => ActiveSessions.parse(value).data),
+      readJson(`${session}/permission`).then((value) => PendingRequests.parse(value).data),
+      readJson(`${session}/form`).then((value) => PendingRequests.parse(value).data),
     ]);
     if (permissions.length > 0) return { state: "blocked", kind: "permission" };
     if (forms.length > 0) return { state: "blocked", kind: "question" };
