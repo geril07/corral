@@ -40,7 +40,6 @@ test("settling a task shelves it while its agent keeps working, and unsettling s
   await expect.poll(() => unwrappedScreenText(window)).toContain("fake claude got: first-prompt");
   const claudeLaunches = () => readLaunches(stateDir).filter((launch) => launch.agent === "claude");
   const [started] = claudeLaunches();
-  const claudeId = started?.argv[1];
   expect(started?.argv[0]).toBe("--session-id");
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyC");
@@ -70,9 +69,7 @@ test("settling a task shelves it while its agent keeps working, and unsettling s
   await expect(claudeTab()).toBeVisible();
   await expect(shellTab()).toBeVisible();
   // Un-settling starts nothing: the agent process was never stopped, so it is still the first launch.
-  await expect
-    .poll(() => claudeLaunches().map((launch) => launch.argv))
-    .toEqual([["--session-id", claudeId]]);
+  await expect.poll(claudeLaunches).toEqual([started]);
   expect(isAlive(started!.pid)).toBe(true);
   await claudeTab().click();
   await expect.poll(() => screenText(window)).toContain("fake claude ready");

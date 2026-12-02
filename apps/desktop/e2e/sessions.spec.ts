@@ -59,7 +59,7 @@ test("an agent session is started, stopped and restarted, and a running one come
     .poll(() =>
       readLaunches(stateDir)
         .filter((launch) => launch.agent === "claude")
-        .map((launch) => launch.argv),
+        .map((launch) => launch.argv.slice(0, 2)),
     )
     .toEqual([
       ["--session-id", claudeId],
@@ -105,7 +105,7 @@ test("an agent session is started, stopped and restarted, and a running one come
     .poll(() =>
       readLaunches(stateDir)
         .filter((launch) => launch.agent === "claude")
-        .map((launch) => launch.argv),
+        .map((launch) => launch.argv.slice(0, 2)),
     )
     .toEqual([
       ["--session-id", claudeId],

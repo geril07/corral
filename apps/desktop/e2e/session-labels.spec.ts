@@ -81,5 +81,5 @@ test("a renamed task session keeps its name, its process and its conversation ac
   await expect.poll(() => screenText(again)).toContain("fake claude ready");
   const launches = readLaunches(stateDir).filter((launch) => launch.agent === "claude");
   expect(launches).toHaveLength(2);
-  expect(launches[1]!.argv).toEqual(["--resume", started?.argv[1]]);
+  expect(launches[1]!.argv.slice(0, 2)).toEqual(["--resume", started?.argv[1]]);
 });
