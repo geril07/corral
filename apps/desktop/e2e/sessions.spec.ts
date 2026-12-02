@@ -1,15 +1,16 @@
 import { expect } from "@playwright/test";
 import {
-  openAgentSessionPicker,
   addProject,
   createRepo,
   createTerminalTask,
+  newTaskView,
   openedWindow,
   screenText,
   sessionTab,
   sessionTabs,
   startShell,
   taskCard,
+  titleField,
   unwrappedScreenText,
   writeConfig,
 } from "./app-helpers.ts";
@@ -42,11 +43,15 @@ test("an agent session is started, stopped and restarted, and a running one come
   const claudeId = started?.argv[1];
   expect(started?.argv[0]).toBe("--session-id");
 
-  // Stop keeps the session in the list; restart resumes the conversation.
-  await window.keyboard.press("Alt+KeyA");
-  await window.keyboard.press("KeyX");
+  // An agent exits where it runs: typing its own exit command stops it in the list, and Restart
+  // resumes the conversation.
+  await window.keyboard.type("exit");
+  await window.keyboard.press("Enter");
   await expect(session("claude stopped")).toBeVisible();
-  await expect(window.getByRole("region", { name: "stopped session" })).toBeVisible();
+  // The exited terminal stays as the conversation's view, with the chord that resumes it.
+  await expect(window.getByRole("status", { name: "terminal exited" })).toContainText(
+    "Press alt+a r.",
+  );
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyR");
   await expect(session("claude")).toHaveAttribute("aria-selected", "true");
@@ -62,15 +67,19 @@ test("an agent session is started, stopped and restarted, and a running one come
     ]);
   await expect.poll(() => screenText(window)).toContain("fake claude ready");
 
-  // pi is started and then stopped: it must stay stopped across the restart.
-  await openAgentSessionPicker(window, "terminal");
-  const picker = window.getByRole("dialog", { name: "New agent session" });
-  await expect(picker.getByRole("radio", { name: "claude" })).toBeFocused();
-  await window.keyboard.press("Digit3");
+  // A pi agent that exited must stay stopped across the restart.
+  await window.keyboard.press("Alt+KeyA");
+  await window.keyboard.press("KeyT");
+  await expect(titleField(window)).toBeFocused();
+  await window.getByRole("combobox", { name: /^Agent / }).click();
+  await window.getByRole("listbox").getByRole("option", { name: "pi", exact: true }).click();
+  await titleField(window).fill("Pi task");
+  await newTaskView(window).getByRole("button", { name: "Create task" }).click();
+  await expect(taskCard(window, "Pi task")).toHaveAttribute("aria-current", "true");
   await expect(session("pi")).toHaveAttribute("aria-selected", "true");
   await expect.poll(() => screenText(window)).toContain("fake pi ready");
-  await window.keyboard.press("Alt+KeyA");
-  await window.keyboard.press("KeyX");
+  await window.keyboard.type("exit");
+  await window.keyboard.press("Enter");
   await expect(session("pi stopped")).toBeVisible();
 
   // Quit the app and kill the server and everything under it.
@@ -83,10 +92,13 @@ test("an agent session is started, stopped and restarted, and a running one come
 
   const secondWindow = await openedWindow(await launchApp());
   const restored = (name: string) => sessionTab(secondWindow, name);
+  await taskCard(secondWindow, "Agents").click();
   await expect(restored("claude")).toBeVisible();
   expect(readEndpoint(stateDir)?.pid).not.toBe(serverPid);
   await expect(restored("shell")).toBeVisible();
+  await taskCard(secondWindow, "Pi task").click();
   await expect(restored("pi stopped")).toBeVisible();
+  await taskCard(secondWindow, "Agents").click();
   await restored("claude").click();
   await expect.poll(() => screenText(secondWindow)).toContain("fake claude ready");
   await expect
@@ -106,7 +118,8 @@ test("an agent session is started, stopped and restarted, and a running one come
     ),
   ).toHaveLength(1);
 
-  // The restored agent is live: it answers.
+  // The restored agent is live: it answers. The click puts the keyboard in the terminal.
+  await secondWindow.getByRole("region", { name: "active terminal" }).click();
   await secondWindow.keyboard.type("after-restart");
   await secondWindow.keyboard.press("Enter");
   await expect

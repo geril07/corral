@@ -73,11 +73,11 @@ test("picks up a config file created later, together with its directory", async 
   const watcher = await openWatcher();
 
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(configFile(), '[keys.bindings]\nnew-agent = "z"\n');
+  await writeFile(configFile(), '[keys.bindings]\nnew-terminal = "z"\n');
 
   const state = await watcher.next("the config of the new file");
   expect(state).toMatchObject({ path: configFile(), exists: true, problems: [] });
-  expect(state.config.keys.bindings).toEqual({ ...DEFAULT_BINDINGS, "new-agent": "z" });
+  expect(state.config.keys.bindings).toEqual({ ...DEFAULT_BINDINGS, "new-terminal": "z" });
 });
 
 test("reports an absent file in an existing config directory, then the file", async () => {
@@ -141,14 +141,17 @@ test("an invalid edit is pushed with its problems and keeps the valid entries", 
   const watcher = await openWatcher();
   await mkdir(server.configDir, { recursive: true });
 
-  await writeFile(configFile(), '[keys.bindings]\nnew-agent = "hyper+q"\ntoggle-sidebar = "z"\n');
+  await writeFile(
+    configFile(),
+    '[keys.bindings]\nnew-terminal = "hyper+q"\ntoggle-sidebar = "z"\n',
+  );
   const partial = await watcher.next("the partly invalid config");
   expect(partial.config.keys.bindings["toggle-sidebar"]).toBe("z");
-  expect(partial.config.keys.bindings["new-agent"]).toBe(DEFAULT_BINDINGS["new-agent"]);
+  expect(partial.config.keys.bindings["new-terminal"]).toBe(DEFAULT_BINDINGS["new-terminal"]);
   expect(partial.problems).toEqual([
     {
       severity: "error",
-      path: "keys.bindings.new-agent",
+      path: "keys.bindings.new-terminal",
       message: 'unknown modifier "hyper" in "hyper+q"',
     },
   ]);
@@ -173,9 +176,11 @@ test("an unreadable config file is reported instead of crashing the server", asy
   ]);
 
   await rm(join(server.configDir, "config.toml"), { recursive: true });
-  await writeFile(configFile(), '[keys.bindings]\nnew-agent = "z"\n');
+  await writeFile(configFile(), '[keys.bindings]\nnew-terminal = "z"\n');
 
-  expect((await watcher.next("the readable config")).config.keys.bindings["new-agent"]).toBe("z");
+  expect((await watcher.next("the readable config")).config.keys.bindings["new-terminal"]).toBe(
+    "z",
+  );
 });
 
 test("deleting the file goes back to the defaults", async () => {

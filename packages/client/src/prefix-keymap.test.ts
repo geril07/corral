@@ -77,7 +77,7 @@ test("the config builds the keymap and leaves an unbound action without a key", 
     ...defaultClientConfig(""),
     keys: {
       prefix: "ctrl+b",
-      bindings: { ...DEFAULT_BINDINGS, "new-agent": null, "toggle-sidebar": "z" },
+      bindings: { ...DEFAULT_BINDINGS, "restart-session": null, "toggle-sidebar": "z" },
       direct: { ...DEFAULT_DIRECT_BINDINGS },
     },
   };
@@ -89,7 +89,7 @@ test("the config builds the keymap and leaves an unbound action without a key", 
     action: "new-terminal",
   });
   expect(fromConfig.bindings).toContainEqual({ chord: parseChord("z"), action: "toggle-sidebar" });
-  expect(fromConfig.bindings.some(({ action }) => action === "new-agent")).toBe(false);
+  expect(fromConfig.bindings.some(({ action }) => action === "restart-session")).toBe(false);
 });
 
 test("a binding a same-version daemon does not know is skipped, not parsed", () => {
@@ -110,7 +110,7 @@ test("a keymap from config dispatches the action bound in the file", () => {
     ...defaultClientConfig(""),
     keys: {
       prefix: "alt+a",
-      bindings: { ...DEFAULT_BINDINGS, "new-agent": "a" },
+      bindings: { ...DEFAULT_BINDINGS, "new-terminal": "a" },
       direct: { ...DEFAULT_DIRECT_BINDINGS },
     },
   };
@@ -119,7 +119,7 @@ test("a keymap from config dispatches the action bound in the file", () => {
   expect(resolvePrefixKey(fromConfig, true, key("KeyA"))).toEqual({
     armed: false,
     handled: true,
-    action: "new-agent",
+    action: "new-terminal",
   });
   expect(resolvePrefixKey(fromConfig, true, key("KeyS"))).toEqual({ armed: false, handled: true });
 });

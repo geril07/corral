@@ -276,13 +276,13 @@ test("a failed chat check retries locally from the shortcut, menu and palette wi
     snapshot.set(failed);
     expect(setView).not.toHaveBeenCalled();
 
-    // The same reason and recovery sit beside the action in the session menu.
+    // The menu keeps recovery available before it knows the session supports switching.
     await tab.click({ button: "right" });
     const menu = page.getByRole("menu", { name: "Session actions for pi" });
     await expect.element(menu).toBeVisible();
     await expect
       .element(menu.getByRole("menuitem", { name: "Switch view (chat or terminal)" }))
-      .toBeDisabled();
+      .not.toBeInTheDocument();
     await expect.element(menu.getByText(reason)).toBeVisible();
     const retryMenu = menu.getByRole("menuitem", { name: "Retry chat support" });
     await retryMenu.click();
@@ -581,11 +581,11 @@ test("a busy terminal keeps its chat action discoverable but refuses it until id
     tab.element().focus();
     await userEvent.keyboard("{Shift>}{F10}{/Shift}");
     await expect.element(menu).toBeVisible();
-    await userEvent.keyboard("{Home}{ArrowDown}");
-    await expect.element(action).toHaveFocus();
+    // A disabled row is not a keyboard stop; hovering it still shows the sentence that refuses it.
+    await userEvent.hover(action);
     await expect.element(action).toBeDisabled();
     await expect.element(page.getByRole("tooltip").getByText(blocked)).toBeVisible();
-    await userEvent.keyboard("{Enter}");
+    await action.click({ force: true });
     await expect.element(menu).toBeVisible();
     expect(setView).not.toHaveBeenCalled();
 
@@ -599,8 +599,7 @@ test("a busy terminal keeps its chat action discoverable but refuses it until id
 
     showStatus({ state: "idle", updatedAt: 3 });
     await expect.element(action).toBeEnabled();
-    await expect.element(action).toHaveFocus();
-    await userEvent.keyboard("{Enter}");
+    await action.click();
     // Chat now closes the live TUI once it has attached, so the idle switch asks first.
     const confirm = page.getByRole("alertdialog");
     await expect.element(confirm).toBeVisible();

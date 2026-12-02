@@ -85,17 +85,6 @@ export const promptField = (window: Page) =>
 export const titleField = (window: Page) =>
   newTaskView(window).getByRole("textbox", { name: "Title (optional)" });
 
-/** TUI scenarios opt out of the chat default through the same visible control as a user. */
-export async function openAgentSessionPicker(window: Page, view: "chat" | "terminal") {
-  await window.keyboard.press("Alt+KeyA");
-  await window.keyboard.press("KeyS");
-  const picker = window.getByRole("dialog", { name: "New agent session" });
-  await expect(picker).toBeVisible();
-  await picker.getByRole("button", { name: `Open in ${view}` }).click();
-  await picker.getByRole("radio", { checked: true }).click();
-  return picker;
-}
-
 export async function chooseTaskAgent(window: Page, name: string) {
   await newTaskView(window)
     .getByRole("button", { name: /^Agent / })

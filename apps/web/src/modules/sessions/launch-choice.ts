@@ -18,7 +18,6 @@ export interface AgentLaunchChoice {
   profileId?: string;
   expectedProfileRevision?: string;
   model?: string;
-  view?: TaskView;
 }
 
 /** A user selection pins its profile; live config updates cannot silently substitute a launch. */

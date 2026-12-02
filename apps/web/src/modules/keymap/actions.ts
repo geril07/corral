@@ -46,11 +46,8 @@ export const ACTION_GROUPS: readonly ActionGroup[] = [
 /** Names that do not depend on the current state; the settings surface lists every action. */
 export const ACTION_LABELS: Readonly<Record<ActionId, string>> = {
   "new-terminal": "New terminal",
-  "new-agent": "New agent session",
-  "stop-session": "Stop session",
   "restart-session": "Restart session",
   "rename-session": "Rename session",
-  "remove-session": "Remove session",
   "next-session": "Next session",
   "previous-session": "Previous session",
   "abort-turn": "Abort the working turn",
@@ -88,11 +85,8 @@ export const ACTION_LABELS: Readonly<Record<ActionId, string>> = {
 
 export const ACTION_GROUP_OF: Readonly<Record<ActionId, ActionGroup>> = {
   "new-terminal": "Sessions",
-  "new-agent": "Sessions",
-  "stop-session": "Sessions",
   "restart-session": "Sessions",
   "rename-session": "Sessions",
-  "remove-session": "Sessions",
   "next-session": "Sessions",
   "previous-session": "Sessions",
   "abort-turn": "Sessions",

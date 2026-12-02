@@ -805,10 +805,6 @@ export function VisualWorkspace({
       seenRequest.current = undefined;
     });
   }, [active, client, selectedStatus?.updatedAt, selectedTask, selectedWokeAt]);
-  const selectedProject =
-    selectedTask?.projectId === null || selectedTask === undefined
-      ? undefined
-      : projects.projects.find((project) => project.id === selectedTask.projectId);
   const taskWorkspace = useTaskWorkspace({
     client,
     task: selectedTask,
@@ -821,8 +817,6 @@ export function VisualWorkspace({
     capabilitiesReady: chatCapabilities.loaded,
     capabilitiesFailed: chatCapabilities.failed,
     retryCapabilities: client.chatCapabilities.retry,
-    agentAvailability,
-    projectPath: selectedProject?.path,
     position: appearance.tabPosition,
     active,
   });

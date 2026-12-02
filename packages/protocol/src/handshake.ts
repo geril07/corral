@@ -66,8 +66,10 @@ import { z } from "zod";
  * Version 20 refuses a switch from a busy terminal to chat at `sessions.setView`; an older daemon
  * would accept that write if the client's status was stale. The session reports when OpenCode
  * activity could not be confirmed, so the client can also explain that refusal.
+ * Version 21 removes three entries from the exhaustive binding record. A version 20 daemon
+ * would still reserve their chords and reject remapping a remaining command to one of them.
  */
-export const PROTOCOL_VERSION = 20;
+export const PROTOCOL_VERSION = 21;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

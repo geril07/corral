@@ -1979,17 +1979,6 @@
   align-items: center;
 }
 
-/* The plus and its chevron read as one browser-like split control. */
-.visual-add-split {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.visual-add-menu {
-  width: 20px;
-}
-
 .visual-tab-fade {
   position: absolute;
   top: 0;

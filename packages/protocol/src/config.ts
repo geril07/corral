@@ -12,7 +12,7 @@ import { z } from "zod";
  * prefix = "alt+a"
  *
  * [keys.bindings]   # action = chord after the prefix; "" unbinds
- * new-agent = "a"
+ * new-terminal = "a"
  *
  * [keys.direct]     # direct commands; `mod` is Cmd on macOS, Ctrl elsewhere
  * new-task = "mod+n"
@@ -71,11 +71,8 @@ export const AGENT_LAUNCH_CAPABILITY = {
 /** Every action a key can run, also listed in the command palette. */
 export const ActionId = z.enum([
   "new-terminal",
-  "new-agent",
-  "stop-session",
   "restart-session",
   "rename-session",
-  "remove-session",
   "next-session",
   "previous-session",
   "abort-turn",
@@ -116,11 +113,8 @@ export type ActionId = z.infer<typeof ActionId>;
 export const DEFAULT_PREFIX = "alt+a";
 export const DEFAULT_BINDINGS: Readonly<Record<ActionId, string>> = {
   "new-terminal": "c",
-  "new-agent": "s",
-  "stop-session": "x",
   "restart-session": "r",
   "rename-session": "shift+r",
-  "remove-session": "shift+x",
   "next-session": "n",
   "previous-session": "p",
   "abort-turn": ".",
@@ -548,7 +542,7 @@ export function taskSettingsFor(config: ClientConfig, path: string): ResolvedTas
  */
 export const ConfigProblem = z.object({
   severity: z.enum(["error", "warning"]),
-  /** Dotted path in the file, e.g. `keys.bindings.new-agent`; empty for the whole file. */
+  /** Dotted path in the file, e.g. `keys.bindings.new-terminal`; empty for the whole file. */
   path: z.string(),
   message: z.string(),
 });

@@ -95,7 +95,6 @@ export {
   type VisualTaskRow,
 } from "./visual-shell.tsx";
 export {
-  VisualAddMenu,
   VisualTabPanel,
   VisualTabStrip,
   VisualWorkspaceGroups,

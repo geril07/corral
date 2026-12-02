@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { reportBody } from "../../../test/osc7501.ts";
-import { prefixThen, realServerClients, screenText } from "../../../test/real-client.ts";
+import { realServerClients, screenText } from "../../../test/real-client.ts";
 import { appWithProject, focusedIsTerminal, sessionTab } from "../../../test/task-flows.tsx";
 
 const { newClient } = realServerClients();
@@ -76,13 +76,13 @@ test("a blocked agent shows on its session and task card, and done updates both"
   expect(cardStatus("Alpha")?.getAttribute("data-tone")).toBe("neutral");
 });
 
-test("stopping an agent drops the working status it had", async () => {
+test("an agent exit drops the working status it had", async () => {
   const { client, project } = await appWithProject(newClient());
   await taskWithClaude(client, project.id, "Alpha");
   await report({ state: "working" });
   await expect.poll(() => cardStatusText("Alpha")).toContain("Working");
 
-  await prefixThen("x");
+  await userEvent.keyboard("exit{Enter}");
   await expect.element(sessionTab("claude stopped")).toBeVisible();
   await expect.poll(() => cardStatusText("Alpha")).not.toContain("Working");
 });

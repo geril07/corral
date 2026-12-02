@@ -2,13 +2,13 @@ import { expect } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
-  openAgentSessionPicker,
   addProject,
   createRepo,
-  createTerminalTask,
+  newTaskView,
   openedWindow,
   sessionTabs,
   taskCard,
+  titleField,
 } from "./app-helpers.ts";
 import { readLaunches, test } from "./fixtures.ts";
 
@@ -43,15 +43,18 @@ view = "terminal"
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
-  await createTerminalTask(window, "Profiles");
-
-  await openAgentSessionPicker(window, "terminal");
-  const picker = window.getByRole("dialog", { name: "New agent session" });
-  const profile = picker.getByRole("radio", { name: "Claude sonnet" });
+  // The task composer's agent picker is the profile launch that remains; it starts the task's
+  // primary session with the chosen profile.
+  await window.keyboard.press("Alt+KeyA");
+  await window.keyboard.press("KeyT");
+  await expect(titleField(window)).toBeFocused();
+  await window.getByRole("combobox", { name: /^Agent / }).click();
+  const profile = window.getByRole("listbox").getByRole("option", { name: "Claude sonnet" });
   await expect(profile).toBeVisible();
   await profile.click();
-  await window.keyboard.press("Enter");
-  await expect(picker).toBeHidden();
+  await titleField(window).fill("Profiles");
+  await newTaskView(window).getByRole("button", { name: "Create task" }).click();
+  await expect(taskCard(window, "Profiles")).toHaveAttribute("aria-current", "true");
 
   const tab = sessionTabs(window).getByRole("tab", { name: /^claude/ });
   await expect(tab).toHaveAttribute("aria-selected", "true");

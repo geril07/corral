@@ -39,10 +39,34 @@ test("a prefix entry applies over the default", () => {
 });
 
 test("a binding applies over the default", () => {
-  const { config, problems } = parseText('[keys.bindings]\nnew-agent = "a"\n');
+  const { config, problems } = parseText('[keys.bindings]\nnew-terminal = "a"\n');
 
   expect(problems).toEqual([]);
-  expect(config.keys.bindings).toEqual({ ...DEFAULT_BINDINGS, "new-agent": "a" });
+  expect(config.keys.bindings).toEqual({ ...DEFAULT_BINDINGS, "new-terminal": "a" });
+});
+
+test("retired session bindings are unknown actions and their chords can be reused", () => {
+  const { config, problems } = parseText(
+    '[keys.bindings]\nnew-agent = "s"\nstop-session = "x"\nremove-session = "shift+x"\n' +
+      'new-terminal = "s"\nrename-session = "x"\nrestart-session = "shift+x"\n',
+  );
+
+  expect(problems.map((problem) => problem.path)).toEqual([
+    "keys.bindings.new-agent",
+    "keys.bindings.stop-session",
+    "keys.bindings.remove-session",
+  ]);
+  expect(problems.map((problem) => problem.message)).toEqual([
+    'unknown action "new-agent"',
+    'unknown action "stop-session"',
+    'unknown action "remove-session"',
+  ]);
+  expect(config.keys.bindings).toEqual({
+    ...DEFAULT_BINDINGS,
+    "new-terminal": "s",
+    "rename-session": "x",
+    "restart-session": "shift+x",
+  });
 });
 
 test("an empty string unbinds the action", () => {
@@ -179,7 +203,11 @@ const rejected: [file: string, path: string, message: string][] = [
   ],
   ["[keys]\nprefix = 5\n", "keys.prefix", "expected a string, got a number"],
   ['[keys]\nprefix = ["alt+a"]\n', "keys.prefix", "expected a string, got an array"],
-  ["[keys.bindings]\nnew-agent = true\n", "keys.bindings.new-agent", "expected a string"],
+  [
+    "[keys.bindings]\nrestart-session = true\n",
+    "keys.bindings.restart-session",
+    "expected a string",
+  ],
   ['[keys.bindings]\nlaunch-missiles = "m"\n', "keys.bindings.launch-missiles", "unknown action"],
   [
     '[keys.bindings]\nreopen-closed-tab = "shift+q"\n',
@@ -188,8 +216,8 @@ const rejected: [file: string, path: string, message: string][] = [
   ],
   ['[keys.bindings]\nchanges = "shift+c"\n', "keys.bindings.changes", 'unknown action "changes"'],
   [
-    '[keys.bindings]\nnew-agent = "hyper+a"\n',
-    "keys.bindings.new-agent",
+    '[keys.bindings]\nrestart-session = "hyper+a"\n',
+    "keys.bindings.restart-session",
     'unknown modifier "hyper"',
   ],
   ['[keys]\nprefix = ""\n', "keys.prefix", "empty chord"],
@@ -205,24 +233,24 @@ test.for(rejected)("%s is rejected at %s", ([file, path, message]) => {
 
 test("an invalid entry is dropped while its neighbours still apply", () => {
   const { config, problems } = parseText(
-    '[keys]\nprefix = "alt+b"\n[keys.bindings]\nnew-agent = "not a chord"\ntoggle-sidebar = "z"\n',
+    '[keys]\nprefix = "alt+b"\n[keys.bindings]\nrestart-session = "not a chord"\ntoggle-sidebar = "z"\n',
   );
 
   expect(config.keys.prefix).toBe("alt+b");
-  expect(config.keys.bindings["new-agent"]).toBe(DEFAULT_BINDINGS["new-agent"]);
+  expect(config.keys.bindings["restart-session"]).toBe(DEFAULT_BINDINGS["restart-session"]);
   expect(config.keys.bindings["toggle-sidebar"]).toBe("z");
-  expect(problems.map((problem) => problem.path)).toEqual(["keys.bindings.new-agent"]);
+  expect(problems.map((problem) => problem.path)).toEqual(["keys.bindings.restart-session"]);
 });
 
 test("a binding on the prefix chord is dropped, so the prefix keeps working", () => {
-  const { config, problems } = parseText('[keys.bindings]\nnew-agent = "alt+a"\n');
+  const { config, problems } = parseText('[keys.bindings]\nrestart-session = "alt+a"\n');
 
   expect(config.keys.prefix).toBe(DEFAULT_PREFIX);
-  expect(config.keys.bindings["new-agent"]).toBe(DEFAULT_BINDINGS["new-agent"]);
+  expect(config.keys.bindings["restart-session"]).toBe(DEFAULT_BINDINGS["restart-session"]);
   expect(problems).toEqual([
     {
       severity: "error",
-      path: "keys.bindings.new-agent",
+      path: "keys.bindings.restart-session",
       message: 'the chord "alt+a" is also used by the prefix',
     },
   ]);
@@ -253,56 +281,56 @@ test("unbinding the action that holds the chord frees it for the prefix", () => 
 
 test("two bindings on one chord are both dropped back to their defaults", () => {
   const { config, problems } = parseText(
-    '[keys.bindings]\nnew-agent = "z"\ntoggle-sidebar = "z"\n',
+    '[keys.bindings]\nrestart-session = "z"\ntoggle-sidebar = "z"\n',
   );
 
-  expect(config.keys.bindings["new-agent"]).toBe(DEFAULT_BINDINGS["new-agent"]);
+  expect(config.keys.bindings["restart-session"]).toBe(DEFAULT_BINDINGS["restart-session"]);
   expect(config.keys.bindings["toggle-sidebar"]).toBe(DEFAULT_BINDINGS["toggle-sidebar"]);
   expect(problems).toEqual([
     {
       severity: "error",
-      path: "keys.bindings.new-agent",
+      path: "keys.bindings.restart-session",
       message: 'the chord "z" is also used by toggle-sidebar',
     },
     {
       severity: "error",
       path: "keys.bindings.toggle-sidebar",
-      message: 'the chord "z" is also used by new-agent',
+      message: 'the chord "z" is also used by restart-session',
     },
   ]);
 });
 
 test("a binding on another action's default chord is dropped", () => {
-  const { config, problems } = parseText('[keys.bindings]\nnew-agent = "c"\n');
+  const { config, problems } = parseText('[keys.bindings]\nrestart-session = "c"\n');
 
-  expect(config.keys.bindings["new-agent"]).toBe(DEFAULT_BINDINGS["new-agent"]);
+  expect(config.keys.bindings["restart-session"]).toBe(DEFAULT_BINDINGS["restart-session"]);
   expect(config.keys.bindings["new-terminal"]).toBe(DEFAULT_BINDINGS["new-terminal"]);
-  expect(problems.map((problem) => problem.path)).toEqual(["keys.bindings.new-agent"]);
+  expect(problems.map((problem) => problem.path)).toEqual(["keys.bindings.restart-session"]);
 });
 
 test("a chord freed by one drop can conflict again, and that conflict drops too", () => {
   const { config, problems } = parseText(
-    '[keys.bindings]\nnew-agent = "c"\ntoggle-sidebar = "s"\n',
+    '[keys.bindings]\nrestart-session = "c"\ntoggle-sidebar = "r"\n',
   );
 
   expect(config).toEqual(defaults);
   expect(problems.map((problem) => problem.path)).toEqual([
-    "keys.bindings.new-agent",
+    "keys.bindings.restart-session",
     "keys.bindings.toggle-sidebar",
   ]);
 });
 
 const browserChords: [file: string, path: string, warns: boolean][] = [
-  ['[keys.bindings]\nnew-agent = "ctrl+w"\n', "keys.bindings.new-agent", true],
-  ['[keys.bindings]\nnew-agent = "meta+n"\n', "keys.bindings.new-agent", true],
+  ['[keys.bindings]\nnew-terminal = "ctrl+w"\n', "keys.bindings.new-terminal", true],
+  ['[keys.bindings]\nnew-terminal = "meta+n"\n', "keys.bindings.new-terminal", true],
   ['[keys.bindings]\ntoggle-sidebar = "ctrl+shift+t"\n', "keys.bindings.toggle-sidebar", true],
   ['[keys.bindings]\ntoggle-sidebar = "ctrl+tab"\n', "keys.bindings.toggle-sidebar", true],
   ['[keys]\nprefix = "ctrl+t"\n', "keys.prefix", true],
   // The prefix is already consumed when a binding fires, so a plain key is never browser-owned.
-  ['[keys.bindings]\nnew-agent = "u"\n', "keys.bindings.new-agent", false],
-  ['[keys.bindings]\nnew-agent = "y"\n', "keys.bindings.new-agent", false],
+  ['[keys.bindings]\nnew-terminal = "u"\n', "keys.bindings.new-terminal", false],
+  ['[keys.bindings]\nnew-terminal = "y"\n', "keys.bindings.new-terminal", false],
   // Alt takes a chord past the browser's own handling.
-  ['[keys.bindings]\nnew-agent = "alt+ctrl+w"\n', "keys.bindings.new-agent", false],
+  ['[keys.bindings]\nnew-terminal = "alt+ctrl+w"\n', "keys.bindings.new-terminal", false],
 ];
 test.for(browserChords)("%s warns only about browser-owned chords", ([file, path, warns]) => {
   const { config, problems } = parseText(file);
