@@ -1,4 +1,5 @@
-import type { Project } from "@corral/protocol/rpc";
+import type { CorralClient } from "@corral/client/corral-client";
+import type { CreateTaskInput, Project } from "@corral/protocol/rpc";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { createGitRepo } from "../../../test/git-repo.ts";
@@ -217,7 +218,8 @@ test("a corrupt draft record is ignored", async () => {
 
 const noticeMessage = () => page.getByText("Discarded", { exact: true });
 const undoButton = () => page.getByRole("button", { name: "Undo" });
-const dismissNotice = () => page.getByRole("button", { name: "Dismiss status" });
+const dismissNotice = () => page.getByRole("button", { name: "Dismiss notification" });
+const storageWarning = () => page.getByRole("alert").filter({ hasText: DRAFT_STORAGE_NOTICE });
 
 async function discardDraftTab(projectName: string) {
   await userEvent.hover(draftTab(projectName));
@@ -546,15 +548,13 @@ test("a refused write says so and keeps the draft in the page", async () => {
   try {
     await startNewTaskIn(projects[0]!);
     await promptField().fill("Too big for this device");
-    await expect.element(page.getByText(DRAFT_STORAGE_NOTICE, { exact: true })).toBeVisible();
+    await expect.element(storageWarning()).toBeVisible();
     await expect.element(promptField()).toHaveValue("Too big for this device");
 
     // A write that lands clears the sentence instead of leaving it for the rest of the session.
     refusing = false;
     await promptField().fill("Too big for this device, then it fits");
-    await expect
-      .element(page.getByText(DRAFT_STORAGE_NOTICE, { exact: true }))
-      .not.toBeInTheDocument();
+    await expect.element(storageWarning()).not.toBeInTheDocument();
   } finally {
     setItem.mockRestore();
   }
@@ -585,7 +585,7 @@ test("dismissing another notice leaves a later write failure reportable", async 
   try {
     await startNewTaskIn(project);
     await promptField().fill("Still cannot be saved");
-    await expect.element(page.getByText(DRAFT_STORAGE_NOTICE, { exact: true })).toBeVisible();
+    await expect.element(storageWarning()).toBeVisible();
   } finally {
     setItem.mockRestore();
   }
@@ -636,5 +636,158 @@ test("a create of the discarded draft's project drops its Undo", async () => {
 
   await expect.element(undoButton()).not.toBeInTheDocument();
   await expect.element(noticeMessage()).not.toBeInTheDocument();
+  await screen.unmount();
+});
+
+/** Holds every `tasks.create` at the client's RPC boundary until the returned release runs. */
+function holdCreates(client: CorralClient): () => void {
+  const connection = client.connection;
+  const tasks = connection.api.tasks;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const gatedTasks = new Proxy(tasks, {
+    get(target, property, receiver) {
+      if (property !== "create") return Reflect.get(target, property, receiver);
+      return async (input: CreateTaskInput) => {
+        await held;
+        return target.create(input);
+      };
+    },
+  });
+  Object.assign(connection, {
+    api: new Proxy(connection.api, {
+      get(target, property, receiver) {
+        return property === "tasks" ? gatedTasks : Reflect.get(target, property, receiver);
+      },
+    }),
+  });
+  return release;
+}
+
+test("an unrelated create in the same project leaves the discard Undo", async () => {
+  const { client, projects, screen } = await appWithProjects(["drafts-undo-unrelated"]);
+  const project = projects[0]!;
+  const discarded = "Discarded but not sent";
+
+  await startNewTask();
+  await promptField().fill(discarded);
+  await discardDraftTab(project.name);
+  await expect.element(noticeMessage()).toBeVisible();
+
+  // A different prompt is a different task: it spends none of the discarded draft's content.
+  await startNewTask();
+  await promptField().fill("Another task");
+  await createButton().click();
+  await vi.waitFor(() => {
+    expect(client.tasks.getSnapshot().tasks.some((task) => task.prompt === "Another task")).toBe(
+      true,
+    );
+  });
+  await expect.element(undoButton()).toBeVisible();
+  await undoButton().click();
+
+  await expect.element(promptField()).toHaveValue(discarded);
+  await expect.element(draftTab(project.name)).toHaveAttribute("aria-selected", "true");
+  await screen.unmount();
+});
+
+test("Undo refuses to replace a draft that has new content", async () => {
+  const { projects, screen } = await appWithProjects(["drafts-undo-new-content"]);
+  const project = projects[0]!;
+
+  await startNewTask();
+  await promptField().fill("The older draft");
+  await discardDraftTab(project.name);
+  await expect.element(noticeMessage()).toBeVisible();
+
+  // New task opens a fresh draft; typing in it is newer content the restore must not overwrite.
+  await startNewTask();
+  await promptField().fill("Newer text kept");
+  await undoButton().click();
+
+  await expect
+    .element(page.getByRole("alert").filter({ hasText: "The draft has new content." }))
+    .toBeVisible();
+  await expect.element(promptField()).toHaveValue("Newer text kept");
+  await expect.element(undoButton()).not.toBeInTheDocument();
+  await screen.unmount();
+});
+
+test("an edit that cannot be saved warns once the record was unreadable at mount", async () => {
+  const original = window.localStorage.getItem.bind(window.localStorage);
+  const getItem = vi.spyOn(Storage.prototype, "getItem").mockImplementation((key: string) => {
+    if (key === TASK_DRAFT_STORAGE_KEY) throw new DOMException("Denied", "SecurityError");
+    return original(key);
+  });
+  try {
+    const { screen } = await appWithProjects(["drafts-unreadable-warning"]);
+    await startNewTask();
+    // Opening writes nothing, so nothing failed yet.
+    await expect.element(storageWarning()).not.toBeInTheDocument();
+    await promptField().fill("Typed, but this page never read the record");
+    await expect.element(storageWarning()).toBeVisible();
+    await screen.unmount();
+  } finally {
+    getItem.mockRestore();
+  }
+});
+
+test("selecting a task does not cancel a discard Undo", async () => {
+  const { client, projects, screen } = await appWithProjects(["drafts-undo-navigation"]);
+  const project = projects[0]!;
+  await client.connection.api.tasks.create({
+    projectId: project.id,
+    title: "A row to visit",
+    workspace: { type: "main-worktree" },
+  });
+  const row = page.getByRole("button", { name: /A row to visit/ });
+  await expect.element(row).toBeVisible();
+
+  await startNewTask();
+  await promptField().fill("Restore after navigation");
+  await discardDraftTab(project.name);
+  await expect.element(undoButton()).toBeVisible();
+
+  await row.click();
+  await expect.element(page.getByRole("heading", { name: "A row to visit" })).toBeVisible();
+  // Moving the selection is not an answer to the discard: the Undo stays reachable.
+  await expect.element(undoButton()).toBeVisible();
+  await undoButton().click();
+  await expect.element(promptField()).toHaveValue("Restore after navigation");
+  await screen.unmount();
+});
+
+test("a create that lands after its Undo restores the draft still spends that text", async () => {
+  const { client, projects, screen } = await appWithProjects(["drafts-undo-in-flight"]);
+  const project = projects[0]!;
+  const prompt = "Sent once while discarded";
+  const release = holdCreates(client);
+
+  await startNewTask();
+  await promptField().fill(prompt);
+  await createButton().click();
+  await expect.element(composer()).toHaveAttribute("aria-busy", "true");
+
+  // Discard the submitting draft, then undo before the server answers: the text is on screen again
+  // while the same text is already on its way to becoming a task.
+  await discardDraftTab(project.name);
+  await expect.element(undoButton()).toBeVisible();
+  await undoButton().click();
+  await expect.element(promptField()).toHaveValue(prompt);
+
+  release();
+  await vi.waitFor(() => {
+    expect(client.tasks.getSnapshot().tasks.some((task) => task.prompt === prompt)).toBe(true);
+  });
+  // The completion owns that text now: the restored draft closes and the task takes the view.
+  await expect.element(composer()).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: /Sent once while discarded/ }))
+    .toHaveAttribute("aria-current", "true");
+
+  await startNewTask();
+  await expect.element(promptField()).toHaveValue("");
   await screen.unmount();
 });

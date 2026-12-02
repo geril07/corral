@@ -56,13 +56,16 @@ export function useTaskDrafts() {
     dirty.current = false;
     // A page that could not read the record never replaces it: the text it never saw would be
     // lost, and the record may be perfectly readable from another window.
-    if (!readable.current) return;
+    if (!readable.current) {
+      setStorageFailed(true);
+      return;
+    }
     try {
       window.localStorage.setItem(TASK_DRAFT_STORAGE_KEY, serializeDrafts(draftsRef.current));
       setStorageFailed(false);
     } catch {
       // A device preference that cannot be kept must not break the composer; the shell says so
-      // once through its notice instead.
+      // once through its toast instead.
       setStorageFailed(true);
     }
   }, []);

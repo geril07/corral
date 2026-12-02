@@ -113,14 +113,6 @@ export interface VisualRowFocus {
   fallbackElement: () => HTMLElement | null;
 }
 
-/** A workspace-level sentence that is not the list's own load failure. */
-export interface VisualShellNotice {
-  message: string;
-  tone: "error" | "notice";
-  /** One recoverable action, as T3's undo notice carries; it lives only in this notice. */
-  action?: { label: string; run: () => void } | undefined;
-}
-
 function shortcutChord(shortcut: VisualShortcut | undefined): string | undefined {
   return shortcut?.binding == null ? undefined : `${shortcut.prefix} ${shortcut.binding}`;
 }
@@ -353,8 +345,6 @@ export interface VisualShellViewProps {
   paletteKeysEnabled?: boolean | undefined;
   /** What the working area's own dispatch says about the actions it owns. */
   taskActionAvailability?: Readonly<Partial<Record<ActionId, ActionAvailability>>> | undefined;
-  /** A bound chord whose action is unavailable; the reason is guidance, not a failed action. */
-  onActionRefused?: ((reason: string) => void) | undefined;
   /** Direct creation commands, already resolved from config; one listener handles all of them. */
   direct?: {
     bindings: Readonly<Record<DirectActionId, string | null>>;
@@ -374,13 +364,7 @@ export interface VisualShellViewProps {
   /** The same effective bindings the task menu shows in its shortcut cells. */
   renameShortcut?: VisualShortcut | undefined;
   removeShortcut?: VisualShortcut | undefined;
-  /** A failed action or guidance that is not the task list's own load failure. */
-  notice?: VisualShellNotice | undefined;
-  onDismissNotice?: (() => void) | undefined;
-  /**
-   * The live connection banner and its recovery surfaces, and the footer that carries `notice`:
-   * a host without a status has no footer band, so a notice passed to it goes unmounted.
-   */
+  /** The live connection and config surfaces, absent in the review host. */
   status?:
     | {
         connection: ConnectionState;
@@ -673,15 +657,12 @@ export function VisualShellView({
   paletteShortcut,
   paletteKeysEnabled = false,
   taskActionAvailability,
-  onActionRefused,
   direct,
   prefixExtra,
   prefixEnabled = true,
   taskActions,
   renameShortcut,
   removeShortcut,
-  notice,
-  onDismissNotice,
   rowFocus,
   status,
 }: VisualShellViewProps) {
@@ -1298,14 +1279,14 @@ export function VisualShellView({
       }
       if (!entry.enabled) {
         // A refusal with a local recovery keeps its shortcut: the action's own surface shows the
-        // sentence and its Retry, instead of a shell-wide notice with no way forward.
+        // sentence and its Retry.
         if (entry.retry !== undefined) entry.run();
-        else onActionRefused?.(entry.reason);
+        else toast.add({ title: entry.reason });
         return;
       }
       entry.run();
     },
-    [actions, dispatch, onActionRefused],
+    [actions, dispatch],
   );
   const armed = usePrefixMode(
     keymap,
@@ -1352,7 +1333,14 @@ export function VisualShellView({
                 actions={taskActions}
                 onToggleSettle={settle === undefined ? undefined : settleRow}
                 onSnooze={
-                  snooze === undefined ? undefined : (id, until) => void snoozeRow(id, until)
+                  snooze === undefined
+                    ? undefined
+                    : (id, until) => {
+                        void snoozeRow(id, until).then(({ message }) => {
+                          if (message !== undefined)
+                            toast.add({ title: message, type: "error", priority: "high" });
+                        });
+                      }
                 }
                 onUnsnooze={unsnooze === undefined ? undefined : wakeRow}
                 onSnoozeCustom={taskActions.onSnoozeCustom}
@@ -1523,10 +1511,6 @@ export function VisualShellView({
             placement="footer"
             armed={armed}
             prefix={prefix}
-            failure={notice}
-            onDismissFailure={() => {
-              onDismissNotice?.();
-            }}
             onOpenConfigProblems={status.onOpenConfigProblems}
             actions={
               <>
@@ -1571,10 +1555,6 @@ export function VisualShellView({
             placement="strip"
             armed={armed}
             prefix={prefix}
-            failure={notice}
-            onDismissFailure={() => {
-              onDismissNotice?.();
-            }}
             onOpenConfigProblems={status.onOpenConfigProblems}
           />
         )}

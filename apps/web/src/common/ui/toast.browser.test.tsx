@@ -1,5 +1,6 @@
 import { expect, test } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import { useState } from "react";
 import { render } from "vitest-browser-react";
 import { toast, ToastProvider } from "./index.ts";
 
@@ -56,6 +57,32 @@ function Pair() {
   );
 }
 
+/** A sticky notice with one recoverable action, as the discard Undo raises it. */
+function ActionHarness() {
+  const [runs, setRuns] = useState(0);
+  return (
+    <ToastProvider>
+      <button
+        type="button"
+        onClick={() =>
+          toast.add({
+            id: "discard",
+            title: "Discarded",
+            timeout: 0,
+            actionProps: { children: "Undo", onClick: () => setRuns((count) => count + 1) },
+          })
+        }
+      >
+        Raise
+      </button>
+      <button type="button" onClick={() => toast.close("discard")}>
+        Close
+      </button>
+      <span data-testid="runs">{runs}</span>
+    </ToastProvider>
+  );
+}
+
 /** The card carrying `text`, read from the document the toast portal appends to. */
 function toastCard(text: string): HTMLElement {
   const element = [...document.querySelectorAll<HTMLElement>('[data-slot="toast"]')].find(
@@ -90,6 +117,21 @@ test("an untyped toast has no glyph, so a plain notice stays one line", async ()
   await userEvent.click(page.getByRole("button", { name: "Raise" }));
   await expect.element(page.getByText("Plain notice")).toBeVisible();
   expect(document.querySelector('[data-slot="toast-icon"]')).toBeNull();
+  expect(document.querySelector('[data-slot="toast-action"]')).toBeNull();
+  await unmount();
+});
+
+test("a sticky notice carries its one action, which runs before the card is closed", async () => {
+  const { unmount } = await render(<ActionHarness />);
+  await userEvent.click(page.getByRole("button", { name: "Raise" }));
+  const undo = page.getByRole("button", { name: "Undo" });
+  await expect.element(undo).toBeVisible();
+  await userEvent.click(undo);
+  await expect.element(page.getByTestId("runs")).toHaveTextContent("1");
+  // The action does not dismiss on its own: the raiser decides what the click means.
+  await expect.element(undo).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Close" }));
+  await expect.poll(() => document.querySelector('[data-slot="toast"]')).toBeNull();
   await unmount();
 });
 

@@ -1,7 +1,13 @@
 import { AGENTS } from "@corral/client/session-state";
+import type { CreateTaskInput } from "@corral/protocol/rpc";
 import type { LaunchSelection } from "../sessions/index.ts";
 import { emptyTaskComposerDraft, type TaskComposerDraft } from "../tasks/index.ts";
 import { recordOf } from "./json-record.ts";
+
+/** A composer field matched the trimmed text the create sent; an absent field sent nothing. */
+function sentField(value: string | undefined, field: string | undefined): boolean {
+  return field !== undefined && value?.trim() === field;
+}
 
 /**
  * A New task draft: the composer's content and a tab in the working area's main group. The server
@@ -125,6 +131,43 @@ export function draftHasContent(draft: Pick<TaskDraft, "composer">): boolean {
     (composer.branchName?.trim() ?? "") !== "" ||
     (composer.worktreeDirectory?.trim() ?? "") !== ""
   );
+}
+
+/**
+ * The Undo snapshot after a successful create sent `input`. Only the fields the payload carried
+ * are spent: an unrelated create in the same project leaves the snapshot whole, and a Terminal
+ * create keeps a Chat prompt it never sent.
+ */
+export function remainingDiscardedDraft(
+  draft: TaskDraft,
+  input: CreateTaskInput,
+): TaskDraft | undefined {
+  const { composer } = draft;
+  if (composer.projectId !== input.projectId) return draft;
+
+  const { workspace } = input;
+  const promptConsumed = input.prompt !== undefined && sentField(composer.prompt, input.prompt);
+  const titleConsumed = sentField(composer.title, input.title);
+  const branchConsumed =
+    workspace.type === "new-branch" && sentField(composer.branchName, workspace.branch);
+  const directoryConsumed =
+    "directory" in workspace && sentField(composer.worktreeDirectory, workspace.directory);
+  if (!promptConsumed && !titleConsumed && !branchConsumed && !directoryConsumed) return draft;
+
+  const prompt = promptConsumed ? "" : composer.prompt;
+  const remaining: TaskDraft = {
+    ...draft,
+    composer: {
+      ...composer,
+      prompt,
+      // A Chat prompt the create did not send stays visible as Chat, whatever surface it opened.
+      surface: prompt.trim() === "" ? composer.surface : "chat",
+      title: titleConsumed ? undefined : composer.title,
+      branchName: branchConsumed ? undefined : composer.branchName,
+      worktreeDirectory: directoryConsumed ? undefined : composer.worktreeDirectory,
+    },
+  };
+  return draftHasContent(remaining) ? remaining : undefined;
 }
 
 interface StoredDraft {

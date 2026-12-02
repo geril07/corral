@@ -9,6 +9,7 @@ import { useDeadline } from "../../common/hooks/use-deadline.ts";
 import { useNow } from "../../common/hooks/use-now.ts";
 import {
   firstFocusable,
+  toast,
   VisualTabPanel,
   VisualTabStrip,
   type VisualTabItem,
@@ -33,7 +34,9 @@ import {
   draftForProject,
   draftHasContent,
   newTaskDraft,
+  remainingDiscardedDraft,
   updateDraftComposer,
+  type TaskDraft,
 } from "./task-drafts.ts";
 import { DRAFT_STORAGE_NOTICE, useTaskDrafts } from "./use-task-drafts.ts";
 import { useTaskWorkspace } from "./task-workspace.tsx";
@@ -42,7 +45,6 @@ import {
   TaskMain,
   VisualShellView,
   type VisualRowFocus,
-  type VisualShellNotice,
   type VisualTaskActions,
 } from "./visual-view.tsx";
 import {
@@ -60,6 +62,11 @@ interface RemoveState {
 
 /** The pane the open draft's tab controls; the composer is its content. */
 const DRAFT_PANE_ID = "task-draft-pane";
+const DISCARD_TOAST_ID = "draft-discard";
+
+function reportFailure(message: string) {
+  toast.add({ title: message, type: "error", priority: "high" });
+}
 
 /** The prefix's numbered chords, the same nine a task's strip uses. */
 const NUMBER_ACTIONS = [
@@ -176,17 +183,18 @@ export function VisualWorkspace({
   const [remove, setRemove] = useState<RemoveState>();
   const [snooze, setSnooze] = useState<Task>();
   const [source, setSource] = useState<Task>();
-  const [notice, setNotice] = useState<VisualShellNotice>();
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [configProblemsOpen, setConfigProblemsOpen] = useState(false);
-  // A refused write keeps its one notice until the user dismisses it; it never takes the slot from
-  // a notice that already says something about the action at hand.
-  const [storageNoticeDismissed, setStorageNoticeDismissed] = useState(false);
-  // The discard whose Undo the current notice carries. A create for that draft's project clears
-  // the notice, so Undo cannot bring back text that has already been sent.
-  const discardUndo = useRef<{ notice: VisualShellNotice; projectId: string | null } | undefined>(
-    undefined,
-  );
+  const discardUndo = useRef<{ draft: TaskDraft } | undefined>(undefined);
+  // An Undo can run before a create returns. A late success must reconcile that restored snapshot
+  // too, while keeping any edits made after the restore (which replace the draft object).
+  const restoredDrafts = useRef(new WeakSet<TaskDraft>());
+  const clearDiscardUndo = useCallback(() => {
+    if (discardUndo.current === undefined) return;
+    discardUndo.current = undefined;
+    toast.close(DISCARD_TOAST_ID);
+  }, []);
+  useEffect(() => clearDiscardUndo, [clearDiscardUndo]);
   const listFocus = useRef<VisualRowFocus | null>(null);
   // Overlay openers are read at invocation: a status notice can disappear while its dialog is open.
   const connectionOpener = useRef<HTMLElement | null>(null);
@@ -338,7 +346,6 @@ export function VisualWorkspace({
       onToggleSettle: async (id) => {
         const task = findTask(id);
         if (task === undefined) return false;
-        setNotice(undefined);
         const state = task.state === "active" ? "settled" : "active";
         // Settling changes only the shelf state; running sessions keep running.
         try {
@@ -347,31 +354,27 @@ export function VisualWorkspace({
           // against what this client saw: only a real change moves the row.
           return updated.state === state && task.state !== state;
         } catch (error) {
-          setNotice({ message: describeError(error), tone: "error" });
+          reportFailure(describeError(error));
           return false;
         }
       },
       onSnooze: async (id, snoozedUntil) => {
         const task = findTask(id);
         if (task === undefined) return { accepted: false };
-        setNotice(undefined);
         try {
           const updated = await client.connection.api.tasks.snooze({ id, snoozedUntil });
           // A snooze replaces the wake time, so the row moves only when the answer names this one.
           return { accepted: updated.snoozedUntil === snoozedUntil };
         } catch (error) {
-          const message = describeError(error);
-          setNotice({ message, tone: "error" });
-          return { accepted: false, message };
+          return { accepted: false, message: describeError(error) };
         }
       },
       onUnsnooze: async (id) => {
-        setNotice(undefined);
         try {
           const updated = await client.connection.api.tasks.unsnooze({ id });
           return updated.snoozedUntil === null;
         } catch (error) {
-          setNotice({ message: describeError(error), tone: "error" });
+          reportFailure(describeError(error));
           return false;
         }
       },
@@ -382,7 +385,7 @@ export function VisualWorkspace({
       onAcknowledgeWoke: (id) => {
         // The stamp is the acknowledgement; a refused write leaves the notice for the next click.
         void client.connection.api.tasks.markSeen({ id }).catch((error: unknown) => {
-          setNotice({ message: describeError(error), tone: "error" });
+          reportFailure(describeError(error));
         });
       },
     }),
@@ -392,10 +395,9 @@ export function VisualWorkspace({
   const saveRename = useCallback(
     (target: RenameTarget, name: string | null) => {
       if (target.type !== "task" || name === null) return;
-      setNotice(undefined);
       void client.connection.api.tasks
         .rename({ id: target.id, title: name })
-        .catch((error: unknown) => setNotice({ message: describeError(error), tone: "error" }));
+        .catch((error: unknown) => reportFailure(describeError(error)));
     },
     [client],
   );
@@ -426,7 +428,7 @@ export function VisualWorkspace({
       removeSucceeded.current = true;
       if (currentId === task.id && nextId !== undefined) onSelectTask(nextId);
       if (workspaceMissing) {
-        setNotice({ message: workspaceGoneNotice, tone: "notice" });
+        toast.add({ title: workspaceGoneNotice });
       }
     },
     [client, listedRows, onSelectTask, selectedRow],
@@ -520,9 +522,8 @@ export function VisualWorkspace({
 
   /**
    * Closing a draft tab discards it, as OpenCode's close does for a draft: the tab and what was
-   * typed go together. T3 makes exactly this action undoable, so the sidebar notice keeps the
-   * removed draft and puts it back until the notice is replaced or dismissed. Escape is the way
-   * out that keeps the draft without a notice.
+   * typed go together. T3 makes exactly this action undoable. Escape keeps the draft without
+   * a toast.
    */
   const discardDraft = useCallback(
     (id: string) => {
@@ -532,46 +533,47 @@ export function VisualWorkspace({
       const discarded = current[index]!;
       const next = current[index + 1] ?? current[index - 1];
       changeDrafts((all) => all.filter((entry) => entry.id !== id));
-      const discardedNotice: VisualShellNotice = {
-        message: "Discarded",
-        tone: "notice",
-        action: {
-          label: "Undo",
-          run: () => {
-            const replacement = draftsRef.current.find(
-              (entry) =>
-                entry.id !== discarded.id &&
-                entry.composer.projectId === discarded.composer.projectId,
-            );
+      clearDiscardUndo();
+      const undo = { draft: discarded };
+      discardUndo.current = undo;
+      toast.add({
+        id: DISCARD_TOAST_ID,
+        title: "Discarded",
+        timeout: 0,
+        actionProps: {
+          children: "Undo",
+          onClick: () => {
+            if (discardUndo.current !== undo) return;
+            clearDiscardUndo();
+            const { draft } = undo;
+            const replacement = draftForProject(draftsRef.current, draft.composer.projectId);
             // T3 refuses to restore over a draft with new content; an empty one has nothing to
             // lose and is dropped, so the restored draft keeps the one-draft-per-project rule.
             if (replacement !== undefined && draftHasContent(replacement)) {
-              setNotice({ message: "The draft has new content.", tone: "error" });
+              reportFailure("The draft has new content.");
               return;
             }
             const open = activeDraftIdRef.current;
             changeDrafts((all) => {
-              if (all.some((entry) => entry.id === discarded.id)) return all;
-              const rest = all.filter(
-                (entry) => entry.composer.projectId !== discarded.composer.projectId,
-              );
+              const rest = all.filter((entry) => entry !== replacement);
               const at = Math.min(index, rest.length);
-              return [...rest.slice(0, at), discarded, ...rest.slice(at)];
+              return [...rest.slice(0, at), draft, ...rest.slice(at)];
             });
-            setNotice(undefined);
+            restoredDrafts.current.add(draft);
             // The strip only shows with an open draft, so a restore with none reopens it; so does
             // a restore that drops the open draft, which is what New task reopening the project
             // after the discard left there. A tab that comes back beside another draft does not
             // take the keyboard.
             if (open === undefined || open === replacement?.id) {
-              setActiveDraftId(discarded.id);
+              setActiveDraftId(draft.id);
               setFocusRequest((request) => request + 1);
             }
           },
         },
-      };
-      discardUndo.current = { notice: discardedNotice, projectId: discarded.composer.projectId };
-      setNotice(discardedNotice);
+        onClose: () => {
+          if (discardUndo.current === undo) discardUndo.current = undefined;
+        },
+      });
       if (activeDraftIdRef.current !== id) return;
       setActiveDraftId(next?.id);
       if (next !== undefined) {
@@ -582,7 +584,7 @@ export function VisualWorkspace({
       // has one, so the keyboard never falls to `<body>`.
       requestAnimationFrame(() => listFocus.current?.fallbackElement()?.focus());
     },
-    [changeDrafts, draftsRef, setActiveDraftId, setFocusRequest],
+    [changeDrafts, clearDiscardUndo, draftsRef, setActiveDraftId, setFocusRequest],
   );
 
   const chooseProjectFirst = useCallback(() => {
@@ -626,7 +628,6 @@ export function VisualWorkspace({
     (id: string | null) => {
       hideDraft();
       setProjectChoice(false);
-      setNotice(undefined);
       onSelectTask(id);
     },
     [hideDraft, onSelectTask],
@@ -636,25 +637,41 @@ export function VisualWorkspace({
     (input: CreateTaskInput) => {
       const submitted = activeDraft;
       if (submitted === undefined) return;
-      const keepChatDraft = draftView === "terminal" && submitted.composer.prompt.trim() !== "";
+      const keepChatDraft =
+        input.agent?.view === "terminal" &&
+        input.prompt === undefined &&
+        submitted.composer.prompt.trim() !== "";
       setCreatingKeys((pending) => [...pending, submitted.key]);
       setCreateErrors((errors) => withoutError(errors, submitted.key));
       void client.connection.api.tasks
         .create(input)
         .then((task) => {
-          // A create for the discarded draft's project sends that text, so its Undo must go:
-          // restoring the draft would offer a second Send of the same task.
-          setNotice((current) =>
-            current !== undefined &&
-            discardUndo.current?.notice === current &&
-            discardUndo.current.projectId === submitted.composer.projectId
-              ? undefined
-              : current,
-          );
-          const current = draftsRef.current.find((entry) => entry.id === submitted.id);
+          const undo = discardUndo.current;
+          if (undo !== undefined) {
+            const remaining = remainingDiscardedDraft(undo.draft, input);
+            if (remaining === undefined) clearDiscardUndo();
+            else undo.draft = remaining;
+          }
+          const current = draftForProject(draftsRef.current, input.projectId);
+          if (current === undefined) return;
+          if (current !== submitted && restoredDrafts.current.has(current)) {
+            const remaining = remainingDiscardedDraft(current, input);
+            if (remaining === current) return;
+            if (remaining !== undefined) restoredDrafts.current.add(remaining);
+            changeDrafts((all) =>
+              remaining === undefined
+                ? all.filter((entry) => entry !== current)
+                : all.map((entry) => (entry === current ? remaining : entry)),
+            );
+            if (remaining === undefined && activeDraftIdRef.current === current.id)
+              selectTask(task.id);
+            return;
+          }
           // Only the draft that sent this create may close, and only while it is untouched: a
           // draft opened or edited after the submit keeps its text and its selection.
-          if (current?.key !== submitted.key || current.composer !== submitted.composer) return;
+          if (current !== submitted) return;
+          // The live draft keeps that Chat text, so its Undo snapshot has nothing left to restore.
+          if (keepChatDraft && discardUndo.current?.draft.id === submitted.id) clearDiscardUndo();
           // A recovery launch in Terminal did not send the Chat prompt; New Task must still
           // return to it. Only the Terminal fields were consumed by this create.
           changeDrafts((all) =>
@@ -681,11 +698,11 @@ export function VisualWorkspace({
         .catch((error: unknown) => {
           const message = describeLaunchError(error) ?? describeError(error);
           const current = draftsRef.current.find((entry) => entry.id === submitted.id);
-          // A refusal for a draft that is gone or replaced still reaches the shell's notice.
+          // A refusal for a draft that is gone or replaced still reaches the shell.
           if (current?.key === submitted.key) {
             setCreateErrors((errors) => new Map(errors).set(submitted.key, message));
           } else {
-            setNotice({ message, tone: "error" });
+            reportFailure(message);
           }
         })
         .finally(() => {
@@ -695,13 +712,12 @@ export function VisualWorkspace({
     [
       activeDraft,
       changeDrafts,
+      clearDiscardUndo,
       client,
-      draftView,
       draftsRef,
       selectTask,
       setCreateErrors,
       setCreatingKeys,
-      setNotice,
     ],
   );
 
@@ -813,13 +829,17 @@ export function VisualWorkspace({
     />
   );
 
-  // A refused write gets one sentence: the draft still works here, but it will not survive a
-  // reload. A notice about the current action keeps the slot.
-  const storageNotice: VisualShellNotice | undefined =
-    storageFailed && !storageNoticeDismissed
-      ? { message: DRAFT_STORAGE_NOTICE, tone: "error" }
-      : undefined;
-  const shownNotice = notice ?? storageNotice;
+  const draftStorageFailed = storageFailed || taskWorkspace.draftStorageFailed;
+  useEffect(() => {
+    if (!draftStorageFailed) return undefined;
+    const id = toast.add({
+      title: DRAFT_STORAGE_NOTICE,
+      type: "error",
+      priority: "high",
+      timeout: 0,
+    });
+    return () => toast.close(id);
+  }, [draftStorageFailed]);
 
   return (
     <>
@@ -849,16 +869,8 @@ export function VisualWorkspace({
         paletteShortcut={paletteShortcut}
         paletteKeysEnabled={!active}
         taskActionAvailability={taskWorkspace.actionAvailability}
-        onActionRefused={(reason) => setNotice({ message: reason, tone: "notice" })}
         taskActions={taskActions}
         rowFocus={listFocus}
-        notice={shownNotice}
-        onDismissNotice={() => {
-          // Only dismissing the storage sentence silences it; dismissing a copy or action notice
-          // must leave a later write failure reportable.
-          if (shownNotice === storageNotice) setStorageNoticeDismissed(true);
-          setNotice(undefined);
-        }}
         addProjectShortcut={addProjectShortcut}
         direct={direct}
         onSelectTask={selectTask}
