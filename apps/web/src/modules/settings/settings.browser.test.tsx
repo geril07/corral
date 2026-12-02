@@ -20,7 +20,7 @@ const { newClient } = realServerClients();
 
 const CONFIG = `
 [keys.bindings]
-new-agent = ""
+new-terminal = ""
 
 [profiles.claude-gateway]
 name = "Claude gateway"
@@ -236,7 +236,10 @@ test("the settings surface shows effective keys, profiles with reference names, 
   await expect
     .element(page.getByRole("region", { name: "Appearance", exact: true }))
     .not.toBeInTheDocument();
-  await expect.element(keys).toMatchTextContent(/New agent session\s*unbound/);
+  await expect.element(keys).toMatchTextContent(/New terminal\s*unbound/);
+  await expect
+    .element(keys)
+    .not.toMatchTextContent(/New agent session|Stop session|Remove session/);
   await expect.element(keys).toMatchTextContent(/Settings\s*alt\+a o/);
   await expect.element(keys).toMatchTextContent("Prefix");
 

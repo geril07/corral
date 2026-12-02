@@ -52,16 +52,6 @@ export async function openTaskSource(title: string) {
   await viewIssueSourceAction().click();
 }
 
-/** TUI scenarios choose terminal explicitly; the everyday default is chat. */
-export async function openAgentSessionPicker(view: "chat" | "terminal") {
-  await prefixThen("s");
-  const picker = page.getByRole("dialog", { name: "New agent session" });
-  await expect.element(picker).toBeVisible();
-  await picker.getByRole("button", { name: `Open in ${view}` }).click();
-  await picker.getByRole("radio", { checked: true }).click();
-  return picker;
-}
-
 /** An app on the real server with one project added through the dialog. */
 export async function appWithProject(client: CorralClient, branches: string[] = []) {
   const repo = await createGitRepo("repo", branches);

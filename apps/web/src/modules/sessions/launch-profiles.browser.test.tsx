@@ -6,19 +6,13 @@ import { render } from "vitest-browser-react";
 import { agentLaunches, setServerEnv } from "../../../test/fake-agents.ts";
 import { createGitRepo } from "../../../test/git-repo.ts";
 import { writeConfig } from "../../../test/config-command.ts";
-import { prefixThen, realServerClients, screenText } from "../../../test/real-client.ts";
+import { realServerClients } from "../../../test/real-client.ts";
 import { App } from "../../../test/render-app.tsx";
-import {
-  openAgentSessionPicker,
-  appWithProject,
-  sessionTabs,
-  taskWithShell,
-} from "../../../test/task-flows.tsx";
+import { appWithProject, taskWithShell } from "../../../test/task-flows.tsx";
 import { describeLaunchError } from "./launch-error.ts";
 
 const { newClient } = realServerClients();
 
-const picker = () => page.getByRole("dialog", { name: "New agent session" });
 const stoppedPane = () => page.getByRole("region", { name: /^(?:stopped|failed) session$/ });
 
 const PROFILES = `
@@ -67,192 +61,6 @@ async function argvOf(sessionId: string) {
     .filter((launch) => launch.env.CORRAL_SESSION_ID === sessionId)
     .map((launch) => launch.argv);
 }
-
-async function startedAgent(client: CorralClient, kind: Session["kind"]): Promise<Session> {
-  await vi.waitFor(() => expect(sessionOf(client, kind).state).toBe("running"));
-  return sessionOf(client, kind);
-}
-
-test("a named profile's model reaches the fake CLI and stays on the session", async () => {
-  const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id, "Profiled");
-  await applyConfig(client, PROFILES, 2);
-
-  await openAgentSessionPicker("terminal");
-  await expect.element(picker()).toBeVisible();
-  await picker().getByRole("radio", { name: "Claude gateway" }).click();
-  await userEvent.keyboard("{Enter}");
-
-  await expect.element(picker()).not.toBeInTheDocument();
-  const session = await startedAgent(client, "claude");
-  expect(session.launch).toMatchObject({
-    kind: "claude",
-    profile: { id: "claude-gateway", name: "Claude gateway" },
-    model: "claude-sonnet-4-5",
-    provider: null,
-  });
-  await expect
-    .poll(() => argvOf(session.id))
-    .toEqual([["--model", "claude-sonnet-4-5", "--session-id", session.agentSessionId]]);
-  await expect.poll(screenText).toContain("fake claude ready");
-
-  // The tab names the agent; the launch snapshot above carries the profile and model.
-  const tab = sessionTabs().getByRole("tab", { name: /^claude/ });
-  await expect.element(tab).toBeVisible();
-
-  // Stop, then change the profile in the file: the conversation keeps its snapshot.
-  await prefixThen("x");
-  await expect.element(stoppedPane()).not.toMatchTextContent("Claude gateway · claude-sonnet-4-5");
-  await expect.element(stoppedPane().getByRole("button", { name: "Restart" })).toBeVisible();
-
-  await applyConfig(
-    client,
-    `
-[profiles.claude-gateway]
-name = "Renamed gateway"
-agent = "claude"
-model = "claude-haiku-4"
-`,
-    1,
-  );
-  await expect.element(stoppedPane()).not.toMatchTextContent("Claude gateway · claude-sonnet-4-5");
-  await expect.element(stoppedPane()).not.toMatchTextContent("claude-haiku-4");
-  expect(sessionOf(client, "claude").launch).toMatchObject({
-    profile: { name: "Claude gateway" },
-    model: "claude-sonnet-4-5",
-  });
-});
-
-test("a native-default start carries no profile or model and never borrows the file's model", async () => {
-  const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id, "Native");
-  await applyConfig(client, PROFILES, 2);
-
-  await openAgentSessionPicker("terminal");
-  await picker().getByRole("radio", { name: "claude" }).click();
-  await userEvent.keyboard("{Enter}");
-
-  const session = await startedAgent(client, "claude");
-  expect(session.launch).toBeNull();
-  await expect.poll(() => argvOf(session.id)).toEqual([["--session-id", session.agentSessionId]]);
-
-  await prefixThen("x");
-  await expect.element(stoppedPane()).not.toMatchTextContent("agent default model");
-  await expect.element(stoppedPane().getByRole("button", { name: "Restart" })).toBeVisible();
-  await expect.element(stoppedPane()).not.toMatchTextContent("claude-sonnet-4-5");
-});
-
-test("a missing environment reference keeps the picker draft and says which variable is missing", async () => {
-  await withServerEnv("PROFILE_MISSING_TOKEN", null);
-  const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id, "Env");
-  await applyConfig(client, ENV_PROFILE, 1);
-  const shells = client.sessions.getSnapshot().sessions.length;
-
-  await openAgentSessionPicker("terminal");
-  await picker().getByRole("radio", { name: "Claude env" }).click();
-  await userEvent.keyboard("{Enter}");
-
-  await expect
-    .element(picker().getByRole("alert"))
-    .toMatchTextContent("no environment variable PROFILE_MISSING_TOKEN");
-  await expect.element(picker().getByRole("radio", { name: "Claude env" })).toBeChecked();
-  expect(client.sessions.getSnapshot().sessions).toHaveLength(shells);
-
-  // With the reference present, the same open picker completes the launch.
-  await withServerEnv("PROFILE_MISSING_TOKEN", "not-a-real-token");
-  await picker().getByRole("radio", { name: "Claude env" }).click();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(picker()).not.toBeInTheDocument();
-  const session = await startedAgent(client, "claude");
-  expect(session.launch).toMatchObject({ profile: { id: "claude-env" } });
-});
-
-test("a profile removed from the live config cannot fall back to a native launch", async () => {
-  const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id, "Live config");
-  await applyConfig(client, PROFILES, 2);
-
-  await openAgentSessionPicker("terminal");
-  await picker().getByRole("radio", { name: "Claude gateway" }).click();
-  await applyConfig(
-    client,
-    '[profiles.codex-work]\nname = "Codex work"\nagent = "codex"\nmodel = "gpt-5-codex"\n',
-    1,
-  );
-
-  await expect
-    .element(picker().getByRole("alert"))
-    .toMatchTextContent("no longer in the config file");
-  const start = picker().getByRole("option").last();
-  await expect.element(start).toBeDisabled();
-  const before = client.sessions.getSnapshot().sessions.length;
-
-  // Enter from the stale selection must not submit the first native choice.
-  picker().getByRole("radio", { name: "claude" }).element().focus();
-  await userEvent.keyboard("{Enter}");
-  expect(client.sessions.getSnapshot().sessions).toHaveLength(before);
-  expect(
-    client.sessions.getSnapshot().sessions.filter((session) => session.kind === "claude"),
-  ).toHaveLength(0);
-
-  // Recovery needs an explicit reselect; the stale draft is not silently replaced.
-  await picker().getByRole("radio", { name: "Codex work" }).click();
-  await expect.element(start).toBeEnabled();
-  await start.click();
-  await expect.element(picker()).not.toBeInTheDocument();
-  const session = await startedAgent(client, "codex");
-  expect(session.launch).toMatchObject({ profile: { id: "codex-work" } });
-});
-
-test("a profile revision change requires explicit reselect and launches the new choice", async () => {
-  const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id, "Revision");
-  await applyConfig(client, PROFILES, 2);
-
-  await openAgentSessionPicker("terminal");
-  await picker().getByRole("radio", { name: "Claude gateway" }).click();
-  const before = client.config
-    .getSnapshot()
-    .profiles.find((profile) => profile.id === "claude-gateway")?.revision;
-
-  await applyConfig(
-    client,
-    '[profiles.claude-gateway]\nname = "Claude gateway"\nagent = "claude"\nmodel = "claude-haiku-4"\n',
-    1,
-  );
-  await vi.waitFor(() =>
-    expect(
-      client.config.getSnapshot().profiles.find((profile) => profile.id === "claude-gateway")
-        ?.revision,
-    ).not.toBe(before),
-  );
-
-  await expect
-    .element(picker().getByRole("alert"))
-    .toMatchTextContent(
-      'The profile "Claude gateway" changed on the server. Review it and choose it again.',
-    );
-  const start = picker().getByRole("option").last();
-  await expect.element(start).toBeDisabled();
-  const beforeCount = client.sessions.getSnapshot().sessions.length;
-  picker().getByRole("radio", { name: "claude" }).element().focus();
-  await userEvent.keyboard("{Enter}");
-  expect(client.sessions.getSnapshot().sessions).toHaveLength(beforeCount);
-
-  await picker().getByRole("radio", { name: "Claude gateway" }).click();
-  await expect.element(start).toBeEnabled();
-  await start.click();
-
-  const session = await startedAgent(client, "claude");
-  expect(session.launch).toMatchObject({
-    profile: { id: "claude-gateway" },
-    model: "claude-haiku-4",
-  });
-  await expect
-    .poll(() => argvOf(session.id))
-    .toEqual([["--model", "claude-haiku-4", "--session-id", session.agentSessionId]]);
-});
 
 test("a revision pinned before a config edit is refused by the real RPC with no session", async () => {
   const { client, project } = await appWithProject(newClient());
@@ -382,23 +190,25 @@ test("OpenCode's missing model capability is refused by the server, not simulate
 
 test("the live picker follows model-specific thinking and refuses another agent", async () => {
   const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id, "Shared picker");
   await applyConfig(
     client,
     '[profiles.pi-work]\nname = "pi work"\nagent = "pi"\nmodel = "stub-1"\n',
     1,
   );
-  await openAgentSessionPicker("chat");
-  await picker().getByRole("radio", { name: "pi", exact: true }).click();
-  await picker().getByRole("option").first().click();
-  await expect.element(page.getByRole("button", { name: "Model Stub One" })).toBeVisible();
-  const first = sessionOf(client, "pi");
-  // The first offered model row is the driver's current model, so the launch records it.
-  expect(first).toMatchObject({
-    view: "chat",
-    terminalId: null,
-    launch: { model: "stub/stub-1", profile: null },
+  const task = await client.connection.api.tasks.create({
+    projectId: project.id,
+    title: "Shared picker",
+    workspace: { type: "main-worktree" },
   });
+  await page.getByRole("button", { name: /Shared picker/ }).click();
+  await client.connection.api.sessions.start({
+    taskId: task.id,
+    kind: "pi",
+    view: "chat",
+    size: { cols: 80, rows: 24 },
+  });
+  await expect.element(page.getByRole("button", { name: "Model Stub One" })).toBeVisible();
+  expect(sessionOf(client, "pi")).toMatchObject({ view: "chat", terminalId: null });
   const message = page.getByRole("textbox", { name: "Message" });
   await message.fill("Keep the original chat draft");
   await page.getByRole("button", { name: "Model Stub One" }).click();
@@ -425,7 +235,7 @@ test("the live picker follows model-specific thinking and refuses another agent"
     .element(page.getByRole("tooltip"))
     .toHaveTextContent("Switching agents in a running chat is not supported yet.");
   await profile.click({ force: true });
-  // The task's shell and its one chat: the dialog changes the model, never launches.
-  await vi.waitFor(() => expect(client.sessions.getSnapshot().sessions).toHaveLength(2));
+  // The task's one chat stays one session: the dialog changes the model, never launches.
+  await vi.waitFor(() => expect(client.sessions.getSnapshot().sessions).toHaveLength(1));
   // Per-session draft isolation is covered in chat-tab; here the refusal is the claim.
 });

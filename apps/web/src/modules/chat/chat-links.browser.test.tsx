@@ -182,8 +182,12 @@ test("a resolved path is a link that opens the editor; an unresolved one stays t
 
   // Closing that tab closes the process and the chat is the view left behind.
   const editorTab = page.getByRole("tab", { name: /^cat · / });
-  await userEvent.hover(editorTab);
-  await userEvent.click(page.getByRole("button", { name: /^Close cat · .* tab$/ }));
+  await editorTab.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: /^Terminal actions for cat/ });
+  const close = menu.getByRole("menuitem", { name: "Close terminal" });
+  await expect.element(close).toBeVisible();
+  await expect.element(menu.getByRole("menuitem")).toHaveLength(1);
+  await close.click();
   await vi.waitFor(async () => {
     const listed = await real.connection.api.terminals.list();
     expect(listed.find((each) => each.command === "/bin/cat")).toBeUndefined();

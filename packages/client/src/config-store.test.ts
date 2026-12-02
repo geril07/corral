@@ -60,13 +60,13 @@ test("a written config file changes the store", async () => {
   await eventually(() => expect(client.config.getSnapshot().loaded).toBe(true));
 
   await writeConfig(
-    '[keys]\nprefix = "ctrl+b"\n\n[keys.bindings]\nnew-agent = "a"\nnew-task = ""\n',
+    '[keys]\nprefix = "ctrl+b"\n\n[keys.bindings]\nnew-terminal = "a"\nnew-task = ""\n',
   );
 
   await eventually(() => {
     const state = client.config.getSnapshot();
     expect(state.config.keys.prefix).toBe("ctrl+b");
-    expect(state.config.keys.bindings["new-agent"]).toBe("a");
+    expect(state.config.keys.bindings["new-terminal"]).toBe("a");
     expect(state.config.keys.bindings["new-task"]).toBeNull();
     expect(state.exists).toBe(true);
     expect(state.problems).toEqual([]);
@@ -77,15 +77,15 @@ test("problems from an invalid file arrive with the defaults kept", async () => 
   const client = await server.connected();
   await eventually(() => expect(client.config.getSnapshot().loaded).toBe(true));
 
-  await writeConfig('[keys.bindings]\nnew-agent = "hyper+q"\n');
+  await writeConfig('[keys.bindings]\nnew-terminal = "hyper+q"\n');
 
   await eventually(() => {
     const state = client.config.getSnapshot();
-    expect(state.config.keys.bindings["new-agent"]).toBe(DEFAULT_BINDINGS["new-agent"]);
+    expect(state.config.keys.bindings["new-terminal"]).toBe(DEFAULT_BINDINGS["new-terminal"]);
     expect(state.problems).toEqual([
       {
         severity: "error",
-        path: "keys.bindings.new-agent",
+        path: "keys.bindings.new-terminal",
         message: 'unknown modifier "hyper" in "hyper+q"',
       },
     ]);

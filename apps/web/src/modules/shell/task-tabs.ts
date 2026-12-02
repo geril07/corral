@@ -261,9 +261,8 @@ function nextActiveAfterRemoval(
 }
 
 /**
- * Closing a view. The primary session is not a closable view: removing it is the destructive
- * `Remove session…` path. Any other session is stopped by the workspace before this call, so a
- * closed tab never leaves a running process without a view.
+ * The primary session cannot close. The workspace stops any other session before this call
+ * so a closed tab never leaves a running process without a view.
  */
 export function closeTab(
   layout: TaskTabLayout,
@@ -284,26 +283,6 @@ export function closeTab(
     ...layout,
     tabs,
     active,
-  });
-}
-
-/** Drops a session that the server really removed, from the strip and `seen`. */
-export function removeSession(layout: TaskTabLayout, sessionId: string): TaskTabLayout {
-  const matches = (tab: TaskTab) => tab.kind === "session" && tab.sessionId === sessionId;
-  const removed = layout.tabs.find(matches);
-  const tabs = layout.tabs.filter((tab) => !matches(tab));
-  if (removed === undefined && !layout.seenSessions.includes(sessionId)) return layout;
-  const active = { ...layout.active };
-  if (removed !== undefined && layout.active[removed.group] === tabId(removed)) {
-    const next = nextActiveAfterRemoval(layout.tabs, tabs, removed.group, removed);
-    if (next === undefined) delete active[removed.group];
-    else active[removed.group] = next;
-  }
-  return normalizeGroups({
-    ...layout,
-    tabs,
-    active,
-    seenSessions: layout.seenSessions.filter((id) => id !== sessionId),
   });
 }
 

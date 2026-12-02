@@ -27,8 +27,6 @@ import {
 } from "react";
 import { AgentIcon } from "./agent-icon.tsx";
 import { focusAreaProps } from "../focus/index.ts";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "./dropdown-menu.tsx";
-import { Hint } from "./hint.tsx";
 import { Icon, type IconName } from "./icon.tsx";
 import { RowMenu } from "./row-menu.tsx";
 import { StatusGlyph } from "./status-glyph.tsx";
@@ -533,72 +531,6 @@ function SortableTabCell(props: TabCellProps & { group: VisualTabGroup }) {
     >
       <TabCell {...props} />
     </div>
-  );
-}
-
-/**
- * The strip's add control. With `onAdd` it is a split control as browsers have beside the last
- * tab: the plus itself is the common action, and the adjacent chevron opens the menu beside it.
- * Without `onAdd` the whole control opens the menu, which is what the empty workspace repeats.
- */
-export function VisualAddMenu({
-  label,
-  tooltip,
-  menuLabel,
-  onAdd,
-  children,
-}: {
-  label: string;
-  /** The compact hint with the two prefix chords; the trigger's name stays the short label. */
-  tooltip?: ReactNode;
-  /** The chevron's name when `onAdd` splits the control. */
-  menuLabel?: string;
-  /** The plain click; without it the whole control opens the menu. */
-  onAdd?: (() => void) | undefined;
-  children: ReactNode;
-}) {
-  if (onAdd === undefined) {
-    return (
-      <DropdownMenu>
-        <Hint content={tooltip}>
-          <DropdownMenuTrigger
-            render={
-              <button type="button" className="visual-icon-button" aria-label={label}>
-                <Icon name="add" />
-              </button>
-            }
-          />
-        </Hint>
-        <DropdownMenuContent align="end" skin="visual">
-          {children}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    );
-  }
-  return (
-    <Hint content={tooltip}>
-      <span className="visual-add-split">
-        <button type="button" className="visual-icon-button" aria-label={label} onClick={onAdd}>
-          <Icon name="add" />
-        </button>
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <button
-                type="button"
-                className="visual-icon-button visual-add-menu"
-                aria-label={menuLabel ?? label}
-              >
-                <Icon name="collapse" />
-              </button>
-            }
-          />
-          <DropdownMenuContent align="end" skin="visual">
-            {children}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </span>
-    </Hint>
   );
 }
 

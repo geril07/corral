@@ -8,7 +8,6 @@ import {
   moveTab,
   parseLayout,
   reconcileLayout,
-  removeSession,
   selectTab,
   serializeLayout,
   sessionTabAt,
@@ -389,14 +388,5 @@ describe("numbers and stepping", () => {
     expect(tabsInGroup(l, "companion").map(tabId)).toEqual(["file:src/a.ts", "session:s2"]);
     expect(tabNumber(l, "session:s2")).toBe(1);
     expect(sessionTabAt(l, "companion", 1)).toMatchObject({ sessionId: "s2" });
-  });
-});
-
-describe("removing a session", () => {
-  test("drops the tab and the seen mark", () => {
-    let l = closeTab(layout(), "session:s2", "s1");
-    l = removeSession(l, "s2");
-    expect(ids(l)).toEqual(["session:s1", "session:s3"]);
-    expect(l.seenSessions).not.toContain("s2");
   });
 });

@@ -15,7 +15,6 @@ import {
 import { ACTION_LABELS } from "./actions.ts";
 
 const { newClient } = realServerClients();
-const picker = () => page.getByRole("dialog", { name: "New agent session" });
 const palette = () => page.getByRole("dialog", { name: "Command palette" });
 const paletteItem = (name: RegExp) => palette().getByRole("option", { name });
 const reasonText = (text: string) => page.getByText(text, { exact: true });
@@ -96,17 +95,15 @@ test("a binding for the removed changes action is reported as an unknown action"
 test("a config file rebinds an action and the chord follows it", async () => {
   const { client, project } = await appWithProject(newClient());
   await taskWithShell(client, project.id, "Keymap");
-  await applyConfig(client, '[keys.bindings]\nnew-agent = "a"\n', () =>
-    expect(client.config.getSnapshot().config.keys.bindings["new-agent"]).toBe("a"),
+  await applyConfig(client, '[keys.bindings]\nnew-terminal = "a"\n', () =>
+    expect(client.config.getSnapshot().config.keys.bindings["new-terminal"]).toBe("a"),
   );
 
   await prefixThen("a");
-  await expect.element(picker()).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(picker()).not.toBeInTheDocument();
+  await expect.element(shellTabs()).toHaveLength(2);
 
-  await prefixThen("s");
-  await expect.element(picker()).not.toBeInTheDocument();
+  await prefixThen("c");
+  await expect.element(shellTabs()).toHaveLength(2);
 });
 
 test("the sidebar-list action is rebindable, and a file chord on its default conflicts", async () => {
@@ -309,6 +306,9 @@ test("prefix space filters the list, runs the action, and Escape keeps focus whe
   await prefixThen(" ");
   await expect.element(palette().getByRole("combobox", { name: "Commands" })).toHaveFocus();
   await expect.element(paletteItem(/^New terminal/)).toMatchTextContent("alt+a c");
+  await expect
+    .element(paletteItem(/^(New agent session|Stop session|Remove session)/))
+    .not.toBeInTheDocument();
 
   await userEvent.keyboard("new terminal");
   await expect.element(paletteItem(/^New terminal/)).toBeVisible();

@@ -20,6 +20,15 @@ const sessionTabs = () => page.getByRole("tablist", { name: "Sessions" });
 const sessionTab = (name: string | RegExp) => sessionTabs().getByRole("tab", { name });
 const shells = () => sessionTab(/^shell/);
 const companionTabs = () => page.getByRole("tablist", { name: "Companion tabs" });
+/** The keycaps under the add control's tooltip: its one chord, never the retired agent launch. */
+const addKeycaps = () => {
+  const tooltip = [...document.querySelectorAll('[role="tooltip"]')].find((element) =>
+    (element.textContent ?? "").startsWith("Add session"),
+  );
+  return [...(tooltip?.querySelectorAll('kbd[data-slot="kbd"]') ?? [])].map(
+    (keycap) => keycap.textContent,
+  );
+};
 
 interface Seeded {
   client: CorralClient;
@@ -30,8 +39,7 @@ interface Seeded {
   href: string;
 }
 
-/** A task with its primary chat agent and one shell, made through the server's own calls. */
-async function seed(): Promise<Seeded> {
+async function seedPrimary(): Promise<Omit<Seeded, "shell">> {
   const client = newClient();
   await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
   const { api } = client.connection;
@@ -43,22 +51,34 @@ async function seed(): Promise<Seeded> {
     agent: { kind: "pi", view: "chat" },
     workspace: { type: "main-worktree" },
   });
-  const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  const primary = client.sessions
-    .getSnapshot()
-    .sessions.find((session) => session.id === task.primarySessionId);
-  if (primary === undefined) throw new Error("the primary session was not created");
+  const primary = await vi.waitFor(() => {
+    const found = client.sessions
+      .getSnapshot()
+      .sessions.find((session) => session.id === task.primarySessionId);
+    if (found === undefined) throw new Error("the primary session was not created");
+    return found;
+  });
   return {
     client,
     projectId: project.id,
     task,
     primary,
-    shell,
     href: `/?project=${project.id}&task=${task.id}`,
   };
 }
 
-async function open(seeded: Seeded) {
+/** A task with its primary chat agent and one shell, made through the server's own calls. */
+async function seed(): Promise<Seeded> {
+  const seeded = await seedPrimary();
+  const shell = await seeded.client.connection.api.sessions.start({
+    taskId: seeded.task.id,
+    kind: "shell",
+    size: SIZE,
+  });
+  return { ...seeded, shell };
+}
+
+async function open(seeded: Pick<Seeded, "href">) {
   return renderApp(newClient(), [seeded.href]);
 }
 
@@ -101,47 +121,44 @@ test("a task opens with its primary agent first and a shell beside it, in one st
   expect(sessionTabs().element().querySelector('[aria-label="Add session"]')).toBeNull();
   expect(sessionTabs().getByRole("tab").elements()).toHaveLength(2);
   await userEvent.hover(add);
-  await expect
-    .poll(() => document.querySelector('[role="tooltip"]')?.textContent ?? "")
-    .toContain("alt+a c");
-  await expect
-    .poll(() => document.querySelector('[role="tooltip"]')?.textContent ?? "")
-    .toContain("alt+a s");
+  await expect.poll(addKeycaps).toEqual(["alt+a", "c"]);
 });
 
-test("a plain click on the add control starts a shell, and its chevron opens Agent…", async () => {
-  const seeded = await seed();
+test("the plus opens a shell next to the primary and a native agent can run in it", async () => {
+  const seeded = await seedPrimary();
   await open(seeded);
-  await expect.element(sessionTab(/^shell/)).toBeVisible();
-  const before = seeded.client.sessions.getSnapshot().sessions.length;
+  await expect.element(sessionTab(/^pi/)).toBeVisible();
 
-  // A plain click is the common action: one shell in this task's workspace, no menu.
   await page.getByRole("button", { name: "Add session" }).click();
-  await expect.element(page.getByRole("menuitem", { name: "Agent…" })).not.toBeInTheDocument();
-  await expect.poll(() => sessionTabs().getByRole("tab").elements()).toHaveLength(3);
-  await expect.element(sessionTab(/^shell/).nth(1)).toHaveAttribute("aria-selected", "true");
-  await expect.poll(() => seeded.client.sessions.getSnapshot().sessions.length).toBe(before + 1);
-  const started = seeded.client.sessions
-    .getSnapshot()
-    .sessions.find(
-      (session) =>
-        session.taskId === seeded.task.id &&
-        session.id !== seeded.shell.id &&
-        session.id !== seeded.primary.id,
-    );
-  expect(started).toMatchObject({ kind: "shell", state: "running" });
-
-  // The adjacent control is the one menu; the tooltip still names both chords.
-  const options = page.getByRole("button", { name: "New agent session" });
-  await userEvent.hover(options);
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
   await expect
-    .poll(() => document.querySelector('[role="tooltip"]')?.textContent ?? "")
-    .toMatch(/alt\+a c.*alt\+a s/);
-  await options.click();
-  await expect.element(page.getByRole("menuitem", { name: "Agent…" })).toBeVisible();
-  await expect.element(page.getByRole("menuitem", { name: "Shell" })).not.toBeInTheDocument();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(page.getByRole("menuitem", { name: "Agent…" })).not.toBeInTheDocument();
+    .element(page.getByRole("button", { name: "New agent session" }))
+    .not.toBeInTheDocument();
+  await expect.element(shells()).toHaveAttribute("aria-selected", "true");
+  await expect.element(sessionTabs().getByRole("tab")).toHaveLength(2);
+  const sessionKinds = () =>
+    seeded.client.sessions
+      .getSnapshot()
+      .sessions.filter((session) => session.taskId === seeded.task.id)
+      .map((session) => session.kind);
+  await expect.poll(sessionKinds).toEqual(["pi", "shell"]);
+
+  await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
+  await userEvent.keyboard("claude; printf '%s%s\\n' back-in- shell{Enter}");
+  await expect.poll(screenText).toContain("fake claude ready");
+  await expect.element(shells()).toHaveAttribute("aria-selected", "true");
+  expect(sessionKinds()).toEqual(["pi", "shell"]);
+  await userEvent.keyboard("exit{Enter}");
+  await expect.poll(screenText).toContain("back-in-shell");
+  await expect
+    .poll(
+      async () =>
+        (await seeded.client.connection.api.terminals.list()).find(
+          (terminal) =>
+            terminal.taskId === seeded.task.id && terminal.sessionId !== seeded.primary.id,
+        )?.cwd,
+    )
+    .toBe(seeded.task.workspacePath);
 });
 
 test("keyboard order reaches the add control after the last tab", async () => {
@@ -154,7 +171,7 @@ test("keyboard order reaches the add control after the last tab", async () => {
   await expect.element(page.getByRole("button", { name: "Add session" })).toHaveFocus();
 });
 
-test("a task with no sessions shows the strip with only its actions, never a fake tab", async () => {
+test("the only plus in a task with no tabs opens a closable shell", async () => {
   const setup = newClient();
   await expect.poll(() => setup.connection.state.getSnapshot().status).toBe("connected");
   const { api } = setup.connection;
@@ -170,17 +187,20 @@ test("a task with no sessions shows the strip with only its actions, never a fak
   const band = screen.container.querySelector<HTMLElement>(".visual-tab-band")!;
   await expect.element(band).toBeVisible();
   expect(band.querySelectorAll('[role="tab"]')).toHaveLength(0);
-  // With no tab to follow, the strip has no add control: the empty pane owns the one Add session
-  // button and its full menu, so the task never shows two controls with the same name.
-  expect(page.getByRole("button", { name: "Add session" }).elements()).toHaveLength(1);
+  const add = page.getByRole("button", { name: "Add session" });
+  await expect.element(add).toHaveLength(1);
+  await add.click();
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  await expect.element(shells()).toHaveAttribute("aria-selected", "true");
   await expect
-    .element(page.getByRole("button", { name: "New agent session" }))
-    .not.toBeInTheDocument();
-  await page.getByRole("button", { name: "Add session" }).click();
-  await expect.element(page.getByRole("menuitem", { name: "Shell" })).toBeVisible();
-  await expect.element(page.getByRole("menuitem", { name: "Agent…" })).toBeVisible();
-  await page.getByRole("menuitem", { name: "Shell" }).click();
-  await expect.element(sessionTabs().getByRole("tab")).toHaveLength(1);
+    .poll(
+      async () => (await api.terminals.list()).find((terminal) => terminal.taskId === task.id)?.cwd,
+    )
+    .toBe(task.workspacePath);
+  await userEvent.hover(shells());
+  await page.getByRole("button", { name: "Close shell tab" }).click();
+  await expect.element(shells()).not.toBeInTheDocument();
+  await expect.element(add).toHaveFocus();
 });
 
 test("prefix v moves the one agent tab between chat and terminal and back", async () => {
@@ -210,16 +230,22 @@ test("prefix v moves the one agent tab between chat and terminal and back", asyn
   expect(sessionTabs().getByRole("tab").elements()).toHaveLength(before);
 });
 
-test("the session tab menu reaches Chat and Terminal without a second tab", async () => {
-  const seeded = await seed();
+test("a single running pi tab menu offers only switching views and renaming", async () => {
+  const seeded = await seedPrimary();
   await open(seeded);
   await expect.element(sessionTab(/^pi/)).toBeVisible();
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
-  const before = sessionTabs().getByRole("tab").elements().length;
+  await expect.element(sessionTabs().getByRole("tab")).toHaveLength(1);
 
   await sessionTab(/^pi/).click({ button: "right" });
   const menu = page.getByRole("menu", { name: "Session actions for pi" });
-  await expect.element(menu).toBeVisible();
+  await expect.element(menu.getByRole("menuitem", { name: "Switch to terminal" })).toBeVisible();
+  expect(
+    menu
+      .getByRole("menuitem")
+      .elements()
+      .map((item) => item.textContent?.trim()),
+  ).toEqual(["Switch to terminal", "Rename…"]);
   await menu.getByRole("menuitem", { name: "Switch to terminal" }).click();
   // A working turn asks first; the same pointer path then confirms in the dialog.
   await expect
@@ -233,12 +259,22 @@ test("the session tab menu reaches Chat and Terminal without a second tab", asyn
   }
   await expect.poll(() => screenText()).toContain("fake pi");
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).not.toBeInTheDocument();
-  expect(sessionTabs().getByRole("tab").elements()).toHaveLength(before);
+  expect(sessionTabs().getByRole("tab").elements()).toHaveLength(1);
 
   await sessionTab(/^pi/).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Switch to chat" }).click();
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
-  expect(sessionTabs().getByRole("tab").elements()).toHaveLength(before);
+  expect(sessionTabs().getByRole("tab").elements()).toHaveLength(1);
+
+  await sessionTab(/^pi/).click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "Rename…" }).click();
+  const rename = page.getByRole("dialog", { name: "Rename pi" });
+  await rename.getByRole("textbox", { name: "Name" }).fill("Build review");
+  await rename.getByRole("button", { name: "Save" }).click();
+  await expect.element(sessionTab(/^Build review/)).toHaveAttribute("aria-selected", "true");
+  await expect
+    .element(page.getByRole("button", { name: "Close Build review tab" }))
+    .not.toBeInTheDocument();
 });
 
 test("a non-active chat asks before its view switches", async () => {
@@ -365,9 +401,7 @@ test("a non-primary tab menu has one close action, which ends its session", asyn
     .getByRole("menuitem")
     .elements()
     .map((element) => element.textContent ?? "");
-  expect(items).toContain("Close tab");
-  expect(items).toContain("Remove session…");
-  expect(items.some((item) => item.startsWith("Stop"))).toBe(false);
+  expect(items).toEqual(["Rename…", "Close tab"]);
 
   await menu.getByRole("menuitem", { name: "Close tab" }).click();
   await expect.element(sessionTab(/^shell/)).not.toBeInTheDocument();
@@ -474,9 +508,7 @@ test("the focused group does not leak into another task", async () => {
   await prefixThen("q");
   await expect
     .element(page.getByRole("alert"))
-    .toMatchTextContent(
-      "The primary session is not a closable view; remove it with Remove session.",
-    );
+    .toMatchTextContent("The primary session is not a closable view.");
 });
 
 test("the primary tab refuses close but can move to the other group", async () => {
@@ -487,9 +519,7 @@ test("the primary tab refuses close but can move to the other group", async () =
   await prefixThen("q");
   await expect
     .element(page.getByRole("alert"))
-    .toMatchTextContent(
-      "The primary session is not a closable view; remove it with Remove session.",
-    );
+    .toMatchTextContent("The primary session is not a closable view.");
   await prefixShifted("o");
   await expect.element(companionTabs().getByRole("tab", { name: /^pi/ })).toBeVisible();
   await expect.element(sessionTab(/^shell/)).toBeVisible();
@@ -540,22 +570,6 @@ test("group changes and reload preserve the draft, split and a running shell", a
   await expect.element(companionShells()).toHaveLength(2);
   await userEvent.click(companionTabs().getByRole("tab", { name: /^pi/ }));
   await expect.element(draft).toHaveValue("A draft that stays");
-  const primary = companionTabs().getByRole("tab", { name: /^pi/ });
-  primary.element().focus();
-  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
-  await page.getByRole("menuitem", { name: "Move tab right" }).click();
-  await expect
-    .poll(() =>
-      companionTabs()
-        .getByRole("tab")
-        .elements()
-        .map((tab) => tab.textContent),
-    )
-    .toEqual([
-      expect.stringContaining("shell"),
-      expect.stringContaining("pi"),
-      expect.stringContaining("shell"),
-    ]);
   await prefixShifted("b");
   await expect.element(sessionTabs()).not.toBeInTheDocument();
 

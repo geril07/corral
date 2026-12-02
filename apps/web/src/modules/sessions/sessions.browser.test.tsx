@@ -1,5 +1,5 @@
 import type { CorralClient } from "@corral/client/corral-client";
-import type { Task } from "@corral/protocol/rpc";
+import type { AgentKind, Task } from "@corral/protocol/rpc";
 import { expect, test, afterEach, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { agentLaunches, setServerEnv } from "../../../test/fake-agents.ts";
@@ -11,18 +11,16 @@ import {
 } from "../../../test/real-client.ts";
 import {
   appWithProject,
-  openAgentSessionPicker,
   focusedIsTerminal,
   sessionTabs,
   shellTabs,
+  taskWithShell,
 } from "../../../test/task-flows.tsx";
 
 const { newClient } = realServerClients();
 
 /** The screen with wrapped lines joined: the test viewport is narrow. */
 const wrappedScreen = () => screenText().replaceAll("\n", "");
-const picker = () => page.getByRole("dialog", { name: "New agent session" });
-const removeDialog = () => page.getByRole("alertdialog");
 /** The session tab's accessible name includes the lifecycle badge or the reported agent status. */
 const sessionButton = (kind: string, state?: string) =>
   sessionTabs().getByRole("tab", { name: state ? `${kind} ${state}` : new RegExp(`^${kind}$`) });
@@ -42,27 +40,6 @@ afterEach(async () => {
   }
 });
 
-/**
- * A task with no prompt and one shell, created through the server contract the routed composer
- * does not expose, then opened from its card. The tests here are about sessions, not creation.
- */
-async function taskWithShell(
-  client: CorralClient,
-  projectId: string,
-  title = "Agents",
-): Promise<Task> {
-  const task = await client.connection.api.tasks.create({
-    projectId,
-    title,
-    workspace: { type: "main-worktree" },
-  });
-  await page.getByRole("button", { name: new RegExp(title) }).click();
-  await prefixThen("c");
-  await expect.element(shellTabs()).toHaveLength(1);
-  await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
-  return task;
-}
-
 function sessionOf(client: CorralClient, kind: string) {
   const session = client.sessions.getSnapshot().sessions.find((each) => each.kind === kind);
   if (!session) throw new Error(`no ${kind} session`);
@@ -76,24 +53,26 @@ async function argvOf(sessionId: string) {
     .map((launch) => launch.argv);
 }
 
-/** Starts an agent from the keyboard and waits for the fake to print its banner. */
-async function startAgent(kind: string, keys: string, status?: string) {
-  await openAgentSessionPicker("terminal");
-  await expect.element(picker().getByRole("radio", { name: "claude" })).toHaveFocus();
-  await userEvent.keyboard(keys);
-  await expect.element(picker()).not.toBeInTheDocument();
+/** Seed an additional managed tab as saved tasks from before this change can have. */
+async function openSavedAgent(client: CorralClient, task: Task, kind: AgentKind, status?: string) {
+  const session = await client.connection.api.sessions.start({
+    taskId: task.id,
+    kind,
+    view: "terminal",
+    size: { cols: 80, rows: 24 },
+  });
+  await sessionButton(kind, status).click();
   await expect.element(sessionButton(kind, status)).toHaveAttribute("aria-selected", "true");
   await expect.poll(wrappedScreen).toContain(`fake ${kind} ready`);
+  return session;
 }
 
-test("prefix s opens the picker; a digit starts that agent in the task and the keyboard goes to it", async () => {
+test("a saved additional agent tab runs in the task workspace and takes keyboard input", async () => {
   const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id);
-  const task = client.tasks.getSnapshot().tasks[0]!;
+  const task = await taskWithShell(client, project.id);
 
-  await startAgent("claude", "1");
+  const session = await openSavedAgent(client, task, "claude");
 
-  const session = sessionOf(client, "claude");
   expect(session).toMatchObject({ taskId: task.id, state: "running" });
   await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
   await userEvent.keyboard("hi-there{Enter}");
@@ -105,24 +84,14 @@ test("prefix s opens the picker; a digit starts that agent in the task and the k
   });
 });
 
-test("arrows and Enter pick an agent in the picker too", async () => {
+test("prefix r restarts a stopped saved session and resumes its conversation", async () => {
   const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id);
-
-  await startAgent("codex", "{ArrowDown}{Enter}");
-
-  expect(sessionOf(client, "codex").state).toBe("running");
-});
-
-test("prefix x stops the session, which stays in the list; prefix r starts it again resuming the conversation", async () => {
-  const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id);
-  await startAgent("claude", "1");
+  const task = await taskWithShell(client, project.id);
+  const { id, agentSessionId } = await openSavedAgent(client, task, "claude");
   await userEvent.keyboard("remember-me{Enter}");
   await expect.poll(wrappedScreen).toContain("fake claude got: remember-me");
-  const { id, agentSessionId } = sessionOf(client, "claude");
 
-  await prefixThen("x");
+  await client.connection.api.sessions.stop({ id });
   await expect.element(sessionButton("claude", "stopped")).toHaveAttribute("aria-selected", "true");
   await expect.element(stoppedPane()).not.toMatchTextContent("resumes");
   await expect.element(stoppedPane()).not.toMatchTextContent("Enter, or");
@@ -146,11 +115,10 @@ test("prefix x stops the session, which stays in the list; prefix r starts it ag
 
 test("prefix d shelves the task while its agent keeps working, and pressing it again starts nothing", async () => {
   const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id);
-  await startAgent("claude", "1");
+  const task = await taskWithShell(client, project.id);
+  const { id, agentSessionId } = await openSavedAgent(client, task, "claude");
   await userEvent.keyboard("remember-me{Enter}");
   await expect.poll(wrappedScreen).toContain("fake claude got: remember-me");
-  const { id, agentSessionId } = sessionOf(client, "claude");
 
   await prefixThen("d");
   await expect.element(page.getByRole("button", { name: "Settled (1)" })).toBeVisible();
@@ -170,14 +138,17 @@ test("prefix d shelves the task while its agent keeps working, and pressing it a
   await expect.poll(wrappedScreen).toContain("fake claude got: still-here");
 });
 
-test("Enter on the stopped session's pane starts it again", async () => {
+test("the stopped session's pane starts it again", async () => {
   const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id);
-  await startAgent("pi", "3");
-  await prefixThen("x");
-  await expect.element(stoppedPane().getByRole("button", { name: "Restart" })).toHaveFocus();
-
-  await userEvent.keyboard("{Enter}");
+  const task = await taskWithShell(client, project.id);
+  const session = await openSavedAgent(client, task, "pi");
+  await client.connection.api.sessions.stop({ id: session.id });
+  // Wait for the stop to reach both the tab and the session before the pane's autofocus settles.
+  await expect.element(sessionButton("pi", "stopped")).toHaveAttribute("aria-selected", "true");
+  await vi.waitFor(() =>
+    expect(sessionOf(client, "pi")).toMatchObject({ state: "stopped", terminalId: null }),
+  );
+  await stoppedPane().getByRole("button", { name: "Restart" }).click();
 
   await expect.element(sessionButton("pi")).toHaveAttribute("aria-selected", "true");
   await expect.poll(screenText).toContain("fake pi ready");
@@ -186,8 +157,8 @@ test("Enter on the stopped session's pane starts it again", async () => {
 
 test("an agent that ends by itself shows its last screen and is stopped until prefix r", async () => {
   const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id);
-  await startAgent("opencode", "4", "idle");
+  const task = await taskWithShell(client, project.id);
+  await openSavedAgent(client, task, "opencode", "idle");
 
   await userEvent.keyboard("exit{Enter}");
 
@@ -235,8 +206,8 @@ test("a shell whose process is already gone loses its tab when the task opens", 
 test("a Codex session whose conversation was never identified is unresumable and says it starts a new one", async () => {
   await withServerEnv("FAKE_CODEX_ROLLOUT", "never");
   const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id);
-  await startAgent("codex", "2");
+  const task = await taskWithShell(client, project.id);
+  await openSavedAgent(client, task, "codex");
 
   await userEvent.keyboard("exit{Enter}");
 
@@ -244,36 +215,10 @@ test("a Codex session whose conversation was never identified is unresumable and
   await expect.element(exitedNotice()).toMatchTextContent("will start a new conversation");
 });
 
-test("an agent missing from the server's PATH keeps the picker open with the reason", async () => {
-  const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id);
-  await withServerEnv("PATH", "/nonexistent");
-
-  await prefixThen("s");
-  await expect.element(picker()).toBeVisible();
-  // The routed picker focuses its search field; choose the instance explicitly, then launch.
-  await picker()
-    .getByRole("radio", { name: /claude/ })
-    .click();
-  await userEvent.keyboard("{Enter}");
-
-  await expect
-    .element(picker().getByRole("alert"))
-    .toMatchTextContent("claude was not found on the server's PATH.");
-  await expect.element(picker()).toBeVisible();
-  expect(client.sessions.getSnapshot().sessions.filter((each) => each.kind === "claude")).toEqual(
-    [],
-  );
-
-  await userEvent.keyboard("{Escape}");
-  await expect.element(picker()).not.toBeInTheDocument();
-  await expect.element(shellTabs()).toHaveLength(1);
-});
-
 test("prefix n and p cycle through the task's shells and agents", async () => {
   const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id);
-  await startAgent("claude", "1");
+  const task = await taskWithShell(client, project.id);
+  await openSavedAgent(client, task, "claude");
 
   await prefixThen("n");
   await expect.element(shellTabs().first()).toHaveAttribute("aria-selected", "true");
@@ -286,25 +231,29 @@ test("prefix n and p cycle through the task's shells and agents", async () => {
   await expect.poll(screenText).toContain("fake claude ready");
 });
 
-test("prefix shift+x asks first, starts on Cancel, and removes the session for good", async () => {
+test("retired chords do nothing; closing a saved agent stops it without deleting its conversation", async () => {
   const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id);
-  await startAgent("claude", "1");
+  const task = await taskWithShell(client, project.id);
+  const { agentSessionId } = await openSavedAgent(client, task, "claude");
 
+  await prefixThen("s");
+  await prefixShifted("s");
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await prefixThen("x");
   await prefixShifted("x");
-  await expect.element(removeDialog().getByRole("button", { name: "Cancel" })).toHaveFocus();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(removeDialog()).not.toBeInTheDocument();
-  await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
+  await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+  await userEvent.keyboard("still-running{Enter}");
+  await expect.poll(wrappedScreen).toContain("fake claude got: still-running");
   expect(client.sessions.getSnapshot().sessions).toHaveLength(2);
 
-  await prefixShifted("x");
-  await expect.element(removeDialog().getByRole("button", { name: "Cancel" })).toHaveFocus();
-  await userEvent.keyboard("{Tab}{Enter}");
-
-  await expect.element(removeDialog()).not.toBeInTheDocument();
+  await prefixThen("q");
   await expect.element(sessionButton("claude")).not.toBeInTheDocument();
-  expect(client.sessions.getSnapshot().sessions.map((session) => session.kind)).toEqual(["shell"]);
+  await expect
+    .poll(() => sessionOf(client, "claude"))
+    .toMatchObject({
+      state: "stopped",
+      agentSessionId,
+    });
   await expect.element(shellTabs()).toHaveAttribute("aria-selected", "true");
   await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
 });

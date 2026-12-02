@@ -3,13 +3,7 @@ import type { CorralClient } from "@corral/client/corral-client";
 import { describeError } from "@corral/client/rpc-errors";
 import { describeSessionState } from "@corral/client/session-state";
 import { sessionLabels } from "@corral/client/session-labels";
-import {
-  taskSettingsFor,
-  type ActionId,
-  type AgentAvailability,
-  type ClientConfig,
-  type LaunchProfile,
-} from "@corral/protocol/config";
+import type { ActionId, ClientConfig, LaunchProfile } from "@corral/protocol/config";
 import type {
   AgentKind,
   Session,
@@ -33,7 +27,6 @@ import {
   Button,
   DropdownMenuItem,
   firstFocusable,
-  VisualAddMenu,
   VisualIconButton,
   VisualTabPanel,
   VisualTabStrip,
@@ -59,14 +52,11 @@ import {
   type ActionAvailability,
 } from "../keymap/index.ts";
 import {
-  AgentPicker,
   CHAT_SUPPORT_CHECK_FAILED,
   CHAT_SUPPORT_CHECK_PENDING,
   describeLaunchError,
-  RemoveSessionDialog,
   StoppedSession,
   SwitchViewDialog,
-  type AgentLaunchChoice,
 } from "../sessions/index.ts";
 import { TerminalView } from "../terminal/index.ts";
 import { RenameDialog, type RenameTarget } from "../workspace/index.ts";
@@ -77,7 +67,6 @@ import {
   COMPANION_DEFAULT_WIDTH,
   focusGroup as focusLayoutGroup,
   moveTab,
-  removeSession,
   selectTab,
   sessionTabAt,
   stepTab,
@@ -103,7 +92,8 @@ function terminalLabel(terminal: TerminalInfo): string {
 }
 type ViewOffer = { label: string } & (
   | { target: SessionView; live: boolean; reason?: undefined; retry?: undefined }
-  | { reason: string; retry?: (() => void) | undefined }
+  | { target: SessionView; reason: string; retry?: undefined }
+  | { target?: undefined; reason: string; retry?: () => void }
 );
 
 /** The view `prefix v` offers this session, or the reason the action is unavailable. */
@@ -139,7 +129,7 @@ function viewOffer(
   const label = live && target === "terminal" ? `Open the ${target} view` : `Switch to ${target}`;
   if (session.terminalId !== null && !terminals.get(session.terminalId)?.exit) {
     const reason = terminalToChatRefusal(session);
-    if (reason !== undefined) return { label, reason };
+    if (reason !== undefined) return { label, target, reason };
   }
   return { label, target, live };
 }
@@ -147,8 +137,6 @@ function viewOffer(
 type DialogOrigin = "menu" | "key";
 
 type DialogState =
-  | { kind: "pick-agent"; group: TaskTabGroup }
-  | { kind: "remove-session"; session: Session; origin: DialogOrigin }
   | {
       kind: "switch-view";
       session: Session;
@@ -163,7 +151,7 @@ type DialogState =
   | { kind: "rename"; target: RenameTarget; origin: DialogOrigin };
 
 interface PendingSessionTab {
-  session: Session;
+  sessionId: string;
   owner: Pick<Task, "id" | "primarySessionId">;
   group: TaskTabGroup;
 }
@@ -206,8 +194,6 @@ export function useTaskWorkspace({
   capabilitiesReady,
   capabilitiesFailed,
   retryCapabilities,
-  agentAvailability,
-  projectPath,
   position,
   active,
 }: {
@@ -230,9 +216,6 @@ export function useTaskWorkspace({
   /** The latest capabilities question failed; `drivers` may then be an earlier answer. */
   capabilitiesFailed: boolean;
   retryCapabilities: () => void;
-  /** What the host says each agent can be; support stays unknown without an entry. */
-  agentAvailability: readonly AgentAvailability[];
-  projectPath: string | undefined;
   position: "top" | "bottom";
   active: boolean;
 }): TaskWorkspaceController {
@@ -400,90 +383,42 @@ export function useTaskWorkspace({
     requestAreaFocus({ area: group, selector: ADD_SESSION_SELECTOR });
   }, []);
 
-  const addSession = useCallback(
-    (session: Session, owner: Pick<Task, "id" | "primarySessionId">, group: TaskTabGroup) => {
-      setPendingTabs((previous) => [...previous, { session, owner, group }]);
-    },
-    [],
-  );
-
   // The RPC reply and sessions.watch are independent: reconcile only after the watch knows the
   // new session, or it can discard the requested group before that session is visible.
   useEffect(() => {
-    const ready = pendingTabs.filter(({ session }) =>
-      sessions.some((item) => item.id === session.id),
+    const ready = pendingTabs.filter(({ sessionId }) =>
+      sessions.some((session) => session.id === sessionId),
     );
     if (ready.length === 0) return;
     // oxlint-disable-next-line react/set-state-in-effect -- consume replies once the server watch sees them
     setPendingTabs((previous) => previous.filter((entry) => !ready.includes(entry)));
-    for (const { session, owner, group } of ready) {
-      changeFor(owner, (current) =>
-        addTab(current, { kind: "session", sessionId: session.id, group }),
-      );
-      if (taskIdRef.current === owner.id) focusPane(group, `session:${session.id}`);
+    for (const { sessionId, owner, group } of ready) {
+      changeFor(owner, (current) => addTab(current, { kind: "session", sessionId, group }));
+      if (taskIdRef.current === owner.id) focusPane(group, `session:${sessionId}`);
     }
   }, [changeFor, focusPane, pendingTabs, sessions]);
 
-  /** Starts the session and leaves the tab to the caller, so a picker can show its own refusal. */
-  const launch = useCallback(
-    async (
-      kind: Session["kind"],
-      choice?: AgentLaunchChoice,
-      view?: SessionView,
-    ): Promise<Session> => {
-      if (task === undefined) throw new Error("Select a task first.");
-      const chosenView = view ?? choice?.view;
-      return client.connection.api.sessions.start({
-        taskId: task.id,
-        kind,
-        size: fitSize.current,
-        ...(choice?.profileId === undefined
-          ? {}
-          : {
-              profileId: choice.profileId,
-              ...(choice.expectedProfileRevision === undefined
-                ? {}
-                : { expectedProfileRevision: choice.expectedProfileRevision }),
-            }),
-        ...(choice?.model === undefined ? {} : { model: choice.model }),
-        ...(chosenView === undefined ? {} : { view: chosenView }),
-      });
-    },
-    [client, task],
-  );
-
-  const startSession = useCallback(
-    async (
-      kind: Session["kind"],
-      choice?: AgentLaunchChoice,
-      view?: SessionView,
-      group: TaskTabGroup = focusGroup,
-    ) => {
+  const startShell = useCallback(
+    async (group: TaskTabGroup = focusGroup) => {
       if (task === undefined) return;
       const owner = { id: task.id, primarySessionId: task.primarySessionId };
       setFailure(undefined);
       try {
-        const started = await launch(kind, choice, view);
-        addSession(started, owner, group);
+        const { id: sessionId } = await client.connection.api.sessions.start({
+          taskId: owner.id,
+          kind: "shell",
+          size: fitSize.current,
+        });
+        setPendingTabs((previous) => [...previous, { sessionId, owner, group }]);
       } catch (error) {
         if (taskIdRef.current === owner.id) report(error);
       }
     },
-    [addSession, focusGroup, launch, report, setFailure, task],
-  );
-
-  const openAgentPicker = useCallback(
-    (group: TaskTabGroup = focusGroup) => {
-      if (task === undefined) return;
-      setFailure(undefined);
-      setDialog({ kind: "pick-agent", group });
-    },
-    [focusGroup, setDialog, setFailure, task],
+    [client, focusGroup, report, setFailure, task],
   );
 
   /**
-   * Closing a tab. The primary session is not a closable view: removing it is the destructive
-   * `Remove session…` path. Any other session's close ends its session first — a shell's process
+   * Closing any tab except the primary ends its session first — a shell's process
    * group or a chat driver stops, a running turn is aborted — and only then removes the view. The
    * owning task is captured before the stop, so switching tasks during the abort grace still
    * closes that task's tab and leaves the task now on screen alone.
@@ -555,7 +490,7 @@ export function useTaskWorkspace({
     const tab = activeTab(layout, focusGroup);
     if (tab === undefined) return;
     if (tab.kind === "session" && tab.sessionId === task.primarySessionId) {
-      setFailure("The primary session is not a closable view; remove it with Remove session.");
+      setFailure("The primary session is not a closable view.");
       return;
     }
     void close(tabId(tab));
@@ -777,18 +712,6 @@ export function useTaskWorkspace({
     void switchSession(focusedSession);
   }, [focusedSession, setFailure, switchSession]);
 
-  const stopSession = useCallback(
-    async (session: Session) => {
-      setFailure(undefined);
-      try {
-        await client.connection.api.sessions.stop({ id: session.id });
-      } catch (error) {
-        report(error);
-      }
-    },
-    [client, report, setFailure],
-  );
-
   const restartSession = useCallback(
     async (session: Session) => {
       setFailure(undefined);
@@ -803,38 +726,6 @@ export function useTaskWorkspace({
       }
     },
     [client, companionSession, focusPane, report, setFailure],
-  );
-
-  const remove = useCallback(
-    async (session: Session) => {
-      setFailure(undefined);
-      await client.connection.api.sessions.remove({ id: session.id });
-      setDialog(undefined);
-      if (layout === undefined) return;
-      // Focus follows the view that takes the removed one's place: the next tab in its group,
-      // the other group when that one is now empty, or the add control when nothing is left.
-      const group = layout.tabs.find(
-        (tab) => tab.kind === "session" && tab.sessionId === session.id,
-      )?.group;
-      const after = removeSession(layout, session.id);
-      change((current) => removeSession(current, session.id));
-      if (group === undefined) return;
-      const next = activeTab(after, group);
-      if (next !== undefined) {
-        setFocusGroup(group);
-        focusPane(group, tabId(next));
-        return;
-      }
-      const other = group === "main" ? "companion" : "main";
-      const nextOther = activeTab(after, other);
-      if (nextOther !== undefined) {
-        setFocusGroup(other);
-        focusPane(other, tabId(nextOther));
-        return;
-      }
-      focusAddSession(after.focused);
-    },
-    [change, client, focusAddSession, focusPane, layout, setDialog, setFailure, setFocusGroup],
   );
 
   const toggleGroup = useCallback(
@@ -907,8 +798,7 @@ export function useTaskWorkspace({
 
   const runAction = useCallback(
     (action: string) => {
-      if (action === "new-terminal") void startSession("shell");
-      else if (action === "new-agent") openAgentPicker();
+      if (action === "new-terminal") void startShell();
       else if (action === "switch-view") switchActive();
       else if (action === "close-tab") closeFocused();
       else if (action === "toggle-companion") toggleGroup();
@@ -916,15 +806,11 @@ export function useTaskWorkspace({
       else if (action === "focus-companion") focusCompanion();
       else if (action === "next-session") step(1);
       else if (action === "previous-session") step(-1);
-      else if (action === "stop-session" && focusedSession !== undefined)
-        void stopSession(focusedSession);
       else if (action === "restart-session" && focusedSession !== undefined)
         void restartSession(focusedSession);
       else if (action === "abort-turn") void abort();
       else if (action === "change-model") openModelPicker(focusedSession);
       else if (action === "change-reasoning") openReasoningPicker(focusedSession);
-      else if (action === "remove-session" && focusedSession !== undefined)
-        setDialog({ kind: "remove-session", session: focusedSession, origin: "key" });
       else if (action === "rename-session" && focusedSession !== undefined)
         setDialog({
           kind: "rename",
@@ -948,14 +834,12 @@ export function useTaskWorkspace({
       focusedSession,
       labels,
       move,
-      openAgentPicker,
       openModelPicker,
       openReasoningPicker,
       restartSession,
       selectNumber,
-      startSession,
+      startShell,
       step,
-      stopSession,
       setDialog,
       switchActive,
       toggleGroup,
@@ -972,7 +856,6 @@ export function useTaskWorkspace({
     const result: Record<string, string> = {};
     const actions: ActionId[] = [
       "new-terminal",
-      "new-agent",
       "switch-view",
       "close-tab",
       "toggle-companion",
@@ -980,12 +863,10 @@ export function useTaskWorkspace({
       "focus-companion",
       "next-session",
       "previous-session",
-      "stop-session",
       "restart-session",
       "abort-turn",
       "change-model",
       "change-reasoning",
-      "remove-session",
       "rename-session",
       "session-1",
       "session-2",
@@ -1039,8 +920,6 @@ export function useTaskWorkspace({
     const paneId = group === "main" ? MAIN_PANE_ID : COMPANION_PANE_ID;
     return tabsInGroup(layout, group).flatMap((tab): VisualTabItem[] => {
       const id = tabId(tab);
-      const groupTabs = tabsInGroup(layout, group);
-      const index = groupTabs.findIndex((candidate) => tabId(candidate) === id);
       if (tab.kind === "session") {
         const session = sessionById.get(tab.sessionId ?? "");
         if (session === undefined) return [];
@@ -1081,26 +960,24 @@ export function useTaskWorkspace({
             paneId,
             menu: (
               <>
-                {session.state === "running" && session.id === task?.primarySessionId ? (
-                  <DropdownMenuItem onClick={() => void stopSession(session)}>
-                    Stop {label}
-                  </DropdownMenuItem>
-                ) : session.state !== "running" ? (
+                {session.state !== "running" && (
                   <DropdownMenuItem onClick={() => void restartSession(session)}>
                     {described.action ?? "Restart"} {label}
                   </DropdownMenuItem>
-                ) : null}
-                <DropdownMenuItem
-                  availability={
-                    offer.reason === undefined
-                      ? { enabled: true }
-                      : { enabled: false, reason: offer.reason }
-                  }
-                  onClick={() => void switchSession(session, "menu")}
-                >
-                  {offer.label}
-                </DropdownMenuItem>
-                {offer.reason !== undefined && offer.retry !== undefined && (
+                )}
+                {offer.target !== undefined && (
+                  <DropdownMenuItem
+                    availability={
+                      offer.reason === undefined
+                        ? { enabled: true }
+                        : { enabled: false, reason: offer.reason }
+                    }
+                    onClick={() => void switchSession(session, "menu")}
+                  >
+                    {offer.label}
+                  </DropdownMenuItem>
+                )}
+                {offer.retry !== undefined && (
                   <>
                     <div className="max-w-64 px-1.5 py-1 text-xs whitespace-normal text-muted-foreground">
                       {offer.reason}
@@ -1126,32 +1003,9 @@ export function useTaskWorkspace({
                 >
                   Rename…
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={index === 0}
-                  onClick={() => moveTo(id, group, index - 1)}
-                >
-                  Move tab left
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={index === groupTabs.length - 1}
-                  onClick={() => moveTo(id, group, index + 1)}
-                >
-                  Move tab right
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => moveTo(id, group === "main" ? "companion" : "main")}
-                >
-                  Move tab to the other group
-                </DropdownMenuItem>
                 {session.id !== task?.primarySessionId && (
                   <DropdownMenuItem onClick={() => void close(id)}>Close tab</DropdownMenuItem>
                 )}
-                <DropdownMenuItem
-                  variant="destructive"
-                  onClick={() => setDialog({ kind: "remove-session", session, origin: "menu" })}
-                >
-                  Remove session…
-                </DropdownMenuItem>
               </>
             ),
           },
@@ -1173,26 +1027,7 @@ export function useTaskWorkspace({
             title: terminal.exit === null ? label : `${label} · exited`,
             paneId,
             menu: (
-              <>
-                <DropdownMenuItem
-                  disabled={index === 0}
-                  onClick={() => moveTo(id, group, index - 1)}
-                >
-                  Move tab left
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={index === groupTabs.length - 1}
-                  onClick={() => moveTo(id, group, index + 1)}
-                >
-                  Move tab right
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => moveTo(id, group === "main" ? "companion" : "main")}
-                >
-                  Move tab to the other group
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void close(id)}>Close terminal</DropdownMenuItem>
-              </>
+              <DropdownMenuItem onClick={() => void close(id)}>Close terminal</DropdownMenuItem>
             ),
           },
         ];
@@ -1210,24 +1045,18 @@ export function useTaskWorkspace({
     });
   };
 
-  const addSessionTooltip = `Add session · ${formatBinding(config, "new-terminal")} / ${formatBinding(config, "new-agent")}`;
+  const newTerminalBinding = bindingOf(config, "new-terminal");
   const addSessionControl = (group: TaskTabGroup) => (
-    <VisualAddMenu
+    <VisualIconButton
       label="Add session"
-      menuLabel="New agent session"
-      tooltip={addSessionTooltip}
-      onAdd={() => void startSession("shell", undefined, undefined, group)}
-    >
-      <DropdownMenuItem onClick={() => openAgentPicker(group)}>Agent…</DropdownMenuItem>
-    </VisualAddMenu>
-  );
-  const emptyAddSessionControl = (
-    <VisualAddMenu label="Add session" tooltip={addSessionTooltip}>
-      <DropdownMenuItem onClick={() => void startSession("shell", undefined, undefined, "main")}>
-        Shell
-      </DropdownMenuItem>
-      <DropdownMenuItem onClick={() => openAgentPicker("main")}>Agent…</DropdownMenuItem>
-    </VisualAddMenu>
+      icon="add"
+      shortcut={
+        newTerminalBinding === null
+          ? undefined
+          : { prefix: config.keys.prefix, binding: newTerminalBinding }
+      }
+      onClick={() => void startShell(group)}
+    />
   );
 
   const strip = (group: TaskTabGroup) => (
@@ -1348,7 +1177,7 @@ export function useTaskWorkspace({
           <div className="visual-workspace-pane">
             {selected === undefined && group === "main" && !companionHasTabs ? (
               <div className="visual-main-empty visual-workspace-empty">
-                {emptyAddSessionControl}
+                {addSessionControl("main")}
               </div>
             ) : selected?.kind === "terminal" ? (
               terminal === undefined ? null : (
@@ -1391,36 +1220,6 @@ export function useTaskWorkspace({
   const dialogs =
     task === undefined ? null : (
       <>
-        {dialog?.kind === "pick-agent" && (
-          <AgentPicker
-            profiles={profiles}
-            agents={config.agents}
-            settings={taskSettingsFor(config, projectPath ?? "")}
-            chatDrivers={drivers.map((driver) => driver.kind)}
-            capabilitiesReady={capabilitiesReady}
-            capabilitiesFailed={capabilitiesFailed}
-            onRetryCapabilities={retryCapabilities}
-            agentAvailability={agentAvailability}
-            onStart={async (choice) => {
-              const started = await launch(choice.kind, choice, choice.view);
-              addSession(started, task, dialog.group);
-              if (taskIdRef.current === task.id) setDialog(undefined);
-            }}
-            onClose={() => setDialog(undefined)}
-          />
-        )}
-        {dialog?.kind === "remove-session" && (
-          <RemoveSessionDialog
-            session={dialog.session}
-            finalFocus={
-              dialog.origin === "menu"
-                ? () => firstFocusable(tabFocus(dialog.session.id)) ?? false
-                : undefined
-            }
-            onRemove={() => remove(dialog.session)}
-            onClose={() => setDialog(undefined)}
-          />
-        )}
         {dialog?.kind === "switch-view" && (
           <SwitchViewDialog
             session={dialog.session}
@@ -1530,20 +1329,11 @@ export function useTaskWorkspace({
         );
   const actionAvailability: Partial<Record<ActionId, ActionAvailability>> = {
     "new-terminal": availabilityOf(hasTask, "Select a task first."),
-    "new-agent": availabilityOf(hasTask, "Select a task first."),
-    "stop-session":
-      focusedSession === undefined
-        ? availabilityOf(false, "Select a running session to stop.")
-        : availabilityOf(focusedSession.state === "running", "This session is not running."),
     "restart-session":
       focusedSession === undefined
         ? availabilityOf(false, "Select a session to restart.")
-        : availabilityOf(
-            focusedSession.state !== "running",
-            "This session is running; stop it first.",
-          ),
+        : availabilityOf(focusedSession.state !== "running", "This session is running."),
     "rename-session": availabilityOf(focusedSession !== undefined, "Select a session to rename."),
-    "remove-session": availabilityOf(focusedSession !== undefined, "Select a session to remove."),
     "next-session": availabilityOf(
       layout !== undefined && stepTab(layout, focusGroup, 1) !== undefined,
       "This task has fewer than two sessions.",
