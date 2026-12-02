@@ -85,6 +85,7 @@ beforeEach(async () => {
       primarySessionId: null,
       branch: "main",
       workspacePath: workspace,
+      workspaceRevision: 0,
       ownsWorktree: false,
       state: "active",
       seenAt: null,

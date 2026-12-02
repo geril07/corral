@@ -24,6 +24,7 @@ const task = (
   primarySessionId: null,
   branch: id,
   workspacePath: `/work/${id}`,
+  workspaceRevision: 0,
   ownsWorktree: true,
   state,
   seenAt: null,
@@ -39,6 +40,7 @@ const session = (
 ): Session => ({
   id,
   taskId,
+  launchCwd: `/work/${taskId}`,
   kind: reported ? "claude" : "shell",
   view: "terminal",
   agentSessionId: null,

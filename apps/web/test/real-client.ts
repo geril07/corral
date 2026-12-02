@@ -46,7 +46,9 @@ export function realServerClients() {
     await Promise.all(
       cleaner.tasks
         .getSnapshot()
-        .tasks.map((task) => api.tasks.remove({ id: task.id, force: true })),
+        .tasks.map((task) =>
+          api.tasks.remove({ id: task.id, workspaceRevision: task.workspaceRevision, force: true }),
+        ),
     );
     await vi.waitFor(async () => {
       const listed = await api.terminals.list();

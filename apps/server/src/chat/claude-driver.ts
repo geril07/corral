@@ -240,6 +240,13 @@ export class ClaudeDriver implements ChatDriver {
       // CLAUDE.md apply, because chat and the terminal must see one environment.
     };
     if (this.#request.model !== null) options.model = this.#request.model;
+    const mcpUrl = this.#request.env["CORRAL_MCP_URL"];
+    const token = this.#request.env["CORRAL_MCP_TOKEN"];
+    // In memory only: the token is not an argv word and is never written to a config file here.
+    if (mcpUrl !== undefined && token !== undefined)
+      options.mcpServers = {
+        corral: { type: "http", url: mcpUrl, headers: { Authorization: `Bearer ${token}` } },
+      };
     // A start names our UUID; a resume continues the recorded one.
     if (this.#request.how === "resume") options.resume = id;
     else options.sessionId = id;

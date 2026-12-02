@@ -103,22 +103,41 @@ test("staging, committing and pushing reach the local bare remote, and no forge 
 
   // One selected path, then everything, then one path taken out again.
   expect(
-    (await api.changes.stage({ id: task.id, paths: ["src/one.ts"], staged: true })).staged,
+    (
+      await api.changes.stage({
+        workspaceRevision: 0,
+        id: task.id,
+        paths: ["src/one.ts"],
+        staged: true,
+      })
+    ).staged,
   ).toEqual(["src/one.ts"]);
-  expect((await api.changes.stage({ id: task.id, paths: "all", staged: true })).staged).toEqual([
-    "notes.txt",
-    "src/one.ts",
-  ]);
   expect(
-    (await api.changes.stage({ id: task.id, paths: ["src/one.ts"], staged: false })).staged,
+    (await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true }))
+      .staged,
+  ).toEqual(["notes.txt", "src/one.ts"]);
+  expect(
+    (
+      await api.changes.stage({
+        workspaceRevision: 0,
+        id: task.id,
+        paths: ["src/one.ts"],
+        staged: false,
+      })
+    ).staged,
   ).toEqual(["notes.txt"]);
   // "Unstage all" is a pathspec too: git refuses `restore --staged` without one.
-  expect((await api.changes.stage({ id: task.id, paths: "all", staged: false })).staged).toEqual(
-    [],
-  );
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
+  expect(
+    (await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: false }))
+      .staged,
+  ).toEqual([]);
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
 
-  const committed = await api.changes.commit({ id: task.id, message: "feat: ship one and two" });
+  const committed = await api.changes.commit({
+    workspaceRevision: 0,
+    id: task.id,
+    message: "feat: ship one and two",
+  });
   expect(committed.subject).toBe("feat: ship one and two");
   expect(committed.sha).toBe(runGit(task.workspacePath, "rev-parse", "HEAD").trim());
   expect(committed.finish.staged).toEqual([]);
@@ -128,7 +147,7 @@ test("staging, committing and pushing reach the local bare remote, and no forge 
   // Nothing was pushed by the commit: the remote has no such branch yet.
   expect(originCommit(created.origin, branch)).toBeUndefined();
 
-  const pushed = await api.changes.push({ id: task.id, remote, branch });
+  const pushed = await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch });
   expect(pushed.commit).toBe(committed.sha);
   expect(pushed.finish.remote).toEqual(remote);
   // The bare repository received the branch, at the commit that was made.
@@ -161,6 +180,7 @@ test("staging and unstaging a rename moves both paths, and the commit records th
   expect((await api.changes.finish({ id: task.id })).staged).toEqual([]);
 
   const staged = await api.changes.stage({
+    workspaceRevision: 0,
     id: task.id,
     paths: ["README.md", "renamed.md"],
     staged: true,
@@ -171,8 +191,9 @@ test("staging and unstaging a rename moves both paths, and the commit records th
   );
 
   // Unstage after Stage all removes both paths from the index and keeps the worktree rename.
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
   const unstaged = await api.changes.stage({
+    workspaceRevision: 0,
     id: task.id,
     paths: ["README.md", "renamed.md"],
     staged: false,
@@ -183,8 +204,14 @@ test("staging and unstaging a rename moves both paths, and the commit records th
   expect(existsSync(join(task.workspacePath, "renamed.md"))).toBe(true);
 
   // Stage the selected row again and commit: one rename, and no old file remains in HEAD.
-  await api.changes.stage({ id: task.id, paths: ["README.md", "renamed.md"], staged: true });
+  await api.changes.stage({
+    workspaceRevision: 0,
+    id: task.id,
+    paths: ["README.md", "renamed.md"],
+    staged: true,
+  });
   const committed = await api.changes.commit({
+    workspaceRevision: 0,
     id: task.id,
     message: "refactor: rename the readme",
   });
@@ -205,11 +232,16 @@ test("a committed rename stages and unstages its new path without the missing ol
   });
   renameSync(join(task.workspacePath, "README.md"), join(task.workspacePath, "renamed.md"));
   await api.changes.stage({
+    workspaceRevision: 0,
     id: task.id,
     paths: ["README.md", "renamed.md"],
     staged: true,
   });
-  await api.changes.commit({ id: task.id, message: "refactor: rename the readme" });
+  await api.changes.commit({
+    workspaceRevision: 0,
+    id: task.id,
+    message: "refactor: rename the readme",
+  });
   const committed = runGit(task.workspacePath, "show", "HEAD:renamed.md");
   writeFiles(task.workspacePath, { "renamed.md": `${committed}HELLO\n` });
 
@@ -221,6 +253,7 @@ test("a committed rename stages and unstages its new path without the missing ol
 
   // The old path is in neither the index nor the worktree; it is dropped and the edit stages.
   const staged = await api.changes.stage({
+    workspaceRevision: 0,
     id: task.id,
     paths: ["README.md", "renamed.md"],
     staged: true,
@@ -232,12 +265,14 @@ test("a committed rename stages and unstages its new path without the missing ol
 
   // A second Stage click from the same row is safe, and Unstage drops the missing old path too.
   const again = await api.changes.stage({
+    workspaceRevision: 0,
     id: task.id,
     paths: ["README.md", "renamed.md"],
     staged: true,
   });
   expect(again.staged).toEqual(["renamed.md"]);
   const unstaged = await api.changes.stage({
+    workspaceRevision: 0,
     id: task.id,
     paths: ["README.md", "renamed.md"],
     staged: false,
@@ -248,7 +283,7 @@ test("a committed rename stages and unstages its new path without the missing ol
 
   // A path that exists nowhere is still a refusal, not a silent no-op.
   await expect(
-    api.changes.stage({ id: task.id, paths: ["README.md"], staged: true }),
+    api.changes.stage({ workspaceRevision: 0, id: task.id, paths: ["README.md"], staged: true }),
   ).rejects.toMatchObject({ code: "GIT_FAILED" });
 });
 
@@ -259,6 +294,7 @@ test("a push refuses a remote URL or a branch that is not the one confirmed", as
 
   await expect(
     api.changes.push({
+      workspaceRevision: 0,
       id: task.id,
       remote: { name: remote.name, url: `${remote.url}-somewhere-else` },
       branch,
@@ -271,7 +307,7 @@ test("a push refuses a remote URL or a branch that is not the one confirmed", as
   expect(originCommit(created.origin, branch)).toBeUndefined();
 
   await expect(
-    api.changes.push({ id: task.id, remote, branch: "another-branch" }),
+    api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch: "another-branch" }),
   ).rejects.toMatchObject({
     code: "CHANGES_BRANCH_MISMATCH",
     data: { confirmed: "another-branch", actual: branch },
@@ -284,19 +320,22 @@ test("a commit keeps the user's message and refuses an empty one or an empty ind
   const created = await projectWithBareRemote(api);
   const { task } = await worktreeTask(api, created);
 
-  await expect(api.changes.commit({ id: task.id, message: "   \n" })).rejects.toMatchObject({
+  await expect(
+    api.changes.commit({ workspaceRevision: 0, id: task.id, message: "   \n" }),
+  ).rejects.toMatchObject({
     code: "CHANGES_EMPTY_MESSAGE",
   });
-  await expect(api.changes.commit({ id: task.id, message: "feat: nothing" })).rejects.toMatchObject(
-    {
-      code: "CHANGES_NOTHING_STAGED",
-    },
-  );
+  await expect(
+    api.changes.commit({ workspaceRevision: 0, id: task.id, message: "feat: nothing" }),
+  ).rejects.toMatchObject({
+    code: "CHANGES_NOTHING_STAGED",
+  });
   // Neither refusal created a commit.
   expect(runGit(task.workspacePath, "log", "-1", "--format=%s").trim()).toBe("initial commit");
 
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
   const committed = await api.changes.commit({
+    workspaceRevision: 0,
     id: task.id,
     message: "fix: left as typed\n\nbody",
   });
@@ -324,9 +363,9 @@ test("a pull request is created through gh after the push, stored on the task an
   const api = await server.rpc();
   const created = await projectWithBareRemote(api);
   const { task, branch, remote } = await worktreeTask(api, created);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  await api.changes.commit({ id: task.id, message: "feat: ship it" });
-  await api.changes.push({ id: task.id, remote, branch });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  await api.changes.commit({ workspaceRevision: 0, id: task.id, message: "feat: ship it" });
+  await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch });
 
   clis.view(ghView(branch, "OPEN"));
   clis.checks([
@@ -334,6 +373,7 @@ test("a pull request is created through gh after the push, stored on the task an
     { bucket: "pending", name: "deploy" },
   ]);
   const request = await api.changes.createPullRequest({
+    workspaceRevision: 0,
     id: task.id,
     provider: "github",
     remote,
@@ -394,11 +434,12 @@ test("creating a pull request refuses a branch the remote does not have, and run
   const api = await server.rpc();
   const created = await projectWithBareRemote(api);
   const { task, branch, remote } = await worktreeTask(api, created);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  await api.changes.commit({ id: task.id, message: "feat: ship it" });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  await api.changes.commit({ workspaceRevision: 0, id: task.id, message: "feat: ship it" });
 
   await expect(
     api.changes.createPullRequest({
+      workspaceRevision: 0,
       id: task.id,
       provider: "github",
       remote,
@@ -420,13 +461,14 @@ test("a logged-out CLI is a typed refusal, and a refresh it cannot read is unkno
   const api = await server.rpc();
   const created = await projectWithBareRemote(api);
   const { task, branch, remote } = await worktreeTask(api, created);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  await api.changes.commit({ id: task.id, message: "feat: ship it" });
-  await api.changes.push({ id: task.id, remote, branch });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  await api.changes.commit({ workspaceRevision: 0, id: task.id, message: "feat: ship it" });
+  await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch });
 
   clis.fail(4, "To get started with GitHub CLI, please run:  gh auth login");
   await expect(
     api.changes.createPullRequest({
+      workspaceRevision: 0,
       id: task.id,
       provider: "github",
       remote,
@@ -441,6 +483,7 @@ test("a logged-out CLI is a typed refusal, and a refresh it cannot read is unkno
   clis.answer({});
   clis.view(ghView(branch, "OPEN"));
   const request = await api.changes.createPullRequest({
+    workspaceRevision: 0,
     id: task.id,
     provider: "github",
     remote,
@@ -468,12 +511,13 @@ test("a merged request is reported as merged, survives a restart with its link, 
   const api = await server.rpc();
   const created = await projectWithBareRemote(api);
   const { task, branch, remote } = await worktreeTask(api, created);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  await api.changes.commit({ id: task.id, message: "feat: ship it" });
-  await api.changes.push({ id: task.id, remote, branch });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  await api.changes.commit({ workspaceRevision: 0, id: task.id, message: "feat: ship it" });
+  await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch });
 
   clis.view(ghView(branch, "OPEN"));
   await api.changes.createPullRequest({
+    workspaceRevision: 0,
     id: task.id,
     provider: "github",
     remote,
@@ -507,9 +551,9 @@ test("gitlab opens a merge request with mr create and reads it with mr view", as
   const api = await server.rpc();
   const created = await projectWithBareRemote(api);
   const { task, branch, remote } = await worktreeTask(api, created);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  await api.changes.commit({ id: task.id, message: "feat: ship it" });
-  await api.changes.push({ id: task.id, remote, branch });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  await api.changes.commit({ workspaceRevision: 0, id: task.id, message: "feat: ship it" });
+  await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch });
 
   // A forge-shaped push URL that git rewrites to the local bare repository: the CLI is pointed at
   // the confirmed repository (`--repo`) while nothing leaves the machine.
@@ -532,6 +576,7 @@ test("gitlab opens a merge request with mr create and reads it with mr view", as
     target_branch: "trunk",
   });
   const request = await api.changes.createPullRequest({
+    workspaceRevision: 0,
     id: task.id,
     provider: "gitlab",
     remote,
@@ -560,14 +605,15 @@ test("an answer Corral cannot read is a typed response error", async () => {
   const api = await server.rpc();
   const created = await projectWithBareRemote(api);
   const { task, branch, remote } = await worktreeTask(api, created);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  await api.changes.commit({ id: task.id, message: "feat: ship it" });
-  await api.changes.push({ id: task.id, remote, branch });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  await api.changes.commit({ workspaceRevision: 0, id: task.id, message: "feat: ship it" });
+  await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch });
 
   clis.createdUrl("https://forge.invalid/acme/app/pull/7");
   clis.view({ something: "else" });
   await expect(
     api.changes.createPullRequest({
+      workspaceRevision: 0,
       id: task.id,
       provider: "github",
       remote,
@@ -592,7 +638,12 @@ test("staging a path outside the task is git's own refusal, and the workspace is
   const { task } = await worktreeTask(api, created);
 
   await expect(
-    api.changes.stage({ id: task.id, paths: ["does-not-exist.ts"], staged: true }),
+    api.changes.stage({
+      workspaceRevision: 0,
+      id: task.id,
+      paths: ["does-not-exist.ts"],
+      staged: true,
+    }),
   ).rejects.toMatchObject({ code: "GIT_FAILED" });
   expect(existsSync(join(task.workspacePath, "does-not-exist.ts"))).toBe(false);
   expect((await api.changes.finish({ id: task.id })).staged).toEqual([]);
@@ -607,12 +658,18 @@ test("the confirmation and the push follow the remote's pushurl, not its fetch U
   runGit(server.scratchDir, "clone", "--bare", created.origin, pushTarget);
   runGit(created.clone, "remote", "set-url", "--push", "origin", pushTarget);
   const { task, branch, remote } = await worktreeTask(api, created);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  const committed = await api.changes.commit({ id: task.id, message: "feat: ship it" });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  const committed = await api.changes.commit({
+    workspaceRevision: 0,
+    id: task.id,
+    message: "feat: ship it",
+  });
 
   // The confirmation's URL is where a push really goes, not where a fetch comes from.
   expect(remote.url).toBe(pushTarget);
-  expect(await api.changes.push({ id: task.id, remote, branch })).toMatchObject({
+  expect(
+    await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch }),
+  ).toMatchObject({
     remote: { name: "origin", url: pushTarget },
   });
   expect(originCommit(pushTarget, branch)).toBe(committed.sha);
@@ -620,7 +677,12 @@ test("the confirmation and the push follow the remote's pushurl, not its fetch U
 
   // Confirming the fetch URL is refused: the push URL is the consent.
   await expect(
-    api.changes.push({ id: task.id, remote: { name: "origin", url: created.origin }, branch }),
+    api.changes.push({
+      workspaceRevision: 0,
+      id: task.id,
+      remote: { name: "origin", url: created.origin },
+      branch,
+    }),
   ).rejects.toMatchObject({
     code: "CHANGES_REMOTE_MISMATCH",
     data: { confirmed: created.origin, actual: pushTarget },
@@ -640,9 +702,13 @@ test("a push goes to the confirmed remote and leaves the other one empty", async
   expect(finish.remote).toEqual({ name: "fork", url: fork });
   expect(finish.remotes.map((each) => each.name)).toEqual(["fork", "origin"]);
 
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  const committed = await api.changes.commit({ id: task.id, message: "feat: ship it" });
-  await api.changes.push({ id: task.id, remote: finish.remote!, branch });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  const committed = await api.changes.commit({
+    workspaceRevision: 0,
+    id: task.id,
+    message: "feat: ship it",
+  });
+  await api.changes.push({ workspaceRevision: 0, id: task.id, remote: finish.remote!, branch });
   expect(originCommit(fork, branch)).toBe(committed.sha);
   // The remote the user did not confirm received nothing.
   expect(originCommit(created.origin, branch)).toBeUndefined();
@@ -653,18 +719,27 @@ test("a create refuses a branch the remote has at an older commit", async () => 
   const api = await server.rpc();
   const created = await projectWithBareRemote(api);
   const { task, branch, remote } = await worktreeTask(api, created);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  await api.changes.commit({ id: task.id, message: "feat: the first commit" });
-  await api.changes.push({ id: task.id, remote, branch });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  await api.changes.commit({
+    workspaceRevision: 0,
+    id: task.id,
+    message: "feat: the first commit",
+  });
+  await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch });
 
   // One more commit after the push: the remote's branch is no longer what the dialog would open.
   writeFiles(task.workspacePath, { "src/two.ts": "export const two = 2;\n" });
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  const second = await api.changes.commit({ id: task.id, message: "feat: the second commit" });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  const second = await api.changes.commit({
+    workspaceRevision: 0,
+    id: task.id,
+    message: "feat: the second commit",
+  });
   expect(originCommit(created.origin, branch)).not.toBe(second.sha);
 
   await expect(
     api.changes.createPullRequest({
+      workspaceRevision: 0,
       id: task.id,
       provider: "github",
       remote,
@@ -681,11 +756,12 @@ test("concurrent refreshes share one CLI read per task", async () => {
   const api = await server.rpc();
   const created = await projectWithBareRemote(api);
   const { task, branch, remote } = await worktreeTask(api, created);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  await api.changes.commit({ id: task.id, message: "feat: ship it" });
-  await api.changes.push({ id: task.id, remote, branch });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  await api.changes.commit({ workspaceRevision: 0, id: task.id, message: "feat: ship it" });
+  await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch });
   clis.view(ghView(branch, "OPEN"));
   await api.changes.createPullRequest({
+    workspaceRevision: 0,
     id: task.id,
     provider: "github",
     remote,
@@ -714,15 +790,16 @@ test("a refresh that cannot read the state drops the checks it cannot confirm", 
   const api = await server.rpc();
   const created = await projectWithBareRemote(api);
   const { task, branch, remote } = await worktreeTask(api, created);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  await api.changes.commit({ id: task.id, message: "feat: ship it" });
-  await api.changes.push({ id: task.id, remote, branch });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  await api.changes.commit({ workspaceRevision: 0, id: task.id, message: "feat: ship it" });
+  await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch });
   clis.view(ghView(branch, "OPEN"));
   clis.checks([
     { bucket: "pass", name: "build" },
     { bucket: "fail", name: "deploy" },
   ]);
   const request = await api.changes.createPullRequest({
+    workspaceRevision: 0,
     id: task.id,
     provider: "github",
     remote,
@@ -756,6 +833,7 @@ test("a repository with no remote refuses the push with CHANGES_NO_REMOTE", asyn
   expect(finish.remotes).toEqual([]);
   await expect(
     api.changes.push({
+      workspaceRevision: 0,
       id: task.id,
       remote: { name: "origin", url: "/tmp/nowhere.git" },
       branch: task.branch,
@@ -767,12 +845,13 @@ test("a missing CLI and a failing CLI are each a typed refusal", async () => {
   const api = await server.rpc();
   const created = await projectWithBareRemote(api);
   const { task, branch, remote } = await worktreeTask(api, created);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  await api.changes.commit({ id: task.id, message: "feat: ship it" });
-  await api.changes.push({ id: task.id, remote, branch });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  await api.changes.commit({ workspaceRevision: 0, id: task.id, message: "feat: ship it" });
+  await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch });
   clis.withoutIssueClis();
   await expect(
     api.changes.createPullRequest({
+      workspaceRevision: 0,
       id: task.id,
       provider: "github",
       remote,
@@ -788,13 +867,14 @@ test("a CLI failure is a sentence, and an unreadable answer is CHANGES_RESPONSE_
   const api = await server.rpc();
   const created = await projectWithBareRemote(api);
   const { task, branch, remote } = await worktreeTask(api, created);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  await api.changes.commit({ id: task.id, message: "feat: ship it" });
-  await api.changes.push({ id: task.id, remote, branch });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  await api.changes.commit({ workspaceRevision: 0, id: task.id, message: "feat: ship it" });
+  await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch });
 
   clis.fail(1, "HTTP 404: Not Found (https://forge.invalid/acme/app)");
   await expect(
     api.changes.createPullRequest({
+      workspaceRevision: 0,
       id: task.id,
       provider: "github",
       remote,
@@ -813,6 +893,7 @@ test("a CLI failure is a sentence, and an unreadable answer is CHANGES_RESPONSE_
   clis.view("{not json");
   await expect(
     api.changes.createPullRequest({
+      workspaceRevision: 0,
       id: task.id,
       provider: "github",
       remote,
@@ -839,11 +920,12 @@ test("a parseable push URL points the CLI at the confirmed repository", async ()
   // `git remote get-url --push` expands `insteadOf`, so the confirmation names the address a push
   // really reaches; `--repo` comes from the configured URL, which is what names the repository.
   expect(remote.url).toBe(bare);
-  await api.changes.stage({ id: task.id, paths: "all", staged: true });
-  await api.changes.commit({ id: task.id, message: "feat: ship it" });
-  await api.changes.push({ id: task.id, remote, branch });
+  await api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true });
+  await api.changes.commit({ workspaceRevision: 0, id: task.id, message: "feat: ship it" });
+  await api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch });
   clis.view(ghView(branch, "OPEN"));
   await api.changes.createPullRequest({
+    workspaceRevision: 0,
     id: task.id,
     provider: "github",
     remote,

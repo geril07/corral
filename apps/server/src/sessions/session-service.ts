@@ -61,6 +61,7 @@ import {
 } from "./errors.ts";
 import { launchDiagnostic, launchFailureReason, redactLaunchError } from "./launch-diagnostics.ts";
 import { launchSnapshotFor } from "./launch-snapshot.ts";
+import type { AgentToolSessions } from "../mcp/session-tools.ts";
 import { instanceLaunchArgsProblem, type PrivateLaunchSpec } from "./private-launch.ts";
 import type { SessionStore, StoredSession } from "./session-store.ts";
 
@@ -159,6 +160,7 @@ export class SessionService {
   readonly #changes = new ChangeFeed();
   // Starting, stopping and removing wait for processes; one at a time keeps a session's steps in order.
   readonly #queue = new SerialQueue();
+  readonly #tools: Pick<AgentToolSessions, "begin" | "revoke" | "revokeAll"> | undefined;
   #shuttingDown = false;
 
   constructor(options: {
@@ -178,6 +180,8 @@ export class SessionService {
     config: Pick<ConfigWatcher, "state" | "resolveInstance">;
     /** Told when a removal took a task's primary session away, so the task feed republishes it. */
     taskEvents: SessionTasks;
+    /** The launch-scoped agent tool registry; absent in a build without the tool. */
+    tools?: Pick<AgentToolSessions, "begin" | "revoke" | "revokeAll">;
   }) {
     this.#store = options.store;
     this.#tasks = options.tasks;
@@ -189,6 +193,7 @@ export class SessionService {
     this.#openCodeServers = options.openCodeServers;
     this.#codexServers = options.codexServers;
     this.#config = options.config;
+    this.#tools = options.tools;
   }
 
   list(): Session[] {
@@ -247,6 +252,7 @@ export class SessionService {
     const stored: StoredSession = {
       id: newId(),
       taskId,
+      launchCwd: task.workspacePath,
       kind,
       view: choice.view ?? "terminal",
       agentSessionId: kind === "shell" ? null : AGENTS[kind].newSessionId(),
@@ -266,13 +272,17 @@ export class SessionService {
       stored.launch = this.#launchSnapshot(kind, profile, choice);
       privateLaunch = kind === "shell" ? null : this.#newLaunchSpec(kind, profile);
       const prompt = this.#promptFor(kind, choice.prompt);
-      await this.#launch(stored, task, size, "start", prompt, privateLaunch);
+      await this.#launch(stored, size, "start", prompt, privateLaunch);
     } catch (error) {
       // A start that finds the workspace gone keeps its session like a primary creation does:
       // the pane then names the sentence instead of the raw PTY line a missing cwd prints.
-      if (!keepFailedLaunch && !(error instanceof WorkspaceMissingError)) throw error;
+      if (!keepFailedLaunch && !(error instanceof WorkspaceMissingError)) {
+        this.#tools?.revoke(stored.id);
+        throw error;
+      }
       const reason = launchFailureReason(error);
       const failed: StoredSession = { ...stored, state: "stopped" };
+      this.#tools?.revoke(failed.id);
       this.#store.insert(failed, privateLaunch);
       this.#launchErrors.set(failed.id, reason);
       this.#changes.notify();
@@ -365,9 +375,10 @@ export class SessionService {
         await this.#codexServers.release(codexOwner("chat", id), id);
       }
       try {
-        await this.#launch(stored, this.#task(stored.taskId), size, "resume", prompt);
+        await this.#launch(stored, size, "resume", prompt);
       } catch (error) {
         const reason = launchFailureReason(error);
+        this.#tools?.revoke(stored.id);
         this.#launchErrors.set(id, reason);
         this.#changes.notify();
         console.error(
@@ -430,7 +441,6 @@ export class SessionService {
           if (!attached) {
             await this.#launch(
               { ...stored, view: target },
-              this.#task(stored.taskId),
               size,
               "resume",
               // A switch attaches to a conversation the other view already opened; the task prompt
@@ -479,13 +489,7 @@ export class SessionService {
         if (stored.view === "chat") await this.#chat.abortWorking(id);
         await this.#halt(id);
         try {
-          await this.#launch(
-            { ...stored, view: target },
-            this.#task(stored.taskId),
-            size,
-            "resume",
-            prompt,
-          );
+          await this.#launch({ ...stored, view: target }, size, "resume", prompt);
         } catch (error) {
           const reason = launchFailureReason(error);
           this.#store.setView(id, target);
@@ -694,6 +698,7 @@ export class SessionService {
   async shutDown(): Promise<void> {
     await this.#queue.run(async () => undefined);
     this.#shuttingDown = true;
+    this.#tools?.revokeAll();
     for (const live of this.#live.values()) live.openCodeActivity?.close();
     // Closing stdin is pi's orderly shutdown; a child that outlives the server is killed with its
     // group, so no chat frontend keeps writing a session file after this server is gone.
@@ -778,14 +783,13 @@ export class SessionService {
   #codexServer(
     leg: "chat" | "terminal",
     stored: StoredSession,
-    task: Task,
     command: string,
     env: Record<string, string>,
   ): Promise<{ socketPath: string }> {
     return this.#codexServers.acquire(codexOwner(leg, stored.id), {
       sessionId: stored.id,
       command,
-      cwd: task.workspacePath,
+      cwd: stored.launchCwd,
       env,
       onExit: (reason) => {
         if (this.#shuttingDown) return;
@@ -821,13 +825,12 @@ export class SessionService {
   #openCodeServer(
     leg: "chat" | "terminal",
     stored: StoredSession,
-    task: Task,
     command: string,
     env: Record<string, string>,
   ): Promise<{ url: string; password: string }> {
     return this.#openCodeServers.acquire(openCodeOwner(leg, stored.id), {
       command,
-      cwd: task.workspacePath,
+      cwd: stored.launchCwd,
       env,
     });
   }
@@ -910,7 +913,6 @@ export class SessionService {
    */
   async #launch(
     stored: StoredSession,
-    task: Task,
     size: TerminalSize,
     how: "start" | "resume",
     prompt: string | null = null,
@@ -920,12 +922,20 @@ export class SessionService {
     const adapter = stored.kind === "shell" ? undefined : AGENTS[stored.kind];
     // node-pty does not throw for a missing cwd: the child prints `chdir(2) failed` and exits 1.
     // So the workspace is checked before a terminal, an agent server or a chat child is acquired.
-    if (!(await workspaceExists(task.workspacePath))) {
-      throw new WorkspaceMissingError(task.workspacePath, stored.kind);
+    if (!(await workspaceExists(stored.launchCwd))) {
+      throw new WorkspaceMissingError(stored.launchCwd, stored.kind);
     }
     const spec = this.#launchSpec(stored, privateLaunch);
     const statusToken = newStatusToken();
     const { env, sensitiveValues } = this.#launchEnv(stored, spec);
+    // Registered before the process exists, so its first tool call finds an identity. Only the
+    // agents wired to receive a scoped credential get one; a lease left on a kind with no
+    // integration would be an unused secret.
+    const toolAccess =
+      stored.kind === "claude" || stored.kind === "codex"
+        ? this.#tools?.begin(stored.id, stored.taskId, stored.launchCwd)
+        : undefined;
+    if (toolAccess !== undefined) Object.assign(env, toolAccess.env);
     // One resume decision for both legs: how the frontend opens the conversation, decided by the
     // agent adapter (`AgentAdapter.hasConversation`). The chat leg cannot disagree with the
     // terminal leg, and a revert to the raw `how` is caught by the service test.
@@ -949,7 +959,6 @@ export class SessionService {
       await this.#launchChat(
         stored,
         stored.kind,
-        task,
         spec!,
         env,
         statusToken,
@@ -960,7 +969,7 @@ export class SessionService {
       );
       return;
     }
-    const input: CreateTerminalInput = { cwd: task.workspacePath, size };
+    const input: CreateTerminalInput = { cwd: stored.launchCwd, size };
     const previous = liveBefore;
     let standalone = previous?.standaloneOpenCode ?? false;
     let openCodeServer: OpenCodeServerAddress | undefined;
@@ -1004,6 +1013,9 @@ export class SessionService {
         ...(resumable && recordedConversationId !== null
           ? adapter.resumeArgs(recordedConversationId)
           : adapter.startArgs(recordedConversationId)),
+        // Claude's terminal leg takes its MCP servers as a file; the file names the token's env
+        // variable, so the credential itself never becomes an argv word.
+        ...(stored.kind === "claude" ? (toolAccess?.claudeArgs ?? []) : []),
         // A fallback start is a new conversation under the same id; only it may carry the prompt.
         ...(prompt !== null && !resumable ? adapter.promptArgs(prompt) : []),
       ];
@@ -1014,7 +1026,7 @@ export class SessionService {
         // open chat (two servers would be two writers on one conversation) until it is stopped and
         // started again.
         try {
-          openCodeServer = await this.#openCodeServer("terminal", stored, task, command, env);
+          openCodeServer = await this.#openCodeServer("terminal", stored, command, env);
         } catch (error) {
           if (error instanceof ChatLaunchError)
             throw new LaunchSpawnError(stored.kind, error.message);
@@ -1046,7 +1058,7 @@ export class SessionService {
           codexChatReason = support.reason;
         } else {
           try {
-            const server = await this.#codexServer("terminal", stored, task, command, env);
+            const server = await this.#codexServer("terminal", stored, command, env);
             args = [...codexRemoteArgs(server.socketPath), ...args];
           } catch (error) {
             if (error instanceof ChatLaunchError)
@@ -1094,7 +1106,7 @@ export class SessionService {
       stored.kind === "codex" && conversationId === null
         ? watchForCodexSession({
             home: codexHome(env),
-            cwd: task.workspacePath,
+            cwd: stored.launchCwd,
             since: spawnedAt,
             claimedIds: () => this.#store.agentSessionIds("codex"),
             onFound: (agentSessionId) => {
@@ -1157,7 +1169,6 @@ export class SessionService {
   async #launchChat(
     stored: StoredSession,
     kind: AgentKind,
-    task: Task,
     spec: PrivateLaunchSpec,
     env: Record<string, string>,
     statusToken: string,
@@ -1201,12 +1212,11 @@ export class SessionService {
     let server: { url: string; password: string } | undefined;
     let socket: string | undefined;
     try {
-      if (kind === "opencode")
-        server = await this.#openCodeServer("chat", stored, task, command, env);
+      if (kind === "opencode") server = await this.#openCodeServer("chat", stored, command, env);
       if (kind === "codex") {
         const support = await codexChatSupport(command, env);
         if (!support.supported) throw new ChatLaunchError(support.reason);
-        socket = (await this.#codexServer("chat", stored, task, command, env)).socketPath;
+        socket = (await this.#codexServer("chat", stored, command, env)).socketPath;
       }
     } catch (error) {
       throw new LaunchSpawnError(
@@ -1236,7 +1246,7 @@ export class SessionService {
         sessionId: stored.id,
         kind,
         command,
-        cwd: task.workspacePath,
+        cwd: stored.launchCwd,
         env,
         ...(spec.args.length === 0 ? {} : { instanceArgs: spec.args }),
         model: stored.launch?.model ?? null,
@@ -1343,21 +1353,17 @@ export class SessionService {
     try {
       // Starting it again would open a new conversation, which the user did not ask for.
       if (stored.kind === "codex" && stored.agentSessionId === null) {
+        this.#tools?.revoke(stored.id);
         this.#store.setState(stored.id, "unresumable");
         return;
       }
       // A restored primary session whose agent never wrote a conversation starts one, and only
       // that launch takes the prompt; a real resume drops it inside `#launch`.
-      await this.#launch(
-        stored,
-        this.#task(stored.taskId),
-        UNATTACHED_SIZE,
-        "resume",
-        this.#taskPrompt(stored) ?? null,
-      );
+      await this.#launch(stored, UNATTACHED_SIZE, "resume", this.#taskPrompt(stored) ?? null);
       this.#store.setState(stored.id, "running");
     } catch (error) {
       const reason = launchFailureReason(error);
+      this.#tools?.revoke(stored.id);
       this.#launchErrors.set(stored.id, reason);
       console.error(
         `corral-server: could not restore session ${stored.id} (${stored.kind}): ${reason}`,
@@ -1399,6 +1405,9 @@ export class SessionService {
 
   /** Kills the session's frontend, closes its terminal and ends the search for its id. */
   async #halt(id: string): Promise<void> {
+    // The process is about to be gone; its credential must not outlive it, even when no live
+    // record is left (a failed launch can have registered one).
+    this.#tools?.revoke(id);
     const live = this.#live.get(id);
     if (!live) return;
     if (live.chat) {
@@ -1434,6 +1443,7 @@ export class SessionService {
 
   /** A session whose process is gone: `stopped`, unless it is a Codex session whose id was never learned. */
   #settle(id: string): void {
+    this.#tools?.revoke(id);
     this.#setStatus(id, statusAfterExit(this.#statuses.get(id) ?? null));
     const stored = this.#store.get(id);
     if (!stored) return;

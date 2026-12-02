@@ -443,7 +443,11 @@ export function VisualWorkspace({
       );
       removeCurrent.current = currentId;
       removeNext.current = nextId;
-      await client.connection.api.tasks.remove({ id: task.id, force });
+      await client.connection.api.tasks.remove({
+        id: task.id,
+        workspaceRevision: task.workspaceRevision,
+        force,
+      });
       removeSucceeded.current = true;
       if (currentId === task.id && nextId !== undefined) onSelectTask(nextId);
       if (workspaceMissing) {

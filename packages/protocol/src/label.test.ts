@@ -24,6 +24,7 @@ test("a peer that predates labels still parses a session", () => {
   const session = Session.parse({
     id: "s",
     taskId: "t",
+    launchCwd: "/work/t",
     kind: "shell",
     agentSessionId: null,
     terminalId: null,

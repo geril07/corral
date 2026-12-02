@@ -28,6 +28,27 @@ test("a new database gets every migration and survives being opened again with i
   second.close();
 });
 
+test("a session row from before launch directories keeps its task's workspace as its own", () => {
+  const db = new DatabaseSync(":memory:");
+  migrate(db, MIGRATIONS.slice(0, 2));
+  db.exec(`
+    INSERT INTO projects (id, name, path, default_base_branch) VALUES ('p', 'n', '/n', 'main');
+    INSERT INTO tasks (id, project_id, title, branch, workspace_path, owns_worktree, state, created_at)
+      VALUES ('t', 'p', 'title', 'branch', '/work/t', 1, 'active', 1);
+    INSERT INTO sessions (id, task_id, kind, agent_session_id, state, created_at)
+      VALUES ('s', 't', 'claude', 'conversation', 'running', 2);
+  `);
+  migrate(db, MIGRATIONS);
+
+  expect(db.prepare("SELECT launch_cwd AS launchCwd FROM sessions WHERE id = 's'").get()).toEqual({
+    launchCwd: "/work/t",
+  });
+  expect(
+    db.prepare("SELECT workspace_revision AS revision FROM tasks WHERE id = 't'").get(),
+  ).toEqual({ revision: 0 });
+  db.close();
+});
+
 test("only the migrations not yet applied run", () => {
   const db = new DatabaseSync(":memory:");
   migrate(db, ["CREATE TABLE a (x)"]);
@@ -72,6 +93,7 @@ test("the task insert writes the primary session instead of dropping it", () => 
   sessions.insert({
     id: "primary",
     taskId: "a",
+    launchCwd: "/work/a",
     kind: "claude",
     view: "terminal",
     agentSessionId: "conversation",
@@ -98,6 +120,7 @@ test("a task's primary session reference goes away with that session, not with t
   sessions.insert({
     id: "primary",
     taskId: "a",
+    launchCwd: "/work/a",
     kind: "claude",
     view: "terminal",
     agentSessionId: "conversation",
@@ -117,6 +140,7 @@ test("a task's primary session reference goes away with that session, not with t
   sessions.insert({
     id: "other",
     taskId: "a",
+    launchCwd: "/work/a",
     kind: "claude",
     view: "terminal",
     agentSessionId: "conversation-2",
@@ -141,6 +165,7 @@ const storedTask = (id: string, titleSource: Task["titleSource"]): Task => ({
   primarySessionId: null,
   branch: `branch-${id}`,
   workspacePath: `/work/${id}`,
+  workspaceRevision: 0,
   ownsWorktree: false,
   state: "active",
   seenAt: null,
@@ -182,6 +207,7 @@ test("the session store writes the view of a chat session and reads it back", ()
   sessions.insert({
     id: "s",
     taskId: "t",
+    launchCwd: "/work/t",
     kind: "pi",
     view: "chat",
     agentSessionId: "agent-session",
@@ -213,6 +239,7 @@ test("private launch data is stored beside the session, never in its public colu
     {
       id: "s",
       taskId: "t",
+      launchCwd: "/work/t",
       kind: "pi",
       view: "terminal",
       agentSessionId: "agent-session",

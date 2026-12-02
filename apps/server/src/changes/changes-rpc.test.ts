@@ -54,20 +54,23 @@ test("scratch under an unrelated repository never invokes git for changes reads,
   });
   expect(watched).toContainEqual(snapshot);
   const refusal = { code: "GIT_FAILED", data: { message: expect.stringContaining("scratch") } };
-  await expect(api.changes.diff({ taskId: task.id, path: "README.md" })).rejects.toMatchObject(
-    refusal,
-  );
+  await expect(
+    api.changes.diff({ workspaceRevision: 0, taskId: task.id, path: "README.md" }),
+  ).rejects.toMatchObject(refusal);
   await expect(api.changes.finish({ id: task.id })).rejects.toMatchObject(refusal);
   await expect(
-    api.changes.stage({ id: task.id, paths: "all", staged: true }),
+    api.changes.stage({ workspaceRevision: 0, id: task.id, paths: "all", staged: true }),
   ).rejects.toMatchObject(refusal);
-  await expect(api.changes.commit({ id: task.id, message: "bad" })).rejects.toMatchObject(refusal);
+  await expect(
+    api.changes.commit({ workspaceRevision: 0, id: task.id, message: "bad" }),
+  ).rejects.toMatchObject(refusal);
   const remote = { name: "origin", url: "/no-remote" };
-  await expect(api.changes.push({ id: task.id, remote, branch: "main" })).rejects.toMatchObject(
-    refusal,
-  );
+  await expect(
+    api.changes.push({ workspaceRevision: 0, id: task.id, remote, branch: "main" }),
+  ).rejects.toMatchObject(refusal);
   await expect(
     api.changes.createPullRequest({
+      workspaceRevision: 0,
       id: task.id,
       remote,
       branch: "main",
@@ -163,20 +166,28 @@ test("changes.diff returns the committed patch and a synthesized one for an untr
   const { task, base } = await worktreeTask(api);
   expect((await api.changes.files({ id: task.id })).base.commit).toBe(base);
 
-  const committed = await api.changes.diff({ taskId: task.id, path: "src/committed.ts" });
+  const committed = await api.changes.diff({
+    workspaceRevision: 0,
+    taskId: task.id,
+    path: "src/committed.ts",
+  });
   expect(committed.binary).toBe(false);
   expect(committed.truncated).toBe(false);
   expect(committed.text).toContain("+++ b/src/committed.ts");
   expect(committed.text).toContain("+one");
 
-  const untracked = await api.changes.diff({ taskId: task.id, path: "notes/new.txt" });
+  const untracked = await api.changes.diff({
+    workspaceRevision: 0,
+    taskId: task.id,
+    path: "notes/new.txt",
+  });
   expect(untracked.text).toContain("new file mode 100644");
   expect(untracked.text).toContain("@@ -0,0 +1,2 @@");
   expect(untracked.size).toBe(Buffer.byteLength("a\nb\n"));
 
-  await expect(api.changes.diff({ taskId: task.id, path: "not-changed.ts" })).rejects.toMatchObject(
-    { code: "CHANGES_FILE_UNKNOWN" },
-  );
+  await expect(
+    api.changes.diff({ workspaceRevision: 0, taskId: task.id, path: "not-changed.ts" }),
+  ).rejects.toMatchObject({ code: "CHANGES_FILE_UNKNOWN" });
 });
 
 test("a task in the main working tree compares HEAD with its uncommitted and untracked files", async () => {
@@ -201,7 +212,7 @@ test("a task in the main working tree compares HEAD with its uncommitted and unt
     ["M", "README.md", 1],
     ["A", "fresh.txt", 1],
   ]);
-  const diff = await api.changes.diff({ taskId: task.id, path: "README.md" });
+  const diff = await api.changes.diff({ workspaceRevision: 0, taskId: task.id, path: "README.md" });
   expect(diff.text).toContain("+again");
 });
 
@@ -222,7 +233,11 @@ test("a rename is one row with both paths, its edit counts and a diff that names
   });
   // numstat's counts survive the rename instead of reading as a pure move.
   expect(renamed?.additions).toBe(1);
-  const diff = await api.changes.diff({ taskId: task.id, path: "renamed.md" });
+  const diff = await api.changes.diff({
+    workspaceRevision: 0,
+    taskId: task.id,
+    path: "renamed.md",
+  });
   expect(diff.text).toContain("rename from README.md");
   expect(diff.text).toContain("rename to renamed.md");
 });
@@ -242,7 +257,7 @@ test("a binary file is one row with a size and no diff text", async () => {
     deletions: 0,
   });
 
-  const diff = await api.changes.diff({ taskId: task.id, path: "blob.bin" });
+  const diff = await api.changes.diff({ workspaceRevision: 0, taskId: task.id, path: "blob.bin" });
   expect(diff).toEqual({
     path: "blob.bin",
     text: null,
@@ -357,7 +372,7 @@ test("reading a task's changes writes nothing to the index", async () => {
   makeRacilyClean(task.workspacePath, "README.md", "HELLO\n");
   const worktreeBefore = indexHash(task.workspacePath);
   const snapshot = await api.changes.files({ id: task.id });
-  await api.changes.diff({ taskId: task.id, path: "README.md" });
+  await api.changes.diff({ workspaceRevision: 0, taskId: task.id, path: "README.md" });
   expect(snapshot.files.map((file) => file.path)).toContain("README.md");
   expect(indexHash(task.workspacePath)).toBe(worktreeBefore);
 
@@ -370,7 +385,7 @@ test("reading a task's changes writes nothing to the index", async () => {
   makeRacilyClean(repo, "README.md", "HELLO\n");
   const mainBefore = indexHash(repo);
   await api.changes.files({ id: mainTask.id });
-  await api.changes.diff({ taskId: mainTask.id, path: "README.md" });
+  await api.changes.diff({ workspaceRevision: 0, taskId: mainTask.id, path: "README.md" });
   expect(indexHash(repo)).toBe(mainBefore);
 });
 
@@ -390,7 +405,7 @@ test("a huge untracked file is counted from a bounded prefix and says so", async
   expect(big?.additions).toBeLessThan(lines);
   expect(snapshot.additions).toBeLessThan(lines);
 
-  const diff = await api.changes.diff({ taskId: task.id, path: "big.txt" });
+  const diff = await api.changes.diff({ workspaceRevision: 0, taskId: task.id, path: "big.txt" });
   expect(diff.truncated).toBe(true);
   expect((diff.text ?? "").length).toBeLessThanOrEqual(MAX_DIFF_CHARACTERS);
 });
@@ -427,7 +442,11 @@ test("an unreadable untracked file stays in the list with its reason", async () 
     expect(entry).toMatchObject({ status: "A", additions: 0, partial: true });
     expect(entry?.note).toContain("permission denied");
 
-    const diff = await api.changes.diff({ taskId: task.id, path: "locked.txt" });
+    const diff = await api.changes.diff({
+      workspaceRevision: 0,
+      taskId: task.id,
+      path: "locked.txt",
+    });
     expect(diff.text).toBeNull();
     expect(diff.binary).toBe(false);
     expect(diff.note).toContain("permission denied");
@@ -451,7 +470,7 @@ test("an untracked symlink is its target path, not what it points at", async () 
     const entry = snapshot.files.find((file) => file.path === path);
     expect(entry).toMatchObject({ status: "A", additions: 1, binary: false, partial: false });
   }
-  const diff = await api.changes.diff({ taskId: task.id, path: "leak.txt" });
+  const diff = await api.changes.diff({ workspaceRevision: 0, taskId: task.id, path: "leak.txt" });
   expect(diff.text).toContain("new file mode 120000");
   expect(diff.text).toContain(`+${outside}`);
   expect(diff.text).not.toContain("TOP SECRET");
@@ -512,7 +531,7 @@ test("a deleted binary file still reports its base size", async () => {
     status: "D",
     binary: true,
   });
-  const diff = await api.changes.diff({ taskId: task.id, path: "gone.bin" });
+  const diff = await api.changes.diff({ workspaceRevision: 0, taskId: task.id, path: "gone.bin" });
   expect(diff).toMatchObject({ binary: true, text: null, size: 5 });
 });
 
@@ -532,7 +551,7 @@ test("a file named like a glob is diffed as that file, not as every match", asyn
 
   const snapshot = await api.changes.files({ id: task.id });
   expect(snapshot.files.map((file) => file.path)).toContain("*.txt");
-  const diff = await api.changes.diff({ taskId: task.id, path: "*.txt" });
+  const diff = await api.changes.diff({ workspaceRevision: 0, taskId: task.id, path: "*.txt" });
   expect(diff.text).toContain("+two");
   expect(diff.text).toContain("b/*.txt");
   // A literal pathspec returns the tracked file's patch; a glob would fall through to a new patch.
@@ -553,7 +572,11 @@ test("a sparse file larger than 2 GiB is listed instead of throwing the row away
     binary: true,
   });
 
-  const diff = await api.changes.diff({ taskId: task.id, path: "sparse.bin" });
+  const diff = await api.changes.diff({
+    workspaceRevision: 0,
+    taskId: task.id,
+    path: "sparse.bin",
+  });
   expect(diff).toMatchObject({ binary: true, text: null, size });
 });
 
@@ -579,7 +602,11 @@ test("a configured textconv driver is never run by a read", async () => {
   writeFiles(task.workspacePath, { "hooked.txt": "one\ntwo\n" });
 
   const snapshot = await api.changes.files({ id: task.id });
-  const diff = await api.changes.diff({ taskId: task.id, path: "hooked.txt" });
+  const diff = await api.changes.diff({
+    workspaceRevision: 0,
+    taskId: task.id,
+    path: "hooked.txt",
+  });
 
   expect(diff.text).toContain("+two");
   expect(snapshot.files.map((file) => file.path)).toContain("hooked.txt");

@@ -6,6 +6,7 @@ import { expect, test } from "vite-plus/test";
 import { writeRollout } from "../../test/rollouts.ts";
 import { uuidV7Time } from "./codex-sessions.ts";
 import { AGENTS } from "./agents.ts";
+import { codexMcpArgs, codexServerArgs } from "./codex.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -19,6 +20,21 @@ test("each agent starts and resumes with the flags its --help documents", () => 
   expect(AGENTS.opencode.resumeArgs(id)).toEqual(["--session", id]);
   expect(AGENTS.codex.startArgs(null)).toEqual([]);
   expect(AGENTS.codex.resumeArgs(id)).toEqual(["resume", id]);
+});
+
+test("the codex app-server gets the tool as a config override naming its bearer's variable", () => {
+  expect(codexMcpArgs({})).toEqual([]);
+  expect(codexMcpArgs({ CORRAL_MCP_URL: "" })).toEqual([]);
+  const args = codexServerArgs("/run/app.sock", codexMcpArgs({ CORRAL_MCP_URL: "http://x/mcp" }));
+  expect(args).toEqual([
+    "-c",
+    'mcp_servers.corral.url="http://x/mcp"',
+    "-c",
+    'mcp_servers.corral.bearer_token_env_var="CORRAL_MCP_TOKEN"',
+    "app-server",
+    "--listen",
+    "unix:///run/app.sock",
+  ]);
 });
 
 test("codex has a conversation only once a rollout exists", async () => {

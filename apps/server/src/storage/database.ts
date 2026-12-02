@@ -46,6 +46,18 @@ export const MIGRATIONS: readonly Migration[] = [
     if (!tableHasColumn(db, "tasks", "snoozed_at"))
       db.exec("ALTER TABLE tasks ADD COLUMN snoozed_at INTEGER");
   },
+  (db) => {
+    if (!tableHasColumn(db, "sessions", "launch_cwd"))
+      db.exec("ALTER TABLE sessions ADD COLUMN launch_cwd TEXT");
+    // Before attachment existed, the task binding was the cwd of every session.
+    db.exec(`UPDATE sessions SET launch_cwd = (
+      SELECT workspace_path FROM tasks WHERE tasks.id = sessions.task_id
+    ) WHERE launch_cwd IS NULL`);
+    if (!tableHasColumn(db, "tasks", "workspace_revision"))
+      db.exec("ALTER TABLE tasks ADD COLUMN workspace_revision INTEGER NOT NULL DEFAULT 0");
+    if (!tableHasColumn(db, "pull_requests", "workspace_revision"))
+      db.exec("ALTER TABLE pull_requests ADD COLUMN workspace_revision INTEGER NOT NULL DEFAULT 0");
+  },
 ];
 
 /** Whether `table` already has `column`; the guard a conditional schema step writes. */

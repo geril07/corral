@@ -70,6 +70,7 @@ test("a session's view may be omitted, reads back as terminal, and is only termi
   const session = {
     id: "s1",
     taskId: "t1",
+    launchCwd: "/work/t1",
     kind: "shell",
     agentSessionId: null,
     terminalId: null,

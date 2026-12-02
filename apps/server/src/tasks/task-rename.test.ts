@@ -26,6 +26,7 @@ const storedTask = (id: string): Task => ({
   primarySessionId: null,
   branch: "branch",
   workspacePath: `/work/${id}`,
+  workspaceRevision: 0,
   ownsWorktree: false,
   state: "active",
   seenAt: null,
@@ -76,7 +77,7 @@ test("a rename queued behind a removal waits for it and fails without writing th
   };
   const { tasks, store, db } = serviceWith(sessions);
 
-  const removal = tasks.remove("t", true);
+  const removal = tasks.remove("t", true, 0);
   await started;
   const rename = tasks.rename("t", "My own name");
   // The removal is still stopping its sessions, and the queued rename has not touched the title.
@@ -129,7 +130,7 @@ test("a rename that runs before a removal applies, and the removal then takes th
   });
   expect(store.get("t")).toEqual({ ...storedTask("t"), title: "My own name" });
 
-  await tasks.remove("t", true);
+  await tasks.remove("t", true, 0);
 
   expect(store.get("t")).toBeUndefined();
   db.close();

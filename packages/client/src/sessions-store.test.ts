@@ -53,9 +53,14 @@ test("the list starts unloaded, then follows start, stop, restart and remove", a
   const restarted = await api.sessions.restart({ id: started.id, size: SIZE });
   await eventually(() => expect(client.sessions.getSnapshot().sessions).toEqual([restarted]));
   expect(restarted).toMatchObject({ state: "running", agentSessionId: started.agentSessionId });
-  await eventually(async () =>
-    expect((await agents.launches()).at(-1)?.argv).toEqual(["--resume", started.agentSessionId]),
-  );
+  await eventually(async () => {
+    const argv = (await agents.launches()).at(-1)?.argv ?? [];
+    const flag = argv.indexOf("--mcp-config");
+    expect(flag === -1 ? argv : [...argv.slice(0, flag), ...argv.slice(flag + 2)]).toEqual([
+      "--resume",
+      started.agentSessionId,
+    ]);
+  });
 
   await api.sessions.remove({ id: started.id });
   await eventually(() => expect(client.sessions.getSnapshot().sessions).toEqual([]));
@@ -82,7 +87,7 @@ test("the tree puts a session under its task with its terminal, and a stopped on
   expect(currentEntry(tree, resolveSelection(tree, {}))).toMatchObject({ id: shell.id });
   expect(tree.loose).toEqual([]);
 
-  await api.tasks.remove({ id: task.id });
+  await api.tasks.remove({ id: task.id, workspaceRevision: task.workspaceRevision });
   await eventually(() => {
     expect(client.sessions.getSnapshot().sessions).toEqual([]);
     expect(client.terminals.getSnapshot().terminals).toEqual([]);

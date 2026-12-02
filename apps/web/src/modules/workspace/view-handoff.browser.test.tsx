@@ -134,6 +134,7 @@ function seededTask(projectId: string, workspacePath: string): Task {
     branch: "main",
     workspacePath,
     ownsWorktree: false,
+    workspaceRevision: 0,
     state: "active",
     seenAt: null,
     snoozedUntil: null,
@@ -152,6 +153,7 @@ function seededSession(
   return {
     id,
     taskId,
+    launchCwd: "/tmp/workspace",
     kind,
     view,
     agentSessionId: `${kind}-seeded`,

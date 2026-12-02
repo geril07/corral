@@ -236,7 +236,7 @@ test("a settled task can be removed, sessions and all", async () => {
   await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
   await api.tasks.setState({ id: task.id, state: "settled" });
 
-  await api.tasks.remove({ id: task.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: task.id });
 
   expect(await sessionsOf(api)).toEqual([]);
   expect((await api.tasks.watch().then((updates) => updates.next())).value).toEqual([]);

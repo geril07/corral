@@ -68,8 +68,10 @@ import { z } from "zod";
  * activity could not be confirmed, so the client can also explain that refusal.
  * Version 21 removes three entries from the exhaustive binding record. A version 20 daemon
  * would still reserve their chords and reject remapping a remaining command to one of them.
+ * Version 22 carries the session's launch directory and binds file operations to their source and
+ * Git writes to the task workspace the client saw. An older daemon would ignore that scope.
  */
-export const PROTOCOL_VERSION = 21;
+export const PROTOCOL_VERSION = 22;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

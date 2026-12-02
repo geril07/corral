@@ -42,6 +42,7 @@ function task(id: string, overrides: Partial<Task> = {}): Task {
     primarySessionId: null,
     branch: `branch/${id}`,
     workspacePath: `/worktrees/orbit/${id}`,
+    workspaceRevision: 0,
     ownsWorktree: true,
     state: "active",
     seenAt: null,
@@ -60,6 +61,7 @@ function session(id: string, overrides: Partial<Session> = {}): Session {
   return {
     id,
     taskId: "task-1",
+    launchCwd: "/worktrees/orbit/task-1",
     kind: "pi",
     view: "chat",
     agentSessionId: "agent-1",

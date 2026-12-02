@@ -25,6 +25,7 @@ import { watchConfigFile } from "../config/config-watcher.ts";
 import { configNaming } from "../config/naming.ts";
 import { configTaskSettings } from "../config/task-settings.ts";
 import { FilesService } from "../files/files-service.ts";
+import { AgentToolSessions, handleMcpRequest, MCP_PATH } from "../mcp/session-tools.ts";
 import { IssueImportService, issueImportTimeoutMs } from "../issues/issue-import.ts";
 import { ProjectService } from "../projects/project-service.ts";
 import { ProjectStore } from "../projects/project-store.ts";
@@ -34,6 +35,7 @@ import { OpenCodeIntegration } from "../status/opencode-integration.ts";
 import { handleStatusReport, statusReportSessionId } from "../status/status-report-http.ts";
 import { openDatabase } from "../storage/database.ts";
 import { TaskService } from "../tasks/task-service.ts";
+import { SerialQueue } from "../tasks/serial-queue.ts";
 import type { TaskSettings } from "../tasks/task-settings.ts";
 import { TaskStore } from "../tasks/task-store.ts";
 import { TerminalRegistry } from "../terminals/terminal-registry.ts";
@@ -81,6 +83,7 @@ export function startServer(options: {
   const projectStore = new ProjectStore(database);
   const taskStore = new TaskStore(database);
   const sessionStore = new SessionStore(database);
+  const workspaces = new SerialQueue();
   // Built before the chat service, which tells it when an agent's tool call may have changed a
   // workspace; neither waits for the other, because the changes read model only knows the stores.
   // The pull request is its own row (C6 decision b), so a link and a state refresh never rewrite
@@ -90,6 +93,7 @@ export function startServer(options: {
     projects: projectStore,
     sessions: sessionStore,
     pullRequests: new PullRequestStore(database),
+    workspaces,
     ...(options.pullRequestTimeoutMs === undefined
       ? {}
       : { pullRequestTimeoutMs: options.pullRequestTimeoutMs }),
@@ -146,6 +150,19 @@ export function startServer(options: {
   });
   // Known once the server listens, which is before any session starts.
   let httpOrigin = "";
+  let taskService: TaskService | undefined;
+  const sessionTools = new AgentToolSessions({
+    // Defined below, like `tasks` in the session service; a call arrives only after startup.
+    tasks: {
+      attachWorktree: (...args) => {
+        if (taskService === undefined) throw new Error("tasks are not ready");
+        return taskService.attachWorktree(...args);
+      },
+    },
+    dataDir,
+    home,
+    mcpUrl: () => (httpOrigin === "" ? "" : `${httpOrigin}${MCP_PATH}`),
+  });
   const sessions = new SessionService({
     store: sessionStore,
     tasks: taskStore,
@@ -161,6 +178,7 @@ export function startServer(options: {
       primarySessionRemoved: () => tasks.primarySessionRemoved(),
       taskActivated: (taskId) => tasks.taskActivated(taskId),
     },
+    tools: sessionTools,
   });
   const tasks = new TaskService({
     dataDir,
@@ -171,11 +189,13 @@ export function startServer(options: {
     settings: options.settings ?? configTaskSettings(config, { home }),
     // `[naming]` and its profiles, read on every create so an edit applies without a restart.
     naming: configNaming(config),
+    workspaces,
+    workspaceChanged: (id) => changes.workspaceChanged(id, { byTask: true }),
   });
+  taskService = tasks;
   const issues = new IssueImportService({ timeoutMs: issueImportTimeoutMs(process.env) });
   const projects = new ProjectService(projectStore, tasks, issues, { home });
-  // Local links in chat: the allow-list is a task's workspace, so the service needs the tasks.
-  const files = new FilesService({ tasks, terminals, config });
+  const files = new FilesService({ tasks, sessions: sessionStore, terminals, config });
   const rpc = new RPCHandler(
     createRpcRouter({
       config,
@@ -191,6 +211,13 @@ export function startServer(options: {
     }),
   );
   const http = createServer((request, response) => {
+    if (new URL(request.url ?? "/", "http://localhost").pathname === MCP_PATH) {
+      handleMcpRequest(request, response, sessionTools).catch(() => {
+        if (!response.headersSent) response.writeHead(500);
+        response.end();
+      });
+      return;
+    }
     const sessionId = statusReportSessionId(
       new URL(request.url ?? "/", "http://localhost").pathname,
     );

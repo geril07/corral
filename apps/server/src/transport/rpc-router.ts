@@ -84,6 +84,7 @@ import {
   SnoozeTimeError,
   TaskNeedsUserError,
   TaskNotFoundError,
+  WorkspaceChangedError,
   WorktreeDirtyError,
 } from "../tasks/errors.ts";
 import type { TaskService } from "../tasks/task-service.ts";
@@ -131,6 +132,7 @@ function changesWriteError(
   errors: {
     TASK_NOT_FOUND: (options: { data: { id: string } }) => Error;
     GIT_FAILED: (options: { data: { message: string } }) => Error;
+    WORKSPACE_CHANGED: () => Error;
     CHANGES_REMOTE_MISMATCH: (options: {
       data: { remote: string; confirmed: string; actual: string };
     }) => Error;
@@ -148,6 +150,7 @@ function changesWriteError(
   },
 ): Error | undefined {
   if (error instanceof TaskNotFoundError) return errors.TASK_NOT_FOUND({ data: { id: error.id } });
+  if (error instanceof WorkspaceChangedError) return errors.WORKSPACE_CHANGED();
   if (error instanceof GitError) return errors.GIT_FAILED({ data: { message: error.message } });
   if (error instanceof ChangesRemoteMismatchError) {
     return errors.CHANGES_REMOTE_MISMATCH({
@@ -274,6 +277,8 @@ function chatError(
  */
 interface FileHandlerErrors {
   readonly TASK_NOT_FOUND?: (options: { data: { id: string } }) => Error;
+  readonly SESSION_NOT_FOUND: (options: { data: { id: string } }) => Error;
+  readonly WORKSPACE_CHANGED: () => Error;
   readonly FILE_OUTSIDE_WORKSPACE?: (options: { data: { path: string } }) => Error;
   readonly FILE_NOT_FOUND?: (options: { data: { path: string } }) => Error;
   readonly FILE_IS_DIRECTORY?: (options: { data: { path: string } }) => Error;
@@ -290,6 +295,9 @@ interface FileHandlerErrors {
 function localFileError(error: unknown, errors: FileHandlerErrors): Error | undefined {
   if (error instanceof TaskNotFoundError)
     return errors.TASK_NOT_FOUND?.({ data: { id: error.id } });
+  if (error instanceof SessionNotFoundError)
+    return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
+  if (error instanceof WorkspaceChangedError) return errors.WORKSPACE_CHANGED();
   if (error instanceof FileOutsideWorkspaceError)
     return errors.FILE_OUTSIDE_WORKSPACE?.({ data: { path: error.path } });
   if (error instanceof FileNotFoundError)
@@ -520,12 +528,13 @@ export function createRpcRouter({
       ),
       remove: os.tasks.remove.handler(({ input, errors }) =>
         translating(
-          () => tasks.remove(input.id, input.force ?? false),
+          () => tasks.remove(input.id, input.force ?? false, input.workspaceRevision),
           (error) => {
             if (error instanceof TaskNotFoundError)
               return errors.TASK_NOT_FOUND({ data: { id: error.id } });
             if (error instanceof WorktreeDirtyError)
               return errors.WORKTREE_DIRTY({ data: { files: error.files } });
+            if (error instanceof WorkspaceChangedError) return errors.WORKSPACE_CHANGED();
             // The removal is a workspace teardown and has no terminal code of its own: GIT_FAILED
             // carries the sentence verbatim, so the dialog names the terminal that did not close
             // without a new protocol error.
@@ -723,12 +732,13 @@ export function createRpcRouter({
       ),
       diff: os.changes.diff.handler(({ input, errors }) =>
         translating(
-          () => changes.diff(input.taskId, input.path),
+          () => changes.diff(input.taskId, input.path, input.workspaceRevision),
           (error) => {
             if (error instanceof TaskNotFoundError)
               return errors.TASK_NOT_FOUND({ data: { id: error.id } });
             if (error instanceof ChangeFileUnknownError)
               return errors.CHANGES_FILE_UNKNOWN({ data: { path: error.path } });
+            if (error instanceof WorkspaceChangedError) return errors.WORKSPACE_CHANGED();
             if (error instanceof GitError)
               return errors.GIT_FAILED({ data: { message: error.message } });
             return undefined;
@@ -749,19 +759,19 @@ export function createRpcRouter({
       ),
       stage: os.changes.stage.handler(({ input, errors }) =>
         translating(
-          () => changes.stage(input.id, { paths: input.paths, staged: input.staged }),
+          () => changes.stage(input.id, input),
           (error) => changesWriteError(error, errors),
         ),
       ),
       commit: os.changes.commit.handler(({ input, errors }) =>
         translating(
-          () => changes.commit(input.id, input.message),
+          () => changes.commit(input.id, input.message, input.workspaceRevision),
           (error) => changesWriteError(error, errors),
         ),
       ),
       push: os.changes.push.handler(({ input, errors }) =>
         translating(
-          () => changes.push(input.id, { remote: input.remote, branch: input.branch }),
+          () => changes.push(input.id, input),
           (error) => changesWriteError(error, errors),
         ),
       ),
@@ -787,20 +797,20 @@ export function createRpcRouter({
     files: {
       resolve: os.files.resolve.handler(({ input, errors }) =>
         translating(
-          () => files.resolve(input.taskId, input.paths),
+          () => files.resolve(input.scope, input.paths),
           (error) => localFileError(error, errors),
         ).then((results) => ({ results })),
       ),
       read: os.files.read.handler(({ input, errors }) =>
         translating(
-          () => files.read(input.taskId, input.path),
+          () => files.read(input.scope, input.path),
           (error) => localFileError(error, errors),
         ),
       ),
       openEditor: os.files.openEditor.handler(({ input, errors }) =>
         translating(
           () =>
-            files.openEditor(input.taskId, input.path, {
+            files.openEditor(input.scope, input.path, {
               line: input.line,
               column: input.column,
               size: input.size,

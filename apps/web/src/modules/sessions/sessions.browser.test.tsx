@@ -47,10 +47,20 @@ function sessionOf(client: CorralClient, kind: string) {
 }
 
 /** The argument lists the fake agent was launched with for this session. */
+/** The agent argv without Corral's scoped MCP config pair, which every launch carries. */
+function withoutToolArgs(argv: readonly string[]): string[] {
+  const args: string[] = [];
+  for (let index = 0; index < argv.length; index++) {
+    if (argv[index] === "--mcp-config") index++;
+    else args.push(argv[index]!);
+  }
+  return args;
+}
+
 async function argvOf(sessionId: string) {
   return (await agentLaunches())
     .filter((launch) => launch.env.CORRAL_SESSION_ID === sessionId)
-    .map((launch) => launch.argv);
+    .map((launch) => withoutToolArgs(launch.argv));
 }
 
 /** Seed an additional managed tab as saved tasks from before this change can have. */
@@ -78,10 +88,8 @@ test("a saved additional agent tab runs in the task workspace and takes keyboard
   await userEvent.keyboard("hi-there{Enter}");
   await expect.poll(wrappedScreen).toContain("fake claude got: hi-there");
   const launch = (await agentLaunches()).find((each) => each.env.CORRAL_SESSION_ID === session.id);
-  expect(launch).toMatchObject({
-    argv: ["--session-id", session.agentSessionId],
-    cwd: task.workspacePath,
-  });
+  expect(launch && withoutToolArgs(launch.argv)).toEqual(["--session-id", session.agentSessionId]);
+  expect(launch?.cwd).toBe(task.workspacePath);
 });
 
 test("prefix r restarts a stopped saved session and resumes its conversation", async () => {

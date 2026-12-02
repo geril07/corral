@@ -22,7 +22,7 @@ export interface ChangesSource {
   readonly state: ReadableStore<ConnectionState>;
   watch(): Promise<AsyncIterable<readonly TaskChanges[]>>;
   files(input: { id: string }): Promise<TaskChanges>;
-  diff(input: { taskId: string; path: string }): Promise<ChangeDiff>;
+  diff(input: { taskId: string; workspaceRevision: number; path: string }): Promise<ChangeDiff>;
 }
 
 export interface ChangesStore extends ReadableStore<ChangesState> {
@@ -96,7 +96,14 @@ export function createChangesStore(source: ChangesSource): ChangesStore {
     refresh: async (taskId) => {
       mergeOne(await source.files({ id: taskId }));
     },
-    diff: (taskId, path) => source.diff({ taskId, path }),
+    diff: async (taskId, path) => {
+      // `changes.diff` is fenced by the revision the snapshot was read under: a workspace attached
+      // between the read and the click refuses instead of diffing a file the user did not see.
+      const cached = store.getSnapshot().byTask.get(taskId);
+      const snapshot = cached ?? (await source.files({ id: taskId }));
+      if (cached === undefined) mergeOne(snapshot);
+      return source.diff({ taskId, path, workspaceRevision: snapshot.workspaceRevision });
+    },
     close: () => {
       unsubscribe();
       watching = undefined;

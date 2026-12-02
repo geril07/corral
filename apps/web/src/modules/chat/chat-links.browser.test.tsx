@@ -28,19 +28,18 @@ const WEBM_BASE64 =
 const PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
-const SESSION_ID = "chat-links";
-
-function seededTask(projectId: string, workspacePath: string): Task {
+function seededTask(projectId: string, workspacePath: string, sessionId: string): Task {
   return {
     id: "task-links",
     projectId,
     title: "Local links",
     titleSource: "user",
     prompt: null,
-    primarySessionId: SESSION_ID,
+    primarySessionId: sessionId,
     branch: "main",
     workspacePath,
     ownsWorktree: false,
+    workspaceRevision: 0,
     state: "active",
     seenAt: null,
     snoozedUntil: null,
@@ -49,10 +48,11 @@ function seededTask(projectId: string, workspacePath: string): Task {
   };
 }
 
-function seededSession(taskId: string): Session {
+function seededSession(taskId: string, sessionId: string, launchCwd: string): Session {
   return {
-    id: SESSION_ID,
+    id: sessionId,
     taskId,
+    launchCwd,
     kind: "pi",
     view: "chat",
     agentSessionId: "pi-links",
@@ -136,13 +136,21 @@ async function laneWith(text: string, prepare?: (repo: string) => Promise<void>)
     workspace: { type: "main-worktree" },
   });
   await prepare?.(repo);
-  // The chat session is Corral's own record here, so it can carry the seeded id; its task is the
-  // server's, so every `files.*` call resolves against a workspace the server knows.
+  // Chat file links resolve against a real session row, which is what carries the launch
+  // directory; the seeded session in the store reuses that id for the chat view.
+  const shell = await real.connection.api.sessions.start({
+    taskId: created.id,
+    kind: "shell",
+    size: { cols: 80, rows: 24 },
+  });
   tasks.set({
     loaded: true,
-    tasks: [{ ...seededTask(project.id, created.workspacePath), id: created.id }],
+    tasks: [{ ...seededTask(project.id, created.workspacePath, shell.id), id: created.id }],
   });
-  sessions.set({ loaded: true, sessions: [seededSession(created.id)] });
+  sessions.set({
+    loaded: true,
+    sessions: [seededSession(created.id, shell.id, created.workspacePath)],
+  });
   const rendered = await renderApp(client, [`/?task=${created.id}`]);
   rendered.container.style.height = "100vh";
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();

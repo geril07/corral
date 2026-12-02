@@ -333,6 +333,7 @@ function taskOf(row: VisualTaskRow): Task {
     branch: row.metadata.branch ?? null,
     workspacePath: row.workspacePath,
     ownsWorktree: true,
+    workspaceRevision: 0,
     state: "active",
     seenAt: null,
     snoozedUntil: null,

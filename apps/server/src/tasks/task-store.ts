@@ -8,7 +8,7 @@ const Row = Task.extend({
 });
 
 const COLUMNS = `id, project_id AS projectId, title, title_source AS titleSource, source, prompt,
-  primary_session_id AS primarySessionId, branch, workspace_path AS workspacePath,
+  primary_session_id AS primarySessionId, branch, workspace_path AS workspacePath, workspace_revision AS workspaceRevision,
   owns_worktree AS ownsWorktree, state, seen_at AS seenAt, snoozed_until AS snoozedUntil,
   snoozed_at AS snoozedAt, created_at AS createdAt`;
 
@@ -42,8 +42,8 @@ export class TaskStore {
   insert(task: Task): void {
     this.#db
       .prepare(
-        `INSERT INTO tasks (id, project_id, title, title_source, source, prompt, primary_session_id, branch, workspace_path, owns_worktree, state, seen_at, snoozed_until, snoozed_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, project_id, title, title_source, source, prompt, primary_session_id, branch, workspace_path, workspace_revision, owns_worktree, state, seen_at, snoozed_until, snoozed_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         task.id,
@@ -55,6 +55,7 @@ export class TaskStore {
         task.primarySessionId,
         task.branch,
         task.workspacePath,
+        task.workspaceRevision,
         task.ownsWorktree ? 1 : 0,
         task.state,
         task.seenAt,
@@ -62,6 +63,15 @@ export class TaskStore {
         task.snoozedAt,
         task.createdAt,
       );
+  }
+
+  /** Whether the row was still there; a removal racing an attach leaves nothing to update. */
+  attachWorktree(id: string, path: string, branch: string | null): boolean {
+    const result = this.#db
+      .prepare(`UPDATE tasks SET workspace_path = ?, branch = ?, owns_worktree = 0,
+        workspace_revision = workspace_revision + 1 WHERE id = ?`)
+      .run(path, branch, id);
+    return result.changes > 0;
   }
 
   /**

@@ -112,6 +112,13 @@ function openCodePlugin(): { configContent: string; pluginDir?: string; pluginPr
   return { configContent, pluginPresent: false };
 }
 
+/** The subcommand, past Codex's global `-c key=value` overrides. */
+function subcommandOf(args: readonly string[]): string | undefined {
+  let index = 0;
+  while (args[index] === "-c") index += 2;
+  return args[index];
+}
+
 const logFile = process.env["FAKE_AGENT_LOG"];
 const loggedEnvNames = (process.env["FAKE_AGENT_LOG_ENV"] ?? "")
   .split(",")
@@ -141,7 +148,7 @@ if (logFile) {
 
 // `codex app-server --listen unix://PATH`: the v2 subset the Codex chat driver and its terminal
 // leg speak (C3). It stays in this process until it is killed; the journal keeps its threads.
-if (name === "codex" && argv[0] === "app-server") {
+if (name === "codex" && subcommandOf(argv) === "app-server") {
   const listen = argumentValue(argv, "--listen");
   if (listen === undefined || !listen.startsWith("unix://")) {
     console.error("fake codex: app-server needs --listen unix://PATH");

@@ -56,10 +56,20 @@ function sessionOf(client: CorralClient, kind: Session["kind"]): Session {
   return session;
 }
 
+/** The agent argv without Corral's scoped MCP config pair, which every launch carries. */
+function withoutToolArgs(argv: readonly string[]): string[] {
+  const args: string[] = [];
+  for (let index = 0; index < argv.length; index++) {
+    if (argv[index] === "--mcp-config") index++;
+    else args.push(argv[index]!);
+  }
+  return args;
+}
+
 async function argvOf(sessionId: string) {
   return (await agentLaunches())
     .filter((launch) => launch.env.CORRAL_SESSION_ID === sessionId)
-    .map((launch) => launch.argv);
+    .map((launch) => withoutToolArgs(launch.argv));
 }
 
 test("a revision pinned before a config edit is refused by the real RPC with no session", async () => {
