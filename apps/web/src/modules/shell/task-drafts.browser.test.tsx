@@ -43,13 +43,6 @@ async function chooseProject(project: Project) {
   await expect.element(projectChoice()).not.toBeInTheDocument();
 }
 
-/** New task on an install with one project opens its draft without asking. */
-async function startNewTask() {
-  await newTaskButton().click();
-  await expect.element(promptField()).toHaveFocus();
-}
-
-/** New task with more than one project asks which one, then opens that project's draft. */
 async function startNewTaskIn(project: Project) {
   await newTaskButton().click();
   await chooseProject(project);
@@ -74,7 +67,7 @@ test("typing survives closing the composer and a reload", async () => {
   const project = projects[0]!;
   const prompt = "Keep the parser fix across a reload";
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill(prompt);
   // A composer choice rides along with the text.
   await page.getByRole("combobox", { name: "Workspace Current checkout" }).click();
@@ -89,7 +82,7 @@ test("typing survives closing the composer and a reload", async () => {
   const reloaded = newClient();
   const second = await renderApp(reloaded, ["/"]);
   await expect.poll(() => reloaded.projects.getSnapshot().loaded).toBe(true);
-  await startNewTask();
+  await startNewTaskIn(project);
   await expect.element(promptField()).toHaveValue(prompt);
   await expect.element(promptField()).toHaveFocus();
   await expect.element(projectButton()).toHaveTextContent(project.name);
@@ -102,14 +95,14 @@ test("New task returns to the project's draft instead of opening a second one", 
   const project = projects[0]!;
   const prompt = "Only draft for this project";
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill(prompt);
   expect(draftTabs().getByRole("tab").elements()).toHaveLength(1);
   await expect.element(draftTab(project.name)).toHaveAttribute("aria-selected", "true");
 
   await userEvent.keyboard("{Escape}");
   await expect.element(composer()).not.toBeInTheDocument();
-  await startNewTask();
+  await startNewTaskIn(project);
   await expect.element(promptField()).toHaveValue(prompt);
   expect(draftTabs().getByRole("tab").elements()).toHaveLength(1);
   await screen.unmount();
@@ -185,9 +178,9 @@ test("a create clears only its own draft and its tab is replaced by the task", a
 });
 
 test("an empty draft is not stored", async () => {
-  const { screen } = await appWithProjects(["drafts-empty"]);
+  const { projects, screen } = await appWithProjects(["drafts-empty"]);
 
-  await startNewTask();
+  await startNewTaskIn(projects[0]!);
   await promptField().fill("Typed, then taken back");
   await promptField().fill("");
   await userEvent.keyboard("{Escape}");
@@ -198,9 +191,9 @@ test("an empty draft is not stored", async () => {
 
 test("a corrupt draft record is ignored", async () => {
   window.localStorage.setItem(TASK_DRAFT_STORAGE_KEY, "{not json");
-  const { screen } = await appWithProjects(["drafts-corrupt"]);
+  const { projects, screen } = await appWithProjects(["drafts-corrupt"]);
 
-  await startNewTask();
+  await startNewTaskIn(projects[0]!);
   await expect.element(promptField()).toHaveValue("");
   await promptField().fill("Typing still works");
   await expect.element(promptField()).toHaveValue("Typing still works");
@@ -217,7 +210,7 @@ test("a corrupt draft record is ignored", async () => {
   const reloaded = newClient();
   const second = await renderApp(reloaded, ["/"]);
   await expect.poll(() => reloaded.projects.getSnapshot().loaded).toBe(true);
-  await startNewTask();
+  await startNewTaskIn(projects[0]!);
   await expect.element(promptField()).toHaveValue("");
   await second.unmount();
 });
@@ -236,14 +229,14 @@ test("Escape keeps the draft while closing its tab discards it with an Undo", as
   const project = projects[0]!;
   const prompt = "Keep me on Escape";
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill(prompt);
   await userEvent.keyboard("{Escape}");
   await expect.element(composer()).not.toBeInTheDocument();
   // Escape keeps the draft and says nothing; there is no undo to dismiss.
   await expect.element(undoButton()).not.toBeInTheDocument();
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await expect.element(promptField()).toHaveValue(prompt);
 
   // OpenCode's close is destructive for a draft, and T3 makes that action undoable.
@@ -264,7 +257,7 @@ test("Escape keeps the draft while closing its tab discards it with an Undo", as
   await dismissNotice().click();
   await expect.element(undoButton()).not.toBeInTheDocument();
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await expect.element(promptField()).toHaveValue("");
   await screen.unmount();
 });
@@ -303,7 +296,7 @@ test("the discard notice's Undo is a keyboard-reachable button", async () => {
   const project = projects[0]!;
   const prompt = "Undo with the keyboard";
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill(prompt);
   await discardDraftTab(project.name);
   await expect.element(composer()).not.toBeInTheDocument();
@@ -431,7 +424,7 @@ test("closing the last draft returns focus to the selected task tab", async () =
   const { projects, screen } = await appWithProjects(["drafts-focus"]);
   const project = projects[0]!;
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill("A task with a session");
   await createButton().click();
   const sessions = page.getByRole("tablist", { name: "Sessions" });
@@ -439,7 +432,7 @@ test("closing the last draft returns focus to the selected task tab", async () =
   const selectedTab = sessions.getByRole("tab", { selected: true });
   await expect.element(selectedTab).toBeVisible();
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await expect.element(promptField()).toHaveFocus();
   await discardDraftTab(project.name);
   await expect.element(composer()).not.toBeInTheDocument();
@@ -449,7 +442,7 @@ test("closing the last draft returns focus to the selected task tab", async () =
 });
 
 test("typing is written after the debounce, not on the keystroke", async () => {
-  const { screen } = await appWithProjects(["drafts-debounce"]);
+  const { projects, screen } = await appWithProjects(["drafts-debounce"]);
   const original = window.localStorage.setItem.bind(window.localStorage);
   const writes: number[] = [];
   const setItem = vi
@@ -459,7 +452,7 @@ test("typing is written after the debounce, not on the keystroke", async () => {
       original(key, value);
     });
   try {
-    await startNewTask();
+    await startNewTaskIn(projects[0]!);
     const started = performance.now();
     await promptField().fill("Wait for the debounce");
     const written = await vi.waitFor(() => {
@@ -488,9 +481,9 @@ test("closing a window that never edited writes nothing", async () => {
 });
 
 test("opening New task without typing writes nothing", async () => {
-  const { screen } = await appWithProjects(["drafts-empty-open"]);
+  const { projects, screen } = await appWithProjects(["drafts-empty-open"]);
   const setItem = vi.spyOn(Storage.prototype, "setItem");
-  await startNewTask();
+  await startNewTaskIn(projects[0]!);
   await screen.unmount();
   const writes = setItem.mock.calls.filter(([key]) => key === TASK_DRAFT_STORAGE_KEY);
   setItem.mockRestore();
@@ -500,11 +493,11 @@ test("opening New task without typing writes nothing", async () => {
 });
 
 test("closing right after typing flushes the draft", async () => {
-  const { screen } = await appWithProjects(["drafts-flush"]);
+  const { projects, screen } = await appWithProjects(["drafts-flush"]);
   const setItem = vi.spyOn(Storage.prototype, "setItem");
   const writes = () => setItem.mock.calls.filter(([key]) => key === TASK_DRAFT_STORAGE_KEY).length;
   const prompt = "Flush me on close";
-  await startNewTask();
+  await startNewTaskIn(projects[0]!);
   await promptField().fill(prompt);
   // The debounce has not run yet: the close is what writes the record.
   const before = writes();
@@ -524,9 +517,9 @@ test("a page that could not read the record writes nothing", async () => {
     return original(key);
   });
   try {
-    const { screen } = await appWithProjects(["drafts-unreadable"]);
+    const { projects, screen } = await appWithProjects(["drafts-unreadable"]);
     const setItem = vi.spyOn(Storage.prototype, "setItem");
-    await startNewTask();
+    await startNewTaskIn(projects[0]!);
     await promptField().fill("Typed but the record was unreadable");
     // The debounce window passes without a write, and the close writes nothing either.
     await new Promise((resolve) => setTimeout(resolve, 400));
@@ -540,7 +533,7 @@ test("a page that could not read the record writes nothing", async () => {
 });
 
 test("a refused write says so and keeps the draft in the page", async () => {
-  const { screen } = await appWithProjects(["drafts-quota"]);
+  const { projects, screen } = await appWithProjects(["drafts-quota"]);
   const original = window.localStorage.setItem.bind(window.localStorage);
   let refusing = true;
   const setItem = vi
@@ -551,7 +544,7 @@ test("a refused write says so and keeps the draft in the page", async () => {
       original(key, value);
     });
   try {
-    await startNewTask();
+    await startNewTaskIn(projects[0]!);
     await promptField().fill("Too big for this device");
     await expect.element(page.getByText(DRAFT_STORAGE_NOTICE, { exact: true })).toBeVisible();
     await expect.element(promptField()).toHaveValue("Too big for this device");
@@ -574,7 +567,7 @@ test("dismissing another notice leaves a later write failure reportable", async 
   const project = projects[0]!;
 
   // A discard notice is dismissed; that must not silence the storage sentence for good.
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill("Discard me");
   await discardDraftTab(project.name);
   await expect.element(noticeMessage()).toBeVisible();
@@ -590,7 +583,7 @@ test("dismissing another notice leaves a later write failure reportable", async 
       original(key, value);
     });
   try {
-    await startNewTask();
+    await startNewTaskIn(project);
     await promptField().fill("Still cannot be saved");
     await expect.element(page.getByText(DRAFT_STORAGE_NOTICE, { exact: true })).toBeVisible();
   } finally {
@@ -604,13 +597,13 @@ test("Undo after New task reopens the restored draft", async () => {
   const project = projects[0]!;
   const prompt = "Restore me over the fresh draft";
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill(prompt);
   await discardDraftTab(project.name);
   await expect.element(noticeMessage()).toBeVisible();
 
   // New task reopens the project with a fresh empty draft, which the restore replaces.
-  await startNewTask();
+  await startNewTaskIn(project);
   await expect.element(promptField()).toHaveValue("");
   await undoButton().click();
 
@@ -626,13 +619,13 @@ test("a create of the discarded draft's project drops its Undo", async () => {
   const project = projects[0]!;
   const prompt = "Send this only once";
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill(prompt);
   await discardDraftTab(project.name);
   await expect.element(noticeMessage()).toBeVisible();
 
   // The same text is typed again and sent; its Undo must not bring the sent draft back.
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill(prompt);
   await createButton().click();
   await vi.waitFor(() => {

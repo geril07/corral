@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   addProject,
+  chooseTaskProject,
   createRepo,
   openedWindow,
   promptField,
@@ -48,6 +49,7 @@ test("a file link opens the editor at its line and a web link goes to the OS bro
   // A prompt-created task in chat view: pi is the agent with a driver in this build (chat.spec.ts).
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyT");
+  await chooseTaskProject(window);
   await expect(promptField(window)).toBeFocused();
   await window.keyboard.type("Fix the build");
   await promptField(window).click();

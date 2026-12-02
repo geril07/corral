@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import {
   addProject,
+  chooseTaskProject,
   createRepo,
   createTask,
   createTerminalTask,
@@ -27,6 +28,7 @@ test("adding a project and opening its draft starts no agent", async ({ launchAp
   await addProject(window, repo);
 
   await window.getByRole("button", { name: "New task", exact: true }).click();
+  await chooseTaskProject(window);
   await expect(promptField(window)).toBeFocused();
   await expect(newTaskView(window).getByRole("button", { name: /^Project / })).toContainText(
     "repo",

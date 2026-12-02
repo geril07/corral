@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+const TEST_PROJECT_NAME = "repo";
+
 export async function openedWindow(app: ElectronApplication) {
   const window = await app.firstWindow();
   await window.waitForURL(/[?&]server=/);
@@ -46,7 +48,7 @@ export function git(cwd: string, ...args: string[]): string {
 
 /** A repository on `main` with one commit under the test's state directory. */
 export function createRepo(stateDir: string): string {
-  const repo = path.join(stateDir, "repo");
+  const repo = path.join(stateDir, TEST_PROJECT_NAME);
   mkdirSync(repo);
   git(repo, "init", "-b", "main");
   writeFileSync(path.join(repo, "README.md"), "hello\n");
@@ -66,6 +68,13 @@ export async function addProject(window: Page, repo: string) {
   await field.fill(repo);
   await field.press("Enter");
   await expect(dialog).toBeHidden();
+}
+
+export async function chooseTaskProject(window: Page) {
+  await window
+    .getByRole("dialog", { name: "New task" })
+    .getByRole("option", { name: TEST_PROJECT_NAME, exact: true })
+    .click();
 }
 
 /** The new-task composer in the main area: a view, not a dialog. */
@@ -116,6 +125,7 @@ export function writeConfig(stateDir: string, text: string) {
 export async function createTask(window: Page, prompt: string, options: CreateTaskOptions = {}) {
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyT");
+  await chooseTaskProject(window);
   await expect(promptField(window)).toBeFocused();
   if (options.workspace === "new-worktree") {
     await newTaskView(window).getByText("Current checkout", { exact: true }).click();
@@ -137,6 +147,7 @@ export async function createTerminalTask(
 ) {
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyT");
+  await chooseTaskProject(window);
   await expect(titleField(window)).toBeFocused();
   if (options.workspace === "new-worktree") {
     await newTaskView(window).getByText("Current checkout", { exact: true }).click();

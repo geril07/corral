@@ -14,7 +14,7 @@ import { App as RootApp } from "../../../src/app/app.tsx";
 import { createAppHistory } from "../../../src/app/history.ts";
 import { KeymapProvider } from "../keymap/index.ts";
 import { DiagnosticsSection } from "./diagnostics-section.tsx";
-import { promptField } from "../../../test/task-flows.tsx";
+import { openTaskDraftForProject, promptField } from "../../../test/task-flows.tsx";
 
 const { newClient } = realServerClients();
 
@@ -957,8 +957,8 @@ test("a failed save leaves no held history close and no discard confirm", async 
 
 test("settings preserve a draft and its caret, pause background keys and keep appearance on this device", async () => {
   const client = newClient();
-  const { rendered } = await appWithTaskViaApi(client, "Keep this workspace");
-  await prefixThen("t");
+  const { rendered, project } = await appWithTaskViaApi(client, "Keep this workspace");
+  await openTaskDraftForProject(project.name);
   await promptField().fill("Keep this unfinished prompt");
   const prompt = promptField().element();
   if (!(prompt instanceof HTMLTextAreaElement)) throw new Error("Prompt is not a textarea");

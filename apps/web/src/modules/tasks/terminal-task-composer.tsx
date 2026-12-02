@@ -41,6 +41,7 @@ import type { TaskComposerDraft } from "./task-composer-draft.ts";
 
 export interface TerminalTaskComposerProps {
   projects: readonly Project[];
+  projectRecency: ReadonlyMap<string | null, number>;
   config: ClientConfig;
   configProblems: readonly ConfigProblem[];
   profiles: readonly LaunchProfile[];
@@ -64,6 +65,7 @@ export interface TerminalTaskComposerProps {
  */
 export function TerminalTaskComposer({
   projects,
+  projectRecency,
   config,
   configProblems,
   profiles,
@@ -438,6 +440,7 @@ export function TerminalTaskComposer({
       {pickingProject && (
         <ProjectChoiceDialog
           projects={projects}
+          projectRecency={projectRecency}
           onChoose={(chosenId) => {
             onDraftChange({
               ...draft,

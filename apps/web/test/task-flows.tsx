@@ -21,6 +21,14 @@ export const focusedIsTerminal = () =>
   document.activeElement?.classList.contains("xterm-helper-textarea");
 
 export const addProjectDialog = () => page.getByRole("dialog", { name: "Add project" });
+export const taskProjectPicker = () => page.getByRole("dialog", { name: "New task" });
+export async function chooseTaskProject(name: string) {
+  await taskProjectPicker().getByRole("option", { name, exact: true }).click();
+}
+export async function openTaskDraftForProject(name: string) {
+  await prefixThen("t");
+  await chooseTaskProject(name);
+}
 /** The new-task composer in the main area: a view, not a dialog. */
 export const newTaskView = () => page.getByRole("form", { name: "New task" });
 export const promptField = () => newTaskView().getByRole("textbox", { name: "Prompt" });
@@ -118,8 +126,12 @@ export interface CreateTaskOptions {
  * Creates a task from the composer's optional title, with no prompt, so it starts no session;
  * a prompt-created task starts its agent.
  */
-export async function createTask(title: string, options: CreateTaskOptions = {}) {
-  await prefixThen("t");
+export async function createTask(
+  projectName: string,
+  title: string,
+  options: CreateTaskOptions = {},
+) {
+  await openTaskDraftForProject(projectName);
   await expect.element(promptField()).toHaveFocus();
   if (options.workspace === "new-worktree") {
     await newTaskView()
@@ -139,11 +151,12 @@ export async function createTask(title: string, options: CreateTaskOptions = {})
  * shows afterwards.
  */
 export async function createTaskWithShell(
+  projectName: string,
   title: string,
   shellCount = 1,
   options: CreateTaskOptions = {},
 ) {
-  await createTask(title, options);
+  await createTask(projectName, title, options);
   await startShell(shellCount);
 }
 

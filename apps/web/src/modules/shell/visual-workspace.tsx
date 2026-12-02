@@ -208,6 +208,14 @@ export function VisualWorkspace({
     () => buildTaskRows(projects.projects, tasks.tasks, sessions.sessions, now),
     [now, projects.projects, sessions.sessions, tasks.tasks],
   );
+  const projectRecency = useMemo(() => {
+    const newest = new Map<string | null, number>();
+    for (const { projectId, createdAt } of tasks.tasks) {
+      const previous = newest.get(projectId);
+      if (previous === undefined || createdAt > previous) newest.set(projectId, createdAt);
+    }
+    return newest;
+  }, [tasks.tasks]);
   const snoozedRows = useMemo(
     () => buildSnoozedRows(projects.projects, tasks.tasks, sessions.sessions, now),
     [now, projects.projects, sessions.sessions, tasks.tasks],
@@ -578,13 +586,9 @@ export function VisualWorkspace({
   );
 
   const chooseProjectFirst = useCallback(() => {
-    if (projects.loaded && projects.projects.length === 1) {
-      openDraft(projects.projects[0]!.id);
-      return;
-    }
     pickedProject.current = false;
     setProjectChoice(true);
-  }, [openDraft, projects.loaded, projects.projects]);
+  }, []);
 
   const setProjectPinned = useCallback(
     (id: string, pinned: boolean) =>
@@ -872,6 +876,7 @@ export function VisualWorkspace({
                     <TerminalTaskComposer
                       key={activeDraft.id}
                       projects={projects.projects}
+                      projectRecency={projectRecency}
                       config={config}
                       configProblems={configProblems}
                       profiles={profiles}
@@ -890,6 +895,7 @@ export function VisualWorkspace({
                     <TaskComposer
                       key={activeDraft.id}
                       projects={projects.projects}
+                      projectRecency={projectRecency}
                       config={config}
                       configProblems={configProblems}
                       profiles={profiles}
@@ -996,6 +1002,7 @@ export function VisualWorkspace({
       {projectChoice && (
         <ProjectChoiceDialog
           projects={projects.projects}
+          projectRecency={projectRecency}
           onChoose={openDraft}
           onSetPinned={setProjectPinned}
           // A chosen project hands the keyboard to the prompt, which the composer focuses on mount;

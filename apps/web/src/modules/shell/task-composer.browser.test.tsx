@@ -9,14 +9,23 @@ import { createGitRepo, createGitRepoWithRemote } from "../../../test/git-repo.t
 import { runGitIn } from "../../../test/git-client.ts";
 import { prefixThen, realServerClients } from "../../../test/real-client.ts";
 import { renderApp } from "../../../test/render-app.tsx";
+import {
+  chooseTaskProject,
+  taskProjectPicker as projectChoice,
+} from "../../../test/task-flows.tsx";
 
 const { newClient } = realServerClients();
 
 const composer = () => page.getByRole("form", { name: "New task" });
 const promptField = () => composer().getByRole("textbox", { name: "Prompt" });
 const createButton = () => composer().getByRole("button", { name: /Create task|Creating task/ });
-const projectChoice = () => page.getByRole("dialog", { name: "New task" });
 const newTaskButton = () => page.getByRole("button", { name: "New task" });
+const searchProjects = () => projectChoice().getByRole("combobox", { name: "Search projects" });
+const projectNames = () =>
+  projectChoice()
+    .getByRole("option")
+    .elements()
+    .map((option) => option.getAttribute("aria-label"));
 const projectButton = () => composer().getByRole("button", { name: /^Project / });
 const workspaceButton = (name: string) =>
   composer().getByRole("combobox", { name: `Workspace ${name}` });
@@ -56,6 +65,11 @@ const ctrl = (key: string) => userEvent.keyboard(`{Control>}${key}{/Control}`);
 const ctrlShift = (key: string) => userEvent.keyboard(`{Control>}{Shift>}${key}{/Shift}{/Control}`);
 const ctrlAlt = (key: string) => userEvent.keyboard(`{Control>}{Alt>}${key}{/Alt}{/Control}`);
 
+async function openProjectDraft(project: Project) {
+  await ctrl("n");
+  await chooseTaskProject(project.name);
+}
+
 /** Tailwind composes a zero-alpha shadow chain even without a ring, so a ring shows as a layer
  * that is not fully transparent. */
 function visibleShadow(value: string) {
@@ -68,8 +82,9 @@ test("the New task button creates a project task through the real server and sel
   const { client, project, repo, screen } = await appWithProject("composer-project");
   const before = (await runGitIn(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
 
-  // One project is enough: the accepted pointer flow does not ask a question with one answer.
   await newTaskButton().click();
+  await expect.element(projectChoice().getByRole("option", { name: "No project" })).toBeVisible();
+  await chooseTaskProject(project.name);
   await expect.element(composer()).toBeVisible();
   await expect.element(projectChoice()).not.toBeInTheDocument();
   await expect.element(promptField()).toHaveFocus();
@@ -111,7 +126,7 @@ test("choosing a project in the first picker puts the keyboard in the prompt", a
   // Pointer: the chosen project's draft owns the keyboard, not the sidebar button that opened it.
   await newTaskButton().click();
   await expect.element(projectChoice()).toBeVisible();
-  await page.getByRole("option", { name: project.name, exact: true }).click();
+  await chooseTaskProject(project.name);
   await expect.element(projectChoice()).not.toBeInTheDocument();
   await expect.element(promptField()).toHaveFocus();
   await userEvent.keyboard("Typed straight after the picker");
@@ -124,6 +139,7 @@ test("choosing a project in the first picker puts the keyboard in the prompt", a
   await expect.element(page.getByRole("combobox", { name: "Search projects" })).toHaveFocus();
   await userEvent.keyboard("{ArrowDown}{Enter}");
   await expect.element(projectChoice()).not.toBeInTheDocument();
+  await expect.element(projectButton()).toHaveTextContent(project.name);
   await expect.element(promptField()).toHaveFocus();
   await screen.unmount();
 });
@@ -146,8 +162,8 @@ test("a cancelled first picker returns the keyboard to the New task button", asy
 });
 
 test("the prompt has no focus ring and cannot be resized by dragging", async () => {
-  const { screen } = await appWithProject("composer-prompt-chrome");
-  await ctrl("n");
+  const { project, screen } = await appWithProject("composer-prompt-chrome");
+  await openProjectDraft(project);
   await expect.element(promptField()).toHaveFocus();
 
   // Tailwind composes a zero-alpha shadow chain even without a ring, so a ring shows as a layer
@@ -176,8 +192,8 @@ test("the prompt has no focus ring and cannot be resized by dragging", async () 
 });
 
 test("Escape closes a context picker without leaving the draft", async () => {
-  const { screen } = await appWithProject("composer-context-escape");
-  await ctrl("n");
+  const { project, screen } = await appWithProject("composer-context-escape");
+  await openProjectDraft(project);
   await workspaceButton("Current checkout").click();
   await expect.element(page.getByRole("option", { name: "New worktree" })).toBeVisible();
 
@@ -189,17 +205,40 @@ test("Escape closes a context picker without leaving the draft", async () => {
   await screen.unmount();
 });
 
-test("the project name opens the shared project picker and returns focus to the prompt", async () => {
-  const { project, screen } = await appWithProject("composer-project-picker");
-  await ctrl("n");
+test("New task and the chat composer share live pins and scratch recency", async () => {
+  const { client, project, screen } = await appWithProject("composer-project-picker");
+  const scratch = await client.connection.api.tasks.create({
+    projectId: null,
+    title: "Scratch history",
+    workspace: { type: "scratch" },
+  });
+  await expect
+    .poll(() => client.tasks.getSnapshot().tasks.map((task) => task.id))
+    .toContain(scratch.id);
+
+  await newTaskButton().click();
+  expect(projectNames()).toEqual(["No project", project.name]);
+  await projectChoice()
+    .getByRole("button", { name: `Pin ${project.name}` })
+    .click();
+  await expect.poll(projectNames).toEqual([project.name, "No project"]);
+  await expect.element(composer()).not.toBeInTheDocument();
+  await chooseTaskProject(project.name);
   await promptField().fill("Keep this draft");
 
   await projectButton().click();
-  await expect.element(projectChoice()).toBeVisible();
-  await expect.element(page.getByRole("combobox", { name: "Search projects" })).toHaveFocus();
-  await expect.element(page.getByRole("button", { name: `Pin ${project.name}` })).toBeVisible();
+  await expect.element(searchProjects()).toHaveFocus();
+  expect(projectNames()).toEqual([project.name, "No project"]);
+  const unpin = projectChoice().getByRole("button", { name: `Unpin ${project.name}` });
+  await searchProjects().hover();
+  expect(getComputedStyle(unpin.element().parentElement!).opacity).toBe("1");
+  expect(
+    unpin.element().querySelector(".lucide-pin")?.getBoundingClientRect().width,
+  ).toBeGreaterThan(0);
 
-  await page.getByRole("option", { name: project.name, exact: true }).click();
+  await unpin.click();
+  await expect.poll(projectNames).toEqual(["No project", project.name]);
+  await chooseTaskProject(project.name);
   await expect.element(projectChoice()).not.toBeInTheDocument();
   await expect.element(promptField()).toHaveFocus();
   await expect.element(promptField()).toHaveValue("Keep this draft");
@@ -214,7 +253,7 @@ test("Current checkout switches to a new worktree and sends the chosen base bran
   await runGitIn(repo, ["commit", "--allow-empty", "-m", "feature base"]);
   await runGitIn(repo, ["checkout", "main"]);
 
-  await ctrl("n");
+  await openProjectDraft(project);
   await expect.element(promptField()).toHaveFocus();
 
   const context = composer().element().querySelector(".task-composer-context");
@@ -290,7 +329,9 @@ test("Current checkout switches to a new worktree and sends the chosen base bran
 });
 
 test("a branch another worktree holds is offered as a base and the task starts from it", async () => {
-  const { client, repo, screen } = await appWithProject("composer-held-base", ["feature/held"]);
+  const { client, project, repo, screen } = await appWithProject("composer-held-base", [
+    "feature/held",
+  ]);
   await runGitIn(repo, ["checkout", "feature/held"]);
   await writeFilesIn(repo, { "held.txt": "held\n" });
   await runGitIn(repo, ["add", "held.txt"]);
@@ -299,7 +340,7 @@ test("a branch another worktree holds is offered as a base and the task starts f
   const held = `${repo}-held`;
   await runGitIn(repo, ["worktree", "add", held, "feature/held"]);
 
-  await ctrl("n");
+  await openProjectDraft(project);
   await workspaceButton("Current checkout").click();
   await page.getByRole("option", { name: "New worktree" }).click();
   await branchButton("main").click();
@@ -327,16 +368,16 @@ test("a branch another worktree holds is offered as a base and the task starts f
 });
 
 test("a pointer-created scratch task has no project, no Git controls and its own row", async () => {
-  const { client, screen } = await appWithProject("composer-scratch");
+  const { client, project, screen } = await appWithProject("composer-scratch");
+  const earlier = await createTaskThroughApi(client, project);
+  await expect
+    .poll(() => client.tasks.getSnapshot().tasks.map((task) => task.id))
+    .toContain(earlier.id);
   await newTaskButton().click();
-  await expect.element(composer()).toBeVisible();
+  expect(projectNames()).toEqual([project.name, "No project"]);
 
-  // The trigger names the project with the folder glyph; No project uses the picker's own glyph.
+  await chooseTaskProject("No project");
   const glyph = () => projectButton().element().querySelector("svg");
-  expect(glyph()?.classList.contains("lucide-folder")).toBe(true);
-
-  await projectButton().click();
-  await page.getByRole("option", { name: "No project" }).click();
   await expect.element(projectButton()).toHaveTextContent("No project");
   expect(glyph()?.classList.contains("lucide-message-square-dashed")).toBe(true);
   expect(glyph()?.classList.contains("lucide-folder")).toBe(false);
@@ -367,7 +408,8 @@ test("a pointer-created scratch task has no project, no Git controls and its own
   await expect
     .element(page.getByRole("tablist", { name: "Sessions" }).getByRole("tab", { selected: true }))
     .toBeVisible();
-  await expect.element(newTaskButton()).toBeVisible();
+  await newTaskButton().click();
+  expect(projectNames()).toEqual(["No project", project.name]);
   await screen.unmount();
 });
 
@@ -375,7 +417,7 @@ test("a remote-only base is tagged remote and starts the task from it", async ()
   const { repo } = await createGitRepoWithRemote("composer-remote-base");
   const client = newClient();
   await connected(client);
-  await client.connection.api.projects.add({ path: repo });
+  const project = await client.connection.api.projects.add({ path: repo });
   await writeFilesIn(repo, { "remote.txt": "remote\n" });
   await runGitIn(repo, ["add", "remote.txt"]);
   await runGitIn(repo, ["commit", "-m", "remote base"]);
@@ -388,7 +430,7 @@ test("a remote-only base is tagged remote and starts the task from it", async ()
 
   const screen = await renderApp(client);
   await expect.poll(() => client.projects.getSnapshot().loaded).toBe(true);
-  await ctrl("n");
+  await openProjectDraft(project);
   await workspaceButton("Current checkout").click();
   await page.getByRole("option", { name: "New worktree" }).click();
   await branchButton("main").click();
@@ -424,7 +466,7 @@ test("Current checkout names the main tree's branch, not the stored default base
 
   const screen = await renderApp(client);
   await expect.poll(() => client.projects.getSnapshot().loaded).toBe(true);
-  await ctrl("n");
+  await openProjectDraft(project);
   await vi.waitFor(() => expect(checkoutRowBranch()?.textContent).toBe("side"));
   expect(project.defaultBaseBranch).toBe("main");
   expect(checkoutRowBranch()?.textContent).not.toBe(project.defaultBaseBranch);
@@ -435,19 +477,19 @@ test("Current checkout shows HEAD when detached and no row when the read fails",
   const client = newClient();
   await connected(client);
   const repo = await createGitRepo("composer-checkout-detached");
-  await client.connection.api.projects.add({ path: repo });
+  const project = await client.connection.api.projects.add({ path: repo });
   await runGitIn(repo, ["checkout", "--detach"]);
 
   const screen = await renderApp(client);
   await expect.poll(() => client.projects.getSnapshot().loaded).toBe(true);
-  await ctrl("n");
+  await openProjectDraft(project);
   await vi.waitFor(() => expect(checkoutRowBranch()?.textContent).toBe("HEAD"));
 
   // A repository gone behind the project is a failed read, not a detached checkout.
   await removeDirectoryIn(repo);
   await userEvent.keyboard("{Escape}");
   await expect.element(composer()).not.toBeInTheDocument();
-  await ctrl("n");
+  await openProjectDraft(project);
   await expect.element(composer().getByRole("alert")).toBeVisible();
   expect(checkoutRowBranch()).toBeNull();
   await screen.unmount();
@@ -457,14 +499,14 @@ test("a refused configured profile is named from the config problem, not silentl
   await writeConfig(
     '[tasks]\nagent = "pi"\nprofile = "gateway"\n\n[profiles.gateway]\nname = "Gateway"\nagent = "pi"\nmodel = "stub-1"\nenabled = false\n',
   );
-  const { client, screen } = await appWithProject("composer-refused-profile");
+  const { client, project, screen } = await appWithProject("composer-refused-profile");
   await expect
     .poll(() =>
       client.config.getSnapshot().problems.some((problem) => problem.path === "tasks.profile"),
     )
     .toBe(true);
 
-  await ctrl("n");
+  await openProjectDraft(project);
   await expect
     .element(
       composer().getByText(
@@ -483,6 +525,7 @@ test("a refused configured profile is named from the config problem, not silentl
 test("a draft whose project is removed shows it unavailable and cannot submit it", async () => {
   const { client, project, screen } = await appWithProject("composer-removed-project");
   await newTaskButton().click();
+  await chooseTaskProject(project.name);
   await expect.element(projectButton()).toHaveTextContent(project.name);
   const prompt = "Keep this prompt";
   await promptField().fill(prompt);
@@ -523,8 +566,8 @@ test("a draft whose project is removed shows it unavailable and cannot submit it
 });
 
 test("the shell prefix and direct commands stay live while a draft is open", async () => {
-  const { screen } = await appWithProject("composer-prefix");
-  await ctrl("n");
+  const { project, screen } = await appWithProject("composer-prefix");
+  await openProjectDraft(project);
   await expect.element(composer()).toBeVisible();
   const aside = screen.container.querySelector<HTMLElement>(".visual-shell-sidebar");
   if (aside === null) throw new Error("the sidebar is missing");
@@ -535,15 +578,17 @@ test("the shell prefix and direct commands stay live while a draft is open", asy
   await expect.poll(() => Math.round(aside.getBoundingClientRect().width)).toBe(320);
 
   // The direct creation command shares the same listener and still opens the draft.
-  await ctrl("n");
+  await openProjectDraft(project);
   await expect.element(composer()).toBeVisible();
   await expect.element(promptField()).toHaveFocus();
   await screen.unmount();
 });
 
-test("Mod+N skips project selection with one project; prefix new-task still works", async () => {
+test("Mod+N and the New task prefix both show the picker with one project", async () => {
   const { client, project, screen } = await appWithProject("composer-direct-new");
   await ctrl("n");
+  await expect.element(searchProjects()).toHaveFocus();
+  await chooseTaskProject(project.name);
   await expect.element(composer()).toBeVisible();
   await expect.element(projectChoice()).not.toBeInTheDocument();
   await expect.element(projectButton()).toHaveTextContent(project.name);
@@ -553,8 +598,10 @@ test("Mod+N skips project selection with one project; prefix new-task still work
   await expect.element(composer()).not.toBeInTheDocument();
 
   await prefixThen("t");
+  await expect.element(searchProjects()).toHaveFocus();
+  await chooseTaskProject("No project");
   await expect.element(composer()).toBeVisible();
-  await expect.element(projectButton()).toHaveTextContent(project.name);
+  await expect.element(projectButton()).toHaveTextContent("No project");
 
   // Opening drafts created nothing.
   expect(client.tasks.getSnapshot().tasks).toHaveLength(0);
@@ -569,12 +616,14 @@ test("a configured direct chord replaces the default in the shell", async () => 
     .toBe("ctrl+shift+j");
 
   await ctrlShift("j");
+  await chooseTaskProject(project.name);
   await expect.element(composer()).toBeVisible();
   await expect.element(projectButton()).toHaveTextContent(project.name);
   await userEvent.keyboard("{Escape}");
 
-  // The old default no longer opens a draft.
+  // The old default no longer opens a picker.
   await ctrl("n");
+  await expect.element(projectChoice()).not.toBeInTheDocument();
   await expect.element(composer()).not.toBeInTheDocument();
   await screen.unmount();
 });
@@ -695,6 +744,7 @@ test("a create that lands after its draft closed leaves the next draft alone", a
   const release = holdCreates(client);
 
   await newTaskButton().click();
+  await chooseTaskProject(project.name);
   await expect.element(promptField()).toHaveFocus();
   await promptField().fill("First draft");
   // Enter submits from the prompt, which keeps the keyboard there for the close below.
@@ -707,6 +757,7 @@ test("a create that lands after its draft closed leaves the next draft alone", a
   await page.getByRole("button", { name: `Close ${project.name} tab` }).click();
   await expect.element(composer()).not.toBeInTheDocument();
   await newTaskButton().click();
+  await chooseTaskProject(project.name);
   await expect.element(composer()).toBeVisible();
   const second = "Second draft, still mine";
   await promptField().fill(second);
@@ -735,10 +786,11 @@ test("a create that lands after its draft closed leaves the next draft alone", a
 });
 
 test("an edit made while its create runs survives the completion", async () => {
-  const { client, screen } = await appWithProject("composer-late-edit");
+  const { client, project, screen } = await appWithProject("composer-late-edit");
   const release = holdCreates(client);
 
   await newTaskButton().click();
+  await chooseTaskProject(project.name);
   await promptField().fill("Submitted text");
   await userEvent.keyboard("{Enter}");
   await expect.element(composer()).toHaveAttribute("aria-busy", "true");
@@ -772,8 +824,8 @@ test("an empty install reaches a scratch draft without inventing a project", asy
 });
 
 test("Settings opens the existing screen over the shell and returns to the draft", async () => {
-  const { screen } = await appWithProject("composer-settings");
-  await ctrl("n");
+  const { project, screen } = await appWithProject("composer-settings");
+  await openProjectDraft(project);
   await promptField().fill("Keep this across Settings");
   await page.getByRole("button", { name: "Settings" }).click();
   await expect.element(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
@@ -785,10 +837,10 @@ test("Settings opens the existing screen over the shell and returns to the draft
 
 test("a disabled instance is filtered from new choices and invalidates the current pick", async () => {
   await writeConfig('[tasks]\nagent = "pi"\nview = "chat"\n[agents.pi]\nenabled = true\n');
-  const { client, screen } = await appWithProject("composer-disabled-instance");
+  const { client, project, screen } = await appWithProject("composer-disabled-instance");
   await expect.poll(() => client.config.getSnapshot().config.tasks.agent.value).toBe("pi");
 
-  await ctrl("n");
+  await openProjectDraft(project);
   await expect.element(composer()).toBeVisible();
   await composer()
     .getByRole("button", { name: /^Agent pi/ })

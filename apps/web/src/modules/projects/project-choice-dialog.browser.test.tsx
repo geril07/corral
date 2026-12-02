@@ -33,6 +33,7 @@ async function renderDialog(
   const screen = await render(
     <ProjectChoiceDialog
       projects={projects}
+      projectRecency={new Map()}
       onChoose={onChoose}
       onSetPinned={onSetPinned}
       onClose={onClose}
@@ -49,26 +50,26 @@ const highlightedName = () =>
   list().element().querySelector<HTMLElement>("[data-highlighted]")?.getAttribute("aria-label");
 const expectHighlight = (name: string) => vi.waitFor(() => expect(highlightedName()).toBe(name));
 const optionNames = () =>
-  [...list().element().querySelectorAll<HTMLElement>('[role="option"]')].map((option) =>
-    option.getAttribute("aria-label"),
-  );
+  list()
+    .getByRole("option")
+    .elements()
+    .map((option) => option.getAttribute("aria-label"));
 
-test("search filters locally by name and path and keeps No project", async () => {
+test("search filters projects by name and path and No project by label", async () => {
   const { screen } = await renderDialog([alpha, beta]);
   await expect.element(search()).toHaveFocus();
-  expect(optionNames()).toEqual(["No project", "alpha", "beta"]);
+  expect(optionNames()).toEqual(["alpha", "beta", "No project"]);
 
   await userEvent.fill(search(), "bet");
-  expect(optionNames()).toEqual(["No project", "beta"]);
+  expect(optionNames()).toEqual(["beta"]);
   await userEvent.fill(search(), "/repos/alpha");
-  expect(optionNames()).toEqual(["No project", "alpha"]);
-  await userEvent.fill(search(), "nothing matches");
+  expect(optionNames()).toEqual(["alpha"]);
+  await userEvent.fill(search(), " No PROJECT ");
   expect(optionNames()).toEqual(["No project"]);
-  await expect.element(page.getByText(/No projects found/)).not.toBeInTheDocument();
   await screen.unmount();
 });
 
-test("no projects and no matching query show only the No project row, with no empty message", async () => {
+test("an empty install offers No project, and a query with no matches shows no options", async () => {
   const empty = await renderDialog([]);
   expect(optionNames()).toEqual(["No project"]);
   await expect.element(page.getByText(/No projects found/)).not.toBeInTheDocument();
@@ -77,19 +78,27 @@ test("no projects and no matching query show only the No project row, with no em
 
   const { screen } = await renderDialog([alpha, beta]);
   await userEvent.fill(search(), "nothing matches");
-  expect(optionNames()).toEqual(["No project"]);
+  expect(optionNames()).toEqual([]);
   await expect.element(page.getByText(/No projects found/)).not.toBeInTheDocument();
   expect(document.querySelector('[data-slot="path-picker-message"]')).toBeNull();
   await screen.unmount();
 });
 
-test("pinned projects stay on top of the project rows, after No project", async () => {
-  const { screen } = await renderDialog([alpha, pinnedBeta]);
-  expect(optionNames()).toEqual(["No project", "beta", "alpha"]);
-  await userEvent.fill(search(), "a");
-  expect(optionNames()).toEqual(["No project", "beta", "alpha"]);
+test("pins keep their order above recency; equal and absent history sort by name", async () => {
+  const pinnedAardvark = project("aardvark", "aardvark", "/repos/aardvark", 2);
+  const zulu = project("zulu", "zulu", "/repos/zulu");
+  const { screen } = await renderDialog([pinnedBeta, zulu, pinnedAardvark, alpha], {
+    projectRecency: new Map([
+      [null, 100],
+      [zulu.id, 100],
+      [pinnedAardvark.id, 50],
+    ]),
+  });
+  expect(optionNames()).toEqual(["beta", "aardvark", "No project", "zulu", "alpha"]);
+  await userEvent.fill(search(), "/repos");
+  expect(optionNames()).toEqual(["beta", "aardvark", "zulu", "alpha"]);
   await userEvent.fill(search(), "alpha");
-  expect(optionNames()).toEqual(["No project", "alpha"]);
+  expect(optionNames()).toEqual(["alpha"]);
   await screen.unmount();
 });
 
@@ -98,17 +107,17 @@ test("ArrowDown and ArrowUp walk the whole list in order and wrap at both ends",
   await expect.element(search()).toHaveFocus();
 
   await userEvent.keyboard("{ArrowDown}");
-  await expectHighlight("No project");
-  await userEvent.keyboard("{ArrowDown}");
   await expectHighlight("beta");
   await userEvent.keyboard("{ArrowDown}");
   await expectHighlight("alpha");
-  // One more down from the last row lands on the first instead of parking on the field.
   await userEvent.keyboard("{ArrowDown}");
   await expectHighlight("No project");
+  // One more down from the last row lands on the first instead of parking on the field.
+  await userEvent.keyboard("{ArrowDown}");
+  await expectHighlight("beta");
   // Up from the first row lands on the last one.
   await userEvent.keyboard("{ArrowUp}");
-  await expectHighlight("alpha");
+  await expectHighlight("No project");
   await expect.element(search()).toHaveFocus();
   await screen.unmount();
 });
@@ -116,7 +125,7 @@ test("ArrowDown and ArrowUp walk the whole list in order and wrap at both ends",
 test("Enter chooses the highlighted project", async () => {
   const { onChoose, screen } = await renderDialog([alpha, pinnedBeta]);
   await expect.element(search()).toHaveFocus();
-  await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+  await userEvent.keyboard("{ArrowDown}");
   await expectHighlight("beta");
   await userEvent.keyboard("{Enter}");
   expect(onChoose).toHaveBeenLastCalledWith("beta");
@@ -126,7 +135,7 @@ test("Enter chooses the highlighted project", async () => {
 test("Enter chooses the No project row", async () => {
   const { onChoose, screen } = await renderDialog([alpha, pinnedBeta]);
   await expect.element(search()).toHaveFocus();
-  await userEvent.keyboard("{ArrowDown}");
+  await userEvent.keyboard("{ArrowDown}".repeat(3));
   await expectHighlight("No project");
   await userEvent.keyboard("{Enter}");
   expect(onChoose).toHaveBeenLastCalledWith(null);
@@ -145,10 +154,10 @@ test("typing clears the highlight, so Enter cannot press a stale row", async () 
   const { onChoose, screen } = await renderDialog([alpha, beta]);
   await expect.element(search()).toHaveFocus();
   await userEvent.keyboard("{ArrowDown}");
-  await expectHighlight("No project");
-  await userEvent.type(search(), "alp");
+  await expectHighlight("alpha");
+  await userEvent.type(search(), "bet");
   await vi.waitFor(() => expect(highlightedName()).toBeUndefined());
-  expect(optionNames()).toEqual(["No project", "alpha"]);
+  expect(optionNames()).toEqual(["beta"]);
   await userEvent.keyboard("{Enter}");
   expect(onChoose).not.toHaveBeenCalled();
   await screen.unmount();
@@ -156,7 +165,7 @@ test("typing clears the highlight, so Enter cannot press a stale row", async () 
 
 test("the highlighted row scrolls into view and the long list scrolls inside its frame", async () => {
   const many = Array.from({ length: 20 }, (_, index) =>
-    project(`p${index}`, `project-${index}`, `/repos/project-${index}`),
+    project(`p${index}`, `project-${String(index).padStart(2, "0")}`, `/repos/project-${index}`),
   );
   const { screen } = await renderDialog(many);
   await expect.element(search()).toHaveFocus();
@@ -195,6 +204,7 @@ test("pin and unpin call the RPC without choosing the project", async () => {
   await screen.rerender(
     <ProjectChoiceDialog
       projects={[{ ...alpha, pinnedAt: 1 }]}
+      projectRecency={new Map()}
       onChoose={onChoose}
       onSetPinned={onSetPinned}
       onClose={() => undefined}
@@ -208,8 +218,8 @@ test("pin and unpin call the RPC without choosing the project", async () => {
 
 test("Enter on a focused pin toggles the pin and never chooses the project", async () => {
   const { screen, onChoose, onSetPinned } = await renderDialog([alpha]);
-  const pin = page.getByRole("button", { name: "Pin alpha" });
-  pin.element().focus();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(page.getByRole("button", { name: "Pin alpha" })).toHaveFocus();
   await userEvent.keyboard("{Enter}");
   expect(onSetPinned).toHaveBeenCalledExactlyOnceWith("alpha", true);
   expect(onChoose).not.toHaveBeenCalled();
@@ -255,15 +265,46 @@ test("the dialog has no close button; Escape still closes it", async () => {
   await screen.unmount();
 });
 
-test("No project leads the list, has no description, and chooses the scratch workspace", async () => {
+test("No project has no description or pin action and chooses the scratch workspace", async () => {
   const { onChoose, screen } = await renderDialog([alpha, beta]);
-  expect(optionNames()[0]).toBe("No project");
   await expect.element(choose("No project")).toHaveTextContent("No project");
+  await expect.element(choose("No project").getByRole("button")).not.toBeInTheDocument();
   await expect
     .element(page.getByText("A scratch workspace outside any project", { exact: true }))
     .not.toBeInTheDocument();
   await choose("No project").click();
   expect(onChoose).toHaveBeenCalledExactlyOnceWith(null);
+  await screen.unmount();
+});
+
+test("hover and keyboard highlights leave padding around both lines of a project row", async () => {
+  const { screen, onChoose } = await renderDialog([alpha]);
+  const row = choose("alpha").element();
+  const scratchStyle = getComputedStyle(choose("No project").element());
+  expect(scratchStyle.paddingTop).toBe("0px");
+  expect(scratchStyle.paddingBottom).toBe("0px");
+  await userEvent.hover(search());
+  const rest = getComputedStyle(row).backgroundColor;
+  const expectInset = () => {
+    const bounds = row.getBoundingClientRect();
+    const name = choose("alpha").getByText("alpha", { exact: true }).element();
+    const path = choose("alpha").getByText(alpha.path, { exact: true }).element();
+    expect(name.getBoundingClientRect().top - bounds.top).toBeGreaterThanOrEqual(2);
+    expect(bounds.bottom - path.getBoundingClientRect().bottom).toBeGreaterThanOrEqual(2);
+  };
+  await userEvent.hover(choose("alpha"));
+  const hover = getComputedStyle(row).backgroundColor;
+  expect(hover).not.toBe(rest);
+  expectInset();
+
+  await userEvent.hover(search());
+  await userEvent.keyboard("{ArrowDown}");
+  await expectHighlight("alpha");
+  expect(getComputedStyle(row).backgroundColor).toBe(hover);
+  expectInset();
+  await expect.element(search()).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(onChoose).toHaveBeenCalledExactlyOnceWith("alpha");
   await screen.unmount();
 });
 
@@ -284,7 +325,7 @@ test("the field takes plain letters, / and digits instead of hotkeys", async () 
   await expect.element(search()).toHaveFocus();
   await userEvent.keyboard("2/b");
   await expect.element(search()).toHaveValue("2/b");
-  expect(optionNames()).toEqual(["No project"]);
+  expect(optionNames()).toEqual([]);
   expect(onChoose).not.toHaveBeenCalled();
   await screen.unmount();
 });

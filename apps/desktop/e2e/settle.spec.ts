@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   addProject,
+  chooseTaskProject,
   createRepo,
   newTaskView,
   openedWindow,
@@ -26,6 +27,7 @@ test("settling a task shelves it while its agent keeps working, and unsettling s
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
   await window.getByRole("button", { name: "New task", exact: true }).click();
+  await chooseTaskProject(window);
   await titleField(window).fill("Finished");
   await newTaskView(window).getByRole("button", { name: "Create task" }).click();
   const tabs = window.getByRole("tablist", { name: "Sessions" });

@@ -9,8 +9,13 @@ import type { ChatDriverCapabilities } from "@corral/protocol/chat";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { writeConfig } from "../../../test/config-command.ts";
-import { prefixThen, realServerClients } from "../../../test/real-client.ts";
-import { appWithProject, promptField, titleField } from "../../../test/task-flows.tsx";
+import { realServerClients } from "../../../test/real-client.ts";
+import {
+  appWithProject,
+  openTaskDraftForProject,
+  promptField,
+  titleField,
+} from "../../../test/task-flows.tsx";
 
 const { newClient } = realServerClients();
 const CHAT_CHECK_FAILED = "Could not check Chat availability.";
@@ -19,7 +24,6 @@ const composer = () => page.getByRole("form", { name: "New task" });
 const createButton = () => composer().getByRole("button", { name: /Create task|Creating task/ });
 const agentButton = () => composer().getByRole("button", { name: /^Agent / });
 const agentDialog = () => page.getByRole("dialog", { name: "Agent and model" });
-const projectChoice = () => page.getByRole("dialog", { name: "New task" });
 
 const PI: ChatDriverCapabilities = {
   kind: "pi",
@@ -32,10 +36,7 @@ const PI: ChatDriverCapabilities = {
 };
 
 async function openDraft(projectName: string) {
-  await prefixThen("t");
-  const choice = projectChoice();
-  if (choice.elements().length > 0)
-    await choice.getByRole("option", { name: new RegExp(projectName) }).click();
+  await openTaskDraftForProject(projectName);
   await expect.element(promptField()).toBeVisible();
 }
 
