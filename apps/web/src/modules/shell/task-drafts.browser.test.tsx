@@ -6,7 +6,7 @@ import { createGitRepo } from "../../../test/git-repo.ts";
 import { prefixThen, realServerClients } from "../../../test/real-client.ts";
 import { renderApp } from "../../../test/render-app.tsx";
 import { recordOf } from "./json-record.ts";
-import { TASK_DRAFT_STORAGE_KEY } from "./task-drafts.ts";
+import { newTaskDraft, serializeDrafts, TASK_DRAFT_STORAGE_KEY } from "./task-drafts.ts";
 import { DRAFT_STORAGE_NOTICE } from "./use-task-drafts.ts";
 
 const { newClient } = realServerClients();
@@ -17,9 +17,12 @@ const createButton = () => composer().getByRole("button", { name: /Create task|C
 const projectChoice = () => page.getByRole("dialog", { name: "New task" });
 const newTaskButton = () => page.getByRole("button", { name: "New task" });
 const projectButton = () => composer().getByRole("button", { name: /^Project / });
-const draftTabs = () => page.getByRole("tablist", { name: "New task" });
-const draftTab = (projectName: string) =>
-  draftTabs().getByRole("tab", { name: `New task ${projectName}` });
+const draftsSection = () => page.getByRole("region", { name: "Drafts" });
+const draftsList = () => page.getByRole("list", { name: "Drafts" });
+const draftRows = () => draftsList().element().querySelectorAll("[data-draft-id]");
+const draftRow = (projectName: string) =>
+  page.getByRole("button", { name: `Unsent draft: ${projectName}` });
+const discardItem = () => page.getByRole("menuitem", { name: "Discard draft" });
 
 /** Drafts are device-local, so every test starts from an empty store on the shared page. */
 beforeEach(() => window.localStorage.removeItem(TASK_DRAFT_STORAGE_KEY));
@@ -50,6 +53,18 @@ async function startNewTaskIn(project: Project) {
   await expect.element(promptField()).toHaveFocus();
 }
 
+async function startNoProjectDraft() {
+  await newTaskButton().click();
+  await expect.element(projectChoice()).toBeVisible();
+  await page.getByRole("option", { name: "No project", exact: true }).click();
+  await expect.element(promptField()).toHaveFocus();
+}
+
+async function discardDraft(projectName: string) {
+  await draftRow(projectName).click({ button: "right" });
+  await discardItem().click();
+}
+
 function storedDrafts(): unknown[] {
   const raw = window.localStorage.getItem(TASK_DRAFT_STORAGE_KEY);
   if (raw === null) return [];
@@ -78,12 +93,14 @@ test("typing survives closing the composer and a reload", async () => {
   // Escape leaves the draft behind; the page then reloads from this device's storage.
   await userEvent.keyboard("{Escape}");
   await expect.element(composer()).not.toBeInTheDocument();
+  await expect.element(draftRow(project.name)).toBeVisible();
   await screen.unmount();
 
   const reloaded = newClient();
   const second = await renderApp(reloaded, ["/"]);
   await expect.poll(() => reloaded.projects.getSnapshot().loaded).toBe(true);
-  await startNewTaskIn(project);
+  await expect.element(draftRow(project.name)).toBeVisible();
+  await draftRow(project.name).click();
   await expect.element(promptField()).toHaveValue(prompt);
   await expect.element(promptField()).toHaveFocus();
   await expect.element(projectButton()).toHaveTextContent(project.name);
@@ -98,18 +115,19 @@ test("New task returns to the project's draft instead of opening a second one", 
 
   await startNewTaskIn(project);
   await promptField().fill(prompt);
-  expect(draftTabs().getByRole("tab").elements()).toHaveLength(1);
-  await expect.element(draftTab(project.name)).toHaveAttribute("aria-selected", "true");
+  await expect.element(draftRow(project.name)).toHaveAttribute("aria-current", "true");
 
   await userEvent.keyboard("{Escape}");
   await expect.element(composer()).not.toBeInTheDocument();
+  await expect.element(draftRow(project.name)).not.toHaveAttribute("aria-current", "true");
   await startNewTaskIn(project);
   await expect.element(promptField()).toHaveValue(prompt);
-  expect(draftTabs().getByRole("tab").elements()).toHaveLength(1);
+  expect(draftRows()).toHaveLength(1);
+  await expect.element(draftRow(project.name)).toHaveAttribute("aria-current", "true");
   await screen.unmount();
 });
 
-test("a second project gets its own draft and keeps its own text", async () => {
+test("each project keeps its own draft and row", async () => {
   const { projects, screen } = await appWithProjects(["drafts-alpha", "drafts-beta"]);
   const alpha = projects[0]!;
   const beta = projects[1]!;
@@ -118,22 +136,22 @@ test("a second project gets its own draft and keeps its own text", async () => {
   await promptField().fill("Alpha draft");
   await userEvent.keyboard("{Escape}");
   await expect.element(composer()).not.toBeInTheDocument();
-
   await startNewTaskIn(beta);
   await expect.element(promptField()).toHaveValue("");
   await promptField().fill("Beta draft");
-  expect(draftTabs().getByRole("tab").elements()).toHaveLength(2);
+  expect(draftRows()).toHaveLength(2);
 
-  await draftTab(alpha.name).click();
+  await draftRow(alpha.name).click();
   await expect.element(promptField()).toHaveValue("Alpha draft");
   await expect.element(projectButton()).toHaveTextContent(alpha.name);
-  await draftTab(beta.name).click();
+  await expect.element(draftRow(alpha.name)).toHaveAttribute("aria-current", "true");
+  await draftRow(beta.name).click();
   await expect.element(promptField()).toHaveValue("Beta draft");
   await expect.element(projectButton()).toHaveTextContent(beta.name);
   await screen.unmount();
 });
 
-test("a create clears only its own draft and its tab is replaced by the task", async () => {
+test("a create clears only the draft it sent and opens the task", async () => {
   const { client, projects, screen } = await appWithProjects([
     "drafts-create-a",
     "drafts-create-b",
@@ -148,7 +166,7 @@ test("a create clears only its own draft and its tab is replaced by the task", a
   await promptField().fill("Beta draft, not sent");
 
   // Back to the first draft and send it.
-  await draftTab(alpha.name).click();
+  await draftRow(alpha.name).click();
   await expect.element(promptField()).toHaveValue("Create from alpha");
   await createButton().click();
   const task = await vi.waitFor(() => {
@@ -159,35 +177,47 @@ test("a create clears only its own draft and its tab is replaced by the task", a
     return found;
   });
 
-  // The working area is the created task's now: its primary tab, no leftover draft tab.
+  // Successful creation opens the task, and the draft it consumed leaves the sidebar.
   await expect.element(page.getByRole("tablist", { name: "Sessions" })).toBeVisible();
-  await expect
-    .element(page.getByRole("tablist", { name: "Sessions" }).getByRole("tab", { selected: true }))
-    .toBeVisible();
-  await expect.element(draftTabs()).not.toBeInTheDocument();
   await expect
     .element(page.getByRole("button", { name: new RegExp(task.title) }))
     .toHaveAttribute("aria-current", "true");
+  await expect.element(draftRow(alpha.name)).not.toBeInTheDocument();
+  await expect.element(draftRow(beta.name)).toBeVisible();
 
-  // The draft that sent it is gone; the other project's draft kept its text.
-  await startNewTaskIn(alpha);
-  await expect.element(promptField()).toHaveValue("");
-  await userEvent.keyboard("{Escape}");
-  await startNewTaskIn(beta);
+  // The other project's draft kept its text.
+  await draftRow(beta.name).click();
   await expect.element(promptField()).toHaveValue("Beta draft, not sent");
   await screen.unmount();
 });
 
-test("an empty draft is not stored", async () => {
+test("a blank composer adds no row, whether it is blank from the start or typed and cleared", async () => {
   const { projects, screen } = await appWithProjects(["drafts-empty"]);
 
   await startNewTaskIn(projects[0]!);
+  await expect.element(composer()).toBeVisible();
+  await expect.element(draftsSection()).not.toBeInTheDocument();
   await promptField().fill("Typed, then taken back");
+  await expect.element(draftRow(projects[0]!.name)).toBeVisible();
   await promptField().fill("");
+  await expect.element(draftsSection()).not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
   await screen.unmount();
 
   expect(storedDrafts()).toHaveLength(0);
+});
+
+test("a draft with no project still gets a sidebar row", async () => {
+  const { screen } = await appWithProjects(["drafts-scratch"]);
+
+  await startNoProjectDraft();
+  await promptField().fill("Scratch draft");
+  await expect.element(draftRow("No project")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await draftRow("No project").click();
+  await expect.element(promptField()).toHaveValue("Scratch draft");
+  await expect.element(projectButton()).toHaveTextContent("No project");
+  await screen.unmount();
 });
 
 test("a corrupt draft record is ignored", async () => {
@@ -221,12 +251,7 @@ const undoButton = () => page.getByRole("button", { name: "Undo" });
 const dismissNotice = () => page.getByRole("button", { name: "Dismiss notification" });
 const storageWarning = () => page.getByRole("alert").filter({ hasText: DRAFT_STORAGE_NOTICE });
 
-async function discardDraftTab(projectName: string) {
-  await userEvent.hover(draftTab(projectName));
-  await page.getByRole("button", { name: `Close ${projectName} tab` }).click();
-}
-
-test("Escape keeps the draft while closing its tab discards it with an Undo", async () => {
+test("Escape keeps the draft while the row menu discards it with an Undo", async () => {
   const { projects, screen } = await appWithProjects(["drafts-close"]);
   const project = projects[0]!;
   const prompt = "Keep me on Escape";
@@ -235,32 +260,30 @@ test("Escape keeps the draft while closing its tab discards it with an Undo", as
   await promptField().fill(prompt);
   await userEvent.keyboard("{Escape}");
   await expect.element(composer()).not.toBeInTheDocument();
+  await expect.element(draftRow(project.name)).toBeVisible();
   // Escape keeps the draft and says nothing; there is no undo to dismiss.
   await expect.element(undoButton()).not.toBeInTheDocument();
 
-  await startNewTaskIn(project);
-  await expect.element(promptField()).toHaveValue(prompt);
-
-  // OpenCode's close is destructive for a draft, and T3 makes that action undoable.
-  await discardDraftTab(project.name);
-  await expect.element(composer()).not.toBeInTheDocument();
+  await discardDraft(project.name);
+  await expect.element(draftRow(project.name)).not.toBeInTheDocument();
   await expect.element(noticeMessage()).toBeVisible();
   await undoButton().click();
-  await expect.element(promptField()).toHaveValue(prompt);
-  await expect.element(draftTab(project.name)).toHaveAttribute("aria-selected", "true");
-  expect(draftTabs().getByRole("tab").elements()).toHaveLength(1);
+  // Undo restores the row without taking the view.
+  await expect.element(composer()).not.toBeInTheDocument();
+  await expect.element(draftRow(project.name)).toBeVisible();
   await expect.element(undoButton()).not.toBeInTheDocument();
+  await draftRow(project.name).click();
+  await expect.element(promptField()).toHaveValue(prompt);
 
-  // The tab's own keyboard close is the same action, and the notice is dismissible without undo.
-  await promptField().fill("Close with the keyboard");
-  await prefixThen("q");
+  // The row's own hover action is the same discard, and the notice is dismissible without undo.
+  await promptField().fill("Close with the button");
+  await userEvent.hover(draftRow(project.name));
+  await page.getByRole("button", { name: "Discard draft" }).click();
   await expect.element(composer()).not.toBeInTheDocument();
   await expect.element(noticeMessage()).toBeVisible();
   await dismissNotice().click();
   await expect.element(undoButton()).not.toBeInTheDocument();
-
-  await startNewTaskIn(project);
-  await expect.element(promptField()).toHaveValue("");
+  await expect.element(draftRow(project.name)).not.toBeInTheDocument();
   await screen.unmount();
 });
 
@@ -275,21 +298,23 @@ test("discarding two drafts keeps one undo, for the last discard", async () => {
   await startNewTaskIn(beta);
   await promptField().fill("Beta draft");
 
-  // Closing a background draft's tab keeps the open one where it is.
-  await discardDraftTab(alpha.name);
+  // Discarding a background draft keeps the open composer where it is.
+  await discardDraft(alpha.name);
   await expect.element(promptField()).toHaveValue("Beta draft");
   await expect.element(undoButton()).toBeVisible();
   expect(undoButton().elements()).toHaveLength(1);
 
   // The second discard replaces the first undo instead of stacking one behind it.
-  await discardDraftTab(beta.name);
+  await discardDraft(beta.name);
+  await expect.element(composer()).not.toBeInTheDocument();
   expect(undoButton().elements()).toHaveLength(1);
   await undoButton().click();
 
   // Only beta's draft comes back; alpha's undo was replaced and is gone.
-  await expect.element(draftTab(beta.name)).toHaveAttribute("aria-selected", "true");
+  await expect.element(draftRow(beta.name)).toBeVisible();
+  await expect.element(draftRow(alpha.name)).not.toBeInTheDocument();
+  await draftRow(beta.name).click();
   await expect.element(promptField()).toHaveValue("Beta draft");
-  expect(draftTabs().getByRole("tab").elements()).toHaveLength(1);
   await screen.unmount();
 });
 
@@ -300,7 +325,7 @@ test("the discard notice's Undo is a keyboard-reachable button", async () => {
 
   await startNewTaskIn(project);
   await promptField().fill(prompt);
-  await discardDraftTab(project.name);
+  await discardDraft(project.name);
   await expect.element(composer()).not.toBeInTheDocument();
 
   const undo = undoButton().element();
@@ -308,6 +333,8 @@ test("the discard notice's Undo is a keyboard-reachable button", async () => {
   undo.focus();
   await expect.element(undoButton()).toHaveFocus();
   await userEvent.keyboard("{Enter}");
+  await expect.element(draftRow(project.name)).toBeVisible();
+  await draftRow(project.name).click();
   await expect.element(promptField()).toHaveValue(prompt);
   await screen.unmount();
 });
@@ -324,23 +351,23 @@ test("switching to a project whose draft has text opens that draft and keeps bot
   await promptField().fill("Beta draft");
 
   // Alpha's draft has text, so beta's cannot take the project: the composer opens alpha's draft
-  // and beta's keeps its own project, tab and text.
+  // and beta's keeps its own row and text.
   await projectButton().click();
   await chooseProject(alpha);
 
-  expect(draftTabs().getByRole("tab").elements()).toHaveLength(2);
-  await expect.element(draftTab(alpha.name)).toHaveAttribute("aria-selected", "true");
+  expect(draftRows()).toHaveLength(2);
+  await expect.element(draftRow(alpha.name)).toHaveAttribute("aria-current", "true");
   await expect.element(promptField()).toHaveValue("Alpha draft");
   await expect.element(projectButton()).toHaveTextContent(alpha.name);
 
-  await draftTab(beta.name).click();
+  await draftRow(beta.name).click();
   await expect.element(promptField()).toHaveValue("Beta draft");
   await expect.element(projectButton()).toHaveTextContent(beta.name);
 
   // New task for alpha returns that one draft instead of opening a second.
   await userEvent.keyboard("{Escape}");
   await startNewTaskIn(alpha);
-  expect(draftTabs().getByRole("tab").elements()).toHaveLength(2);
+  expect(draftRows()).toHaveLength(2);
   await expect.element(promptField()).toHaveValue("Alpha draft");
   await screen.unmount();
 });
@@ -363,16 +390,16 @@ test("switching to a project whose draft is empty moves the draft there", async 
   await projectButton().click();
   await chooseProject(gamma);
 
-  expect(draftTabs().getByRole("tab").elements()).toHaveLength(1);
-  await expect.element(draftTab(gamma.name)).toHaveAttribute("aria-selected", "true");
+  expect(draftRows()).toHaveLength(1);
+  await expect.element(draftRow(gamma.name)).toHaveAttribute("aria-current", "true");
   await expect.element(promptField()).toHaveValue("Beta draft");
   await expect.element(projectButton()).toHaveTextContent(gamma.name);
-  await expect.element(draftTab(beta.name)).not.toBeInTheDocument();
+  await expect.element(draftRow(beta.name)).not.toBeInTheDocument();
   await screen.unmount();
 });
 
-test("two draft tabs show their project names and have distinct close controls", async () => {
-  const { projects, screen } = await appWithProjects(["drafts-labels-a", "drafts-labels-b"]);
+test("a draft row opens by keyboard and identifies its project", async () => {
+  const { projects, screen } = await appWithProjects(["drafts-keyboard-a", "drafts-keyboard-b"]);
   const alpha = projects[0]!;
   const beta = projects[1]!;
 
@@ -381,48 +408,39 @@ test("two draft tabs show their project names and have distinct close controls",
   await userEvent.keyboard("{Escape}");
   await startNewTaskIn(beta);
   await promptField().fill("Beta draft");
-
-  const labels = draftTabs()
-    .getByRole("tab")
-    .elements()
-    .map((element) => element.querySelector(".visual-tab-label")?.textContent);
-  expect(labels).toEqual([alpha.name, beta.name]);
-  await expect
-    .element(page.getByRole("button", { name: `Close ${alpha.name} tab` }))
-    .toBeInTheDocument();
-  await expect
-    .element(page.getByRole("button", { name: `Close ${beta.name} tab` }))
-    .toBeInTheDocument();
-  await screen.unmount();
-});
-
-test("the numbered chords select a draft", async () => {
-  const { projects, screen } = await appWithProjects(["drafts-number-a", "drafts-number-b"]);
-  const alpha = projects[0]!;
-  const beta = projects[1]!;
-
-  await startNewTaskIn(alpha);
-  await promptField().fill("Alpha draft");
   await userEvent.keyboard("{Escape}");
-  await startNewTaskIn(beta);
-  await promptField().fill("Beta draft");
 
-  const numbers = draftTabs()
-    .getByRole("tab")
-    .elements()
-    .map((element) => element.querySelector(".visual-tab-number")?.textContent);
-  expect(numbers).toEqual(["1", "2"]);
+  expect(draftRows()).toHaveLength(2);
+  await expect.element(draftRow(alpha.name)).toMatchTextContent(alpha.name);
+  await expect.element(draftRow(beta.name)).toMatchTextContent(beta.name);
 
-  await prefixThen("1");
-  await expect.element(draftTab(alpha.name)).toHaveAttribute("aria-selected", "true");
+  draftRow(alpha.name).element().focus();
+  await userEvent.keyboard("{Enter}");
   await expect.element(promptField()).toHaveValue("Alpha draft");
-  await prefixThen("2");
-  await expect.element(draftTab(beta.name)).toHaveAttribute("aria-selected", "true");
-  await expect.element(promptField()).toHaveValue("Beta draft");
+  await expect.element(promptField()).toHaveFocus();
   await screen.unmount();
 });
 
-test("closing the last draft returns focus to the selected task tab", async () => {
+test("the old draft close and number chords no longer touch drafts", async () => {
+  const { projects, screen } = await appWithProjects(["drafts-chords"]);
+  const project = projects[0]!;
+
+  await startNewTaskIn(project);
+  await promptField().fill("Still a draft after the chord");
+  // The close chord belonged to the draft's tab; the composer now ignores it.
+  await prefixThen("q");
+  await expect.element(composer()).toBeVisible();
+  await expect.element(promptField()).toHaveValue("Still a draft after the chord");
+
+  await userEvent.keyboard("{Escape}");
+  // A numbered chord cannot reopen a draft either; the row is opened by its own control.
+  await prefixThen("1");
+  await expect.element(composer()).not.toBeInTheDocument();
+  await expect.element(draftRow(project.name)).toBeVisible();
+  await screen.unmount();
+});
+
+test("closing the composer returns focus to the selected task tab", async () => {
   const { projects, screen } = await appWithProjects(["drafts-focus"]);
   const project = projects[0]!;
 
@@ -436,9 +454,8 @@ test("closing the last draft returns focus to the selected task tab", async () =
 
   await startNewTaskIn(project);
   await expect.element(promptField()).toHaveFocus();
-  await discardDraftTab(project.name);
+  await userEvent.keyboard("{Escape}");
   await expect.element(composer()).not.toBeInTheDocument();
-
   await expect.element(selectedTab).toHaveFocus();
   await screen.unmount();
 });
@@ -569,7 +586,7 @@ test("dismissing another notice leaves a later write failure reportable", async 
   // A discard notice is dismissed; that must not silence the storage sentence for good.
   await startNewTaskIn(project);
   await promptField().fill("Discard me");
-  await discardDraftTab(project.name);
+  await discardDraft(project.name);
   await expect.element(noticeMessage()).toBeVisible();
   await dismissNotice().click();
   await expect.element(undoButton()).not.toBeInTheDocument();
@@ -592,14 +609,14 @@ test("dismissing another notice leaves a later write failure reportable", async 
   await screen.unmount();
 });
 
-test("Undo after New task reopens the restored draft", async () => {
+test("Undo after New task reopens the restored draft over the fresh empty one", async () => {
   const { projects, screen } = await appWithProjects(["drafts-undo-reopen"]);
   const project = projects[0]!;
   const prompt = "Restore me over the fresh draft";
 
   await startNewTaskIn(project);
   await promptField().fill(prompt);
-  await discardDraftTab(project.name);
+  await discardDraft(project.name);
   await expect.element(noticeMessage()).toBeVisible();
 
   // New task reopens the project with a fresh empty draft, which the restore replaces.
@@ -608,8 +625,8 @@ test("Undo after New task reopens the restored draft", async () => {
   await undoButton().click();
 
   await expect.element(promptField()).toHaveValue(prompt);
-  await expect.element(draftTab(project.name)).toHaveAttribute("aria-selected", "true");
-  expect(draftTabs().getByRole("tab").elements()).toHaveLength(1);
+  await expect.element(draftRow(project.name)).toHaveAttribute("aria-current", "true");
+  expect(draftRows()).toHaveLength(1);
   await expect.element(undoButton()).not.toBeInTheDocument();
   await screen.unmount();
 });
@@ -621,7 +638,7 @@ test("a create of the discarded draft's project drops its Undo", async () => {
 
   await startNewTaskIn(project);
   await promptField().fill(prompt);
-  await discardDraftTab(project.name);
+  await discardDraft(project.name);
   await expect.element(noticeMessage()).toBeVisible();
 
   // The same text is typed again and sent; its Undo must not bring the sent draft back.
@@ -671,13 +688,13 @@ test("an unrelated create in the same project leaves the discard Undo", async ()
   const project = projects[0]!;
   const discarded = "Discarded but not sent";
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill(discarded);
-  await discardDraftTab(project.name);
+  await discardDraft(project.name);
   await expect.element(noticeMessage()).toBeVisible();
 
   // A different prompt is a different task: it spends none of the discarded draft's content.
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill("Another task");
   await createButton().click();
   await vi.waitFor(() => {
@@ -688,8 +705,9 @@ test("an unrelated create in the same project leaves the discard Undo", async ()
   await expect.element(undoButton()).toBeVisible();
   await undoButton().click();
 
+  await expect.element(draftRow(project.name)).toBeVisible();
+  await draftRow(project.name).click();
   await expect.element(promptField()).toHaveValue(discarded);
-  await expect.element(draftTab(project.name)).toHaveAttribute("aria-selected", "true");
   await screen.unmount();
 });
 
@@ -697,13 +715,13 @@ test("Undo refuses to replace a draft that has new content", async () => {
   const { projects, screen } = await appWithProjects(["drafts-undo-new-content"]);
   const project = projects[0]!;
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill("The older draft");
-  await discardDraftTab(project.name);
+  await discardDraft(project.name);
   await expect.element(noticeMessage()).toBeVisible();
 
   // New task opens a fresh draft; typing in it is newer content the restore must not overwrite.
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill("Newer text kept");
   await undoButton().click();
 
@@ -723,7 +741,7 @@ test("an edit that cannot be saved warns once the record was unreadable at mount
   });
   try {
     const { screen } = await appWithProjects(["drafts-unreadable-warning"]);
-    await startNewTask();
+    await startNoProjectDraft();
     // Opening writes nothing, so nothing failed yet.
     await expect.element(storageWarning()).not.toBeInTheDocument();
     await promptField().fill("Typed, but this page never read the record");
@@ -745,9 +763,9 @@ test("selecting a task does not cancel a discard Undo", async () => {
   const row = page.getByRole("button", { name: /A row to visit/ });
   await expect.element(row).toBeVisible();
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill("Restore after navigation");
-  await discardDraftTab(project.name);
+  await discardDraft(project.name);
   await expect.element(undoButton()).toBeVisible();
 
   await row.click();
@@ -755,6 +773,7 @@ test("selecting a task does not cancel a discard Undo", async () => {
   // Moving the selection is not an answer to the discard: the Undo stays reachable.
   await expect.element(undoButton()).toBeVisible();
   await undoButton().click();
+  await draftRow(project.name).click();
   await expect.element(promptField()).toHaveValue("Restore after navigation");
   await screen.unmount();
 });
@@ -765,29 +784,92 @@ test("a create that lands after its Undo restores the draft still spends that te
   const prompt = "Sent once while discarded";
   const release = holdCreates(client);
 
-  await startNewTask();
+  await startNewTaskIn(project);
   await promptField().fill(prompt);
   await createButton().click();
   await expect.element(composer()).toHaveAttribute("aria-busy", "true");
 
   // Discard the submitting draft, then undo before the server answers: the text is on screen again
   // while the same text is already on its way to becoming a task.
-  await discardDraftTab(project.name);
+  await discardDraft(project.name);
   await expect.element(undoButton()).toBeVisible();
   await undoButton().click();
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expect.element(composer()).not.toBeInTheDocument();
+  await expect.element(draftRow(project.name)).toBeVisible();
 
   release();
   await vi.waitFor(() => {
     expect(client.tasks.getSnapshot().tasks.some((task) => task.prompt === prompt)).toBe(true);
   });
-  // The completion owns that text now: the restored draft closes and the task takes the view.
-  await expect.element(composer()).not.toBeInTheDocument();
+  // The completion owns that text now: the restored row disappears.
+  await expect.element(draftRow(project.name)).not.toBeInTheDocument();
   await expect
     .element(page.getByRole("button", { name: /Sent once while discarded/ }))
     .toHaveAttribute("aria-current", "true");
+  await screen.unmount();
+});
 
-  await startNewTask();
-  await expect.element(promptField()).toHaveValue("");
+test("a late create leaves a draft opened after a discard alone", async () => {
+  const { client, projects, screen } = await appWithProjects(["drafts-late-next"]);
+  const project = projects[0]!;
+  const release = holdCreates(client);
+
+  await startNewTaskIn(project);
+  await promptField().fill("First draft");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(composer()).toHaveAttribute("aria-busy", "true");
+
+  await discardDraft(project.name);
+  await expect.element(composer()).not.toBeInTheDocument();
+  await startNewTaskIn(project);
+  const second = "Second draft, still mine";
+  await promptField().fill(second);
+  await expect.element(composer()).not.toHaveAttribute("aria-busy", "true");
+
+  release();
+  const created = await vi.waitFor(() => {
+    const found = client.tasks.getSnapshot().tasks.find((task) => task.prompt === "First draft");
+    if (found === undefined) throw new Error("the first task is not in the store yet");
+    return found;
+  });
+  // The completion neither closes this draft nor moves the selection to the task it created.
+  await expect.element(composer()).toBeVisible();
+  await expect.element(promptField()).toHaveValue(second);
+  await expect
+    .element(page.getByRole("button", { name: new RegExp(created.title) }))
+    .not.toHaveAttribute("aria-current", "true");
+  await screen.unmount();
+});
+
+test("a Terminal launch keeps an unsent Chat prompt in the sidebar", async () => {
+  const client = newClient();
+  await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
+  const project = await client.connection.api.projects.add({
+    path: await createGitRepo("drafts-terminal-chat"),
+  });
+  const draft = newTaskDraft(project.id, undefined, "terminal");
+  draft.composer.prompt = "This Chat prompt is never sent";
+  draft.composer.title = "Terminal launch";
+  window.localStorage.setItem(TASK_DRAFT_STORAGE_KEY, serializeDrafts([draft]));
+  const screen = await renderApp(client);
+  await expect.poll(() => client.projects.getSnapshot().loaded).toBe(true);
+
+  await draftRow(project.name).click();
+  // The Terminal form has no prompt field, but it offers the way back to the Chat one.
+  await expect
+    .element(page.getByRole("textbox", { name: "Title (optional)" }))
+    .toHaveValue("Terminal launch");
+  await expect.element(page.getByRole("button", { name: "Back to Chat" })).toBeVisible();
+  await createButton().click();
+  await vi.waitFor(() => {
+    expect(client.tasks.getSnapshot().tasks.some((task) => task.title === "Terminal launch")).toBe(
+      true,
+    );
+  });
+
+  // The title was sent, the prompt was not: its row survives with the unsent text.
+  await expect.element(draftRow(project.name)).toMatchTextContent("This Chat prompt is never sent");
+  await draftRow(project.name).click();
+  await expect.element(promptField()).toHaveValue("This Chat prompt is never sent");
   await screen.unmount();
 });

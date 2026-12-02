@@ -567,6 +567,26 @@
    list is short; opening one grows the scroller's content, never the active list's rows. The free
    space is one margin above the group; the insets are the group's too, because a per-shelf bottom
    inset would double between two shelves and a per-shelf margin would push them apart. */
+/* Unsent drafts sit above the task list in the same scroller. The heading keeps them a section
+   rather than a second list of tasks, and the preview is what the row's second line shows. */
+.visual-drafts {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 3px;
+  padding-bottom: 8px;
+}
+
+.visual-draft-heading {
+  margin: 0;
+  padding: 0 8px 2px;
+  color: var(--visual-text-faint);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 530;
+  letter-spacing: 0.01px;
+}
+
 .visual-shelves {
   display: flex;
   flex: 0 0 auto;

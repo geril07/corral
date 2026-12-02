@@ -27,6 +27,12 @@ const projectNames = () =>
     .elements()
     .map((option) => option.getAttribute("aria-label"));
 const projectButton = () => composer().getByRole("button", { name: /^Project / });
+const draftRow = (projectName: string) =>
+  page.getByRole("button", { name: `Unsent draft: ${projectName}` });
+const discardDraft = async (projectName: string) => {
+  await draftRow(projectName).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Discard draft" }).click();
+};
 const workspaceButton = (name: string) =>
   composer().getByRole("combobox", { name: `Workspace ${name}` });
 const branchButton = (name: string) =>
@@ -137,9 +143,14 @@ test("choosing a project in the first picker puts the keyboard in the prompt", a
   await expect.element(composer()).not.toBeInTheDocument();
   await newTaskButton().click();
   await expect.element(page.getByRole("combobox", { name: "Search projects" })).toHaveFocus();
+  // ArrowDown lands on the first row of the picker's own order, which is name order when no
+  // project has a saved task yet; the test must not assume the order of the two names.
+  const firstOption = page.getByRole("option").elements()[0];
+  const firstName = firstOption?.getAttribute("aria-label");
+  if (firstName === null || firstName === undefined) throw new Error("the picker has no first row");
   await userEvent.keyboard("{ArrowDown}{Enter}");
   await expect.element(projectChoice()).not.toBeInTheDocument();
-  await expect.element(projectButton()).toHaveTextContent(project.name);
+  await expect.element(projectButton()).toHaveTextContent(firstName);
   await expect.element(promptField()).toHaveFocus();
   await screen.unmount();
 });
@@ -709,6 +720,15 @@ test("a cancelled picker and a failed create keep the prompt and its focus", asy
   await expect.element(composer().getByRole("alert")).toBeVisible();
   await expect.element(promptField()).toHaveValue(prompt);
   expect(client.tasks.getSnapshot().tasks.some((task) => task.prompt === prompt)).toBe(false);
+
+  // A failure keeps the draft, but it must not trap the keyboard: focus returns to the prompt, and
+  // Escape closes the composer; the project's row reopens it with the same input and error.
+  await expect.element(promptField()).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(composer()).not.toBeInTheDocument();
+  await draftRow(project.name).click();
+  await expect.element(promptField()).toHaveValue(prompt);
+  await expect.element(composer().getByRole("alert")).toBeVisible();
   await second.unmount();
 });
 
@@ -739,7 +759,7 @@ function holdCreates(client: CorralClient): () => void {
   return release;
 }
 
-test("a create that lands after its draft closed leaves the next draft alone", async () => {
+test("a create that lands after its draft was discarded leaves the next draft alone", async () => {
   const { client, project, screen } = await appWithProject("composer-late-create");
   const release = holdCreates(client);
 
@@ -747,14 +767,13 @@ test("a create that lands after its draft closed leaves the next draft alone", a
   await chooseTaskProject(project.name);
   await expect.element(promptField()).toHaveFocus();
   await promptField().fill("First draft");
-  // Enter submits from the prompt, which keeps the keyboard there for the close below.
+  // Enter submits from the prompt, which keeps the keyboard there for the discard below.
   await userEvent.keyboard("{Enter}");
   await expect.element(composer()).toHaveAttribute("aria-busy", "true");
 
-  // Closing the draft's tab discards it while its create is still running; New task opens a new
-  // draft for the project, not the discarded one.
-  await userEvent.hover(page.getByRole("tab", { name: /^New task / }));
-  await page.getByRole("button", { name: `Close ${project.name} tab` }).click();
+  // The row menu discards it while its create is still running; New task opens a new draft for the
+  // project, not the discarded one.
+  await discardDraft(project.name);
   await expect.element(composer()).not.toBeInTheDocument();
   await newTaskButton().click();
   await chooseTaskProject(project.name);
@@ -798,13 +817,18 @@ test("an edit made while its create runs survives the completion", async () => {
   await promptField().fill(edited);
 
   release();
-  await vi.waitFor(() => {
-    expect(client.tasks.getSnapshot().tasks.some((task) => task.prompt === "Submitted text")).toBe(
-      true,
-    );
+  const created = await vi.waitFor(() => {
+    const found = client.tasks.getSnapshot().tasks.find((task) => task.prompt === "Submitted text");
+    if (found === undefined) throw new Error("the task is not in the store yet");
+    return found;
   });
-  // The draft that sent the create changed under it, so the completion does not discard the edit.
-  await expect.element(composer()).toBeVisible();
+  // The edit differs from what the payload sent, so it survives as the project's draft while the
+  // created task takes the view.
+  await expect.element(composer()).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: new RegExp(created.title) }))
+    .toHaveAttribute("aria-current", "true");
+  await draftRow(project.name).click();
   await expect.element(promptField()).toHaveValue(edited);
   await screen.unmount();
 });

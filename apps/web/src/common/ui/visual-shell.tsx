@@ -493,6 +493,106 @@ export interface VisualTaskCardProps {
 }
 
 /** One 52 px, two-line task card. Selection stays a click; details open on hover and keyboard focus. */
+export interface VisualDraftRow {
+  id: string;
+  /** The project the draft belongs to, or `No project`. */
+  project: string;
+  projectInitial: string;
+  /** The first user-entered field, never a picker choice. */
+  preview: string;
+}
+
+export interface VisualDraftCardProps {
+  row: VisualDraftRow;
+  selected: boolean;
+  /** Whether the keyboard's roving stop in the drafts list is this row. */
+  tabbable?: boolean | undefined;
+  onSelect: (id: string) => void;
+  onNavigate: (id: string, direction: -1 | 1) => void;
+  onDiscard: (id: string) => void;
+  /** The row's secondary actions; the shell supplies the explicit Discard draft item. */
+  menu?: ReactNode | undefined;
+}
+
+/**
+ * One unsent New task draft. It uses the task card's geometry so the sidebar stays one list, and
+ * the pen before the project is the at-a-glance difference from a created task.
+ */
+export function VisualDraftCard({
+  row,
+  selected,
+  tabbable = selected,
+  onSelect,
+  onNavigate,
+  onDiscard,
+  menu,
+}: VisualDraftCardProps) {
+  const hit = (
+    <button
+      type="button"
+      className="visual-task-card-hit"
+      data-draft-id={row.id}
+      aria-label={`Unsent draft: ${row.project}`}
+      aria-current={selected ? "true" : undefined}
+      tabIndex={tabbable ? 0 : -1}
+      onClick={() => onSelect(row.id)}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          onNavigate(row.id, 1);
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          onNavigate(row.id, -1);
+        }
+      }}
+    >
+      <span className="visual-task-project-row">
+        <Icon name="edit" size="row" />
+        <span className="visual-project-avatar" aria-hidden="true">
+          {row.projectInitial}
+        </span>
+        <span className="visual-task-project">{row.project}</span>
+      </span>
+      <span className="visual-task-title">{row.preview}</span>
+    </button>
+  );
+
+  return (
+    <div
+      className="visual-task-card visual-draft-card"
+      data-selected={selected ? "true" : undefined}
+    >
+      {menu === undefined ? (
+        hit
+      ) : (
+        <ContextMenu.Root>
+          <ContextMenu.Trigger render={hit} />
+          <RowMenuPopup label={`Draft actions for ${row.project}`} skin="visual">
+            {menu}
+          </RowMenuPopup>
+        </ContextMenu.Root>
+      )}
+      <TooltipProvider>
+        <div className="visual-task-slot">
+          <span className="visual-task-slot-action">
+            <CompactTooltip label="Discard draft">
+              <button
+                type="button"
+                className="visual-task-action"
+                aria-label="Discard draft"
+                onClick={() => onDiscard(row.id)}
+              >
+                <Icon name="close" />
+              </button>
+            </CompactTooltip>
+          </span>
+        </div>
+      </TooltipProvider>
+    </div>
+  );
+}
+
 export function VisualTaskCard({
   row,
   selected,

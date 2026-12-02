@@ -98,7 +98,7 @@ export function cardPriority(task: Pick<Task, "seenAt">, status: AgentStatus | u
   return 3;
 }
 
-function projectInitial(name: string): string {
+export function projectInitial(name: string): string {
   const first = Array.from(name.trim())[0];
   return first === undefined ? "?" : first.toUpperCase();
 }
