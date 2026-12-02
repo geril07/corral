@@ -3046,9 +3046,9 @@
   opacity: 0;
 }
 
-/* A card behind the front one keeps its own dismiss, but only while the stack is expanded: a
-   collapsed card's button would sit in the peek, and it must not be reachable by keyboard. */
-.visual-toast[data-behind]:not([data-expanded]) > .visual-toast-dismiss {
+/* A collapsed card's controls must not be reachable by keyboard. */
+.visual-toast[data-behind]:not([data-expanded]) > .visual-toast-dismiss,
+.visual-toast[data-behind]:not([data-expanded]) [data-slot="toast-action"] {
   visibility: hidden;
 }
 

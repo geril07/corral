@@ -188,12 +188,10 @@ test("a worktree deleted outside is named, removed, and reported in the shell's 
   await expect.element(dialog).not.toBeInTheDocument();
 
   await expect
-    .element(
-      page
-        .getByRole("status")
-        .filter({ hasText: "The directory was already gone. The stale git entry was pruned;" }),
-    )
+    .element(page.getByText(/The directory was already gone\. The stale git entry was pruned;/))
     .toBeVisible();
+  // The sentence lives only in the toast stack; the footer band is gone.
+  expect(document.querySelectorAll('[data-slot="shell-status"] [role="status"]')).toHaveLength(0);
   await unmount();
 });
 
@@ -807,5 +805,67 @@ test("the status area joins the cycle when the footer carries a message", async 
     await expect.element(configNotice).toHaveFocus();
   } finally {
     await writeConfig(null);
+  }
+});
+
+test("a preset snooze refusal is a toast; the custom dialog keeps its own sentence", async () => {
+  const client = await connectedClient();
+  await projectWithTasks(client, ["Refused snooze"]);
+  const { unmount } = await render(<App client={client} />);
+  await waitForRows(1);
+
+  const refusal = "The snooze was not recorded for the test.";
+  const real = client.connection.api;
+  Object.assign(client.connection, {
+    api: new Proxy(real, {
+      get(target, property, receiver) {
+        if (property !== "tasks") return Reflect.get(target, property, receiver);
+        const tasks = target.tasks;
+        return new Proxy(tasks, {
+          get(taskTarget, taskProperty, taskReceiver) {
+            if (taskProperty !== "snooze")
+              return Reflect.get(taskTarget, taskProperty, taskReceiver);
+            return async () => {
+              throw new Error(refusal);
+            };
+          },
+        });
+      },
+    }),
+  });
+  try {
+    // The custom dialog writes through the same row handle but keeps the refusal where the user
+    // chose the time, so the toast stack gains nothing.
+    await rowFor("Refused snooze").click({ button: "right" });
+    await userEvent.hover(page.getByRole("menuitem", { name: "Snooze" }));
+    await page.getByRole("menuitem", { name: /^Custom/ }).click();
+    const dialog = page.getByRole("dialog");
+    await page.getByRole("button", { name: "Snooze" }).click();
+    await expect.element(dialog.getByText(refusal)).toBeVisible();
+    expect(document.querySelectorAll('[data-slot="toast"]')).toHaveLength(0);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+
+    // A preset has no dialog, so its refusal goes to the corner.
+    await rowFor("Refused snooze").click({ button: "right" });
+    await userEvent.hover(page.getByRole("menuitem", { name: "Snooze" }));
+    await page.getByRole("menuitem", { name: /^In 1 hour/ }).click();
+    await expect.element(page.getByRole("alert").filter({ hasText: refusal })).toBeVisible();
+    await waitForActiveRows(1);
+  } finally {
+    Object.assign(client.connection, { api: real });
+    await unmount();
+  }
+});
+
+test("a shortcut on an unavailable action says why in the toast stack", async () => {
+  const { rendered } = await appWithProject(newClient());
+  try {
+    await prefixThen("e");
+    await expect.element(page.getByText("Select a task to rename.")).toBeVisible();
+    // The footer band keeps only the prefix hint and config problems.
+    expect(document.querySelector('[data-slot="shell-status"] [role="status"]')).toBeNull();
+  } finally {
+    await rendered.unmount();
   }
 });

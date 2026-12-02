@@ -89,7 +89,6 @@ import {
 } from "./task-tabs.ts";
 import { companionRange, companionWidthFor, useTaskTabLayout } from "./use-task-tabs.ts";
 import { useChatDrafts } from "./use-chat-drafts.ts";
-import { DRAFT_STORAGE_NOTICE } from "./use-task-drafts.ts";
 
 const DEFAULT_SIZE: TerminalSize = { cols: 80, rows: 24 };
 const MAIN_PANE_ID = "task-main-pane";
@@ -171,6 +170,7 @@ interface PendingSessionTab {
 
 export interface TaskWorkspaceController {
   notice: ReactNode;
+  draftStorageFailed: boolean;
   main: ReactNode;
   dialogs: ReactNode;
   prefix: { bindings: Readonly<Record<string, string>>; onAction: (action: string) => void };
@@ -1594,10 +1594,11 @@ export function useTaskWorkspace({
   };
 
   return {
+    draftStorageFailed: chatDrafts.storageFailed,
     notice:
-      failure === undefined && !chatDrafts.storageFailed ? null : (
+      failure === undefined ? null : (
         <div className="visual-workspace-alert flex flex-wrap items-center gap-2" role="alert">
-          <span>{failure ?? DRAFT_STORAGE_NOTICE}</span>
+          <span>{failure}</span>
           {failureRetry !== undefined && (
             <Button size="sm" variant="outline" onClick={failureRetry}>
               Retry

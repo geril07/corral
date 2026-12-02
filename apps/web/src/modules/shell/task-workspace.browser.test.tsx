@@ -581,7 +581,7 @@ test("group changes and reload preserve the draft, split and a running shell", a
   ).toBe("running");
 });
 
-test("a chat draft stays editable and reports when the device cannot save it", async () => {
+test("a chat draft stays editable and warns once through the toast stack", async () => {
   const seeded = await seed();
   await open(seeded);
   const draft = page.getByRole("textbox", { name: "Message" });
@@ -593,11 +593,12 @@ test("a chat draft stays editable and reports when the device cannot save it", a
   });
   try {
     await userEvent.fill(draft, "Keep this text");
-    await expect
-      .element(page.getByRole("alert"))
-      .toMatchTextContent(
-        "Drafts are kept in this session, but could not be saved on this device.",
-      );
+    const warning = page.getByRole("alert").filter({
+      hasText: "Drafts are kept in this session, but could not be saved on this device.",
+    });
+    await expect.element(warning).toBeVisible();
+    // One warning for the device's drafts, not one per writer.
+    expect(warning.elements()).toHaveLength(1);
     await expect.element(draft).toHaveValue("Keep this text");
   } finally {
     storage.mockRestore();

@@ -74,6 +74,12 @@ function ToastRegion() {
                 data-slot="toast-title"
                 className="min-w-0 flex-1 font-medium break-words"
               />
+              {item.transitionStatus !== "ending" && (
+                <ToastPrimitive.Action
+                  data-slot="toast-action"
+                  render={<Button variant="ghost" size="xs" />}
+                />
+              )}
             </div>
             {/* Every card carries its own dismiss, as the scaffold does; the cards behind are
                 hidden while collapsed, so only the front button is reachable or visible then.

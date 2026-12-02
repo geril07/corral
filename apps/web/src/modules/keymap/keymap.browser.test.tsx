@@ -26,10 +26,11 @@ const currentTaskId = () =>
     .querySelector<HTMLElement>('[data-task-id][aria-current="true"]')
     ?.getAttribute("data-task-id");
 
-/** A refused chord: no dialog, and the one reason in the shell's guidance row. */
+/** A refused chord: neither picker opens, and the one reason is on screen. */
 async function assertRefused(press: () => Promise<void>, reason: string) {
   await press();
-  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await expect.element(modelDialog()).not.toBeInTheDocument();
+  await expect.element(reasoningDialog()).not.toBeInTheDocument();
   await expect.element(reasonText(reason)).toBeVisible();
 }
 
@@ -236,7 +237,7 @@ test("both chat picker chords apply on a running chat, and the picker closes whe
   await client.connection.api.sessions.stop({ id: session.id });
   await expect.element(modelDialog()).not.toBeInTheDocument();
   await prefixThen("m");
-  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await expect.element(modelDialog()).not.toBeInTheDocument();
 });
 
 test("every action is listed, and a disabled row carries the sentence its chord would show", async () => {

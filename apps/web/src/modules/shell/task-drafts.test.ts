@@ -7,6 +7,7 @@ import {
   draftHasContent,
   newTaskDraft,
   parseDrafts,
+  remainingDiscardedDraft,
   serializeDrafts,
   updateDraftComposer,
   type TaskDraft,
@@ -201,4 +202,86 @@ test("a record with two drafts for one project resumes the first", () => {
   );
 
   expect(parsed?.map((entry) => entry.id)).toEqual(["first", "scratch", "other"]);
+});
+
+test("an unrelated create in the same project leaves the whole Undo snapshot", () => {
+  const discarded = draft("project-a", { prompt: "Discarded text" });
+
+  const remaining = remainingDiscardedDraft(discarded, {
+    projectId: "project-a",
+    prompt: "Another task",
+    workspace: { type: "main-worktree" },
+  });
+
+  expect(remaining).toBe(discarded);
+  expect(remaining?.composer.prompt).toBe("Discarded text");
+});
+
+test("a create that sends the prompt spends it, so no Undo is left", () => {
+  const discarded = draft("project-a", { prompt: "Sent once" });
+
+  expect(
+    remainingDiscardedDraft(discarded, {
+      projectId: "project-a",
+      prompt: "Sent once",
+      workspace: { type: "main-worktree" },
+    }),
+  ).toBeUndefined();
+});
+
+test("a Terminal create keeps a Chat prompt it never sent", () => {
+  const discarded = draft("project-a", {
+    prompt: "Still unsent",
+    surface: "terminal",
+    title: "Terminal task",
+  });
+
+  const remaining = remainingDiscardedDraft(discarded, {
+    projectId: "project-a",
+    title: "Terminal task",
+    agent: { kind: "pi", model: "stub", view: "terminal" },
+    workspace: { type: "main-worktree" },
+  });
+
+  // The title was consumed, so what is left is the unsent prompt, shown as Chat rather than
+  // restored into a Terminal form that cannot display it.
+  expect(remaining?.composer).toMatchObject({
+    prompt: "Still unsent",
+    surface: "chat",
+    title: undefined,
+  });
+});
+
+test("a Terminal create spends the draft's own title and branch", () => {
+  const discarded = draft("project-a", {
+    surface: "terminal",
+    title: "Terminal task",
+    branchName: "feat/terminal",
+    worktreeDirectory: "terminal-work",
+  });
+
+  expect(
+    remainingDiscardedDraft(discarded, {
+      projectId: "project-a",
+      title: "Terminal task",
+      agent: { kind: "pi", model: "stub", view: "terminal" },
+      workspace: {
+        type: "new-branch",
+        branch: "feat/terminal",
+        directory: "terminal-work",
+      },
+    }),
+  ).toBeUndefined();
+});
+
+test("a create in another project never touches the Undo snapshot", () => {
+  const discarded = draft("project-a", { prompt: "Project A" });
+
+  expect(
+    remainingDiscardedDraft(discarded, {
+      projectId: "project-b",
+      prompt: "Project A",
+      workspace: { type: "main-worktree" },
+    }),
+  ).toBe(discarded);
 });
