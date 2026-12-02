@@ -38,7 +38,7 @@ test("the list starts unloaded, then follows create, settle and remove", async (
   const settled = await api.tasks.setState({ id: task.id, state: "settled" });
   await eventually(() => expect(client.tasks.getSnapshot().tasks).toEqual([settled]));
 
-  await api.tasks.remove({ id: task.id });
+  await api.tasks.remove({ id: task.id, workspaceRevision: 0 });
   await eventually(() => expect(client.tasks.getSnapshot().tasks).toEqual([]));
   expect(existsSync(task.workspacePath)).toBe(false);
   expect(task.branch).not.toBeNull();
@@ -66,7 +66,7 @@ test("after the connection drops, the list catches up with what changed meanwhil
     title: "during",
     workspace: { type: "main-worktree" },
   });
-  await other.tasks.remove({ id: before.id });
+  await other.tasks.remove({ id: before.id, workspaceRevision: before.workspaceRevision });
   proxy.refuse(false);
 
   await eventually(() => expect(client.tasks.getSnapshot().tasks).toEqual([during]));
@@ -90,11 +90,13 @@ test("the server's refusals read as sentences, and a dirty worktree names its fi
     workspace: { type: "new-branch" },
   });
   writeFileSync(join(task.workspacePath, "notes.txt"), "unsaved\n");
-  const refused = await rejection(api.tasks.remove({ id: task.id }));
+  const refused = await rejection(
+    api.tasks.remove({ id: task.id, workspaceRevision: task.workspaceRevision }),
+  );
   expect(dirtyWorktreeFiles(refused)).toEqual(["notes.txt"]);
   expect(existsSync(task.workspacePath)).toBe(true);
 
-  await api.tasks.remove({ id: task.id, force: true });
+  await api.tasks.remove({ id: task.id, workspaceRevision: task.workspaceRevision, force: true });
   expect(existsSync(task.workspacePath)).toBe(false);
 });
 

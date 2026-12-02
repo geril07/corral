@@ -113,6 +113,7 @@ test("a refused watch marks changes unavailable, and the next watch that yields 
 function emptyChanges(taskId: string): TaskChanges {
   return {
     taskId,
+    workspaceRevision: 0,
     base: { commit: null, label: "HEAD", fallback: null },
     files: [],
     additions: 0,

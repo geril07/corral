@@ -88,7 +88,7 @@ test("removing a worktree task closes the terminals in its workspace before the 
     workspace: { type: "new-branch" },
   });
 
-  await tasks.remove(task.id, false);
+  await tasks.remove(task.id, false, 0);
 
   expect(presentAtClose).toBe(true);
   expect(closed).toEqual([task.workspacePath]);
@@ -112,7 +112,7 @@ test("a worktree already gone outside Corral is still swept before git forgets i
   });
   await rm(task.workspacePath, { recursive: true, force: true });
 
-  await tasks.remove(task.id, false);
+  await tasks.remove(task.id, false, 0);
 
   expect(closed).toEqual([task.workspacePath]);
   expect(worktreePaths(repo)).toEqual([repo]);
@@ -133,7 +133,7 @@ test("a missing worktree that git cannot prune keeps its task and its sessions i
   // its failure must not have stopped sessions or closed terminals for a removal that refuses.
   await rm(join(repo, ".git"), { recursive: true, force: true });
 
-  await expect(tasks.remove(task.id, false)).rejects.toThrow(/not a git repository/);
+  await expect(tasks.remove(task.id, false, 0)).rejects.toThrow(/not a git repository/);
 
   // The removal did not claim a prune it did not do: the task is still there, untouched.
   expect(tasks.list()).toEqual([task]);
@@ -150,7 +150,7 @@ test("a main-worktree task closes no terminal in the project's own tree", async 
     workspace: { type: "main-worktree" },
   });
 
-  await tasks.remove(task.id, false);
+  await tasks.remove(task.id, false, 0);
 
   expect(closed).toEqual([]);
   expect(existsSync(repo)).toBe(true);
@@ -175,7 +175,7 @@ test("a terminal that does not close aborts the removal and leaves the task and 
   });
   workspacePath = task.workspacePath;
 
-  await expect(tasks.remove(task.id, false)).rejects.toThrow(
+  await expect(tasks.remove(task.id, false, 0)).rejects.toThrow(
     `Could not close the terminal "api logs (term-1)" in ${task.workspacePath}`,
   );
 

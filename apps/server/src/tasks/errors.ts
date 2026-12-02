@@ -41,3 +41,8 @@ export class WorktreeDirtyError extends Error {
     this.files = files;
   }
 }
+export class WorkspaceChangedError extends Error {
+  constructor() {
+    super("The task workspace changed. Review it before retrying.");
+  }
+}

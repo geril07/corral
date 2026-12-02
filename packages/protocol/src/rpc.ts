@@ -144,9 +144,10 @@ export const TaskTitleSource = z.enum(["seed", "generated", "user"]);
 export type TaskTitleSource = z.infer<typeof TaskTitleSource>;
 
 /**
- * A unit of work in a project. Its workspace is either its own git worktree on its own branch
- * (the default), or the project's main working tree.
+ * A unit of work. Its workspace is a project checkout, a linked worktree, or a scratch directory.
  */
+const WorkspaceRevision = z.number().int().nonnegative();
+
 export const Task = z.object({
   id: TaskId,
   projectId: ProjectId.nullable(),
@@ -168,8 +169,10 @@ export const Task = z.object({
   primarySessionId: SessionId.nullable(),
   /** Branch checked out in the workspace; for a task in the main working tree, whatever is checked out there at creation. */
   branch: z.string().nullable(),
-  /** Absolute path the task's terminals start in. */
+  /** Absolute path for task-level changes and new sessions. */
   workspacePath: z.string(),
+  /** Changes whenever the task binds another checkout, including a return to a previous one. */
+  workspaceRevision: WorkspaceRevision,
   /** True when the workspace is a worktree this task created and owns. */
   ownsWorktree: z.boolean(),
   /**
@@ -251,6 +254,7 @@ export type ChangesBase = z.infer<typeof ChangesBase>;
 /** The read model of one task's changes: the computed base and the changed files under it. */
 export const TaskChanges = z.object({
   taskId: TaskId,
+  workspaceRevision: WorkspaceRevision,
   base: ChangesBase,
   /** Changed files sorted by path, at most the server's cap; a clean task lists none. */
   files: z.array(ChangeFile),
@@ -303,6 +307,7 @@ export type ChangesRemote = z.infer<typeof ChangesRemote>;
  */
 export const ChangesFinish = z.object({
   taskId: TaskId,
+  workspaceRevision: WorkspaceRevision,
   /** The branch checked out in the task's workspace; `null` when HEAD is detached. */
   branch: z.string().nullable(),
   /** The branch a pull request would target: the project's default base branch. */
@@ -529,6 +534,8 @@ export type LaunchSnapshot = z.infer<typeof LaunchSnapshot>;
 export const Session = z.object({
   id: SessionId,
   taskId: TaskId,
+  /** Absolute working directory this session started in and resumes in. */
+  launchCwd: z.string(),
   kind: SessionKind,
   /**
    * The view the session is shown in. A `chat` session runs a chat driver instead of a terminal
@@ -695,6 +702,14 @@ const terminalNotFound = { NOT_FOUND: { data: z.object({ id: TerminalId }) } };
 const projectNotFound = { PROJECT_NOT_FOUND: { data: z.object({ id: ProjectId }) } };
 const taskNotFound = { TASK_NOT_FOUND: { data: z.object({ id: TaskId }) } };
 const sessionNotFound = { SESSION_NOT_FOUND: { data: z.object({ id: SessionId }) } };
+const workspaceChanged = {
+  WORKSPACE_CHANGED: { message: "The task workspace changed. Review it before retrying." },
+};
+const FileScope = z.union([
+  z.strictObject({ taskId: TaskId, workspaceRevision: WorkspaceRevision }),
+  z.strictObject({ sessionId: SessionId }),
+]);
+export type FileScope = z.infer<typeof FileScope>;
 /** Input the wire schema accepts but a handler still refuses; `message` is shown to the user. */
 const badRequest = { BAD_REQUEST: { data: z.object({ message: z.string() }) } };
 /** A launch was refused before anything was spawned; `name` is a profile id or an env variable name, never a value. */
@@ -934,9 +949,16 @@ export const contract = {
       .errors({
         ...taskNotFound,
         ...gitFailed,
+        ...workspaceChanged,
         WORKTREE_DIRTY: { data: z.object({ files: z.array(z.string()) }) },
       })
-      .input(z.object({ id: TaskId, force: z.boolean().optional() }))
+      .input(
+        z.object({
+          id: TaskId,
+          workspaceRevision: WorkspaceRevision,
+          force: z.boolean().optional(),
+        }),
+      )
       .output(z.void()),
     /**
      * Records that the user has seen the task's current agent update. The server stamps the time,
@@ -1133,9 +1155,12 @@ export const contract = {
       .errors({
         ...taskNotFound,
         ...gitFailed,
+        ...workspaceChanged,
         CHANGES_FILE_UNKNOWN: { data: z.object({ path: z.string() }) },
       })
-      .input(z.object({ taskId: TaskId, path: z.string().min(1) }))
+      .input(
+        z.object({ taskId: TaskId, workspaceRevision: WorkspaceRevision, path: z.string().min(1) }),
+      )
       .output(ChangeDiff),
     /**
      * The branch, base, push remote and staged paths of one task: the read the commit, push and
@@ -1152,10 +1177,11 @@ export const contract = {
      * do), and the answer is the new `finish` read so the controls move with it.
      */
     stage: oc
-      .errors({ ...taskNotFound, ...gitFailed, ...changesRefused })
+      .errors({ ...taskNotFound, ...gitFailed, ...changesRefused, ...workspaceChanged })
       .input(
         z.object({
           id: TaskId,
+          workspaceRevision: WorkspaceRevision,
           /** `all` stages every change in the workspace; a list stages exactly those paths. */
           paths: z.union([
             z.literal("all"),
@@ -1172,8 +1198,14 @@ export const contract = {
      * generator (C6 decision d).
      */
     commit: oc
-      .errors({ ...taskNotFound, ...gitFailed, ...changesRefused })
-      .input(z.object({ id: TaskId, message: z.string().max(MAX_COMMIT_MESSAGE) }))
+      .errors({ ...taskNotFound, ...gitFailed, ...changesRefused, ...workspaceChanged })
+      .input(
+        z.object({
+          id: TaskId,
+          workspaceRevision: WorkspaceRevision,
+          message: z.string().max(MAX_COMMIT_MESSAGE),
+        }),
+      )
       .output(
         z.object({
           /** Full commit id. */
@@ -1189,8 +1221,15 @@ export const contract = {
      * a workspace that switched branches after the confirmation (`CHANGES_BRANCH_MISMATCH`).
      */
     push: oc
-      .errors({ ...taskNotFound, ...gitFailed, ...changesRefused })
-      .input(z.object({ id: TaskId, remote: ChangesRemote, branch: z.string().min(1) }))
+      .errors({ ...taskNotFound, ...gitFailed, ...changesRefused, ...workspaceChanged })
+      .input(
+        z.object({
+          id: TaskId,
+          workspaceRevision: WorkspaceRevision,
+          remote: ChangesRemote,
+          branch: z.string().min(1),
+        }),
+      )
       .output(
         z.object({
           remote: ChangesRemote,
@@ -1205,10 +1244,11 @@ export const contract = {
      * create never pushes (`gh` would, when the head branch is missing), so it is refused instead.
      */
     createPullRequest: oc
-      .errors({ ...taskNotFound, ...gitFailed, ...changesRefused })
+      .errors({ ...taskNotFound, ...gitFailed, ...changesRefused, ...workspaceChanged })
       .input(
         z.object({
           id: TaskId,
+          workspaceRevision: WorkspaceRevision,
           provider: IssueProvider,
           remote: ChangesRemote,
           branch: z.string().min(1),
@@ -1231,16 +1271,16 @@ export const contract = {
   },
   files: {
     /**
-     * Resolves path candidates of a chat message against the task's workspace, which is the only
+     * Resolves path candidates against their source's workspace, which is the only
      * root a link may reach (symlinks are resolved, so a link cannot leave it). A batch lookup is
      * a lookup, not a fetch: a path outside the workspace and a path that does not exist are both
      * answers per entry, so a renderer can leave that text plain instead of showing a dead link.
      */
     resolve: oc
-      .errors({ ...taskNotFound, ...badRequest })
+      .errors({ ...taskNotFound, ...sessionNotFound, ...workspaceChanged, ...badRequest })
       .input(
         z.object({
-          taskId: TaskId,
+          scope: FileScope,
           /** Candidates as the message wrote them; at most a screenful of them per message. */
           paths: z.array(z.string().min(1).max(FILE_PATH_MAX)).max(FILE_RESOLVE_BATCH),
         }),
@@ -1252,21 +1292,33 @@ export const contract = {
      * travel over the already-authenticated channel like every other call.
      */
     read: oc
-      .errors({ ...taskNotFound, ...badRequest, ...fileErrors })
-      .input(z.object({ taskId: TaskId, path: z.string().min(1) }))
+      .errors({
+        ...taskNotFound,
+        ...sessionNotFound,
+        ...workspaceChanged,
+        ...badRequest,
+        ...fileErrors,
+      })
+      .input(z.object({ scope: FileScope, path: z.string().min(1) }))
       .output(FileBytes),
     /**
      * Opens a workspace file in the user's editor: `[editor] command`, else `$VISUAL`, else
-     * `$EDITOR`, run as a terminal in the task's workspace (a terminal editor needs a PTY). A
+     * `$EDITOR`, run as a terminal in the file's source workspace (a terminal editor needs a PTY). A
      * `{line}`/`{column}` placeholder carries the position the message named. The launch is
      * refused with `EDITOR_UNSET` when nothing is configured — the desktop OS opener is not a
      * fallback for a source file.
      */
     openEditor: oc
-      .errors({ ...taskNotFound, ...badRequest, ...fileErrors })
+      .errors({
+        ...taskNotFound,
+        ...sessionNotFound,
+        ...workspaceChanged,
+        ...badRequest,
+        ...fileErrors,
+      })
       .input(
         z.object({
-          taskId: TaskId,
+          scope: FileScope,
           path: z.string().min(1),
           line: z.number().int().positive().optional(),
           column: z.number().int().positive().optional(),

@@ -64,7 +64,7 @@ test("resolve answers a target, a miss and a refusal per candidate", async () =>
   symlinkSync(outside, join(repo, "escape.txt"));
 
   const { results: resolved } = await api.files.resolve({
-    taskId: task.id,
+    scope: { taskId: task.id, workspaceRevision: 0 },
     paths: ["src/app.ts", "src/missing.ts", "../outside.txt", outside, "escape.txt", "src"],
   });
 
@@ -86,7 +86,7 @@ test("resolve answers a target, a miss and a refusal per candidate", async () =>
 test("resolve marks what one message can preview inline", async () => {
   const { api, task } = await localTask();
   const { results: resolved } = await api.files.resolve({
-    taskId: task.id,
+    scope: { taskId: task.id, workspaceRevision: 0 },
     paths: ["shot.png", "clip.mp4", "src/app.ts"],
   });
   expect(resolved).toMatchObject([
@@ -98,7 +98,10 @@ test("resolve marks what one message can preview inline", async () => {
 
 test("read serves an image's bytes over the authenticated channel, base64", async () => {
   const { api, task } = await localTask();
-  const bytes = await api.files.read({ taskId: task.id, path: "shot.png" });
+  const bytes = await api.files.read({
+    scope: { taskId: task.id, workspaceRevision: 0 },
+    path: "shot.png",
+  });
 
   expect(bytes).toMatchObject({ path: "shot.png", media: "image", mime: "image/png" });
   expect(Buffer.from(bytes.bytes, "base64")).toEqual(PNG);
@@ -106,28 +109,39 @@ test("read serves an image's bytes over the authenticated channel, base64", asyn
 
 test("read refuses a path outside the workspace with the typed error, not a 404", async () => {
   const { api, task } = await localTask();
-  await expect(api.files.read({ taskId: task.id, path: "/etc/hostname" })).rejects.toMatchObject({
+  await expect(
+    api.files.read({ scope: { taskId: task.id, workspaceRevision: 0 }, path: "/etc/hostname" }),
+  ).rejects.toMatchObject({
     code: "FILE_OUTSIDE_WORKSPACE",
     data: { path: "/etc/hostname" },
   });
   await expect(
-    api.files.read({ taskId: task.id, path: "../../etc/hostname" }),
+    api.files.read({
+      scope: { taskId: task.id, workspaceRevision: 0 },
+      path: "../../etc/hostname",
+    }),
   ).rejects.toMatchObject({ code: "FILE_OUTSIDE_WORKSPACE" });
 });
 
 test("read refuses a directory, a non-previewable type and an oversized file", async () => {
   const { api, repo, task } = await localTask();
-  await expect(api.files.read({ taskId: task.id, path: "src" })).rejects.toMatchObject({
+  await expect(
+    api.files.read({ scope: { taskId: task.id, workspaceRevision: 0 }, path: "src" }),
+  ).rejects.toMatchObject({
     code: "FILE_IS_DIRECTORY",
   });
-  await expect(api.files.read({ taskId: task.id, path: "src/app.ts" })).rejects.toMatchObject({
+  await expect(
+    api.files.read({ scope: { taskId: task.id, workspaceRevision: 0 }, path: "src/app.ts" }),
+  ).rejects.toMatchObject({
     code: "FILE_TYPE_UNSUPPORTED",
   });
 
   // One byte past the image bound: resolvable, but never served, and no broken frame either.
   const big = Buffer.alloc(FILE_PREVIEW_LIMITS.image + 1);
   writeFileSync(join(repo, "big.png"), big);
-  await expect(api.files.read({ taskId: task.id, path: "big.png" })).rejects.toMatchObject({
+  await expect(
+    api.files.read({ scope: { taskId: task.id, workspaceRevision: 0 }, path: "big.png" }),
+  ).rejects.toMatchObject({
     code: "FILE_TOO_LARGE",
     data: {
       path: "big.png",
@@ -135,7 +149,10 @@ test("read refuses a directory, a non-previewable type and an oversized file", a
       limit: FILE_PREVIEW_LIMITS.image,
     },
   });
-  const { results: resolved } = await api.files.resolve({ taskId: task.id, paths: ["big.png"] });
+  const { results: resolved } = await api.files.resolve({
+    scope: { taskId: task.id, workspaceRevision: 0 },
+    paths: ["big.png"],
+  });
   expect(resolved[0]).toMatchObject({ status: "ok", target: { previewable: false } });
 });
 
@@ -145,7 +162,7 @@ test("openEditor runs a resolved file through [editor] command and reports its t
   await configure(api, `[editor]\ncommand = "${editor.path} {file}:{line}"\n`);
 
   const opened = await api.files.openEditor({
-    taskId: task.id,
+    scope: { taskId: task.id, workspaceRevision: 0 },
     path: "src/app.ts",
     line: 12,
     size: SIZE,
@@ -171,19 +188,31 @@ test("openEditor falls back to $EDITOR, and a path outside the workspace is refu
   const editor = fakeEditor();
   vi.stubEnv("EDITOR", editor.path);
 
-  const opened = await api.files.openEditor({ taskId: task.id, path: "shot.png", size: SIZE });
+  const opened = await api.files.openEditor({
+    scope: { taskId: task.id, workspaceRevision: 0 },
+    path: "shot.png",
+    size: SIZE,
+  });
   const terminal = (await api.terminals.list()).find((each) => each.id === opened.terminalId);
   expect(terminal).toMatchObject({ command: editor.path, cwd: repo });
 
   await expect(
-    api.files.openEditor({ taskId: task.id, path: "../outside.txt", size: SIZE }),
+    api.files.openEditor({
+      scope: { taskId: task.id, workspaceRevision: 0 },
+      path: "../outside.txt",
+      size: SIZE,
+    }),
   ).rejects.toMatchObject({ code: "FILE_OUTSIDE_WORKSPACE" });
 });
 
 test("openEditor refuses with a reason when nothing is configured or the editor is missing", async () => {
   const { api, task } = await localTask();
   await expect(
-    api.files.openEditor({ taskId: task.id, path: "src/app.ts", size: SIZE }),
+    api.files.openEditor({
+      scope: { taskId: task.id, workspaceRevision: 0 },
+      path: "src/app.ts",
+      size: SIZE,
+    }),
   ).rejects.toMatchObject({
     code: "EDITOR_UNSET",
     data: { reason: expect.stringContaining("[editor] command") },
@@ -191,7 +220,11 @@ test("openEditor refuses with a reason when nothing is configured or the editor 
 
   await configure(api, `[editor]\ncommand = "${join(server.scratchDir, "no-such-editor")}"\n`);
   await expect(
-    api.files.openEditor({ taskId: task.id, path: "src/app.ts", size: SIZE }),
+    api.files.openEditor({
+      scope: { taskId: task.id, workspaceRevision: 0 },
+      path: "src/app.ts",
+      size: SIZE,
+    }),
   ).rejects.toMatchObject({ code: "EDITOR_NOT_FOUND" });
 });
 
@@ -208,5 +241,7 @@ test("an invalid [editor] command drops only itself and is reported", async () =
   // The rest of the file still applies, and nothing is configured for the editor.
   expect(state.config.tasks.branchPrefix.value).toBe("work/");
   expect(state.config.editor.command).toEqual({ value: "", source: "default" });
-  expect(await api.files.resolve({ taskId: task.id, paths: [] })).toEqual({ results: [] });
+  expect(
+    await api.files.resolve({ scope: { taskId: task.id, workspaceRevision: 0 }, paths: [] }),
+  ).toEqual({ results: [] });
 });

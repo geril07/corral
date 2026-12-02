@@ -89,7 +89,11 @@ async function until<T>(
 }
 
 async function appServerLaunches(): Promise<Launch[]> {
-  return (await agents.launches()).filter((launch) => launch.argv[0] === "app-server");
+  return (await agents.launches()).filter((launch) => {
+    let index = 0;
+    while (launch.argv[index] === "-c") index += 2;
+    return launch.argv[index] === "app-server";
+  });
 }
 
 /** The thread the terminal leg opened on the session's app-server, once it is journaled. */

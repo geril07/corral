@@ -29,6 +29,7 @@ function session(id: string, overrides: Partial<Session> = {}): Session {
   return {
     id,
     taskId: "task-1",
+    launchCwd: "/tmp/task-1",
     kind: "pi",
     view: "chat",
     agentSessionId: null,
@@ -50,6 +51,7 @@ function task(overrides: Partial<Task> = {}): Task {
     primarySessionId: null,
     branch: null,
     workspacePath: "/tmp/task-1",
+    workspaceRevision: 0,
     ownsWorktree: false,
     state: "active",
     seenAt: null,

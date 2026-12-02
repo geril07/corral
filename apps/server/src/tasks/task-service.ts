@@ -7,7 +7,7 @@ import type {
   TaskAgent,
 } from "@corral/protocol/rpc";
 import { existsSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { ChangeFeed } from "../changes/change-feed.ts";
 import { workspaceExists } from "../files/file-access.ts";
@@ -43,7 +43,9 @@ import {
   TaskNeedsUserError,
   TaskNotFoundError,
   WorktreeDirtyError,
+  WorkspaceChangedError,
 } from "./errors.ts";
+import { attachedWorktree } from "./attached-worktree.ts";
 import { SerialQueue } from "./serial-queue.ts";
 import { seedTitle } from "./seed-title.ts";
 import type { TaskSettings } from "./task-settings.ts";
@@ -109,6 +111,8 @@ export class TaskService implements ProjectTasks {
   readonly #changes = new ChangeFeed();
   // Branch and directory names are picked, then used, with git calls in between.
   readonly #mutations = new SerialQueue();
+  readonly #workspaces: SerialQueue;
+  readonly #workspaceChanged: ((taskId: string) => void) | undefined;
 
   constructor(options: {
     dataDir: string;
@@ -119,6 +123,8 @@ export class TaskService implements ProjectTasks {
     naming: NamingSettingsSource;
     /** Test seam; production runs git. */
     worktree?: Partial<WorktreeOperations>;
+    workspaces?: SerialQueue;
+    workspaceChanged?: (taskId: string) => void;
   }) {
     this.#store = options.store;
     this.#dataDir = options.dataDir;
@@ -127,6 +133,8 @@ export class TaskService implements ProjectTasks {
     this.#settings = options.settings;
     this.#naming = options.naming;
     this.#worktree = { ...gitWorktrees, ...options.worktree };
+    this.#workspaces = options.workspaces ?? new SerialQueue();
+    this.#workspaceChanged = options.workspaceChanged;
   }
 
   list(): Task[] {
@@ -205,8 +213,42 @@ export class TaskService implements ProjectTasks {
     return this.get(id);
   }
 
-  remove(id: string, force: boolean): Promise<void> {
-    return this.#mutations.run(() => this.#remove(id, force));
+  remove(id: string, force: boolean, workspaceRevision: number): Promise<void> {
+    return this.#mutations.run(() =>
+      this.#workspaces.run(() => this.#remove(id, force, workspaceRevision)),
+    );
+  }
+
+  attachWorktree(
+    caller: { taskId: string; launchCwd: string; authorized(): boolean },
+    path: string,
+    home: string,
+  ): Promise<{ workspacePath: string; branch: string | null; changed: boolean }> {
+    return this.#workspaces.run(async () => {
+      if (!caller.authorized()) throw new GitError("the calling agent session is no longer active");
+      const task = this.get(caller.taskId);
+      if (task.projectId === null) throw new GitError("the task has no Git project");
+      const project = this.#project(task.projectId);
+      const worktree = await attachedWorktree(project.path, caller.launchCwd, path, home);
+      const previous = await realpath(task.workspacePath).catch(() => undefined);
+      if (!caller.authorized()) throw new GitError("the calling agent session is no longer active");
+      if (previous === worktree.path)
+        return { workspacePath: task.workspacePath, branch: task.branch, changed: false };
+
+      const owned = this.#store
+        .list()
+        .filter((other) => other.id !== task.id && other.ownsWorktree);
+      const ownedPaths = await Promise.all(
+        owned.map(({ workspacePath }) => realpath(workspacePath).catch(() => undefined)),
+      );
+      if (ownedPaths.includes(worktree.path)) throw new GitError("another task owns that worktree");
+      if (!caller.authorized()) throw new GitError("the calling agent session is no longer active");
+      if (!this.#store.attachWorktree(task.id, worktree.path, worktree.branch))
+        throw new TaskNotFoundError(task.id);
+      this.#changes.notify();
+      this.#workspaceChanged?.(task.id);
+      return { workspacePath: worktree.path, branch: worktree.branch, changed: true };
+    });
   }
 
   /**
@@ -216,14 +258,16 @@ export class TaskService implements ProjectTasks {
    * then refused, instead of cascading the task and leaving the just-started terminal behind.
    */
   async removeProject(projectId: string): Promise<void> {
-    return this.#mutations.run(async () => {
-      this.#project(projectId);
-      const ids = new Set(this.#store.idsOfProject(projectId));
-      if (this.#sessions.hasRunningIn(ids)) throw new HasLiveTerminalsError();
-      await this.#sessions.removeAllIn(ids);
-      this.#projects.delete(projectId);
-      this.#changes.notify();
-    });
+    return this.#mutations.run(() =>
+      this.#workspaces.run(async () => {
+        this.#project(projectId);
+        const ids = new Set(this.#store.idsOfProject(projectId));
+        if (this.#sessions.hasRunningIn(ids)) throw new HasLiveTerminalsError();
+        await this.#sessions.removeAllIn(ids);
+        this.#projects.delete(projectId);
+        this.#changes.notify();
+      }),
+    );
   }
 
   /** A task lost its primary session outside this service; clients get the list without the id. */
@@ -284,6 +328,7 @@ export class TaskService implements ProjectTasks {
           primarySessionId: null,
           branch: null,
           workspacePath: path,
+          workspaceRevision: 0,
           ownsWorktree: false,
           state: "active",
           seenAt: null,
@@ -379,6 +424,7 @@ export class TaskService implements ProjectTasks {
       primarySessionId: null,
       branch: "",
       workspacePath: project.path,
+      workspaceRevision: 0,
       ownsWorktree: false,
       state: "active",
       seenAt: null,
@@ -434,24 +480,24 @@ export class TaskService implements ProjectTasks {
     // `createdBranch` stays false and undo leaves that branch alone. The row is the owner of the
     // worktree and the branch: while it does not exist, the attempt's branch and worktree are
     // unowned and go together; once it exists, a launch that fails keeps everything.
-    let createdBranch = false;
-    try {
-      if (plan.kind !== "existing-branch") {
-        await this.#worktree.createBranch(project.path, plan);
-        createdBranch = true;
-      }
-      await this.#worktree.addWorktree(project.path, path, plan);
-      task.branch = plan.branch;
-      task.workspacePath = path;
-      task.ownsWorktree = true;
-      return await this.#record(task, input.agent);
-    } catch (error) {
-      // The row can also disappear after the insert: project removal cascades it, and the attempt
-      // is unowned again. A branch that existed before the attempt is still never deleted.
-      if (this.#store.get(task.id) === undefined)
+    const recordedProject = await this.#workspaces.run(async () => {
+      let createdBranch = false;
+      try {
+        if (plan.kind !== "existing-branch") {
+          await this.#worktree.createBranch(project.path, plan);
+          createdBranch = true;
+        }
+        await this.#worktree.addWorktree(project.path, path, plan);
+        task.branch = plan.branch;
+        task.workspacePath = path;
+        task.ownsWorktree = true;
+        return this.#recordTask(task);
+      } catch (error) {
         await undoWorktree(project.path, path, plan, createdBranch);
-      throw error;
-    }
+        throw error;
+      }
+    });
+    return this.#startPrimary(task, input.agent, recordedProject);
   }
 
   /**
@@ -551,11 +597,24 @@ export class TaskService implements ProjectTasks {
    * was created with.
    */
   async #record(task: Task, agent: TaskAgent | undefined): Promise<Task> {
+    const project = this.#recordTask(task);
+    return this.#startPrimary(task, agent, project);
+  }
+
+  #recordTask(task: Task): Project | null {
     // A create names the project before a network call and the worktree, and `projects.remove` is
     // not on this queue: re-read it immediately before the insert, with no await between, so the
     // project-removal race is the contract's PROJECT_NOT_FOUND rather than a foreign-key error.
     const project = task.projectId === null ? null : this.#project(task.projectId);
     this.#store.insert(task);
+    return project;
+  }
+
+  async #startPrimary(
+    task: Task,
+    agent: TaskAgent | undefined,
+    project: Project | null,
+  ): Promise<Task> {
     try {
       if (agent !== undefined) {
         const session = await this.#sessions.startPrimary(
@@ -609,8 +668,9 @@ export class TaskService implements ProjectTasks {
     return this.get(id);
   }
 
-  async #remove(id: string, force: boolean): Promise<void> {
+  async #remove(id: string, force: boolean, workspaceRevision: number): Promise<void> {
     const task = this.get(id);
+    if (task.workspaceRevision !== workspaceRevision) throw new WorkspaceChangedError();
     const project = task.projectId === null ? null : this.#project(task.projectId);
     const worktreeOnDisk = task.ownsWorktree && (await workspaceExists(task.workspacePath));
 

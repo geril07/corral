@@ -59,6 +59,7 @@ async function harness(
     model?: string | null;
     readyTimeoutMs?: number;
     dialogTimeoutMs?: number;
+    env?: Record<string, string>;
   } = {},
 ): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), "corral-claude-"));
@@ -74,7 +75,7 @@ async function harness(
     command: COMMAND,
     args: [],
     cwd: root,
-    env: processEnv(),
+    env: options.env ?? processEnv(),
     model: options.model ?? null,
     how: options.how ?? "start",
     prompt: options.prompt ?? null,
@@ -148,6 +149,30 @@ function item<K extends ChatItem["kind"]>(
       (candidate): candidate is Extract<ChatItem, { kind: K }> => candidate.kind === kind,
     );
 }
+
+test("a launch with the server's tool scope offers it in memory, never as an argv word", async () => {
+  const h = await harness({
+    prompt: "Attach a worktree",
+    env: {
+      ...processEnv(),
+      CORRAL_MCP_URL: "http://127.0.0.1:1234/mcp",
+      CORRAL_MCP_TOKEN: "tool-token-sentinel",
+    },
+  });
+  try {
+    await started(h);
+    expect(h.sdk.options[0]?.mcpServers).toEqual({
+      corral: {
+        type: "http",
+        url: "http://127.0.0.1:1234/mcp",
+        headers: { Authorization: "Bearer tool-token-sentinel" },
+      },
+    });
+    expect(h.request.args.join(" ")).not.toContain("tool-token-sentinel");
+  } finally {
+    await h.stop();
+  }
+});
 
 test("start names our session id and sends the user's executable and environment", async () => {
   const h = await harness({ prompt: "Do the thing" });

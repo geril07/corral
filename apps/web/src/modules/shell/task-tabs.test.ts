@@ -23,6 +23,7 @@ function session(id: string, kind: Session["kind"], createdAt: number): Session 
   return {
     id,
     taskId: "task-1",
+    launchCwd: "/tmp/workspace",
     kind,
     view: kind === "shell" ? "terminal" : "chat",
     agentSessionId: null,
@@ -44,6 +45,7 @@ function task(primarySessionId: string | null = "s1"): Task {
     branch: null,
     workspacePath: "/tmp/task-1",
     ownsWorktree: false,
+    workspaceRevision: 0,
     state: "active",
     seenAt: null,
     snoozedUntil: null,

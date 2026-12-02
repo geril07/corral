@@ -66,6 +66,20 @@ handling must account for this shared process. Codex instead uses a server per s
 
 ## Workspace data
 
+A task's workspace is a binding, not the directory an agent started in. An authorized agent may
+attach an existing worktree of the task's project: the task keeps that path and the branch checked
+out there for task-level Git reads and writes and for new sessions, while every stored session keeps
+the launch directory it started in, including across a restart. A resumed agent therefore continues
+its conversation where it was, never in the attached checkout, and an attached worktree stays
+external: the task does not own it and no removal, failure or sweep deletes it. Chat file references
+resolve, preview and open in their session's launch directory; a path missing there is missing,
+rather than being read from the task's new binding. Task Git writes and removal carry the workspace
+revision the client confirmed, so a workspace that moved on refuses the write instead of applying it
+elsewhere. The tool that attaches a worktree is scoped to the launch that received its credential;
+it cannot name another task, and its token dies with that launch. See
+[`session-tools.ts`](../apps/server/src/mcp/session-tools.ts) and
+[`task-service.ts`](../apps/server/src/tasks/task-service.ts).
+
 A task does not own the main checkout or another task's files. Only a worktree owned by the task
 may be removed with it. Removal refuses local changes, including ignored files, unless forced, and
 never deletes the branch. A failed creation may undo only the worktree and new branch made by that

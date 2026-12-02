@@ -5,11 +5,15 @@ import {
   type FileBytes,
   type FileMedia,
   type FileResolution,
+  type FileScope,
   type FileTarget,
   type Task,
   type TerminalSize,
 } from "@corral/protocol/rpc";
 import { isExecutable } from "../agents/executable-lookup.ts";
+import { SessionNotFoundError } from "../sessions/errors.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
+import { WorkspaceChangedError } from "../tasks/errors.ts";
 import type { TerminalRegistry } from "../terminals/terminal-registry.ts";
 import { editorSources, editorUnsetReason, resolveEditorCommand } from "./editor-command.ts";
 import {
@@ -24,8 +28,8 @@ import { resolveWorkspaceEntry, type WorkspaceEntry } from "./file-access.ts";
 import { readVerifiedBytes } from "./verified-read.ts";
 
 export interface FilesServiceOptions {
-  /** The task whose workspace is the allow-list; `get` throws the task-not-found refusal. */
   tasks: { get(id: string): Task };
+  sessions: SessionStore;
   terminals: TerminalRegistry;
   /** The effective config, read on every call so editing `[editor]` applies without a restart. */
   config: { state(): ConfigState };
@@ -58,15 +62,28 @@ function target(entry: WorkspaceEntry): FileTarget {
  */
 export class FilesService {
   readonly #tasks: FilesServiceOptions["tasks"];
+  readonly #sessions: SessionStore;
   readonly #terminals: TerminalRegistry;
   readonly #config: FilesServiceOptions["config"];
   readonly #env: Readonly<Record<string, string | undefined>>;
 
   constructor(options: FilesServiceOptions) {
     this.#tasks = options.tasks;
+    this.#sessions = options.sessions;
     this.#terminals = options.terminals;
     this.#config = options.config;
     this.#env = options.env ?? process.env;
+  }
+
+  #root(scope: FileScope): string {
+    if ("taskId" in scope) {
+      const task = this.#tasks.get(scope.taskId);
+      if (task.workspaceRevision !== scope.workspaceRevision) throw new WorkspaceChangedError();
+      return task.workspacePath;
+    }
+    const session = this.#sessions.get(scope.sessionId);
+    if (session === undefined) throw new SessionNotFoundError(scope.sessionId);
+    return session.launchCwd;
   }
 
   /**
@@ -74,12 +91,12 @@ export class FilesService {
    * answers, not failures: the renderer leaves that text plain, and a lookup of `/etc/passwd` in a
    * message is not an error the user must read.
    */
-  async resolve(taskId: string, paths: readonly string[]): Promise<FileResolution[]> {
-    const task = this.#tasks.get(taskId);
+  async resolve(scope: FileScope, paths: readonly string[]): Promise<FileResolution[]> {
+    const root = this.#root(scope);
     return Promise.all(
       paths.map(async (requested): Promise<FileResolution> => {
         try {
-          const entry = await resolveWorkspaceEntry(task.workspacePath, requested);
+          const entry = await resolveWorkspaceEntry(root, requested);
           return { status: "ok", target: { ...target(entry), requested } };
         } catch (error) {
           if (error instanceof FileOutsideWorkspaceError) return { status: "outside", requested };
@@ -90,9 +107,8 @@ export class FilesService {
   }
 
   /** One previewable file's bytes: bounded by `FILE_PREVIEW_LIMITS`, base64, no streaming. */
-  async read(taskId: string, path: string): Promise<FileBytes> {
-    const task = this.#tasks.get(taskId);
-    const entry = await resolveWorkspaceEntry(task.workspacePath, path);
+  async read(scope: FileScope, path: string): Promise<FileBytes> {
+    const entry = await resolveWorkspaceEntry(this.#root(scope), path);
     if (entry.kind !== "file") throw new FileIsDirectoryError(path);
     if (entry.media === undefined || entry.mime === undefined)
       throw new FileTypeUnsupportedError(path);
@@ -111,17 +127,17 @@ export class FilesService {
   }
 
   /**
-   * Runs the user's editor on a workspace file as a terminal in the task's workspace: a terminal
+   * Runs the user's editor on a workspace file in the source directory: a terminal
    * editor needs a PTY, and a GUI editor detaches from it. The terminal is loose (it belongs to no
    * session), so it cannot be mistaken for a session's terminal.
    */
   async openEditor(
-    taskId: string,
+    scope: FileScope,
     path: string,
     position: { line?: number | undefined; column?: number | undefined; size: TerminalSize },
   ): Promise<{ terminalId: string }> {
-    const task = this.#tasks.get(taskId);
-    const entry = await resolveWorkspaceEntry(task.workspacePath, path);
+    const cwd = this.#root(scope);
+    const entry = await resolveWorkspaceEntry(cwd, path);
     if (entry.kind !== "file") throw new FileIsDirectoryError(path);
     const sources = editorSources(editorCommand(this.#config.state().config), this.#env);
     const resolved = resolveEditorCommand(sources, {
@@ -134,10 +150,7 @@ export class FilesService {
     }
     const { command, args } = resolved;
     if (!isExecutable(command, this.#env["PATH"])) throw new EditorNotFoundError(command);
-    const info = this.#terminals.create(
-      { command, args, cwd: task.workspacePath, size: position.size },
-      null,
-    );
+    const info = this.#terminals.create({ command, args, cwd, size: position.size }, null);
     return { terminalId: info.id };
   }
 }

@@ -9,6 +9,7 @@ import { SwitchViewDialog } from "./switch-view-dialog.tsx";
 const session: Session = {
   id: "s1",
   taskId: "t1",
+  launchCwd: "/tmp/workspace",
   kind: "claude",
   view: "chat",
   agentSessionId: null,

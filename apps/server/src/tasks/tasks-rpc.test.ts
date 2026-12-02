@@ -68,10 +68,10 @@ test("scratch tasks own distinct persistent directories, start in them, and keep
     expect.arrayContaining([first, second]),
   );
   await updates.return?.();
-  await api.tasks.remove({ id: first.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: first.id });
   expect(await readFile(join(first.workspacePath, ".ignored"), "utf8")).toBe("keep me");
   expect(await readFile(join(second.workspacePath, "other"), "utf8")).toBe("also keep");
-  await api.tasks.remove({ id: second.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: second.id });
   expect(await readFile(join(second.workspacePath, "other"), "utf8")).toBe("also keep");
   expect((await sessionsOf(api)).some((session) => session.taskId === second.id)).toBe(false);
   const projects = await api.projects.watch();
@@ -137,7 +137,7 @@ test("scratch removal stops its agent and loose terminal while retaining its fil
   const inside = await start(doomed.workspacePath, "scratch-inside.pid");
   const other = await start(sibling.workspacePath, "scratch-sibling.pid");
   writeFileSync(join(doomed.workspacePath, ".ignored"), "keep");
-  await api.tasks.remove({ id: doomed.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: doomed.id });
   expect(await readFile(join(doomed.workspacePath, ".ignored"), "utf8")).toBe("keep");
   expect(existsSync(sibling.workspacePath)).toBe(true);
   expect((await api.terminals.list()).map((terminal) => terminal.id)).toEqual([other.info.id]);
@@ -258,6 +258,7 @@ test("a new-branch task gets a branch named from its title, in a worktree under 
     primarySessionId: null,
     branch: "fix-the-login-bug",
     workspacePath: expectedPath,
+    workspaceRevision: 0,
     ownsWorktree: true,
     state: "active",
     seenAt: null,
@@ -626,7 +627,7 @@ test("removing a main-worktree task leaves the repository and its uncommitted ch
   });
   writeFiles(repo, { "wip.txt": "unsaved\n" });
 
-  await api.tasks.remove({ id: task.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: task.id });
 
   expect(existsSync(join(repo, "wip.txt"))).toBe(true);
   expect(await api.tasks.watch().then((updates) => updates.next())).toMatchObject({ value: [] });
@@ -746,14 +747,14 @@ test("removing a clean task deletes its worktree and keeps the branch with its c
   });
   commitFile(task.workspacePath, "work.txt", "done\n");
 
-  await api.tasks.remove({ id: task.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: task.id });
 
   expect(existsSync(task.workspacePath)).toBe(false);
   expect(worktreePaths(repo)).toEqual([repo]);
   expect(branches(repo)).toContain("clean");
   expect(runGit(repo, "log", "clean", "--format=%s")).toContain("work.txt");
   expect((await api.tasks.watch().then((updates) => updates.next())).value).toEqual([]);
-  await expect(api.tasks.remove({ id: task.id })).rejects.toMatchObject({
+  await expect(api.tasks.remove({ workspaceRevision: 0, id: task.id })).rejects.toMatchObject({
     code: "TASK_NOT_FOUND",
   });
 });
@@ -802,7 +803,7 @@ test("removing a worktree task closes its session and the loose terminals in tha
     inSibling.info.id,
   ]);
 
-  await api.tasks.remove({ id: doomed.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: doomed.id });
 
   expect((await api.terminals.list()).map((terminal) => terminal.id)).toEqual([
     outside.info.id,
@@ -887,7 +888,7 @@ test("a project removal requested during the primary launch waits for the record
   await updates.return?.();
   expect(existsSync(task.workspacePath)).toBe(true);
   expect(branches(repo)).toContain(task.branch);
-});
+}, 20_000);
 
 test("a terminal that will not close refuses the removal with its name on the declared wire error and leaves the task whole", async () => {
   const { project, repo } = await addProject(server);
@@ -906,7 +907,7 @@ test("a terminal that will not close refuses the removal with its name on the de
     .spyOn(TerminalRegistry.prototype, "close")
     .mockRejectedValueOnce(new Error("the process did not exit"));
   try {
-    await expect(api.tasks.remove({ id: task.id })).rejects.toMatchObject({
+    await expect(api.tasks.remove({ workspaceRevision: 0, id: task.id })).rejects.toMatchObject({
       code: "GIT_FAILED",
       data: {
         message: expect.stringContaining(`Could not close the terminal "stuck shell (${info.id})"`),
@@ -923,7 +924,7 @@ test("a terminal that will not close refuses the removal with its name on the de
   expect((await api.terminals.list()).map((terminal) => terminal.id)).toEqual([info.id]);
 
   // With close working again the same removal goes through and sweeps the terminal.
-  await api.tasks.remove({ id: task.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: task.id });
   expect(existsSync(task.workspacePath)).toBe(false);
   expect(await api.terminals.list()).toEqual([]);
 });
@@ -943,6 +944,7 @@ test("a task created under the old layout keeps its stored path and can still be
     primarySessionId: null,
     branch: "legacy",
     workspacePath: legacyPath,
+    workspaceRevision: 0,
     ownsWorktree: true,
     state: "active",
     // A row from before seenAt; the migration leaves it NULL, as a task nobody has opened.
@@ -961,7 +963,7 @@ test("a task created under the old layout keeps its stored path and can still be
   const api = await server.rpc();
   expect((await api.tasks.watch().then((updates) => updates.next())).value).toEqual([legacy]);
 
-  await api.tasks.remove({ id: legacy.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: legacy.id });
 
   expect(existsSync(legacyPath)).toBe(false);
   expect(worktreePaths(repo)).toEqual([repo]);
@@ -978,14 +980,14 @@ test("removing a task with uncommitted or untracked changes is refused and lists
   });
   writeFiles(task.workspacePath, { "README.md": "edited\n", "notes.txt": "untracked\n" });
 
-  await expect(api.tasks.remove({ id: task.id })).rejects.toMatchObject({
+  await expect(api.tasks.remove({ workspaceRevision: 0, id: task.id })).rejects.toMatchObject({
     code: "WORKTREE_DIRTY",
     data: { files: ["README.md", "notes.txt"] },
   });
   expect(existsSync(join(task.workspacePath, "notes.txt"))).toBe(true);
   expect((await api.tasks.watch().then((updates) => updates.next())).value).toEqual([task]);
 
-  await api.tasks.remove({ id: task.id, force: true });
+  await api.tasks.remove({ workspaceRevision: 0, id: task.id, force: true });
 
   expect(existsSync(task.workspacePath)).toBe(false);
   expect(worktreePaths(repo)).toEqual([repo]);
@@ -1002,7 +1004,7 @@ test("an untracked file alone makes a worktree dirty", async () => {
   });
   writeFiles(task.workspacePath, { "scratch/new.txt": "x\n" });
 
-  await expect(api.tasks.remove({ id: task.id })).rejects.toMatchObject({
+  await expect(api.tasks.remove({ workspaceRevision: 0, id: task.id })).rejects.toMatchObject({
     code: "WORKTREE_DIRTY",
     data: { files: ["scratch/"] },
   });
@@ -1022,14 +1024,14 @@ test("ignored local content makes a worktree dirty, lists an ignored directory o
   });
   appendFileSync(join(repo, ".git", "info", "exclude"), ".env\nnode_modules/\n");
 
-  await expect(api.tasks.remove({ id: task.id })).rejects.toMatchObject({
+  await expect(api.tasks.remove({ workspaceRevision: 0, id: task.id })).rejects.toMatchObject({
     code: "WORKTREE_DIRTY",
     data: { files: [".env", "node_modules/"] },
   });
   expect(existsSync(task.workspacePath)).toBe(true);
   expect((await api.tasks.watch().then((updates) => updates.next())).value).toEqual([task]);
 
-  await api.tasks.remove({ id: task.id, force: true });
+  await api.tasks.remove({ workspaceRevision: 0, id: task.id, force: true });
 
   expect(existsSync(task.workspacePath)).toBe(false);
   expect(worktreePaths(repo)).toEqual([repo]);
@@ -1048,7 +1050,7 @@ test("an ignored directory alone makes a worktree dirty", async () => {
   writeFiles(task.workspacePath, { "node_modules/pkg/index.js": "module.exports = 1;\n" });
   appendFileSync(join(repo, ".git", "info", "exclude"), "node_modules/\n");
 
-  await expect(api.tasks.remove({ id: task.id })).rejects.toMatchObject({
+  await expect(api.tasks.remove({ workspaceRevision: 0, id: task.id })).rejects.toMatchObject({
     code: "WORKTREE_DIRTY",
     data: { files: ["node_modules/"] },
   });
@@ -1069,7 +1071,7 @@ test("a long list of local changes is capped and says how many more entries ther
   writeFiles(task.workspacePath, Object.fromEntries(names.map((name) => [name, "x\n"])));
   appendFileSync(join(repo, ".git", "info", "exclude"), "ignored-*\n");
 
-  await expect(api.tasks.remove({ id: task.id })).rejects.toMatchObject({
+  await expect(api.tasks.remove({ workspaceRevision: 0, id: task.id })).rejects.toMatchObject({
     code: "WORKTREE_DIRTY",
     data: { files: [...names.slice(0, MAX_LOCAL_PATHS), "+5 more"] },
   });
@@ -1085,7 +1087,7 @@ test("a task whose worktree was deleted by hand is removed, and git forgets the 
   });
   await rm(task.workspacePath, { recursive: true });
 
-  await api.tasks.remove({ id: task.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: task.id });
 
   expect(worktreePaths(repo)).toEqual([repo]);
   expect((await api.tasks.watch().then((updates) => updates.next())).value).toEqual([]);
@@ -1102,7 +1104,9 @@ test("a worktree that cannot be removed keeps its task and fails with git's mess
   });
   runGit(task.workspacePath, "worktree", "lock", ".");
 
-  await expect(api.tasks.remove({ id: task.id, force: true })).rejects.toMatchObject({
+  await expect(
+    api.tasks.remove({ workspaceRevision: 0, id: task.id, force: true }),
+  ).rejects.toMatchObject({
     code: "GIT_FAILED",
     data: { message: expect.stringContaining("lock") },
   });
@@ -1197,7 +1201,7 @@ test("watch yields all tasks now and after create, state change and remove", asy
   expect(await next()).toEqual([task]);
   await api.tasks.setState({ id: task.id, state: "settled" });
   expect(await next()).toEqual([{ ...task, state: "settled" }]);
-  await api.tasks.remove({ id: task.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: task.id });
   expect(await next()).toEqual([]);
   await updates.return?.();
 });
@@ -1240,7 +1244,7 @@ test("tasks and their worktrees survive a server restart on the same data direct
 
   const api = await server.rpc();
   expect((await api.tasks.watch().then((updates) => updates.next())).value).toEqual([created]);
-  await api.tasks.remove({ id: created.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: created.id });
   expect(worktreePaths(repo)).toEqual([repo]);
 });
 

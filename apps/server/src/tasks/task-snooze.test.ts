@@ -26,6 +26,7 @@ const storedTask = (id: string): Task => ({
   primarySessionId: null,
   branch: "branch",
   workspacePath: `/work/${id}`,
+  workspaceRevision: 0,
   ownsWorktree: false,
   state: "active",
   seenAt: null,

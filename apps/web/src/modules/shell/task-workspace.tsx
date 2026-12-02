@@ -329,34 +329,41 @@ export function useTaskWorkspace({
           ? companionChat
           : undefined;
 
-  const chatFiles = useMemo<ChatFiles | undefined>(() => {
-    if (task === undefined) return undefined;
+  // A chat link belongs to the session whose conversation wrote it: preview, read and the editor
+  // use that session's launch directory, never the task's current (possibly attached) checkout.
+  const chatFilesBySession = useMemo(() => {
+    const bySession = new Map<string, ChatFiles>();
+    if (task === undefined) return bySession;
     const owner = { id: task.id, primarySessionId: task.primarySessionId };
-    const chatTaskId = task.id;
-    return {
-      resolve: async (paths) =>
-        (await client.connection.api.files.resolve({ taskId: chatTaskId, paths: [...paths] }))
-          .results,
-      read: (path) => client.connection.api.files.read({ taskId: chatTaskId, path }),
-      open: async (path, line, column) => {
-        const opened = await client.connection.api.files.openEditor({
-          taskId: chatTaskId,
-          path,
-          size: fitSize.current,
-          ...(line === undefined ? {} : { line }),
-          ...(column === undefined ? {} : { column }),
-        });
-        pendingTerminals.current.add(opened.terminalId);
-        changeFor(owner, (current) =>
-          addTab(current, {
-            kind: "terminal",
-            terminalId: opened.terminalId,
-            group: current.focused,
-          }),
-        );
-      },
-    };
-  }, [changeFor, client, task]);
+    for (const session of [mainSession, companionSession]) {
+      if (session === undefined) continue;
+      const scope = { sessionId: session.id };
+      // oxlint-disable-next-line react/refs -- the refs are read by these callbacks when the user acts, not while rendering
+      bySession.set(session.id, {
+        resolve: async (paths) =>
+          (await client.connection.api.files.resolve({ scope, paths: [...paths] })).results,
+        read: (path) => client.connection.api.files.read({ scope, path }),
+        open: async (path, line, column) => {
+          const opened = await client.connection.api.files.openEditor({
+            scope,
+            path,
+            size: fitSize.current,
+            ...(line === undefined ? {} : { line }),
+            ...(column === undefined ? {} : { column }),
+          });
+          pendingTerminals.current.add(opened.terminalId);
+          changeFor(owner, (current) =>
+            addTab(current, {
+              kind: "terminal",
+              terminalId: opened.terminalId,
+              group: current.focused,
+            }),
+          );
+        },
+      });
+    }
+    return bySession;
+  }, [changeFor, client, mainSession, companionSession, task]);
 
   const report = useCallback(
     (error: unknown) => {
@@ -1095,10 +1102,11 @@ export function useTaskWorkspace({
       session.view === "chat" &&
       session.state === "running" &&
       session.kind !== "shell" &&
-      chat !== undefined &&
-      chatFiles !== undefined
+      chat !== undefined
     ) {
       const driver = drivers.find((candidate) => candidate.kind === session.kind);
+      const files = chatFilesBySession.get(session.id);
+      if (files === undefined) return null;
       return (
         <ChatView
           key={session.id}
@@ -1107,7 +1115,7 @@ export function useTaskWorkspace({
           draft={chatDrafts.get(session.id)}
           autoFocus={focusGroup === group && (group === "main" ? mainVisible : companionVisible)}
           onDraftChange={(update) => chatDrafts.change(session.id, update)}
-          files={chatFiles}
+          files={files}
           agent={session.kind}
           followUp={driver?.followUp}
           modelPickerAnchor={group === "main" ? mainModelAnchor : companionModelAnchor}
@@ -1399,9 +1407,7 @@ export function useTaskWorkspace({
     main:
       layout === undefined ? null : (
         <VisualWorkspaceGroups
-          // oxlint-disable-next-line react/refs -- the group passes pane refs to its children
           main={groupPane("main")}
-          // oxlint-disable-next-line react/refs -- the group passes pane refs to its children
           companion={groupPane("companion")}
           mainVisible={mainVisible}
           companionVisible={companionVisible}

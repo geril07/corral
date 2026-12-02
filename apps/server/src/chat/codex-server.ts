@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
-import { codexServerArgs } from "../agents/codex.ts";
+import { codexMcpArgs, codexServerArgs } from "../agents/codex.ts";
 import { messageOf } from "./chat-errors.ts";
 import {
   recordWriter,
@@ -184,7 +184,7 @@ export class CodexServers {
     rmSync(socketPath, { force: true });
     let child: ChildProcess;
     try {
-      child = spawn(launch.command, codexServerArgs(socketPath), {
+      child = spawn(launch.command, codexServerArgs(socketPath, codexMcpArgs(launch.env)), {
         cwd: launch.cwd,
         env: launch.env,
         stdio: ["ignore", "pipe", "pipe"],

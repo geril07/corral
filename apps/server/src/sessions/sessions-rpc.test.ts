@@ -438,7 +438,7 @@ test("removing a task stops its sessions and kills their processes; other tasks'
   const kept = await api.sessions.start({ taskId: survivor.id, kind: "pi", size: SIZE });
   const { pid } = await launchOf("claude");
 
-  await api.tasks.remove({ id: task.id });
+  await api.tasks.remove({ workspaceRevision: 0, id: task.id });
 
   const listed = await sessionsOf(api);
   expect(listed.map((session) => session.id)).toEqual([kept.id]);
@@ -451,7 +451,9 @@ test("a task removal refused for a dirty worktree keeps its sessions running", a
   writeFiles(task.workspacePath, { "unsaved.txt": "x\n" });
   const session = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
 
-  await expect(api.tasks.remove({ id: task.id })).rejects.toMatchObject({ code: "WORKTREE_DIRTY" });
+  await expect(api.tasks.remove({ workspaceRevision: 0, id: task.id })).rejects.toMatchObject({
+    code: "WORKTREE_DIRTY",
+  });
 
   const listed = await sessionsOf(api);
   expect(listed).toEqual([session]);
@@ -529,12 +531,13 @@ test("renaming a session restarts neither its process nor its agent conversation
   expect((await launchesOf("claude", 1))[0]!.pid).toBe(launch!.pid);
   expect(processExists(launch!.pid)).toBe(true);
   expect(launch!.argv).toEqual(["--session-id", session.agentSessionId]);
-  expect((await api.terminals.list())[0]).toMatchObject({
+  const terminal = (await api.terminals.list())[0]!;
+  expect(terminal).toMatchObject({
     id: session.terminalId,
     command: "claude",
-    args: launch!.argv,
     cwd: task.workspacePath,
   });
+  expect(terminal.args).toEqual(expect.arrayContaining(["--session-id", session.agentSessionId!]));
   client.type("still here\n");
   await client.waitForScreen("fake claude got: still here");
 });

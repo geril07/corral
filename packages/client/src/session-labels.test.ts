@@ -5,6 +5,7 @@ import { sessionLabels } from "./session-labels.ts";
 const shell = (id: string): Session => ({
   id,
   taskId: "t1",
+  launchCwd: "/tmp/t1",
   kind: "shell",
   view: "terminal",
   agentSessionId: null,

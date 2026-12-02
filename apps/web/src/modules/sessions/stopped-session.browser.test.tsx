@@ -8,6 +8,7 @@ import { StoppedSession } from "./stopped-session.tsx";
 const session = (state: Session["state"], kind: Session["kind"] = "claude"): Session => ({
   id: "s1",
   taskId: "t1",
+  launchCwd: "/tmp/workspace",
   kind,
   view: "terminal",
   agentSessionId: null,

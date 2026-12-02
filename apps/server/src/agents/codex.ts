@@ -32,8 +32,24 @@ export const codex: AgentAdapter = {
  * daemon (`codex` with no `--remote`) is never used, because it outlives the session and its
  * threads belong to whoever loaded them first.
  */
-export function codexServerArgs(socketPath: string): string[] {
-  return ["app-server", "--listen", `unix://${socketPath}`];
+export function codexServerArgs(socketPath: string, overrides: readonly string[] = []): string[] {
+  return [...overrides, "app-server", "--listen", `unix://${socketPath}`];
+}
+
+/**
+ * The scoped worktree tool as a per-session app-server config override. The bearer is named by
+ * environment variable so it never enters argv, and an app-server without Corral's URL
+ * (`CORRAL_MCP_URL`) gets no server at all.
+ */
+export function codexMcpArgs(env: NodeJS.ProcessEnv): string[] {
+  const url = env["CORRAL_MCP_URL"];
+  if (url === undefined || url === "") return [];
+  return [
+    "-c",
+    `mcp_servers.corral.url=${JSON.stringify(url)}`,
+    "-c",
+    'mcp_servers.corral.bearer_token_env_var="CORRAL_MCP_TOKEN"',
+  ];
 }
 
 /** Root flags that make the TUI a client of `socketPath` instead of starting its own server. */

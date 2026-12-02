@@ -14,9 +14,24 @@ export async function sessionsOf(api: Api): Promise<Session[]> {
   return z.array(Session).parse(first.value);
 }
 
-/** An agent's own server (`opencode serve`, `codex app-server`) is not a frontend launch. */
+/**
+ * The subcommand a launch names, past `codex`'s global `-c key=value` overrides. An agent's own
+ * server (`opencode serve`, `codex app-server`) is not a frontend launch.
+ */
 function isFrontend(launch: Launch): boolean {
-  return launch.argv[0] !== "serve" && launch.argv[0] !== "app-server";
+  let index = 0;
+  while (launch.argv[index] === "-c") index += 2;
+  return launch.argv[index] !== "serve" && launch.argv[index] !== "app-server";
+}
+
+/** The agent argv without Corral's MCP config pair, for assertions about the agent's own flags. */
+function withoutToolArgs(argv: readonly string[]): string[] {
+  const args: string[] = [];
+  for (let index = 0; index < argv.length; index++) {
+    if (argv[index] === "--mcp-config") index++;
+    else args.push(argv[index]!);
+  }
+  return args;
 }
 
 /**
@@ -38,7 +53,8 @@ export async function launchesOf(
       message: `${count} launches of ${agent}`,
     })
     .toBe(count);
-  return frontends();
+  // Corral adds its scoped tool config to every launch; the agent-flag tests see what is left.
+  return (await frontends()).map((launch) => ({ ...launch, argv: withoutToolArgs(launch.argv) }));
 }
 
 /**
@@ -69,7 +85,7 @@ export async function tuiLaunchesOf(
       message: `${count} TUI launches of ${agent}`,
     })
     .toBe(count);
-  return tuis();
+  return (await tuis()).map((launch) => ({ ...launch, argv: withoutToolArgs(launch.argv) }));
 }
 
 export function processExists(pid: number): boolean {
