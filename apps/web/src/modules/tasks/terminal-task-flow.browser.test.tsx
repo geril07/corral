@@ -4,8 +4,13 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { writeConfig } from "../../../test/config-command.ts";
 import { agentLaunches } from "../../../test/fake-agents.ts";
 import { createGitRepo } from "../../../test/git-repo.ts";
-import { prefixThen, realServerClients } from "../../../test/real-client.ts";
-import { appWithProject } from "../../../test/task-flows.tsx";
+import { realServerClients } from "../../../test/real-client.ts";
+import {
+  appWithProject,
+  chooseTaskProject,
+  openTaskDraftForProject,
+  taskProjectPicker,
+} from "../../../test/task-flows.tsx";
 
 const { newClient } = realServerClients();
 
@@ -13,7 +18,6 @@ const composer = () => page.getByRole("form", { name: "New task" });
 const titleField = () => composer().getByRole("textbox", { name: "Title (optional)" });
 const promptField = () => composer().getByRole("textbox", { name: "Prompt" });
 const createButton = () => composer().getByRole("button", { name: /Create task|Creating task/ });
-const projectChoice = () => page.getByRole("dialog", { name: "New task" });
 
 /** A client whose chat discovery never answers; a rejected request leaves the same unloaded state. */
 function awaitingChatCapabilities(client: CorralClient): CorralClient {
@@ -30,10 +34,7 @@ function awaitingChatCapabilities(client: CorralClient): CorralClient {
 }
 
 async function openForProject(projectName: string) {
-  await prefixThen("t");
-  const choice = projectChoice();
-  if (choice.elements().length > 0)
-    await choice.getByRole("option", { name: new RegExp(projectName) }).click();
+  await openTaskDraftForProject(projectName);
   await expect.element(composer()).toBeVisible();
 }
 
@@ -82,7 +83,7 @@ test("the configured view opens the terminal form for one project and chat for a
   await screen.unmount();
 });
 
-test("switching to a project whose effective view is chat opens the chat composer", async () => {
+test("the terminal composer orders by saved task history and can switch to a chat project", async () => {
   const { client, project, rendered: screen } = await appWithProject(newClient());
   const chatRepo = await createGitRepo("terminal-switch-chat");
   const chatProject = await client.connection.api.projects.add({ path: chatRepo });
@@ -95,12 +96,36 @@ test("switching to a project whose effective view is chat opens the chat compose
   await waitForView(client, "terminal");
   await waitForProjectView(client, chatRepo, "chat");
 
+  const scratch = await client.connection.api.tasks.create({
+    projectId: null,
+    title: "Scratch history",
+    workspace: { type: "scratch" },
+  });
+  await expect
+    .poll(() => client.tasks.getSnapshot().tasks.map((task) => task.id))
+    .toContain(scratch.id);
+  const chatTask = await client.connection.api.tasks.create({
+    projectId: chatProject.id,
+    title: "Settled chat history",
+    workspace: { type: "main-worktree" },
+  });
+  await client.connection.api.tasks.setState({ id: chatTask.id, state: "settled" });
+  await expect
+    .poll(() => client.tasks.getSnapshot().tasks.find((task) => task.id === chatTask.id)?.state)
+    .toBe("settled");
+
   await openForProject(project.name);
   await expect.element(titleField()).toHaveFocus();
   await composer()
     .getByRole("button", { name: /^Project / })
     .click();
-  await page.getByRole("option", { name: chatProject.name, exact: true }).click();
+  expect(
+    taskProjectPicker()
+      .getByRole("option")
+      .elements()
+      .map((option) => option.getAttribute("aria-label")),
+  ).toEqual([chatProject.name, "No project", project.name]);
+  await chooseTaskProject(chatProject.name);
 
   await expect.element(promptField()).toHaveFocus();
   await expect.element(titleField()).not.toBeInTheDocument();
@@ -210,8 +235,7 @@ test("the terminal form honors a title, a branch and a worktree directory indepe
   });
   expect(titled.workspacePath.endsWith("/notes-work")).toBe(true);
 
-  await prefixThen("t");
-  await expect.element(composer()).toBeVisible();
+  await openForProject(project.name);
   await chooseWorkspace("New worktree");
   await createButton().click();
   const unnamed = await vi.waitFor(() => {
@@ -227,12 +251,11 @@ test("the terminal form honors a title, a branch and a worktree directory indepe
 });
 
 test("two unnamed common-checkout terminal tasks show distinct sidebar labels", async () => {
-  const { client, repo, rendered: screen } = await appWithProject(newClient());
+  const { client, project, repo, rendered: screen } = await appWithProject(newClient());
   await writeConfig(`[tasks]\nview = "terminal"\n`);
   await waitForView(client, "terminal");
 
-  await prefixThen("t");
-  await expect.element(composer()).toBeVisible();
+  await openForProject(project.name);
   await expect.element(createButton()).toBeEnabled();
   await createButton().click();
   const first = await vi.waitFor(() => {
@@ -241,8 +264,7 @@ test("two unnamed common-checkout terminal tasks show distinct sidebar labels", 
     return found;
   });
 
-  await prefixThen("t");
-  await expect.element(composer()).toBeVisible();
+  await openForProject(project.name);
   await createButton().click();
   const second = await vi.waitFor(() => {
     const found = client.tasks.getSnapshot().tasks.find((task) => task.id !== first.id);

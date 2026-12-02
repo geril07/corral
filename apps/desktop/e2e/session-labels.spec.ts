@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   addProject,
+  chooseTaskProject,
   createRepo,
   newTaskView,
   openedWindow,
@@ -43,6 +44,7 @@ test("a renamed task session keeps its name, its process and its conversation ac
   const window = await openedWindow(first);
   await addProject(window, repo);
   await window.getByRole("button", { name: "New task", exact: true }).click();
+  await chooseTaskProject(window);
   await titleField(window).fill("Labels");
   await newTaskView(window).getByRole("button", { name: "Create task" }).click();
   await expect.poll(() => screenText(window)).toContain("fake claude ready");

@@ -15,10 +15,10 @@ import { renderApp } from "../../../test/render-app.tsx";
 import { createGitRepo } from "../../../test/git-repo.ts";
 import { writeFilesIn } from "../../../test/files-client.ts";
 import { runGitIn } from "../../../test/git-client.ts";
-import { realServerClients, prefixThen } from "../../../test/real-client.ts";
+import { realServerClients } from "../../../test/real-client.ts";
 import { writeConfig } from "../../../test/config-command.ts";
 import { projectOptionLabel } from "../projects/index.ts";
-import { promptField, newTaskView } from "../../../test/task-flows.tsx";
+import { promptField, newTaskView, openTaskDraftForProject } from "../../../test/task-flows.tsx";
 
 const { newClient } = realServerClients();
 const scope = { kind: "pi" as const, profileId: null };
@@ -219,8 +219,8 @@ async function openManager(
 ) {
   const client = newClient();
   await writeConfig(options.config ?? '[tasks]\nagent = "pi"\n');
-  const { rendered, repo } = await appWithProject(client);
-  await prefixThen("t");
+  const { rendered, repo, project } = await appWithProject(client);
+  await openTaskDraftForProject(project.name);
   await promptField().fill("Keep this prompt and selection");
   const composer = promptField().element();
   await vi.waitFor(() => expect(client.modelPreferences.getSnapshot().loaded).toBe(true));
@@ -336,8 +336,8 @@ function expectSamePickerGeometry(
 test("the configured default row is marked in the real launch picker", async () => {
   const client = newClient();
   await writeConfig('[tasks]\nagent = "pi"\nmodel = "stub-1"\n');
-  await appWithProject(client);
-  await prefixThen("t");
+  const { project } = await appWithProject(client);
+  await openTaskDraftForProject(project.name);
   await newTaskView()
     .getByRole("button", { name: /^Agent pi/ })
     .click();
@@ -362,8 +362,8 @@ test("a refused preferences watch does not leave the launch picker loading forev
     error: new Error("refused"),
   });
   await writeConfig('[tasks]\nagent = "pi"\n');
-  await appWithProject(client);
-  await prefixThen("t");
+  const { project } = await appWithProject(client);
+  await openTaskDraftForProject(project.name);
   await newTaskView()
     .getByRole("button", { name: /^Agent pi/ })
     .click();

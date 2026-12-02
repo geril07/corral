@@ -13,9 +13,11 @@ import {
 
 /** The sentinel item "No project" joins the same list as the projects; project ids are hex. */
 const NO_PROJECT = "__no_project__";
+const NO_PROJECT_LABEL = "No project";
 
 export interface ProjectChoiceDialogProps {
   projects: readonly Project[];
+  projectRecency: ReadonlyMap<string | null, number>;
   onChoose: (projectId: string | null) => void;
   /** Pins or unpins a project; the `projects.watch` update carries the new state back. */
   onSetPinned: (id: string, pinned: boolean) => Promise<void>;
@@ -25,12 +27,13 @@ export interface ProjectChoiceDialogProps {
 }
 
 /**
- * The pointer/keyboard entry to a draft when the project is not decided yet. "No project" is
- * always offered: a scratch task needs no fake project, including on an empty install. The
+ * The pointer/keyboard entry to a draft when the project is not decided yet. The scratch choice
+ * needs no fake project, even on an empty install. The
  * composer's project name opens this same picker, pins included.
  */
 export function ProjectChoiceDialog({
   projects,
+  projectRecency,
   onChoose,
   onSetPinned,
   onClose,
@@ -48,6 +51,7 @@ export function ProjectChoiceDialog({
       >
         <ProjectChoiceList
           projects={projects}
+          projectRecency={projectRecency}
           onChoose={onChoose}
           onSetPinned={onSetPinned}
           onClose={onClose}
@@ -57,27 +61,42 @@ export function ProjectChoiceDialog({
   );
 }
 
-function ProjectChoiceList({ projects, onChoose, onSetPinned, onClose }: ProjectChoiceDialogProps) {
+function ProjectChoiceList({
+  projects,
+  projectRecency,
+  onChoose,
+  onSetPinned,
+  onClose,
+}: ProjectChoiceDialogProps) {
   const [query, setQuery] = useState("");
   const toast = usePickerToast();
-  // The server sends the stored list in its own order; pinning only adds state, so the picker
-  // sorts the one list it already has. Pinned projects first, otherwise the server's order.
-  const ordered = useMemo(
-    () =>
-      projects.toSorted(
-        (left, right) => Number(right.pinnedAt !== null) - Number(left.pinnedAt !== null),
-      ),
-    [projects],
-  );
-  const byId = new Map(ordered.map((project) => [project.id, project]));
-  const labelOf = (item: string): string => {
-    if (item === NO_PROJECT) return "No project";
+  const { byId, items } = useMemo(() => {
+    const projectsById = new Map(projects.map((project) => [project.id, project]));
+    // Pinned projects keep server order; their task history never reorders them.
+    const pinned: string[] = [];
+    const unpinned = [NO_PROJECT];
+    for (const project of projects) {
+      (project.pinnedAt === null ? unpinned : pinned).push(project.id);
+    }
+    unpinned.sort((left, right) => {
+      const leftProject = projectsById.get(left);
+      const rightProject = projectsById.get(right);
+      const leftTime = projectRecency.get(leftProject?.id ?? null) ?? -Infinity;
+      const rightTime = projectRecency.get(rightProject?.id ?? null) ?? -Infinity;
+      if (leftTime !== rightTime) return rightTime - leftTime;
+      return (leftProject?.name ?? NO_PROJECT_LABEL).localeCompare(
+        rightProject?.name ?? NO_PROJECT_LABEL,
+      );
+    });
+    return { byId: projectsById, items: [...pinned, ...unpinned] };
+  }, [projects, projectRecency]);
+  const searchText = (item: string): string => {
+    if (item === NO_PROJECT) return NO_PROJECT_LABEL;
     const project = byId.get(item);
     return project === undefined ? "" : `${project.name} ${project.path}`;
   };
   const matches = (item: string, value: string) =>
-    item === NO_PROJECT || labelOf(item).toLowerCase().includes(value.trim().toLowerCase());
-  const items = [NO_PROJECT, ...ordered.map((project) => project.id)];
+    searchText(item).toLowerCase().includes(value.trim().toLowerCase());
   const choose = (item: string) => onChoose(item === NO_PROJECT ? null : item);
   const setPinned = (project: Project, pinned: boolean) => {
     void onSetPinned(project.id, pinned).catch((error: unknown) => {
@@ -99,8 +118,9 @@ function ProjectChoiceList({ projects, onChoose, onSetPinned, onClose }: Project
       query={query}
       onQueryChange={setQuery}
       filter={matches}
-      itemToStringValue={labelOf}
-      itemLabel={(item) => (item === NO_PROJECT ? "No project" : (byId.get(item)?.name ?? ""))}
+      itemToStringValue={searchText}
+      itemLabel={(item) => byId.get(item)?.name ?? NO_PROJECT_LABEL}
+      itemLayout={(item) => (item === NO_PROJECT ? undefined : "two-line")}
       renderItem={(item) => {
         if (item === NO_PROJECT) return <NoProjectRow />;
         const project = byId.get(item);
@@ -122,7 +142,7 @@ function NoProjectRow() {
   return (
     <>
       <Icon name="no-project" />
-      <span className="min-w-0 flex-1 truncate text-left">No project</span>
+      <span className="min-w-0 flex-1 truncate text-left">{NO_PROJECT_LABEL}</span>
     </>
   );
 }
@@ -141,9 +161,7 @@ function ProjectRow({
         <span className="truncate">{project.name}</span>
         <span className="truncate text-xs text-muted-foreground">{project.path}</span>
       </span>
-      <span className="flex shrink-0 items-center opacity-0 group-focus-within/picker-row:opacity-100 group-hover/picker-row:opacity-100">
-        <PinAction project={project} onSetPinned={onSetPinned} />
-      </span>
+      <PinAction project={project} onSetPinned={onSetPinned} />
     </>
   );
 }
@@ -158,20 +176,35 @@ function PinAction({
   const pinned = project.pinnedAt !== null;
   const label = pinned ? "Unpin" : "Pin";
   return (
-    <Hint content={label}>
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label={`${label} ${project.name}`}
-        onPointerDown={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation();
-          onSetPinned(!pinned);
-        }}
-      >
-        <Icon name={pinned ? "unpin" : "pin"} size="row" />
-      </Button>
-    </Hint>
+    <span
+      className={
+        pinned
+          ? "group/project-pin flex shrink-0 items-center"
+          : "flex shrink-0 items-center opacity-0 group-focus-within/picker-row:opacity-100 group-hover/picker-row:opacity-100"
+      }
+    >
+      <Hint content={label}>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={`${label} ${project.name}`}
+          onPointerDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onSetPinned(!pinned);
+          }}
+        >
+          <span className={pinned ? "group-hover/project-pin:hidden" : undefined}>
+            <Icon name="pin" size="row" />
+          </span>
+          {pinned && (
+            <span className="hidden group-hover/project-pin:block">
+              <Icon name="unpin" size="row" />
+            </span>
+          )}
+        </Button>
+      </Hint>
+    </span>
   );
 }

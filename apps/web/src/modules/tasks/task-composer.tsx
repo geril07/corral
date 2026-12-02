@@ -55,6 +55,7 @@ const WORKTREE = "new-worktree";
 
 export interface TaskComposerProps {
   projects: readonly Project[];
+  projectRecency: ReadonlyMap<string | null, number>;
   config: ClientConfig;
   /** The config file's own problems; a refused profile cannot reach resolved settings. */
   configProblems: readonly ConfigProblem[];
@@ -90,6 +91,7 @@ export interface TaskComposerProps {
  */
 export function TaskComposer({
   projects,
+  projectRecency,
   config,
   configProblems,
   profiles,
@@ -453,6 +455,7 @@ export function TaskComposer({
       {pickingProject && (
         <ProjectChoiceDialog
           projects={projects}
+          projectRecency={projectRecency}
           onChoose={(chosenId) => {
             onDraftChange({
               ...draft,

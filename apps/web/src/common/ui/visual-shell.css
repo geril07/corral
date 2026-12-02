@@ -251,6 +251,10 @@
   font-size: inherit;
 }
 
+.visual-path-list [role="option"][data-layout="two-line"] {
+  padding-block: 2px;
+}
+
 /* The empty and error states occupy exactly one option row, so the list does not resize when a
    settled result replaces them. */
 .visual-path-message-row {

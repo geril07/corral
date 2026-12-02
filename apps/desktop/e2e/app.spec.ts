@@ -11,7 +11,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { addProject, createRepo, promptField, sessionTabs } from "./app-helpers.ts";
+import {
+  addProject,
+  chooseTaskProject,
+  createRepo,
+  promptField,
+  sessionTabs,
+} from "./app-helpers.ts";
 
 interface Fixtures {
   stateDir: string;
@@ -102,6 +108,7 @@ function disableAgents(stateDir: string) {
 
 async function createTaskWithoutAgent(window: import("@playwright/test").Page, title: string) {
   await window.getByRole("button", { name: "New task", exact: true }).click();
+  await chooseTaskProject(window);
   await promptField(window).fill(title);
   await promptField(window).press("Enter");
   await expect(window.getByRole("button", { name: new RegExp(title) })).toHaveAttribute(

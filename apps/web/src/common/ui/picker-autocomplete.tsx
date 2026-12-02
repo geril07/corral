@@ -36,6 +36,7 @@ export interface PickerAutocompleteProps<K> {
   itemKey?: ((item: K) => string) | undefined;
   /** The option's own name, kept free of trailing controls nested in the row. */
   itemLabel?: ((item: K) => string) | undefined;
+  itemLayout?: ((item: K) => "two-line" | undefined) | undefined;
   renderItem: (item: K) => ReactNode;
   /** The trailing input action, which may reflect whether a row is highlighted. */
   renderAction?: ((active: K | undefined) => ReactNode) | undefined;
@@ -73,6 +74,7 @@ export function PickerAutocomplete<K>({
   itemToStringValue,
   itemKey,
   itemLabel,
+  itemLayout,
   renderItem,
   renderAction,
   onChoose,
@@ -146,6 +148,7 @@ export function PickerAutocomplete<K>({
                 key={(itemKey ?? ((value: K) => String(value)))(item)}
                 value={item}
                 aria-label={itemLabel?.(item)}
+                data-layout={itemLayout?.(item)}
                 className={OPTION_CLASS}
                 onClick={() => onChoose(item)}
               >

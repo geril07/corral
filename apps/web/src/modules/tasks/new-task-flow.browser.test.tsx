@@ -2,10 +2,11 @@ import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { writeConfig } from "../../../test/config-command.ts";
 import { agentLaunches } from "../../../test/fake-agents.ts";
-import { prefixThen, realServerClients, screenText } from "../../../test/real-client.ts";
+import { realServerClients, screenText } from "../../../test/real-client.ts";
 import {
   appWithProject,
   focusedIsTerminal,
+  openTaskDraftForProject,
   promptField,
   sessionTab,
   shellTabs,
@@ -18,13 +19,8 @@ const composer = () => page.getByRole("form", { name: "New task" });
 const card = (title: string) => page.getByRole("button", { name: new RegExp(title) });
 const picker = (name: RegExp) => composer().getByRole("button", { name });
 
-/** `prefix t` opens the draft directly for one project, else the project picker first. */
 async function openDraft(projectName: string) {
-  await prefixThen("t");
-  const choice = page.getByRole("dialog", { name: "New task" });
-  if (choice.elements().length > 0) {
-    await choice.getByRole("option", { name: new RegExp(projectName) }).click();
-  }
+  await openTaskDraftForProject(projectName);
   await expect.element(promptField()).toHaveFocus();
 }
 
@@ -173,7 +169,7 @@ test("Escape leaves the composer and returns the keyboard to the task that was s
   await expect.poll(screenText).toContain("back-4");
 });
 
-test("prefix t focuses the prompt of a composer that is open over a task", async () => {
+test("choosing the draft's project with prefix t refocuses its prompt", async () => {
   const { client, project } = await appWithProject(newClient());
   await taskWithShell(client, project.id, "Focus me");
 
@@ -182,8 +178,7 @@ test("prefix t focuses the prompt of a composer that is open over a task", async
   card("Focus me").element().focus();
   await expect.element(promptField()).not.toHaveFocus();
 
-  await prefixThen("t");
-  await expect.element(promptField()).toHaveFocus();
+  await openDraft(project.name);
   await userEvent.keyboard("typedafterthekey");
   await expect.element(promptField()).toHaveValue("typedafterthekey");
 });

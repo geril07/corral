@@ -1,7 +1,14 @@
 import { expect } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { addProject, createRepo, newTaskView, openedWindow, promptField } from "./app-helpers.ts";
+import {
+  addProject,
+  chooseTaskProject,
+  createRepo,
+  newTaskView,
+  openedWindow,
+  promptField,
+} from "./app-helpers.ts";
 import { readLaunches, test } from "./fixtures.ts";
 
 // The composer's view control and the chat tab: a prompt-created task opens in chat, its agent is
@@ -21,6 +28,7 @@ test("a task created in chat view from the composer opens as chat", async ({
 
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyT");
+  await chooseTaskProject(window);
   await expect(promptField(window)).toBeFocused();
   await window.keyboard.type("Explain the build");
 
