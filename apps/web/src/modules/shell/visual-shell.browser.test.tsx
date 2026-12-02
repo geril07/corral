@@ -10,7 +10,7 @@ import {
   TOOLTIP_DELAY,
   TOOLTIP_WARM_WINDOW,
 } from "../../common/ui/tooltip.tsx";
-import { ToastProvider, type VisualTaskRow } from "../../common/ui/index.ts";
+import { ToastProvider, type VisualDraftRow, type VisualTaskRow } from "../../common/ui/index.ts";
 import { removeClipboard, stubClipboard } from "../../../test/clipboard.ts";
 import { prefixShifted, prefixThen } from "../../../test/real-client.ts";
 import { KeymapProvider } from "../keymap/index.ts";
@@ -137,6 +137,41 @@ for (const hasProjects of [false, true]) {
     });
   }
 }
+
+test("drafts stay listed while the task list fails to load", async () => {
+  const drafts: readonly VisualDraftRow[] = [
+    { id: "draft-a", project: "Atlas", projectInitial: "A", preview: "Fix the parser" },
+    { id: "draft-b", project: "No project", projectInitial: "N", preview: "Scratch note" },
+  ];
+  const onSelectDraft = vi.fn<(id: string) => void>();
+  const onDiscardDraft = vi.fn<(id: string) => void>();
+  await render(
+    <VisualShellView
+      rows={[]}
+      drafts={drafts}
+      selectedId={null}
+      projectsLoaded
+      tasksLoaded
+      hasProjects
+      shortcut={undefined}
+      failure="Server unavailable"
+      onSelectTask={() => undefined}
+      onSelectDraft={onSelectDraft}
+      onDiscardDraft={onDiscardDraft}
+    />,
+  );
+
+  // The failure message and the device-local drafts share the one scroller: a task-store failure
+  // must not hide work that never reached the server.
+  await expect.element(page.getByRole("region", { name: "Drafts" })).toBeVisible();
+  await expect.element(page.getByRole("alert")).toMatchTextContent("Server unavailable");
+  await page.getByRole("button", { name: "Unsent draft: Atlas" }).click();
+  expect(onSelectDraft).toHaveBeenCalledWith("draft-a");
+
+  await page.getByRole("button", { name: "Unsent draft: Atlas" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Discard draft" }).click();
+  expect(onDiscardDraft).toHaveBeenCalledWith("draft-a");
+});
 
 function Harness({
   status,

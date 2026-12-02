@@ -32,6 +32,7 @@ import {
   Icon,
   TooltipProvider,
   toast,
+  VisualDraftCard,
   VisualIconButton,
   VisualResizeHandle,
   VisualSearchAction,
@@ -39,6 +40,7 @@ import {
   VisualShelfToggle,
   VisualSidebar,
   VisualTaskCard,
+  type VisualDraftRow,
   type VisualShortcut,
   type VisualTaskRow,
 } from "../../common/ui/index.ts";
@@ -277,6 +279,8 @@ type RowHome = "active" | "snoozed" | "settled";
 
 /** No rows, as one stable value: an inline `[]` default would change on every render. */
 const NO_ROWS: readonly VisualTaskRow[] = [];
+/** No drafts, for a host with no device-local store. */
+const NO_DRAFTS: readonly VisualDraftRow[] = [];
 /** No presets, for a host without a config: the menu then shows only Custom…. */
 const NO_SNOOZE_PRESETS: readonly SnoozePreset[] = [];
 
@@ -285,6 +289,15 @@ const COPY_TOAST_MS = 3000;
 
 export interface VisualShellViewProps {
   rows: readonly VisualTaskRow[];
+  /**
+   * Unsent New task drafts, in their stored order, above the task list. A blank draft has no row,
+   * so the section is absent when nothing has been typed.
+   */
+  drafts?: readonly VisualDraftRow[] | undefined;
+  /** The draft whose composer is open; its row is the list's current one. */
+  activeDraftId?: string | undefined;
+  onSelectDraft?: ((id: string) => void) | undefined;
+  onDiscardDraft?: ((id: string) => void) | undefined;
   /**
    * The Settled shelf's rows across every project, newest activity first. Empty hides the shelf;
    * the state itself is the server's `Task.state`, never a client fact.
@@ -414,6 +427,7 @@ function SidebarList({
   hasProjects = false,
   tasksLoaded,
   failure,
+  drafts,
   renderRow,
   shelves,
 }: Pick<
@@ -421,40 +435,36 @@ function SidebarList({
   "rows" | "projectsLoaded" | "hasProjects" | "tasksLoaded" | "failure"
 > & {
   renderRow: (row: VisualTaskRow) => ReactNode;
+  /** The Drafts section: the same scroller, so it stays above tasks and loads with them. */
+  drafts?: ReactNode | undefined;
   /** The shelves: the same scroller, so the sidebar stays one scrolling region. */
   shelves?: ReactNode | undefined;
 }) {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   useScrollFade(scroller);
-  if (failure !== undefined) {
-    return (
-      <div className="visual-task-scroll" ref={setScroller}>
-        <div className="visual-list-state" role="alert">
-          <WorkspaceState hasProjects={hasProjects} failure={failure} />
-        </div>
+  // Drafts are device-local, so they stay usable while the task list is loading or failed.
+  const list =
+    failure !== undefined ? (
+      <div className="visual-list-state" role="alert">
+        <WorkspaceState hasProjects={hasProjects} failure={failure} />
       </div>
-    );
-  }
-  if (!projectsLoaded || !tasksLoaded) {
-    return (
-      <div className="visual-task-scroll" ref={setScroller}>
-        <div className="visual-list-state" aria-live="polite">
-          <span className="visual-list-state-title">Loading tasks…</span>
-        </div>
+    ) : !projectsLoaded || !tasksLoaded ? (
+      <div className="visual-list-state" aria-live="polite">
+        <span className="visual-list-state-title">Loading tasks…</span>
       </div>
+    ) : rows.length === 0 ? (
+      <div className="visual-list-state">
+        <WorkspaceState hasProjects={hasProjects} failure={undefined} />
+      </div>
+    ) : (
+      <ul className="visual-task-list" aria-label="Tasks">
+        {rows.map(renderRow)}
+      </ul>
     );
-  }
   return (
     <div className="visual-task-scroll" ref={setScroller}>
-      {rows.length === 0 ? (
-        <div className="visual-list-state">
-          <WorkspaceState hasProjects={hasProjects} failure={undefined} />
-        </div>
-      ) : (
-        <ul className="visual-task-list" aria-label="Tasks">
-          {rows.map(renderRow)}
-        </ul>
-      )}
+      {drafts}
+      {list}
       {shelves}
     </div>
   );
@@ -624,6 +634,10 @@ function EmptyMain({
  */
 export function VisualShellView({
   rows,
+  drafts = NO_DRAFTS,
+  activeDraftId,
+  onSelectDraft,
+  onDiscardDraft,
   settledRows: settled = NO_ROWS,
   snoozedRows = NO_ROWS,
   snoozePresets = NO_SNOOZE_PRESETS,
@@ -827,6 +841,14 @@ export function VisualShellView({
     },
     [focusRow, selectTask],
   );
+  // Opening a draft hands the keyboard to its composer, whether the row was clicked or the
+  // keyboard walked to it from a task row.
+  const selectDraftRow = useCallback(
+    (id: string) => {
+      onSelectDraft?.(id);
+    },
+    [onSelectDraft],
+  );
   // The composer is a view, not a selected row: its open state also silences row chords.
   const currentTaskId = composerOpen ? undefined : selected?.id;
   const taskOrder = useMemo(
@@ -849,6 +871,7 @@ export function VisualShellView({
   // Navigation and a moved row's intent read the rows as they are *now*, through refs, so their
   // callbacks stay one identity across a status tick instead of re-rendering every mounted card.
   const rowsRef = useRef(rows);
+  const draftsRef = useRef(drafts);
   const snoozedRef = useRef(snoozedRows);
   const settledRef = useRef(settled);
   const shownSnoozedRef = useRef(shownSnoozed);
@@ -857,18 +880,22 @@ export function VisualShellView({
   const moreSettledVisibleRef = useRef(moreSettled);
   useLayoutEffect(() => {
     rowsRef.current = rows;
+    draftsRef.current = drafts;
     snoozedRef.current = snoozedRows;
     settledRef.current = settled;
     shownSnoozedRef.current = shownSnoozed;
     shownSettledRef.current = shownSettled;
     moreSnoozedVisibleRef.current = moreSnoozed;
     moreSettledVisibleRef.current = moreSettled;
-  }, [rows, snoozedRows, settled, shownSnoozed, shownSettled, moreSnoozed, moreSettled]);
-  // Every keyboard stop in the sidebar's order: the active cards, then each shelf's toggle, the
-  // rows it mounts and its Show more.
+  }, [drafts, rows, snoozedRows, settled, shownSnoozed, shownSettled, moreSnoozed, moreSettled]);
+  // Every keyboard stop in the sidebar's order: the drafts, then the active cards, then each
+  // shelf's toggle, the rows it mounts and its Show more.
   const navigate = useCallback(
     (from: string, direction: -1 | 1) => {
-      const stops = rowsRef.current.map((row) => row.id);
+      const stops = [
+        ...draftsRef.current.map((draft) => draft.id),
+        ...rowsRef.current.map((row) => row.id),
+      ];
       if (snoozedRef.current.length > 0) {
         stops.push(SNOOZE_SHELF_STOP);
         for (const row of shownSnoozedRef.current) stops.push(row.id);
@@ -883,6 +910,10 @@ export function VisualShellView({
       if (index === -1) return;
       const next = stops[Math.min(stops.length - 1, Math.max(0, index + direction))];
       if (next === undefined || next === from) return;
+      if (draftsRef.current.some((draft) => draft.id === next)) {
+        selectDraftRow(next);
+        return;
+      }
       switch (next) {
         case SNOOZE_SHELF_STOP:
           snoozedShelfToggle.current?.focus();
@@ -900,7 +931,7 @@ export function VisualShellView({
           selectRow(next);
       }
     },
-    [selectRow],
+    [selectDraftRow, selectRow],
   );
   const showMoreSnoozed = useCallback(() => {
     pendingSnoozedRow.current = revealSnoozed();
@@ -1375,6 +1406,50 @@ export function VisualShellView({
       wakeRow,
     ],
   );
+  const activeDraftListed = drafts.some((draft) => draft.id === activeDraftId);
+  const renderDraft = useCallback(
+    (draft: VisualDraftRow, index: number) => {
+      const selected = draft.id === activeDraftId;
+      return (
+        <li key={draft.id}>
+          <VisualDraftCard
+            row={draft}
+            selected={selected}
+            // With no listed open draft the first row carries the list's one Tab stop, so the
+            // section is reachable without the sidebar chord; arrows move from there.
+            tabbable={selected || (!activeDraftListed && index === 0)}
+            onSelect={selectDraftRow}
+            onNavigate={navigate}
+            onDiscard={(id) => onDiscardDraft?.(id)}
+            menu={
+              onDiscardDraft === undefined ? undefined : (
+                <DropdownMenuItem
+                  variant="destructive"
+                  icon="remove"
+                  onClick={() => onDiscardDraft(draft.id)}
+                >
+                  Discard draft
+                </DropdownMenuItem>
+              )
+            }
+          />
+        </li>
+      );
+    },
+    [activeDraftId, activeDraftListed, navigate, onDiscardDraft, selectDraftRow],
+  );
+  const draftsSection =
+    drafts.length === 0 ? undefined : (
+      <section className="visual-drafts" aria-labelledby="visual-drafts-heading">
+        <h2 id="visual-drafts-heading" className="visual-draft-heading">
+          Drafts
+        </h2>
+        <ul className="visual-task-list" aria-label="Drafts">
+          {drafts.map(renderDraft)}
+        </ul>
+      </section>
+    );
+
   const shelves =
     snoozedRows.length + settled.length === 0 ? undefined : (
       <div className="visual-shelves">
@@ -1481,6 +1556,7 @@ export function VisualShellView({
             hasProjects={hasProjects}
             tasksLoaded={tasksLoaded}
             failure={failure}
+            drafts={draftsSection}
             renderRow={renderRow}
             shelves={shelves}
           />

@@ -1,19 +1,13 @@
 import { describeError } from "@corral/client/rpc-errors";
 import { nextSnoozeWake, snoozeWokeAt } from "@corral/client/snooze";
 import { activeAfterClose } from "@corral/client/terminal-selection";
-import { taskSettingsFor, type ActionId } from "@corral/protocol/config";
+import { taskSettingsFor } from "@corral/protocol/config";
 import type { CreateTaskInput, Task } from "@corral/protocol/rpc";
 import { workspaceMissingPath } from "@corral/protocol/workspace";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useDeadline } from "../../common/hooks/use-deadline.ts";
 import { useNow } from "../../common/hooks/use-now.ts";
-import {
-  firstFocusable,
-  toast,
-  VisualTabPanel,
-  VisualTabStrip,
-  type VisualTabItem,
-} from "../../common/ui/index.ts";
+import { firstFocusable, toast, type VisualDraftRow } from "../../common/ui/index.ts";
 import { ConnectionRecoveryDialog, useConnection, useCorralClient } from "../connection/index.ts";
 import { bindingOf, ConfigProblemsDialog, useConfig } from "../keymap/index.ts";
 import { AddProjectDialog, ProjectChoiceDialog } from "../projects/index.ts";
@@ -52,6 +46,7 @@ import {
   buildSnoozedRows,
   buildTaskRows,
   primaryTaskStatus,
+  projectInitial,
 } from "./visual-status.ts";
 
 /** The open removal and its preflight answer. */
@@ -60,26 +55,23 @@ interface RemoveState {
   workspaceMissing: boolean;
 }
 
-/** The pane the open draft's tab controls; the composer is its content. */
-const DRAFT_PANE_ID = "task-draft-pane";
 const DISCARD_TOAST_ID = "draft-discard";
 
 function reportFailure(message: string) {
   toast.add({ title: message, type: "error", priority: "high" });
 }
 
-/** The prefix's numbered chords, the same nine a task's strip uses. */
-const NUMBER_ACTIONS = [
-  "session-1",
-  "session-2",
-  "session-3",
-  "session-4",
-  "session-5",
-  "session-6",
-  "session-7",
-  "session-8",
-  "session-9",
-] as const satisfies readonly ActionId[];
+/** The first user-entered field, which is what a draft row shows under its project. */
+function draftPreview(draft: TaskDraft): string {
+  const { prompt, title, branchName, worktreeDirectory } = draft.composer;
+  return (
+    prompt.trim().split("\n", 1)[0]?.trim() ||
+    title?.trim() ||
+    branchName?.trim() ||
+    worktreeDirectory?.trim() ||
+    ""
+  );
+}
 
 /** The failure map without one draft's entry; the same map when it had none. */
 function withoutError(errors: ReadonlyMap<number, string>, key: number) {
@@ -186,9 +178,6 @@ export function VisualWorkspace({
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [configProblemsOpen, setConfigProblemsOpen] = useState(false);
   const discardUndo = useRef<{ draft: TaskDraft } | undefined>(undefined);
-  // An Undo can run before a create returns. A late success must reconcile that restored snapshot
-  // too, while keeping any edits made after the restore (which replace the draft object).
-  const restoredDrafts = useRef(new WeakSet<TaskDraft>());
   const clearDiscardUndo = useCallback(() => {
     if (discardUndo.current === undefined) return;
     discardUndo.current = undefined;
@@ -444,6 +433,14 @@ export function VisualWorkspace({
    * the next New task for the same project returns to one.
    */
   const hideDraft = useCallback(() => setActiveDraftId(undefined), [setActiveDraftId]);
+  /**
+   * Escape closes the composer but keeps the draft. The working area behind it is the previous
+   * selection, so the keyboard goes to that task's tab, or the sidebar when no task is selected.
+   */
+  const closeDraft = useCallback(() => {
+    hideDraft();
+    requestAnimationFrame(() => listFocus.current?.fallbackElement()?.focus());
+  }, [hideDraft]);
 
   const updateDraft = useCallback(
     (next: TaskComposerDraft) => {
@@ -521,9 +518,8 @@ export function VisualWorkspace({
   );
 
   /**
-   * Closing a draft tab discards it, as OpenCode's close does for a draft: the tab and what was
-   * typed go together. T3 makes exactly this action undoable. Escape keeps the draft without
-   * a toast.
+   * The row menu's explicit destructive action. A discard is undoable, and Escape is not that
+   * action: Escape keeps the draft. T3 refuses to restore over newer content.
    */
   const discardDraft = useCallback(
     (id: string) => {
@@ -531,7 +527,6 @@ export function VisualWorkspace({
       const index = current.findIndex((entry) => entry.id === id);
       if (index === -1) return;
       const discarded = current[index]!;
-      const next = current[index + 1] ?? current[index - 1];
       changeDrafts((all) => all.filter((entry) => entry.id !== id));
       clearDiscardUndo();
       const undo = { draft: discarded };
@@ -547,24 +542,20 @@ export function VisualWorkspace({
             clearDiscardUndo();
             const { draft } = undo;
             const replacement = draftForProject(draftsRef.current, draft.composer.projectId);
-            // T3 refuses to restore over a draft with new content; an empty one has nothing to
-            // lose and is dropped, so the restored draft keeps the one-draft-per-project rule.
+            // An empty replacement has nothing to lose and is dropped, so the restored draft keeps
+            // the one-draft-per-project rule; a replacement with text is newer content.
             if (replacement !== undefined && draftHasContent(replacement)) {
               reportFailure("The draft has new content.");
               return;
             }
-            const open = activeDraftIdRef.current;
             changeDrafts((all) => {
               const rest = all.filter((entry) => entry !== replacement);
               const at = Math.min(index, rest.length);
               return [...rest.slice(0, at), draft, ...rest.slice(at)];
             });
-            restoredDrafts.current.add(draft);
-            // The strip only shows with an open draft, so a restore with none reopens it; so does
-            // a restore that drops the open draft, which is what New task reopening the project
-            // after the discard left there. A tab that comes back beside another draft does not
-            // take the keyboard.
-            if (open === undefined || open === replacement?.id) {
+            // Restoring a row never takes the view: if that project's empty composer is still
+            // open, it now shows the restored text instead of the placeholder it replaced.
+            if (replacement !== undefined && activeDraftIdRef.current === replacement.id) {
               setActiveDraftId(draft.id);
               setFocusRequest((request) => request + 1);
             }
@@ -575,13 +566,8 @@ export function VisualWorkspace({
         },
       });
       if (activeDraftIdRef.current !== id) return;
-      setActiveDraftId(next?.id);
-      if (next !== undefined) {
-        setFocusRequest((request) => request + 1);
-        return;
-      }
-      // The working area fell back to the selected task; the shell names the target, and it always
-      // has one, so the keyboard never falls to `<body>`.
+      // The composer closes as the row leaves; the draft is gone, so this is not Escape's path.
+      setActiveDraftId(undefined);
       requestAnimationFrame(() => listFocus.current?.fallbackElement()?.focus());
     },
     [changeDrafts, clearDiscardUndo, draftsRef, setActiveDraftId, setFocusRequest],
@@ -637,10 +623,6 @@ export function VisualWorkspace({
     (input: CreateTaskInput) => {
       const submitted = activeDraft;
       if (submitted === undefined) return;
-      const keepChatDraft =
-        input.agent?.view === "terminal" &&
-        input.prompt === undefined &&
-        submitted.composer.prompt.trim() !== "";
       setCreatingKeys((pending) => [...pending, submitted.key]);
       setCreateErrors((errors) => withoutError(errors, submitted.key));
       void client.connection.api.tasks
@@ -652,47 +634,34 @@ export function VisualWorkspace({
             if (remaining === undefined) clearDiscardUndo();
             else undo.draft = remaining;
           }
-          const current = draftForProject(draftsRef.current, input.projectId);
+          // The same draft id is the same incarnation. A draft discarded and reopened for the
+          // project gets a fresh id, so this late completion cannot clear the newer one.
+          const current = draftsRef.current.find((entry) => entry.id === submitted.id);
           if (current === undefined) return;
-          if (current !== submitted && restoredDrafts.current.has(current)) {
-            const remaining = remainingDiscardedDraft(current, input);
-            if (remaining === current) return;
-            if (remaining !== undefined) restoredDrafts.current.add(remaining);
-            changeDrafts((all) =>
-              remaining === undefined
-                ? all.filter((entry) => entry !== current)
-                : all.map((entry) => (entry === current ? remaining : entry)),
-            );
-            if (remaining === undefined && activeDraftIdRef.current === current.id)
-              selectTask(task.id);
-            return;
-          }
-          // Only the draft that sent this create may close, and only while it is untouched: a
-          // draft opened or edited after the submit keeps its text and its selection.
-          if (current !== submitted) return;
-          // The live draft keeps that Chat text, so its Undo snapshot has nothing left to restore.
-          if (keepChatDraft && discardUndo.current?.draft.id === submitted.id) clearDiscardUndo();
-          // A recovery launch in Terminal did not send the Chat prompt; New Task must still
-          // return to it. Only the Terminal fields were consumed by this create.
+          // Spend only what this payload carried. Edits made while it ran are not equal to the
+          // sent fields and stay; a Terminal launch spends no Chat prompt, so that draft remains.
+          const spent = remainingDiscardedDraft(current, input);
+          // A Terminal launch never sends the Chat prompt, and the Terminal form cannot show it.
+          // Keep that draft as Chat even when the launch consumed no other field.
+          const remaining =
+            spent !== undefined &&
+            input.agent?.view === "terminal" &&
+            spent.composer.prompt.trim() !== "" &&
+            spent.composer.surface !== "chat"
+              ? { ...spent, composer: { ...spent.composer, surface: "chat" as const } }
+              : spent;
+          if (remaining === undefined && discardUndo.current?.draft.id === current.id)
+            clearDiscardUndo();
           changeDrafts((all) =>
-            keepChatDraft
-              ? all.map((entry) =>
-                  entry.key !== submitted.key
-                    ? entry
-                    : {
-                        ...entry,
-                        composer: {
-                          ...entry.composer,
-                          surface: "chat",
-                          title: undefined,
-                          branchName: undefined,
-                          worktreeDirectory: undefined,
-                        },
-                      },
-                )
-              : all.filter((entry) => entry.key !== submitted.key),
+            remaining === undefined
+              ? all.filter((entry) => entry.id !== current.id)
+              : remaining === current
+                ? all
+                : all.map((entry) => (entry.id === current.id ? remaining : entry)),
           );
+          // A newer selection or a draft moved to another project keeps the view it chose.
           if (activeDraftIdRef.current !== submitted.id) return;
+          if (current.composer.projectId !== input.projectId) return;
           selectTask(task.id);
         })
         .catch((error: unknown) => {
@@ -701,6 +670,10 @@ export function VisualWorkspace({
           // A refusal for a draft that is gone or replaced still reaches the shell.
           if (current?.key === submitted.key) {
             setCreateErrors((errors) => new Map(errors).set(submitted.key, message));
+            // The submit control can lose focus while it was disabled; hand the keyboard back to
+            // the prompt so Escape and retry stay reachable with the failed input.
+            if (activeDraftIdRef.current === submitted.id)
+              setFocusRequest((request) => request + 1);
           } else {
             reportFailure(message);
           }
@@ -718,6 +691,7 @@ export function VisualWorkspace({
       selectTask,
       setCreateErrors,
       setCreatingKeys,
+      setFocusRequest,
     ],
   );
 
@@ -777,56 +751,27 @@ export function VisualWorkspace({
     position: appearance.tabPosition,
     active,
   });
-  const closeBinding = bindingOf(config, "close-tab");
-  // A draft tab has the same keyboard close and numbered chords as any other tab.
-  const draftPrefix = useMemo(() => {
-    const bindings: Record<string, string> = {};
-    if (closeBinding !== null) bindings[closeBinding] = "close-draft";
-    for (const [index, action] of NUMBER_ACTIONS.entries()) {
-      const chord = bindingOf(config, action);
-      if (chord !== null) bindings[chord] = `draft-${index + 1}`;
-    }
-    return {
-      bindings,
-      onAction: (action: string) => {
-        if (action === "close-draft") {
-          if (activeDraft !== undefined) discardDraft(activeDraft.id);
-          return;
-        }
-        if (!action.startsWith("draft-")) return;
-        const draft = drafts[Number(action.slice("draft-".length)) - 1];
-        if (draft !== undefined) selectDraft(draft.id);
-      },
-    };
-  }, [activeDraft, closeBinding, config, discardDraft, drafts, selectDraft]);
-  // A draft is a tab in the main group; every open draft shows in the same strip. The project is
-  // the visible label, so two drafts never read the same, and the pencil glyph says it is a draft.
-  const draftItems: VisualTabItem[] = drafts.map((entry, index) => {
-    const projectName =
-      entry.composer.projectId === null
-        ? "No project"
-        : (projects.projects.find((project) => project.id === entry.composer.projectId)?.name ??
-          "Project unavailable");
-    return {
-      id: entry.id,
-      kind: "draft",
-      number: index < 9 ? index + 1 : undefined,
-      label: projectName,
-      ariaLabel: ["New task", projectName].join(" "),
-      title: `New task · ${projectName}`,
-      selected: entry.id === activeDraft?.id,
-      canClose: true,
-      paneId: DRAFT_PANE_ID,
-    };
-  });
-  const draftStrip = (
-    <VisualTabStrip
-      label="New task"
-      items={draftItems}
-      position={appearance.tabPosition}
-      onSelect={selectDraft}
-      onClose={discardDraft}
-    />
+  // The sidebar lists only drafts with typed content; the open composer can still be blank, so a
+  // blank draft is simply absent from the list rather than a row with nothing to say.
+  const draftRows = useMemo<VisualDraftRow[]>(
+    () =>
+      drafts.filter(draftHasContent).map((entry) => {
+        const project =
+          entry.composer.projectId === null
+            ? undefined
+            : projects.projects.find((candidate) => candidate.id === entry.composer.projectId);
+        const projectName =
+          entry.composer.projectId === null
+            ? "No project"
+            : (project?.name ?? "Project unavailable");
+        return {
+          id: entry.id,
+          project: projectName,
+          projectInitial: projectInitial(projectName),
+          preview: draftPreview(entry),
+        };
+      }),
+    [drafts, projects.projects],
   );
 
   const draftStorageFailed = storageFailed || taskWorkspace.draftStorageFailed;
@@ -878,60 +823,59 @@ export function VisualWorkspace({
         onNewTask={chooseProjectFirst}
         onFindTask={() => setFinding(true)}
         onOpenSettings={onOpenSettings}
+        drafts={draftRows}
+        activeDraftId={activeDraft?.id}
+        onSelectDraft={selectDraft}
+        onDiscardDraft={discardDraft}
         composerOpen={activeDraft !== undefined}
         main={
           activeDraft !== undefined ? (
-            <>
-              <VisualTabPanel id={DRAFT_PANE_ID} labelledBy={`tab-${activeDraft.id}`} fill>
-                <div className="visual-draft-pane">
-                  {draftView === "terminal" ? (
-                    <TerminalTaskComposer
-                      key={activeDraft.id}
-                      projects={projects.projects}
-                      projectRecency={projectRecency}
-                      config={config}
-                      configProblems={configProblems}
-                      profiles={profiles}
-                      draft={activeDraft.composer}
-                      onDraftChange={updateDraft}
-                      onCreate={createTask}
-                      onCancel={hideDraft}
-                      onSetPinned={setProjectPinned}
-                      loadBaseRefs={loadBaseRefs}
-                      focusRequest={focusRequest}
-                      onModalChange={setComposerModal}
-                      creating={creating}
-                      failure={createError}
-                    />
-                  ) : (
-                    <TaskComposer
-                      key={activeDraft.id}
-                      projects={projects.projects}
-                      projectRecency={projectRecency}
-                      config={config}
-                      configProblems={configProblems}
-                      profiles={profiles}
-                      chatDrivers={chatCapabilities.drivers.map((driver) => driver.kind)}
-                      capabilitiesReady={chatCapabilities.loaded}
-                      capabilitiesFailed={chatCapabilities.failed}
-                      onRetryCapabilities={client.chatCapabilities.retry}
-                      agentAvailability={agentAvailability}
-                      draft={activeDraft.composer}
-                      onDraftChange={updateDraft}
-                      onCreate={createTask}
-                      onCancel={hideDraft}
-                      onSetPinned={setProjectPinned}
-                      loadBaseRefs={loadBaseRefs}
-                      focusRequest={focusRequest}
-                      onModalChange={setComposerModal}
-                      creating={creating}
-                      failure={createError}
-                    />
-                  )}
-                </div>
-              </VisualTabPanel>
-              {appearance.tabPosition === "bottom" && draftStrip}
-            </>
+            <div className="visual-draft-pane">
+              {draftView === "terminal" ? (
+                <TerminalTaskComposer
+                  key={activeDraft.id}
+                  projects={projects.projects}
+                  projectRecency={projectRecency}
+                  config={config}
+                  configProblems={configProblems}
+                  profiles={profiles}
+                  draft={activeDraft.composer}
+                  onDraftChange={updateDraft}
+                  onCreate={createTask}
+                  onCancel={closeDraft}
+                  onSetPinned={setProjectPinned}
+                  loadBaseRefs={loadBaseRefs}
+                  focusRequest={focusRequest}
+                  onModalChange={setComposerModal}
+                  creating={creating}
+                  failure={createError}
+                />
+              ) : (
+                <TaskComposer
+                  key={activeDraft.id}
+                  projects={projects.projects}
+                  projectRecency={projectRecency}
+                  config={config}
+                  configProblems={configProblems}
+                  profiles={profiles}
+                  chatDrivers={chatCapabilities.drivers.map((driver) => driver.kind)}
+                  capabilitiesReady={chatCapabilities.loaded}
+                  capabilitiesFailed={chatCapabilities.failed}
+                  onRetryCapabilities={client.chatCapabilities.retry}
+                  agentAvailability={agentAvailability}
+                  draft={activeDraft.composer}
+                  onDraftChange={updateDraft}
+                  onCreate={createTask}
+                  onCancel={closeDraft}
+                  onSetPinned={setProjectPinned}
+                  loadBaseRefs={loadBaseRefs}
+                  focusRequest={focusRequest}
+                  onModalChange={setComposerModal}
+                  creating={creating}
+                  failure={createError}
+                />
+              )}
+            </div>
           ) : selectedTask === undefined ? undefined : (
             taskWorkspace.main
           )
@@ -944,16 +888,9 @@ export function VisualWorkspace({
         workingNotice={
           activeDraft === undefined && selectedTask !== undefined ? taskWorkspace.notice : undefined
         }
-        chrome={
-          activeDraft !== undefined && appearance.tabPosition === "top" ? draftStrip : undefined
-        }
         mainFill={activeDraft !== undefined || selectedTask !== undefined}
         prefixExtra={
-          activeDraft !== undefined
-            ? draftPrefix
-            : selectedTask !== undefined
-              ? taskWorkspace.prefix
-              : undefined
+          activeDraft === undefined && selectedTask !== undefined ? taskWorkspace.prefix : undefined
         }
         prefixEnabled={
           active &&

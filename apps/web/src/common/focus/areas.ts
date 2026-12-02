@@ -30,7 +30,9 @@ const ANY_TAB = "[data-tab-id]";
 export const SELECTED_TAB_SELECTOR = SELECTED_TAB;
 
 const SIDEBAR_SELECTORS: readonly string[] = [
+  '[data-draft-id][aria-current="true"]',
   '[data-task-id][aria-current="true"]',
+  "[data-draft-id]",
   "[data-task-id]",
   '[aria-label="New task"]',
   '[aria-label="Search tasks…"]',

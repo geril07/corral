@@ -227,7 +227,9 @@ export function TaskComposer({
               return;
             event.preventDefault();
             event.stopPropagation();
-            if (failure === undefined) onCancel();
+            // A failed create is no reason to trap the keyboard: closing keeps the draft and its
+            // error, so the shell must let the user leave.
+            onCancel();
             return;
           }
           if (event.key !== "Enter") {
