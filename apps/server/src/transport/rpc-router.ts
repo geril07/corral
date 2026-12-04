@@ -369,12 +369,6 @@ export function createRpcRouter({
       thinking: os.models.thinking.handler(({ input }) =>
         chat.rememberedLevel(input.scope, input.model),
       ),
-      rememberThinking: os.models.rememberThinking.handler(async ({ errors }) => {
-        // Availability is not confirmation: only the live agent's read-back of this exact choice
-        // may replace the scoped memory. This route has no session and no native answer, so it can
-        // no longer create one; the UI chooses through `chat.setModel`/`chat.setReasoning`.
-        throw errors.MODEL_THINKING_UNCONFIRMED();
-      }),
     },
     config: {
       watch: os.config.watch.handler(({ signal }) => config.watch(signal)),

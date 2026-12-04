@@ -182,19 +182,13 @@ test("new discovery models obey saved provider rules; failed refresh keeps inven
   expect(JSON.stringify(stale)).not.toContain("secret-native-diagnostic");
 });
 
-test("pre-launch thinking memory requires native confirmation and is shared once confirmed", async () => {
+test("thinking memory is shared across clients only once confirmed and survives restart", async () => {
   const { project } = await addProject(server, "thinking-memory");
   const a = await server.rpc();
   const b = await server.rpc();
   const input = { scope, context: { projectId: project.id } };
   const model = { provider: "stub", id: "stub-2" };
   expect((await a.models.catalog(input)).status).toBe("ready");
-  // A catalog answer (or a failed discovery) is not the agent confirming this exact choice.
-  await expect(a.models.rememberThinking({ ...input, model, level: "high" })).rejects.toMatchObject(
-    {
-      code: "MODEL_THINKING_UNCONFIRMED",
-    },
-  );
   expect(await b.models.thinking({ scope, model })).toBeNull();
   expect((await b.models.catalog(input)).rememberedThinking).toEqual([]);
 
@@ -348,7 +342,7 @@ test("Codex discovery names the implicit OpenAI provider when native config omit
   expect(catalog.models[0]?.provider).toBe("openai");
 });
 
-test("Codex thinking memory is shared only after a native confirmation and survives restart", async () => {
+test("Codex thinking memory is shared across clients once confirmed and survives restart", async () => {
   const { project } = await addProject(server, "codex memory");
   const a = await server.rpc();
   const b = await server.rpc();
@@ -358,12 +352,6 @@ test("Codex thinking memory is shared only after a native confirmation and survi
   };
   const model = { provider: "stub", id: "stub-two" };
   expect((await a.models.catalog(input)).status).toBe("ready");
-  // Codex's model list and outgoing effort are not a native confirmation of this exact level.
-  await expect(a.models.rememberThinking({ ...input, model, level: "high" })).rejects.toMatchObject(
-    {
-      code: "MODEL_THINKING_UNCONFIRMED",
-    },
-  );
   expect(await b.models.thinking({ scope: input.scope, model })).toBeNull();
 
   seedConfirmedMemory(server.dataDir, input.scope, model, "high");

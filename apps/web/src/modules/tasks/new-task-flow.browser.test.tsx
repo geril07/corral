@@ -136,27 +136,6 @@ test("a new Codex task captures a model and effort before its first message", as
   });
 });
 
-test("a model selection reads another client's latest remembered level without starting a session", async () => {
-  const { client, project } = await appWithProject(newClient());
-  await openDraft(project.name);
-  await picker(/^Agent /).click();
-  const models = page.getByRole("dialog", { name: "Agent and model" });
-  await models.getByRole("radio", { name: "pi", exact: true }).click();
-  await expect.element(models.getByRole("option", { name: /Stub Two/ })).toBeVisible();
-  const other = newClient();
-  await expect.poll(() => other.connection.state.getSnapshot().status).toBe("connected");
-  await other.connection.api.models.rememberThinking({
-    scope: { kind: "pi", profileId: null },
-    context: { projectId: project.id },
-    model: { provider: "stub", id: "stub-2" },
-    level: "max",
-  });
-  const sessionsBefore = client.sessions.getSnapshot().sessions.length;
-  await models.getByRole("option", { name: /Stub Two/ }).click();
-  await expect.element(composer().getByRole("button", { name: "Reasoning max" })).toBeVisible();
-  expect(client.sessions.getSnapshot().sessions).toHaveLength(sessionsBefore);
-});
-
 test("each project's own defaults prefill the composer and name the agent the task starts", async () => {
   const { client, repo, project } = await appWithProject(newClient());
 

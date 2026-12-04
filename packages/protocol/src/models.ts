@@ -166,16 +166,4 @@ export const modelsContract = {
   thinking: oc
     .input(z.object({ scope: ModelScope, model: ChatModelRef }))
     .output(z.string().nullable()),
-  rememberThinking: oc
-    .input(
-      ModelCatalogInput.extend({
-        model: ChatModelRef,
-        level: z.string().min(1).max(128),
-      }),
-    )
-    .output(z.object({ level: z.string() }))
-    .errors({
-      MODEL_THINKING_UNCONFIRMED: { status: 409 },
-      MODEL_THINKING_UNAVAILABLE: { status: 422 },
-    }),
 };
