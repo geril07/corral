@@ -29,10 +29,6 @@ const projectNames = () =>
 const projectButton = () => composer().getByRole("button", { name: /^Project / });
 const draftRow = (projectName: string) =>
   page.getByRole("button", { name: `Unsent draft: ${projectName}` });
-const discardDraft = async (projectName: string) => {
-  await draftRow(projectName).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Discard draft" }).click();
-};
 const workspaceButton = (name: string) =>
   composer().getByRole("combobox", { name: `Workspace ${name}` });
 const branchButton = (name: string) =>
@@ -759,24 +755,29 @@ function holdCreates(client: CorralClient): () => void {
   return release;
 }
 
-test("a create that lands after its draft was discarded leaves the next draft alone", async () => {
+test("a pending create's busy state belongs to its own draft and leaves the next one alone", async () => {
   const { client, project, screen } = await appWithProject("composer-late-create");
+  const secondRepo = await createGitRepo("composer-late-create-two");
+  const secondProject = await client.connection.api.projects.add({ path: secondRepo });
+  await vi.waitFor(() => {
+    expect(
+      client.projects.getSnapshot().projects.some((each) => each.id === secondProject.id),
+    ).toBe(true);
+  });
   const release = holdCreates(client);
 
   await newTaskButton().click();
   await chooseTaskProject(project.name);
   await expect.element(promptField()).toHaveFocus();
   await promptField().fill("First draft");
-  // Enter submits from the prompt, which keeps the keyboard there for the discard below.
   await userEvent.keyboard("{Enter}");
   await expect.element(composer()).toHaveAttribute("aria-busy", "true");
 
-  // The row menu discards it while its create is still running; New task opens a new draft for the
-  // project, not the discarded one.
-  await discardDraft(project.name);
+  // Escape keeps the submitting draft, and another project's draft opens with its own idle state.
+  await userEvent.keyboard("{Escape}");
   await expect.element(composer()).not.toBeInTheDocument();
   await newTaskButton().click();
-  await chooseTaskProject(project.name);
+  await chooseTaskProject(secondProject.name);
   await expect.element(composer()).toBeVisible();
   const second = "Second draft, still mine";
   await promptField().fill(second);
@@ -790,6 +791,7 @@ test("a create that lands after its draft was discarded leaves the next draft al
     return found;
   });
   // The completion neither closed this draft nor moved the selection to the task it created.
+  await expect.element(draftRow(project.name)).not.toBeInTheDocument();
   await expect.element(composer()).toBeVisible();
   await expect.element(promptField()).toHaveValue(second);
   await expect

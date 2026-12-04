@@ -60,6 +60,12 @@ async function startNoProjectDraft() {
   await expect.element(promptField()).toHaveFocus();
 }
 
+async function seedClosedDraft(project: Project) {
+  await startNewTaskIn(project);
+  await promptField().fill(`${project.name} draft`);
+  await userEvent.keyboard("{Escape}");
+}
+
 async function discardDraft(projectName: string) {
   await draftRow(projectName).click({ button: "right" });
   await discardItem().click();
@@ -76,6 +82,15 @@ function storedDrafts(): unknown[] {
   }
   const drafts = recordOf(parsed)?.["drafts"];
   return Array.isArray(drafts) ? drafts : [];
+}
+
+/** The hover action inside one draft card, not the copy in a neighbouring row. */
+function discardButtonFor(projectName: string): HTMLButtonElement {
+  const card = draftRow(projectName).element().closest(".visual-task-card");
+  const button = card?.querySelector<HTMLButtonElement>('button[aria-label="Discard draft"]');
+  if (button === null || button === undefined)
+    throw new Error(`no discard button for ${projectName}`);
+  return button;
 }
 
 test("typing survives closing the composer and a reload", async () => {
@@ -336,6 +351,54 @@ test("the discard notice's Undo is a keyboard-reachable button", async () => {
   await expect.element(draftRow(project.name)).toBeVisible();
   await draftRow(project.name).click();
   await expect.element(promptField()).toHaveValue(prompt);
+  await screen.unmount();
+});
+
+test("discarding a background draft with its row action keeps the keyboard in the drafts", async () => {
+  const { projects, screen } = await appWithProjects([
+    "drafts-focus-x-a",
+    "drafts-focus-x-b",
+    "drafts-focus-x-c",
+  ]);
+  const alpha = projects[0]!;
+  const beta = projects[1]!;
+  const gamma = projects[2]!;
+  await seedClosedDraft(alpha);
+  await seedClosedDraft(beta);
+  await seedClosedDraft(gamma);
+
+  // The X belongs to one row; its removal hands the keyboard to the next surviving draft rather
+  // than dropping it to the page.
+  await userEvent.hover(draftRow(alpha.name));
+  await userEvent.click(discardButtonFor(alpha.name));
+  await expect.element(draftRow(alpha.name)).not.toBeInTheDocument();
+  await expect.element(draftRow(beta.name)).toHaveFocus();
+  await screen.unmount();
+});
+
+test("discarding the open draft from its keyboard menu closes it and focuses a surviving draft", async () => {
+  const { projects, screen } = await appWithProjects([
+    "drafts-focus-menu-a",
+    "drafts-focus-menu-b",
+  ]);
+  const alpha = projects[0]!;
+  const beta = projects[1]!;
+  await startNewTaskIn(alpha);
+  await promptField().fill("Alpha draft");
+  await userEvent.keyboard("{Escape}");
+  await startNewTaskIn(beta);
+  await promptField().fill("Beta draft");
+  await expect.element(composer()).toBeVisible();
+
+  draftRow(beta.name).element().focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  await expect.element(page.getByRole("menu")).toBeVisible();
+  await userEvent.keyboard("{ArrowDown}");
+  await userEvent.keyboard("{Enter}");
+
+  await expect.element(composer()).not.toBeInTheDocument();
+  await expect.element(draftRow(beta.name)).not.toBeInTheDocument();
+  await expect.element(draftRow(alpha.name)).toHaveFocus();
   await screen.unmount();
 });
 
@@ -625,6 +688,7 @@ test("Undo after New task reopens the restored draft over the fresh empty one", 
   await undoButton().click();
 
   await expect.element(promptField()).toHaveValue(prompt);
+  await expect.element(promptField()).toHaveFocus();
   await expect.element(draftRow(project.name)).toHaveAttribute("aria-current", "true");
   expect(draftRows()).toHaveLength(1);
   await expect.element(undoButton()).not.toBeInTheDocument();
@@ -656,13 +720,16 @@ test("a create of the discarded draft's project drops its Undo", async () => {
   await screen.unmount();
 });
 
-/** Holds every `tasks.create` at the client's RPC boundary until the returned release runs. */
-function holdCreates(client: CorralClient): () => void {
+/** Holds every `tasks.create` at the client's RPC boundary until the returned settle runs. */
+function holdCreates(client: CorralClient): (error?: unknown) => void {
   const connection = client.connection;
   const tasks = connection.api.tasks;
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
+  let settle!: (error?: unknown) => void;
+  const held = new Promise<void>((resolve, reject) => {
+    settle = (error) => {
+      if (error === undefined) resolve();
+      else reject(error);
+    };
   });
   const gatedTasks = new Proxy(tasks, {
     get(target, property, receiver) {
@@ -680,7 +747,7 @@ function holdCreates(client: CorralClient): () => void {
       },
     }),
   });
-  return release;
+  return settle;
 }
 
 test("an unrelated create in the same project leaves the discard Undo", async () => {
@@ -773,71 +840,135 @@ test("selecting a task does not cancel a discard Undo", async () => {
   // Moving the selection is not an answer to the discard: the Undo stays reachable.
   await expect.element(undoButton()).toBeVisible();
   await undoButton().click();
+  // The row returns with the keyboard on it; the newer task selection keeps the working area.
+  await expect.element(draftRow(project.name)).toBeVisible();
+  await expect.element(draftRow(project.name)).toHaveFocus();
+  await expect.element(composer()).not.toBeInTheDocument();
+  await expect.element(page.getByRole("heading", { name: "A row to visit" })).toBeVisible();
   await draftRow(project.name).click();
   await expect.element(promptField()).toHaveValue("Restore after navigation");
   await screen.unmount();
 });
 
-test("a create that lands after its Undo restores the draft still spends that text", async () => {
-  const { client, projects, screen } = await appWithProjects(["drafts-undo-in-flight"]);
+test("a pending create locks only its own draft's discard while another draft stays open", async () => {
+  const { client, projects, screen } = await appWithProjects([
+    "drafts-pending-a",
+    "drafts-pending-b",
+  ]);
+  const alpha = projects[0]!;
+  const beta = projects[1]!;
+  const release = holdCreates(client);
+
+  await startNewTaskIn(alpha);
+  await promptField().fill("Alpha, on its way");
+  await userEvent.keyboard("{Escape}");
+  await startNewTaskIn(beta);
+  const second = "Beta stays here";
+  await promptField().fill(second);
+  await userEvent.keyboard("{Escape}");
+
+  await draftRow(alpha.name).click();
+  await createButton().click();
+  await expect.element(composer()).toHaveAttribute("aria-busy", "true");
+  expect(discardButtonFor(alpha.name)).toBeDisabled();
+  expect(discardButtonFor(beta.name)).not.toBeDisabled();
+
+  // The row menu offers the same action, and it is unavailable for the submitting draft too.
+  await draftRow(alpha.name).click({ button: "right" });
+  await expect.element(discardItem()).toBeDisabled();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(discardItem()).not.toBeInTheDocument();
+
+  // Escape still leaves the composer, and another draft still opens and keeps its own text.
+  await promptField().click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(composer()).not.toBeInTheDocument();
+  await expect.element(draftRow(alpha.name)).toBeVisible();
+  await draftRow(beta.name).click();
+  await expect.element(promptField()).toHaveValue(second);
+
+  release();
+  await vi.waitFor(() => {
+    expect(
+      client.tasks.getSnapshot().tasks.some((task) => task.prompt === "Alpha, on its way"),
+    ).toBe(true);
+  });
+  // The completion spends only the submitted draft and never takes the draft opened since.
+  await expect.element(draftRow(alpha.name)).not.toBeInTheDocument();
+  await expect.element(composer()).toBeVisible();
+  await expect.element(promptField()).toHaveValue(second);
+  await expect
+    .element(page.getByRole("button", { name: /Alpha, on its way/ }))
+    .not.toHaveAttribute("aria-current", "true");
+  await screen.unmount();
+});
+
+test("a create that lands after another task was selected leaves that selection alone", async () => {
+  const { client, projects, screen } = await appWithProjects(["drafts-late-selection"]);
   const project = projects[0]!;
-  const prompt = "Sent once while discarded";
+  const anchor = await client.connection.api.tasks.create({
+    projectId: project.id,
+    title: "Anchor task",
+    workspace: { type: "main-worktree" },
+  });
+  await vi.waitFor(() => {
+    expect(client.tasks.getSnapshot().tasks.some((task) => task.id === anchor.id)).toBe(true);
+  });
+  const anchorRow = page.getByRole("button", { name: /Anchor task/ });
+  await expect.element(anchorRow).toBeVisible();
+  const release = holdCreates(client);
+
+  await startNewTaskIn(project);
+  await promptField().fill("A task that must not take over");
+  await createButton().click();
+  await expect.element(composer()).toHaveAttribute("aria-busy", "true");
+
+  await anchorRow.click();
+  await expect.element(page.getByRole("heading", { name: "Anchor task" })).toBeVisible();
+
+  release();
+  const created = await vi.waitFor(() => {
+    const found = client.tasks
+      .getSnapshot()
+      .tasks.find((task) => task.prompt === "A task that must not take over");
+    if (found === undefined) throw new Error("the task is not in the store yet");
+    return found;
+  });
+  await expect.element(draftRow(project.name)).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: new RegExp(created.title) }))
+    .not.toHaveAttribute("aria-current", "true");
+  await expect.element(anchorRow).toHaveAttribute("aria-current", "true");
+  await expect.element(page.getByRole("heading", { name: "Anchor task" })).toBeVisible();
+  await expect.element(anchorRow).toHaveFocus();
+  await screen.unmount();
+});
+
+test("a failed create keeps every field and makes the draft discardable again", async () => {
+  const { client, projects, screen } = await appWithProjects(["drafts-create-fail"]);
+  const project = projects[0]!;
+  const prompt = "Still here after the refusal";
   const release = holdCreates(client);
 
   await startNewTaskIn(project);
   await promptField().fill(prompt);
   await createButton().click();
   await expect.element(composer()).toHaveAttribute("aria-busy", "true");
+  expect(discardButtonFor(project.name)).toBeDisabled();
 
-  // Discard the submitting draft, then undo before the server answers: the text is on screen again
-  // while the same text is already on its way to becoming a task.
-  await discardDraft(project.name);
-  await expect.element(undoButton()).toBeVisible();
-  await undoButton().click();
-  await expect.element(composer()).not.toBeInTheDocument();
-  await expect.element(draftRow(project.name)).toBeVisible();
-
-  release();
-  await vi.waitFor(() => {
-    expect(client.tasks.getSnapshot().tasks.some((task) => task.prompt === prompt)).toBe(true);
-  });
-  // The completion owns that text now: the restored row disappears.
-  await expect.element(draftRow(project.name)).not.toBeInTheDocument();
-  await expect
-    .element(page.getByRole("button", { name: /Sent once while discarded/ }))
-    .toHaveAttribute("aria-current", "true");
-  await screen.unmount();
-});
-
-test("a late create leaves a draft opened after a discard alone", async () => {
-  const { client, projects, screen } = await appWithProjects(["drafts-late-next"]);
-  const project = projects[0]!;
-  const release = holdCreates(client);
-
-  await startNewTaskIn(project);
-  await promptField().fill("First draft");
-  await userEvent.keyboard("{Enter}");
-  await expect.element(composer()).toHaveAttribute("aria-busy", "true");
-
-  await discardDraft(project.name);
-  await expect.element(composer()).not.toBeInTheDocument();
-  await startNewTaskIn(project);
-  const second = "Second draft, still mine";
-  await promptField().fill(second);
+  release(new Error("The server refused the create."));
+  await expect.element(composer().getByRole("alert")).toBeVisible();
   await expect.element(composer()).not.toHaveAttribute("aria-busy", "true");
+  await expect.element(promptField()).toHaveValue(prompt);
+  await expect.element(draftRow(project.name)).toBeVisible();
+  expect(discardButtonFor(project.name)).not.toBeDisabled();
 
-  release();
-  const created = await vi.waitFor(() => {
-    const found = client.tasks.getSnapshot().tasks.find((task) => task.prompt === "First draft");
-    if (found === undefined) throw new Error("the first task is not in the store yet");
-    return found;
-  });
-  // The completion neither closes this draft nor moves the selection to the task it created.
-  await expect.element(composer()).toBeVisible();
-  await expect.element(promptField()).toHaveValue(second);
-  await expect
-    .element(page.getByRole("button", { name: new RegExp(created.title) }))
-    .not.toHaveAttribute("aria-current", "true");
+  // The refusal is not a consumed draft: the row and its fields can still be discarded.
+  await userEvent.hover(draftRow(project.name));
+  await userEvent.click(discardButtonFor(project.name));
+  await expect.element(composer()).not.toBeInTheDocument();
+  await expect.element(draftRow(project.name)).not.toBeInTheDocument();
+  await expect.element(undoButton()).toBeVisible();
   await screen.unmount();
 });
 

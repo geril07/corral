@@ -102,6 +102,8 @@ export interface VisualTaskActions {
 export interface VisualRowFocus {
   /** The row's button as mounted now. */
   rowElement: (id: string) => HTMLElement | null;
+  /** A draft's sidebar button as mounted now, for focus left behind by a discard. */
+  draftElement: (id: string) => HTMLElement | null;
   /**
    * Snoozes the row with the same selection handoff as the row menu, so the custom dialog writes
    * through one path and can keep a refusal on screen.
@@ -281,6 +283,8 @@ type RowHome = "active" | "snoozed" | "settled";
 const NO_ROWS: readonly VisualTaskRow[] = [];
 /** No drafts, for a host with no device-local store. */
 const NO_DRAFTS: readonly VisualDraftRow[] = [];
+/** No in-flight drafts, as one stable value. */
+const NO_DRAFT_IDS: readonly string[] = [];
 /** No presets, for a host without a config: the menu then shows only Custom…. */
 const NO_SNOOZE_PRESETS: readonly SnoozePreset[] = [];
 
@@ -298,6 +302,8 @@ export interface VisualShellViewProps {
   activeDraftId?: string | undefined;
   onSelectDraft?: ((id: string) => void) | undefined;
   onDiscardDraft?: ((id: string) => void) | undefined;
+  /** Drafts whose create is in flight: their discard controls stay disabled until it settles. */
+  pendingDraftIds?: readonly string[] | undefined;
   /**
    * The Settled shelf's rows across every project, newest activity first. Empty hides the shelf;
    * the state itself is the server's `Task.state`, never a client fact.
@@ -465,7 +471,7 @@ function SidebarList({
     <div className="visual-task-scroll" ref={setScroller}>
       {drafts}
       {list}
-      {shelves}
+      {failure === undefined ? shelves : undefined}
     </div>
   );
 }
@@ -638,6 +644,7 @@ export function VisualShellView({
   activeDraftId,
   onSelectDraft,
   onDiscardDraft,
+  pendingDraftIds = NO_DRAFT_IDS,
   settledRows: settled = NO_ROWS,
   snoozedRows = NO_ROWS,
   snoozePresets = NO_SNOOZE_PRESETS,
@@ -825,6 +832,12 @@ export function VisualShellView({
   const rowElement = useCallback(
     (id: string) =>
       sidebarFrame.current?.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(id)}"]`) ??
+      null,
+    [],
+  );
+  const draftElement = useCallback(
+    (id: string) =>
+      sidebarFrame.current?.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(id)}"]`) ??
       null,
     [],
   );
@@ -1112,11 +1125,11 @@ export function VisualShellView({
     }
     return toggleButton.current;
   }, [hidden, rowElement, rows, selected]);
-  useImperativeHandle(rowFocus, () => ({ rowElement, fallbackElement, snooze: snoozeRow }), [
-    fallbackElement,
-    rowElement,
-    snoozeRow,
-  ]);
+  useImperativeHandle(
+    rowFocus,
+    () => ({ rowElement, draftElement, fallbackElement, snooze: snoozeRow }),
+    [draftElement, fallbackElement, rowElement, snoozeRow],
+  );
 
   // One toggle floats over both surfaces; its position is read from the sidebar's real width, so
   // the CSS transition is the only motion and the button follows the same progress every frame.
@@ -1410,6 +1423,7 @@ export function VisualShellView({
   const renderDraft = useCallback(
     (draft: VisualDraftRow, index: number) => {
       const selected = draft.id === activeDraftId;
+      const discardDisabled = pendingDraftIds.includes(draft.id);
       return (
         <li key={draft.id}>
           <VisualDraftCard
@@ -1421,11 +1435,13 @@ export function VisualShellView({
             onSelect={selectDraftRow}
             onNavigate={navigate}
             onDiscard={(id) => onDiscardDraft?.(id)}
+            discardDisabled={discardDisabled}
             menu={
               onDiscardDraft === undefined ? undefined : (
                 <DropdownMenuItem
                   variant="destructive"
                   icon="remove"
+                  disabled={discardDisabled}
                   onClick={() => onDiscardDraft(draft.id)}
                 >
                   Discard draft
@@ -1436,7 +1452,7 @@ export function VisualShellView({
         </li>
       );
     },
-    [activeDraftId, activeDraftListed, navigate, onDiscardDraft, selectDraftRow],
+    [activeDraftId, activeDraftListed, navigate, onDiscardDraft, pendingDraftIds, selectDraftRow],
   );
   const draftsSection =
     drafts.length === 0 ? undefined : (
