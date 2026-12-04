@@ -12,7 +12,8 @@
 // after applying it, `lost` writes then drops the response, and `hold` keeps the request open until
 // the file changes. A `session-read-mode` file
 // holding `fail` answers `GET /api/session/:id` with 500, the shape of a server that cannot report
-// the session.
+// the session; `hold-later` holds its second read (a handoff's model read) until
+// `session-read-gate` is removed.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -93,6 +94,7 @@ export function runFakeOpenCodeServer(options: {
   const streams = new Set<ServerResponse>();
   let events = 0;
   let modelReads = 0;
+  let sessionReads = 0;
 
   const journal = (entry: Record<string, unknown>) => {
     if (options.journal === undefined) return;
@@ -489,11 +491,26 @@ export function runFakeOpenCodeServer(options: {
       const rest = url.pathname.slice(`/api/session/${encodeURIComponent(session.id)}`.length);
       if (tui) journal({ action: "client", client: "tui", sessionID: session.id, path: rest });
       if (request.method === "GET" && rest === "") {
+        if (!tui) sessionReads++;
         const mode = readMode();
-        journal({ action: "session-read", sessionID: session.id, mode, tui });
+        journal({ action: "session-read", sessionID: session.id, mode, tui, read: sessionReads });
         if (mode === "fail") {
           json(response, 500, { message: "the session could not be read" });
           return;
+        }
+        // `hold-later` holds the second read by the driver: hydration has already reported the
+        // session and a handoff is now reading its model, which is where a terminal can start
+        // work unseen.
+        if (mode === "hold-later" && !tui && sessionReads > 1) {
+          const gate =
+            options.stateDir === undefined
+              ? undefined
+              : join(options.stateDir, "session-read-gate");
+          if (gate !== undefined) {
+            journal({ action: "session-read-wait", sessionID: session.id, read: sessionReads });
+            // oxlint-disable-next-line no-await-in-loop -- waiting for the test's gate file is the point
+            while (existsSync(gate)) await new Promise((resolve) => setTimeout(resolve, 10));
+          }
         }
         json(response, 200, { data: sessionInfo(session) });
         return;

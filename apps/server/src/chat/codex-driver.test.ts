@@ -170,11 +170,49 @@ test("a successful catalog without the configured model is not a catalog failure
 test("reconcileNativeSelection re-reads the thread instead of keeping a stale chat model", async () => {
   const h = await harness();
   try {
-    const { timeline } = await h.open({ model: "stub-two", provider: "stub" });
-    await until(() => timeline.state.model?.id === "stub-two", "the thread's model");
-    timeline.setState({ model: { provider: "stub", id: "stale", name: "Stale" } });
-    await h.drivers[0]!.reconcileNativeSelection();
-    expect(timeline.state.model).toMatchObject({ provider: "stub", id: "stub-two" });
+    const { driver, timeline } = await h.open({ model: "stub-model", provider: "stub" });
+    await until(() => timeline.state.modelsStatus === "ready", "the catalog");
+    const catalog = timeline.state.models;
+    expect(catalog.length).toBeGreaterThan(1);
+    // Chat had been showing another model's levels before the terminal changed the thread's model.
+    timeline.setState({
+      model: { provider: "stub", id: "stub-two", name: "Stub Two" },
+      reasoningLevels: ["low", "high"],
+      reasoningStatus: "ready",
+    });
+    await driver.reconcileNativeSelection();
+    expect(timeline.state.model).toMatchObject({ provider: "stub", id: "stub-model" });
+    // The catalog is the picker's list, not one row for the thread's model.
+    expect(timeline.state.models).toEqual(catalog);
+    expect(timeline.state.models.some((model) => model.id === "stub-two")).toBe(true);
+    // Levels come from the model the thread reports, not the one chat showed before.
+    expect(timeline.state.reasoningLevels).toEqual(["low", "medium", "high"]);
+    expect(timeline.state.reasoningStatus).toBe("ready");
+  } finally {
+    await h.close();
+  }
+});
+
+test("reconcileNativeSelection keeps the catalog when the thread's model is not in it", async () => {
+  const h = await harness();
+  try {
+    const { driver, timeline } = await h.open({ model: "custom-model", provider: "stub" });
+    await until(() => timeline.state.modelsStatus === "ready", "the catalog");
+    const catalog = timeline.state.models;
+    timeline.setState({
+      model: { provider: "stub", id: "stub-model", name: "Stub Model" },
+      reasoningLevels: ["low", "medium", "high"],
+      reasoningStatus: "ready",
+      reasoning: "high",
+    });
+    await driver.reconcileNativeSelection();
+    expect(timeline.state.model).toMatchObject({ provider: "stub", id: "custom-model" });
+    expect(timeline.state.models).toEqual(catalog);
+    expect(timeline.state.models.length).toBeGreaterThan(1);
+    // An unlisted model has no known levels, so the previous model's are not kept.
+    expect(timeline.state.reasoningLevels).toEqual([]);
+    expect(timeline.state.reasoningStatus).toBe("error");
+    expect(timeline.state.reasoning).toBeNull();
   } finally {
     await h.close();
   }

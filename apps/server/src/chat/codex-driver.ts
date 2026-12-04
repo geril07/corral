@@ -384,16 +384,17 @@ export class CodexDriver implements ChatDriver {
       const provider =
         stringOf(thread["modelProvider"]) ?? stringOf(current["modelProvider"]) ?? this.#provider;
       if (id === undefined) {
-        this.timeline.setState({ model: null });
+        this.#projection.sessionState(null);
         return;
       }
       this.#provider = provider;
       this.#projection.sessionState({ id, provider });
       const effort = current["reasoningEffort"] ?? thread["reasoningEffort"];
-      if (typeof effort === "string") this.timeline.setState({ reasoning: effort });
-      else if (effort === null) this.timeline.setState({ reasoning: null });
+      // The thread's effort belongs to the model it just reported. An absent value says nothing
+      // about it, so the previous model's level is not kept as evidence.
+      this.timeline.setState({ reasoning: typeof effort === "string" ? effort : null });
     } catch {
-      if (!this.#closed) this.timeline.setState({ model: null });
+      if (!this.#closed) this.#projection.sessionState(null);
     }
   }
 

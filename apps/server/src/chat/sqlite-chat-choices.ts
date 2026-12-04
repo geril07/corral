@@ -127,6 +127,26 @@ export class SqliteChatChoices implements ChatChoiceStore {
       );
   }
 
+  /**
+   * A row before every queued one. `rowid` is the queue's order, so a first prompt gets a rowid
+   * below the minimum; ids remain unique and a later `enqueue` still lands after it.
+   */
+  enqueueFirst(sessionId: string, message: ChatQueuedMessage): void {
+    this.#db
+      .prepare(
+        `INSERT INTO chat_queue (rowid, id, session_id, text, selection, status, created_at)
+         VALUES ((SELECT COALESCE(MIN(rowid), 1) - 1 FROM chat_queue), ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        message.id,
+        sessionId,
+        message.text,
+        message.selection === null ? null : JSON.stringify(message.selection),
+        message.status,
+        Date.now(),
+      );
+  }
+
   setQueueStatus(sessionId: string, id: string, status: ChatQueueStatus): void {
     this.#db
       .prepare("UPDATE chat_queue SET status = ? WHERE id = ? AND session_id = ?")

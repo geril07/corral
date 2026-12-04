@@ -506,6 +506,41 @@ test("a terminal launch reservation holds queued chat until its terminal exits",
   }
 });
 
+test("an initial prompt queued during hydration runs before an early follow-up", async () => {
+  await fakeScenario("catalog-mode", "hold");
+  const { api, session } = await openCodeTask("initial first");
+  try {
+    await expect
+      .poll(
+        async () => (await openCodeJournal()).some((entry) => entry["action"] === "catalog-held"),
+        { timeout: 10_000 },
+      )
+      .toBe(true);
+    // The user queues a follow-up while the transcript is still hydrating; the task's own prompt
+    // arrives after that queue row and must still be the first turn.
+    await api.chat.send({ sessionId: session.id, text: "early follow-up", mode: "follow-up" });
+    const serverLaunch = (await serveLaunches())[0]!;
+    await fakeScenario("catalog-mode", "normal");
+    process.kill(serverLaunch.pid, "SIGUSR2");
+    await untilChat(
+      api,
+      session.id,
+      (view) =>
+        view.state.turn === "settled" &&
+        (view.state.queue?.length ?? 0) === 0 &&
+        view.items.some((item) => item.kind === "user-message" && item.text === "early follow-up"),
+      "the initial prompt and the early follow-up",
+    );
+    expect(
+      (await openCodeJournal())
+        .filter((entry) => entry["action"] === "prompt")
+        .map((entry) => entry["text"]),
+    ).toEqual(["initial first", "early follow-up"]);
+  } finally {
+    await fakeScenario("catalog-mode", "normal");
+  }
+}, 20_000);
+
 test("an initial prompt waits durably when a terminal wins during hydration", async () => {
   await fakeScenario("catalog-mode", "hold");
   const { api, session } = await openCodeTask("initial held text");
@@ -1299,6 +1334,127 @@ test("an OpenCode terminal that reports work while chat attaches keeps its view 
   const handed = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
   expect(handed).toMatchObject({ view: "chat", terminalId: null });
   await client.waitForClose();
+});
+
+test("an OpenCode terminal that starts work during the handoff model read keeps its view and PTY", async () => {
+  const { api, session } = await openCodeTerminalTask();
+  const client = await server.attach(session.terminalId!);
+  await client.waitForScreen("fake opencode ready");
+  const current = async () => sessionNow(api, session.id);
+  await expect.poll(async () => (await current())?.status?.state, { timeout: 10_000 }).toBe("idle");
+  const tui = (await agents.launches()).find(
+    (launch) => launch.agent === "opencode" && launch.argv[0] !== "serve",
+  )!;
+
+  await mkdir(agents.openCodeState, { recursive: true });
+  const mode = join(agents.openCodeState, "session-read-mode");
+  const gate = join(agents.openCodeState, "session-read-gate");
+  await writeFile(mode, "hold-later");
+  await writeFile(gate, "");
+  const switching = api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
+  try {
+    await expect
+      .poll(
+        async () =>
+          (await openCodeJournal()).some(
+            (entry) =>
+              entry["action"] === "session-read-wait" &&
+              entry["sessionID"] === session.agentSessionId &&
+              entry["read"] === 2,
+          ),
+        { timeout: 10_000, message: "the handoff reading the terminal's model" },
+      )
+      .toBe(true);
+
+    // The readiness check already passed before the model read; work now starts during it.
+    client.type("prompt hold\n");
+    await client.waitForScreen("fake opencode accepted prompt hold: 200");
+    await expect
+      .poll(async () => (await current())?.status?.state, { timeout: 10_000 })
+      .toBe("working");
+    await rm(gate);
+    await expect(switching).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      data: { message: "Wait for the agent to finish in the terminal." },
+    });
+
+    // The refusal happened before retirement: the terminal, its PTY and its turn stay.
+    expect(await current()).toMatchObject({
+      view: "terminal",
+      state: "running",
+      terminalId: session.terminalId,
+    });
+    expect(processExists(tui.pid)).toBe(true);
+    expect((await openCodeJournal()).some((entry) => entry["action"] === "interrupt")).toBe(false);
+    await expect(api.chat.watch({ sessionId: session.id })).rejects.toMatchObject({
+      code: "CHAT_UNAVAILABLE",
+    });
+
+    client.type("interrupt\n");
+    await expect
+      .poll(async () => (await current())?.status?.state, { timeout: 10_000 })
+      .toBe("idle");
+  } finally {
+    await rm(gate, { force: true });
+    await rm(mode, { force: true });
+    await switching.catch(() => undefined);
+  }
+});
+
+test("an OpenCode terminal that asks during the handoff model read keeps its view and PTY", async () => {
+  const { api, session } = await openCodeTerminalTask();
+  const client = await server.attach(session.terminalId!);
+  await client.waitForScreen("fake opencode ready");
+  const current = async () => sessionNow(api, session.id);
+  await expect.poll(async () => (await current())?.status?.state, { timeout: 10_000 }).toBe("idle");
+  const tui = (await agents.launches()).find(
+    (launch) => launch.agent === "opencode" && launch.argv[0] !== "serve",
+  )!;
+
+  await mkdir(agents.openCodeState, { recursive: true });
+  const mode = join(agents.openCodeState, "session-read-mode");
+  const gate = join(agents.openCodeState, "session-read-gate");
+  await writeFile(mode, "hold-later");
+  await writeFile(gate, "");
+  const switching = api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
+  try {
+    await expect
+      .poll(
+        async () =>
+          (await openCodeJournal()).some(
+            (entry) =>
+              entry["action"] === "session-read-wait" &&
+              entry["sessionID"] === session.agentSessionId &&
+              entry["read"] === 2,
+          ),
+        { timeout: 10_000, message: "the handoff reading the terminal's model" },
+      )
+      .toBe(true);
+
+    client.type("prompt ask\n");
+    await expect
+      .poll(async () => (await current())?.status, { timeout: 10_000 })
+      .toMatchObject({ state: "blocked", kind: "permission" });
+    await rm(gate);
+    await expect(switching).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      data: { message: "Answer the agent in the terminal first." },
+    });
+
+    expect(await current()).toMatchObject({
+      view: "terminal",
+      state: "running",
+      terminalId: session.terminalId,
+    });
+    expect(processExists(tui.pid)).toBe(true);
+    await expect(api.chat.watch({ sessionId: session.id })).rejects.toMatchObject({
+      code: "CHAT_UNAVAILABLE",
+    });
+  } finally {
+    await rm(gate, { force: true });
+    await rm(mode, { force: true });
+    await switching.catch(() => undefined);
+  }
 });
 
 test("two OpenCode sessions share the run's server, and the last stop ends it", async () => {

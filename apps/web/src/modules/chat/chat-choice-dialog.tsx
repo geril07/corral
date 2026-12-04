@@ -252,6 +252,10 @@ export function ChatChoiceDialog({
       ? CHAT_SUPPORT_CHECK_FAILED
       : CHAT_SUPPORT_CHECK_PENDING
     : undefined;
+  // The list status prefers the live catalog's own loading/failure sentence, so a capabilities
+  // Retry must not appear next to it: that button would retry a status the dialog is not showing.
+  const capabilitiesStatusShown =
+    state.modelsStatus !== "error" && state.modelsStatus !== "loading";
   return (
     <ModelPicker
       title={kind === "model" ? "Chat model" : "Reasoning level"}
@@ -308,7 +312,9 @@ export function ChatChoiceDialog({
       }
       levelsPending={state.reasoningStatus === "loading" && !chosenLevelsFromCatalog}
       onRetryStatus={
-        chatCapabilitiesUnknown && chatCapabilitiesFailed ? onRetryChatCapabilities : undefined
+        chatCapabilitiesUnknown && chatCapabilitiesFailed && capabilitiesStatusShown
+          ? onRetryChatCapabilities
+          : undefined
       }
       reasoningStatus={
         capabilitiesStatus ??

@@ -502,15 +502,22 @@ export class ChatService {
    * of writing the stale value. The queue keeps the selections its rows captured.
    *
    * The attach is blocked until this finishes: re-projection or a concurrent send must not apply
-   * the old choice while the authoritative read is in flight.
+   * the old choice while the authoritative read is in flight. `beforeCommit` runs after that read
+   * and before the choice is dropped, while the block is still held: the caller's last readiness
+   * check and the terminal retirement can happen there, so work a terminal starts during the read
+   * refuses the handoff without clearing the saved choice.
    */
-  async reconcileHandoff(sessionId: string): Promise<void> {
+  async reconcileHandoff(
+    sessionId: string,
+    options: { beforeCommit?: (() => Promise<void>) | undefined } = {},
+  ): Promise<void> {
     const driver = this.#drivers.get(sessionId);
     if (driver === undefined || driver.closed) return;
     const control = this.#turns.get(sessionId);
     if (control === undefined || control.driver !== driver) return;
     control.handoffPending = true;
     const revision = control.selectionRevision;
+    let rejected = false;
     try {
       await this.#serialize(control, async () => {
         try {
@@ -518,6 +525,14 @@ export class ChatService {
         } catch {
           // The driver reports an unreadable native session as `model: null`. A read that threw
           // still means the old choice is not evidence, so it is dropped below either way.
+        }
+        if (options.beforeCommit !== undefined) {
+          try {
+            await options.beforeCommit();
+          } catch (error) {
+            rejected = true;
+            throw error;
+          }
         }
         if (control.selectionRevision === revision) {
           control.selection = null;
@@ -533,10 +548,11 @@ export class ChatService {
         this.#publish(control);
         if (!driver.closed) this.#scheduleDrive(control);
       });
-    } catch {
+    } catch (error) {
       // The frontend was replaced while the read was in flight; its successor starts without this
-      // control and has nothing to unblock.
+      // control and has nothing to unblock. A rejected readiness check is the caller's to report.
       if (this.#turns.get(sessionId) === control) control.handoffPending = false;
+      if (rejected) throw error;
     }
   }
 
@@ -632,7 +648,13 @@ export class ChatService {
    */
   send(subject: ChatSubject, text: string, mode: ChatSendMode): Promise<string> {
     if (mode === "follow-up") return this.#enqueue(subject, text);
-    if (mode === "steer") return Promise.resolve(this.#frontend(subject).send(text, mode).id);
+    if (mode === "steer") {
+      const driver = this.#frontend(subject);
+      // A steer is not a new turn, but it writes into the turn the handoff is about to retire.
+      if (this.#control(subject.sessionId, driver).handoffPending)
+        return Promise.reject(turnUnconfirmed());
+      return Promise.resolve(driver.send(text, mode).id);
+    }
     return this.#mutate(subject, async (driver) => {
       const control = this.#control(subject.sessionId, driver);
       if (
@@ -1288,15 +1310,21 @@ export class ChatService {
     return appliedSelection(control.driver);
   }
 
-  #createEntry(control: TurnControl, text: string, id = `queued:${newId()}`): ChatQueuedMessage {
+  #createEntry(
+    control: TurnControl,
+    text: string,
+    id = `queued:${newId()}`,
+    first = false,
+  ): ChatQueuedMessage {
     const entry: ChatQueuedMessage = {
       id,
       text,
       selection: this.#entrySelection(control),
       status: "queued",
     };
-    this.#choices.enqueue(control.sessionId, entry);
-    control.queue = [...control.queue, entry];
+    if (first) this.#choices.enqueueFirst(control.sessionId, entry);
+    else this.#choices.enqueue(control.sessionId, entry);
+    control.queue = first ? [entry, ...control.queue] : [...control.queue, entry];
     this.#publish(control);
     return entry;
   }
@@ -1317,7 +1345,7 @@ export class ChatService {
         this.#choices.setSelection(sessionId, control.selection);
         this.#publish(control);
         if (text !== null) {
-          const entry = this.#createEntry(control, text, initialId(sessionId));
+          const entry = this.#createEntry(control, text, initialId(sessionId), true);
           this.#setQueueStatus(control, entry.id, "undelivered");
           this.#surfaceQueued(control, entry.id, "the selected model was not confirmed");
         } else {
@@ -1348,7 +1376,7 @@ export class ChatService {
         return;
       }
       if (control.scope.kind === "opencode") {
-        this.#createEntry(control, text, initialId(sessionId));
+        this.#createEntry(control, text, initialId(sessionId), true);
         this.#scheduleDrive(control);
         return;
       }

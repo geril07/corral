@@ -590,15 +590,23 @@ export class SessionService {
         }
         if (target === "chat") {
           // The native conversation may have changed model while the terminal was shown. Read it
-          // before anything can drain or send on the choice stored before the handoff.
+          // before anything can drain or send on the choice stored before the handoff. The final
+          // readiness check and the retirement run inside that serialized window: a terminal that
+          // starts work during the read refuses the handoff before its saved choice is dropped.
           try {
-            await this.#chat.reconcileHandoff(id);
+            await this.#chat.reconcileHandoff(id, {
+              beforeCommit: terminalWasAlive
+                ? async () => {
+                    await this.#requireViewSwitchAvailable(stored, target);
+                    await this.#retireTerminal(id);
+                  }
+                : undefined,
+            });
           } catch (error) {
             if (!chatWasLive) await this.#rollbackChatAttach(id);
             throw error;
           }
         }
-        if (target === "chat" && terminalWasAlive) await this.#retireTerminal(id);
         this.#store.setView(id, target);
         const activity = this.#live.get(id)?.openCodeActivity;
         if (target === "terminal" && activity !== undefined)

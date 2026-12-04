@@ -689,6 +689,9 @@ test("a handoff attach blocks on the native read, drops the stale choice and kee
     const driver = harness.started[0]!;
     // Re-projection and a concurrent send cannot apply the saved choice before the native read.
     await expect(chat.send(session, "before the read", "prompt")).rejects.toThrow("previous turn");
+    await expect(chat.send(session, "steer before the read", "steer")).rejects.toThrow(
+      "previous turn",
+    );
     expect(driver.sent).toEqual([]);
 
     await chat.reconcileHandoff(sessionId);
@@ -717,6 +720,44 @@ test("a handoff attach blocks on the native read, drops the stale choice and kee
       model: { provider: chosen.provider, id: chosen.id },
       level: null,
     });
+  } finally {
+    await chat.closeAll();
+  }
+});
+
+test("a handoff rejected at its final readiness check keeps the saved choice and its queue", async () => {
+  const stale = { provider: "stub", id: "stale", name: "Stale" };
+  const selection = { model: { provider: stale.provider, id: stale.id }, level: "high" as const };
+  const choices = new MemoryChatChoices();
+  const sessionId = "handoff-rejected";
+  choices.setSelection(sessionId, selection);
+  const queued = {
+    id: "queued:kept",
+    text: "queued before the rejected handoff",
+    selection,
+    status: "undelivered" as const,
+  };
+  choices.enqueue(sessionId, queued);
+  const harness = handoffRegistry(stale, { provider: "other", id: "native", name: "Native" });
+  const chat = chatService(harness, choices);
+  const session = subject(sessionId, "claude");
+  try {
+    await chat.launch({ ...request(sessionId, "claude"), existingConversation: true });
+    const driver = harness.started[0]!;
+    await expect(
+      chat.reconcileHandoff(sessionId, {
+        beforeCommit: async () => {
+          throw new Error("the terminal started work");
+        },
+      }),
+    ).rejects.toThrow("the terminal started work");
+    // A rejected handoff never reaches the commit: the next-turn choice and the queue row keep
+    // their captured selection.
+    expect(choices.selection(sessionId)).toEqual(selection);
+    expect(choices.queue(sessionId)).toEqual([queued]);
+    // Its block is released too, so the caller can roll back without pinning later turns.
+    await chat.send(session, "after the rejected handoff", "prompt");
+    expect(driver.sent).toContain("after the rejected handoff");
   } finally {
     await chat.closeAll();
   }

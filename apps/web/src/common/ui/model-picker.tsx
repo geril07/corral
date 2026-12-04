@@ -615,7 +615,7 @@ function PickerContent({
               <span className="min-w-0">{listStatus}</span>
               {error === undefined &&
                 modelStatus !== undefined &&
-                (onRetryStatus ?? onRetryModels) !== undefined &&
+                (onRetryModels ?? onRetryStatus) !== undefined &&
                 !loading && (
                   <Button
                     size="sm"
@@ -624,7 +624,9 @@ function PickerContent({
                       // The Retry row may disappear while loading; keep the keyboard in this picker.
                       if (document.activeElement === event.currentTarget)
                         searchRef.current?.focus();
-                      (onRetryStatus ?? onRetryModels)?.();
+                      // `modelStatus` is the sentence shown here; when it is the live catalog's,
+                      // its own refresh is the action that sentence names.
+                      (onRetryModels ?? onRetryStatus)?.();
                     }}
                   >
                     Retry

@@ -34,6 +34,8 @@ export interface ChatChoiceStore {
   /** The session's queued turns, oldest first. */
   queue(sessionId: string): ChatQueuedMessage[];
   enqueue(sessionId: string, message: ChatQueuedMessage): void;
+  /** Adds a message ahead of every queued turn, for a launch prompt that preceded them. */
+  enqueueFirst(sessionId: string, message: ChatQueuedMessage): void;
   setQueueStatus(sessionId: string, id: string, status: ChatQueueStatus): void;
   removeQueued(sessionId: string, id: string): void;
 }
@@ -85,6 +87,10 @@ export class MemoryChatChoices implements ChatChoiceStore {
 
   enqueue(sessionId: string, message: ChatQueuedMessage): void {
     this.#queues.set(sessionId, [...this.queue(sessionId), message]);
+  }
+
+  enqueueFirst(sessionId: string, message: ChatQueuedMessage): void {
+    this.#queues.set(sessionId, [message, ...this.queue(sessionId)]);
   }
 
   setQueueStatus(sessionId: string, id: string, status: ChatQueueStatus): void {
