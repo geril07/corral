@@ -1,6 +1,6 @@
 import type { Task } from "@corral/protocol/rpc";
 import { readFileSync, statSync } from "node:fs";
-import { realpath } from "node:fs/promises";
+import { realpath, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { useFakeAgents, type Launch } from "../../test/fake-agents.ts";
@@ -143,8 +143,39 @@ test("repeating the same binding changes nothing", async () => {
 
   await callTool(token, worktree);
   const again = await callTool(token, worktree);
-  expect(JSON.parse(textOf(again))).toMatchObject({ changed: false, branch: "again" });
+  expect(JSON.parse(textOf(again))).toMatchObject({
+    changed: false,
+    branch: "again",
+    ownsWorktree: false,
+  });
   expect((await tasksOf(api)).find((each) => each.id === task.id)?.workspaceRevision).toBe(1);
+});
+
+test("re-attaching the task's own worktree leaves its ownership and binding alone", async () => {
+  const { api, repo, task } = await addTask(server, "Owned", "new-branch");
+  expect(task).toMatchObject({ ownsWorktree: true });
+  const { token } = await startedClaude(task.id);
+  const worktreesBefore = runGit(repo, "worktree", "list");
+
+  // A symlink to the same canonical directory is still a no-op.
+  const alias = join(server.scratchDir, "owned-alias");
+  await symlink(task.workspacePath, alias);
+  const answer = await callTool(token, alias);
+  expect(JSON.parse(textOf(answer))).toMatchObject({
+    changed: false,
+    branch: task.branch,
+    ownsWorktree: true,
+    workspacePath: task.workspacePath,
+  });
+
+  const listed = await tasksOf(api);
+  expect(listed.find((each) => each.id === task.id)).toMatchObject({
+    workspacePath: task.workspacePath,
+    branch: task.branch,
+    ownsWorktree: true,
+    workspaceRevision: 0,
+  });
+  expect(runGit(repo, "worktree", "list")).toBe(worktreesBefore);
 });
 
 test("an unrelated repository, a missing directory and a scratch task are refused", async () => {

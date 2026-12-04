@@ -14,7 +14,12 @@ async function tools() {
   roots.push(root);
   return new AgentToolSessions({
     tasks: {
-      attachWorktree: async () => ({ workspacePath: "/w", branch: "b", changed: false }),
+      attachWorktree: async () => ({
+        workspacePath: "/w",
+        branch: "b",
+        changed: false,
+        ownsWorktree: false,
+      }),
     },
     dataDir: root,
     home: root,
