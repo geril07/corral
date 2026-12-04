@@ -6,6 +6,7 @@ import { useModelPreferences } from "../settings/index.ts";
 import type { AgentSettings, LaunchProfile } from "@corral/protocol/config";
 import type { AgentKind, LaunchSnapshot } from "@corral/protocol/rpc";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useCorralClient } from "../connection/index.ts";
 import { ModelPicker, type PickerModel } from "../../common/ui/index.ts";
 import {
   CHAT_SUPPORT_CHECK_FAILED,
@@ -75,8 +76,11 @@ export function ChatChoiceDialog({
       : null,
   };
   const currentKey = launchKey(current);
+  const client = useCorralClient();
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<{ key: string; level: string } | null>(null);
+  const previewSequence = useRef(0);
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -161,6 +165,47 @@ export function ChatChoiceDialog({
     (reported !== undefined && state.model !== null && reported === chatModelKey(state.model)
       ? state.reasoningLevels
       : []);
+  // A plain click on another model leaves the level out, so the server applies the remembered one.
+  // Read that level for the highlighted candidate, and keep only a response for the latest row and
+  // one the current report still offers; the request is scoped and reads no catalog.
+  const previewsSupported =
+    levelsSupported && state.modelsStatus !== "error" && state.modelsStatus !== "loading";
+  const reportHighlight = (key: string | null) => {
+    const sequence = ++previewSequence.current;
+    if (key === null || key === reported || !previewsSupported) {
+      setPreview(null);
+      return;
+    }
+    const model = state.models.find((candidate) => chatModelKey(candidate) === key);
+    const offered = model?.reasoningLevels;
+    if (model === undefined || offered === undefined || offered.length === 0) {
+      setPreview(null);
+      return;
+    }
+    void client.connection.api.models
+      .thinking({
+        scope: launchScope(current),
+        model: { provider: model.provider, id: model.id },
+      })
+      .then(
+        (level) => {
+          if (!mounted.current || previewSequence.current !== sequence) return;
+          setPreview(level !== null && offered.includes(level) ? { key, level } : null);
+        },
+        () => {
+          if (mounted.current && previewSequence.current === sequence) setPreview(null);
+        },
+      );
+  };
+  const previewLevel =
+    preview !== null &&
+    previewsSupported &&
+    state.models.some(
+      (model) =>
+        chatModelKey(model) === preview.key && model.reasoningLevels?.includes(preview.level),
+    )
+      ? preview
+      : null;
   // A level the live driver has not confirmed is stored, but it is not the choice a turn would
   // run on; marking it as selected here would claim it was applied.
   const selectionIssue = state.selectionIssue ?? null;
@@ -239,6 +284,8 @@ export function ChatChoiceDialog({
       }
       levels={levels}
       level={selectedLevel}
+      previewLevel={previewLevel}
+      onHighlightModel={reportHighlight}
       onLevel={
         levelsSupported && state.modelsStatus !== "error" && state.modelsStatus !== "loading"
           ? (level) => void apply(() => onSetReasoning(level))

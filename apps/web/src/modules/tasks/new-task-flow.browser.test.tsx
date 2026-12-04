@@ -79,6 +79,13 @@ test("the first pi chat message uses the model and thinking selected before crea
   await expect.element(composer().getByRole("button", { name: /^Reasoning/ })).toBeVisible();
   await picker(/^Agent /).click();
   await models.getByRole("option", { name: /Stub Two/ }).click();
+  // The level was a draft choice, not shared memory: switching models before the launch starts
+  // clears it instead of reading a preference this picker never wrote.
+  await expect.element(composer().getByRole("button", { name: /^Reasoning/ })).toBeVisible();
+  await composer()
+    .getByRole("button", { name: /^Reasoning/ })
+    .click();
+  await models.getByRole("button", { name: "high", exact: true }).click();
   await expect.element(composer().getByRole("button", { name: "Reasoning high" })).toBeVisible();
   expect(client.sessions.getSnapshot().sessions).toHaveLength(sessionsBefore);
   await promptField().fill("First selected turn");

@@ -120,9 +120,7 @@ export function AgentLaunchPicker({
   focus?: "search" | "thinking";
 }) {
   const client = useCorralClient();
-  const [savingLevel, setSavingLevel] = useState(false);
   const [selectingModel, setSelectingModel] = useState(false);
-  const [levelError, setLevelError] = useState<string>();
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -289,41 +287,19 @@ export function AgentLaunchPicker({
         menu.catalog?.status === "ready" &&
         currentRow?.reasoningLevels !== undefined
           ? (level) => {
-              if (savingLevel) return;
-              setSavingLevel(true);
-              setLevelError(undefined);
-              const model = { provider: currentRow.provider, id: currentRow.id };
-              void client.connection.api.models
-                .rememberThinking({
-                  scope: launchScope(selection),
-                  context: context ?? {},
-                  ...(selection.profile
-                    ? { expectedProfileRevision: selection.profile.revision }
-                    : {}),
-                  model,
-                  level,
-                })
-                .then(() => {
-                  if (!mounted.current) return;
-                  const target = {
-                    ...selection,
-                    thinking: { model, level, remembered: true },
-                  };
-                  onChange(target, "model");
-                  onCommit(target);
-                })
-                .catch(() => {
-                  if (mounted.current)
-                    setLevelError("Could not confirm and save this thinking level.");
-                })
-                .finally(() => {
-                  if (mounted.current) setSavingLevel(false);
-                });
+              // The draft carries the explicit choice into the actual launch; writing the shared
+              // preference here would make a picker click outlive the draft that never started.
+              const target = {
+                ...selection,
+                thinking: { model: { provider: currentRow.provider, id: currentRow.id }, level },
+              };
+              onChange(target, "model");
+              onCommit(target);
             }
           : undefined
       }
-      error={levelError ?? error}
-      busy={busy || savingLevel || selectingModel}
+      error={error}
+      busy={busy || selectingModel}
       loading={menu.pickerLoading}
       modelStatus={menu.pickerStatus}
       onRetryStatus={menu.pickerRetry}

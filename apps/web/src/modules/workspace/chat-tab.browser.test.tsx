@@ -1,4 +1,5 @@
-import type { ChatDriverCapabilities, ChatSessionState } from "@corral/protocol/chat";
+import type { ChatDriverCapabilities, ChatModelRef, ChatSessionState } from "@corral/protocol/chat";
+import type { ModelScope } from "@corral/protocol/models";
 import type {
   ChatCapabilitiesSnapshot,
   ChatCapabilitiesStore,
@@ -45,6 +46,10 @@ function seededClient(
     model: { provider: string | null; id: string };
   }) => Promise<void> = async () => undefined,
   capabilities?: ChatCapabilitiesStore,
+  thinkingImpl: (input: {
+    scope: ModelScope;
+    model: ChatModelRef;
+  }) => Promise<string | null> = async () => null,
 ) {
   const real = newClient();
   const send = vi
@@ -67,20 +72,34 @@ function seededClient(
   const refreshModels = vi
     .fn<(input: { sessionId: string }) => Promise<void>>()
     .mockResolvedValue(undefined);
+  const thinking = vi
+    .fn<(input: { scope: ModelScope; model: ChatModelRef }) => Promise<string | null>>()
+    .mockImplementation(thinkingImpl);
   const api = new Proxy(real.connection.api, {
     get(target, property, receiver) {
-      if (property !== "chat") return Reflect.get(target, property, receiver);
-      const chat = Reflect.get(target, property, receiver) as object;
-      return new Proxy(chat, {
-        get(chatTarget, chatProperty, chatReceiver) {
-          if (chatProperty === "send") return send;
-          if (chatProperty === "abort") return abort;
-          if (chatProperty === "setModel") return setModel;
-          if (chatProperty === "setReasoning") return setReasoning;
-          if (chatProperty === "refreshModels") return refreshModels;
-          return Reflect.get(chatTarget, chatProperty, chatReceiver);
-        },
-      });
+      if (property === "chat") {
+        const chat = Reflect.get(target, property, receiver) as object;
+        return new Proxy(chat, {
+          get(chatTarget, chatProperty, chatReceiver) {
+            if (chatProperty === "send") return send;
+            if (chatProperty === "abort") return abort;
+            if (chatProperty === "setModel") return setModel;
+            if (chatProperty === "setReasoning") return setReasoning;
+            if (chatProperty === "refreshModels") return refreshModels;
+            return Reflect.get(chatTarget, chatProperty, chatReceiver);
+          },
+        });
+      }
+      if (property === "models") {
+        const models = Reflect.get(target, property, receiver) as object;
+        return new Proxy(models, {
+          get(modelsTarget, modelsProperty, modelsReceiver) {
+            if (modelsProperty === "thinking") return thinking;
+            return Reflect.get(modelsTarget, modelsProperty, modelsReceiver);
+          },
+        });
+      }
+      return Reflect.get(target, property, receiver);
     },
   });
   const connection = { ...real.connection, api } as CorralClient["connection"];
@@ -128,6 +147,7 @@ function seededClient(
     setModel,
     setReasoning,
     refreshModels,
+    thinking,
     chatStore,
     chatState,
     chatSession: "chat-seeded",
@@ -624,6 +644,133 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     await userEvent.keyboard("{Escape}");
     await expect.element(levelDialog).not.toBeInTheDocument();
     await expect.element(page.getByRole("textbox", { name: "Message" })).toHaveFocus();
+  } finally {
+    tasks.set({ loaded: true, tasks: [] });
+    sessions.set({ loaded: true, sessions: [] });
+    chatStore.close();
+  }
+});
+
+test("a highlighted model previews only its fresh remembered level, and a stale read cannot replace it", async () => {
+  const state = workingChat({
+    model: { provider: "stub", id: "stub-1", name: "Stub One" },
+    models: [
+      { provider: "stub", id: "stub-1", name: "Stub One" },
+      { provider: "stub", id: "stub-2", name: "Stub Two", reasoningLevels: ["high"] },
+      { provider: "stub", id: "stub-3", name: "Stub Three", reasoningLevels: ["low"] },
+      { provider: "stub", id: "stub-4", name: "Stub Four", reasoningLevels: ["medium"] },
+    ],
+    reasoning: "medium",
+    reasoningLevels: ["off", "medium", "high"],
+    modelsStatus: "ready",
+  });
+  const two = Promise.withResolvers<string | null>();
+  const three = Promise.withResolvers<string | null>();
+  const four = Promise.withResolvers<string | null>();
+  const { client, real, tasks, sessions, setModel, chatStore, chatSession, thinking } =
+    seededClient(state, undefined, undefined, ({ model }) =>
+      model.id === "stub-2"
+        ? two.promise
+        : model.id === "stub-3"
+          ? three.promise
+          : model.id === "stub-4"
+            ? four.promise
+            : Promise.resolve(null),
+    );
+  const { repo } = await appWithProject(client);
+  const project = await vi.waitFor(() => {
+    const found = real.projects.getSnapshot().projects.find((each) => each.path === repo);
+    if (found === undefined) throw new Error("the project is not in the list yet");
+    return found;
+  });
+  await vi.waitFor(() => expect(real.sessions.getSnapshot().loaded).toBe(true));
+
+  const task: Task = {
+    id: "task-chat-preview-level",
+    projectId: project.id,
+    title: "Preview level",
+    titleSource: "user",
+    prompt: null,
+    primarySessionId: chatSession,
+    branch: "main",
+    workspacePath: project.path,
+    ownsWorktree: false,
+    workspaceRevision: 0,
+    state: "active",
+    seenAt: null,
+    snoozedUntil: null,
+    snoozedAt: null,
+    createdAt: 1,
+  };
+  const session: Session = {
+    id: chatSession,
+    taskId: task.id,
+    launchCwd: project.path,
+    kind: "pi",
+    view: "chat",
+    agentSessionId: "pi-seeded",
+    terminalId: null,
+    state: "running",
+    status: null,
+    createdAt: 1,
+  };
+
+  try {
+    tasks.set({ loaded: true, tasks: [task] });
+    sessions.set({ loaded: true, sessions: [session] });
+
+    await openSeededTask("Preview level");
+    await page.getByRole("button", { name: "Model Stub One" }).click();
+    const dialog = page.getByRole("dialog", { name: "Chat model" });
+
+    // The preview reads the remembered level for the highlighted row, not a catalog.
+    await dialog.getByRole("option", { name: /Stub Two/ }).hover();
+    const scope = { kind: "pi" as const, profileId: null };
+    await vi.waitFor(() =>
+      expect(thinking).toHaveBeenCalledWith({
+        scope,
+        model: { provider: "stub", id: "stub-2" },
+      }),
+    );
+    await dialog.getByRole("option", { name: /Stub Three/ }).hover();
+    await vi.waitFor(() =>
+      expect(thinking).toHaveBeenCalledWith({
+        scope,
+        model: { provider: "stub", id: "stub-3" },
+      }),
+    );
+    three.resolve("low");
+    await expect
+      .element(dialog.getByRole("button", { name: /^low/ }))
+      .toMatchTextContent("Remembered");
+    // The earlier row's read is stale now; it must not take the marker away from the new row.
+    two.resolve("high");
+    await expect
+      .element(dialog.getByRole("button", { name: /^low/ }))
+      .toMatchTextContent("Remembered");
+    expect(dialog.getByRole("button", { name: /^high/ }).elements()).toHaveLength(0);
+
+    // A remembered level the fresh report no longer offers is not shown as a preview.
+    await dialog.getByRole("option", { name: /Stub Four/ }).hover();
+    four.resolve("high");
+    await vi.waitFor(() =>
+      expect(thinking).toHaveBeenCalledWith({
+        scope,
+        model: { provider: "stub", id: "stub-4" },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(dialog.getByRole("button", { name: /^medium/ }).element().textContent).toBe("medium"),
+    );
+
+    // A plain click leaves the level out, so the server applies the same remembered one.
+    await dialog.getByRole("option", { name: /Stub Three/ }).click();
+    await vi.waitFor(() =>
+      expect(setModel).toHaveBeenCalledExactlyOnceWith({
+        sessionId: chatSession,
+        model: { provider: "stub", id: "stub-3" },
+      }),
+    );
   } finally {
     tasks.set({ loaded: true, tasks: [] });
     sessions.set({ loaded: true, sessions: [] });

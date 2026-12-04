@@ -85,6 +85,14 @@ export interface ModelPickerProps {
   onLevel?: ((level: string) => void) | undefined;
   /** Atomically select a different candidate and one of its reported levels. */
   onModelLevel?: ((key: string, level: string) => void) | undefined;
+  /**
+   * The remembered level a plain click on the highlighted candidate would request. It is a
+   * preview, not the confirmed choice: the level row keeps its unpressed state and only gains a
+   * marker, and the caller omits the level from the actual click to let the server apply it.
+   */
+  previewLevel?: { key: string; level: string } | null | undefined;
+  /** Reports the highlighted model, including the current one, when that key changes. */
+  onHighlightModel?: ((key: string | null) => void) | undefined;
   /** The chosen model's levels have not been reported yet; the column shows skeletons. */
   levelsPending?: boolean | undefined;
   /** The catalog or shared preferences are still loading; the body is busy. */
@@ -183,6 +191,8 @@ function PickerContent({
   level,
   onLevel,
   onModelLevel,
+  previewLevel,
+  onHighlightModel,
   levelsPending,
   loading,
   modelStatus,
@@ -272,7 +282,22 @@ function PickerContent({
   const canChangeLevel = !!selected?.current;
   const canChooseCandidateLevel =
     !!selected && !selected.current && !selected.disabled && !!onModelLevel;
+  const previewedLevel =
+    canChooseCandidateLevel &&
+    previewLevel?.key === selected?.key &&
+    selectedLevels.includes(previewLevel.level)
+      ? previewLevel.level
+      : undefined;
   const selectedIndex = selected ? visible.indexOf(selected) : -1;
+  // The caller resolves a candidate's remembered level from the highlighted row. Report the key
+  // only when it changes, so a re-render with the same row does not repeat a targeted read.
+  const reportedHighlight = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const key = selected?.key ?? null;
+    if (reportedHighlight.current === key) return;
+    reportedHighlight.current = key;
+    onHighlightModel?.(key);
+  });
   // Loading, a catalog failure and an empty result read differently; a failed load keeps Retry
   // next to its own sentence instead of looking like "no models" or waiting forever.
   const noModels = query.trim() === "" ? "No models found." : "No models match your search.";
@@ -658,6 +683,9 @@ function PickerContent({
                       <span className="model-picker-level-name">{value}</span>
                       {canChangeLevel && value === level && (
                         <CheckIcon aria-hidden="true" className="model-picker-level-check" />
+                      )}
+                      {value === previewedLevel && (
+                        <span className="model-picker-level-remembered">Remembered</span>
                       )}
                     </Toolbar.Button>
                   ))}
