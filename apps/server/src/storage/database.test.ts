@@ -72,6 +72,116 @@ test("a failing migration changes nothing and leaves the version where it was", 
   expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'b'").all()).toEqual([]);
 });
 
+test("a database from before chat choices gains their tables and keeps its rows", () => {
+  const db = new DatabaseSync(":memory:");
+  // The schema a released server wrote: the first two steps, with the user's data in it.
+  migrate(db, MIGRATIONS.slice(0, 2));
+  db.exec(
+    "INSERT INTO projects (id, name, path, default_base_branch) VALUES ('p', 'n', '/n', 'main')",
+  );
+
+  migrate(db, MIGRATIONS);
+
+  expect(schemaVersion(db)).toBe(MIGRATIONS.length);
+  expect(db.prepare("SELECT id FROM projects").all()).toEqual([{ id: "p" }]);
+  expect(
+    db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'chat_%' ORDER BY name",
+      )
+      .all(),
+  ).toEqual([
+    { name: "chat_queue" },
+    { name: "chat_session_selections" },
+    { name: "chat_thinking_memory" },
+  ]);
+  db.close();
+});
+
+test("a version-3 database with launch directories gains the chat tables without moving a launch", () => {
+  const db = new DatabaseSync(":memory:");
+  // The shipped version 3: launch directories and workspace revisions, no chat tables yet.
+  migrate(db, MIGRATIONS.slice(0, 3));
+  db.exec(`
+    INSERT INTO projects (id, name, path, default_base_branch) VALUES ('p', 'n', '/n', 'main');
+    INSERT INTO tasks (id, project_id, title, branch, workspace_path, owns_worktree, state, created_at)
+      VALUES ('t', 'p', 'title', 'branch', '/work/t', 1, 'active', 1);
+    INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at)
+      VALUES ('s', 't', '/attached/session', 'claude', 'conversation', 'running', 2);
+  `);
+
+  migrate(db, MIGRATIONS);
+
+  expect(schemaVersion(db)).toBe(MIGRATIONS.length);
+  expect(db.prepare("SELECT launch_cwd AS launchCwd FROM sessions WHERE id = 's'").get()).toEqual({
+    launchCwd: "/attached/session",
+  });
+  expect(
+    db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'chat_%' ORDER BY name",
+      )
+      .all(),
+  ).toEqual([
+    { name: "chat_queue" },
+    { name: "chat_session_selections" },
+    { name: "chat_thinking_memory" },
+  ]);
+  db.close();
+});
+
+test("a version-3 database from the chat branch gains launch data and keeps its queued turn", () => {
+  const db = new DatabaseSync(":memory:");
+  // The model-choice branch's version 3: the chat tables, before launch directories existed.
+  const chatTables = `CREATE TABLE IF NOT EXISTS chat_session_selections (
+      session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+      selection TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS chat_thinking_memory (
+      scope TEXT NOT NULL,
+      model TEXT NOT NULL,
+      level TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (scope, model)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS chat_queue (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      text TEXT NOT NULL,
+      selection TEXT,
+      status TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS chat_queue_by_session ON chat_queue(session_id);`;
+  migrate(db, [MIGRATIONS[0]!, MIGRATIONS[1]!, chatTables]);
+  db.exec(`
+    INSERT INTO projects (id, name, path, default_base_branch) VALUES ('p', 'n', '/n', 'main');
+    INSERT INTO tasks (id, project_id, title, branch, workspace_path, owns_worktree, state, created_at)
+      VALUES ('t', 'p', 'title', 'branch', '/work/t', 1, 'active', 1);
+    INSERT INTO sessions (id, task_id, kind, agent_session_id, state, created_at)
+      VALUES ('s', 't', 'pi', 'conversation', 'running', 2);
+    INSERT INTO chat_queue (id, session_id, text, status, created_at)
+      VALUES ('q', 's', 'queued before the upgrade', 'queued', 3);
+  `);
+
+  migrate(db, MIGRATIONS);
+
+  expect(schemaVersion(db)).toBe(MIGRATIONS.length);
+  expect(db.prepare("SELECT launch_cwd AS launchCwd FROM sessions WHERE id = 's'").get()).toEqual({
+    launchCwd: "/work/t",
+  });
+  expect(
+    db.prepare("SELECT workspace_revision AS revision FROM tasks WHERE id = 't'").get(),
+  ).toEqual({ revision: 0 });
+  expect(db.prepare("SELECT id, text, status FROM chat_queue WHERE id = 'q'").get()).toEqual({
+    id: "q",
+    text: "queued before the upgrade",
+    status: "queued",
+  });
+  db.close();
+});
+
 test("a database from a newer server is refused", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(`PRAGMA user_version = ${MIGRATIONS.length + 1}`);

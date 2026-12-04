@@ -58,6 +58,47 @@ export const MIGRATIONS: readonly Migration[] = [
     if (!tableHasColumn(db, "pull_requests", "workspace_revision"))
       db.exec("ALTER TABLE pull_requests ADD COLUMN workspace_revision INTEGER NOT NULL DEFAULT 0");
   },
+  // Version 3 has two shipped shapes: this branch's launch directory and workspace revision, and
+  // the model-choice branch's chat tables. A database from either must gain what it lacks. The
+  // chat tables are created only when absent, so a model-choice database keeps its queued turns;
+  // launch directories already backfilled by version 3 are left alone.
+  (db) => {
+    if (!tableHasColumn(db, "sessions", "launch_cwd")) {
+      db.exec("ALTER TABLE sessions ADD COLUMN launch_cwd TEXT");
+      db.exec(`UPDATE sessions SET launch_cwd = (
+        SELECT workspace_path FROM tasks WHERE tasks.id = sessions.task_id
+      ) WHERE launch_cwd IS NULL`);
+    }
+    if (!tableHasColumn(db, "tasks", "workspace_revision"))
+      db.exec("ALTER TABLE tasks ADD COLUMN workspace_revision INTEGER NOT NULL DEFAULT 0");
+    if (!tableHasColumn(db, "pull_requests", "workspace_revision"))
+      db.exec("ALTER TABLE pull_requests ADD COLUMN workspace_revision INTEGER NOT NULL DEFAULT 0");
+    // A chat's own choices are server state, not part of the immutable launch snapshot: the snapshot
+    // says how the conversation was opened, these rows say what its next turn should run and what is
+    // queued for it. The queue outlives a client and a server crash; its status, not a client's
+    // optimism, decides whether it may be sent again.
+    db.exec(`CREATE TABLE IF NOT EXISTS chat_session_selections (
+       session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+       selection TEXT NOT NULL,
+       updated_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE TABLE IF NOT EXISTS chat_thinking_memory (
+       scope TEXT NOT NULL,
+       model TEXT NOT NULL,
+       level TEXT NOT NULL,
+       updated_at INTEGER NOT NULL,
+       PRIMARY KEY (scope, model)
+     ) STRICT;
+     CREATE TABLE IF NOT EXISTS chat_queue (
+       id TEXT PRIMARY KEY,
+       session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+       text TEXT NOT NULL,
+       selection TEXT,
+       status TEXT NOT NULL,
+       created_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX IF NOT EXISTS chat_queue_by_session ON chat_queue(session_id);`);
+  },
 ];
 
 /** Whether `table` already has `column`; the guard a conditional schema step writes. */

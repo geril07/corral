@@ -93,6 +93,8 @@ export interface ModelPickerProps {
   modelStatus?: string | undefined;
   /** Reloads the thing `modelStatus` reports, in place; the list, choice and dialog stay. */
   onRetryStatus?: (() => void) | undefined;
+  /** Reloads a live model catalog whose status this picker reports instead. */
+  onRetryModels?: (() => void) | undefined;
   /** Why reasoning cannot be selected in this context. */
   reasoningStatus?: string | undefined;
   error?: string | undefined;
@@ -185,6 +187,7 @@ function PickerContent({
   loading,
   modelStatus,
   onRetryStatus,
+  onRetryModels,
   reasoningStatus,
   error,
   busy,
@@ -278,6 +281,9 @@ function PickerContent({
     (loading && visible.length === 0
       ? "Loading models…"
       : (modelStatus ?? (!loading && visible.length === 0 ? noModels : undefined)));
+  // The same sentence in the list status and the reasons column reads as two problems; the list
+  // status already carries it when both name the same failure.
+  const levelStatus = reasoningStatus === modelStatus ? undefined : reasoningStatus;
   // A chosen level keeps the picker open: focus stays there, and returns to it once an in-flight
   // apply has stopped disabling the column.
   useEffect(() => {
@@ -584,7 +590,7 @@ function PickerContent({
               <span className="min-w-0">{listStatus}</span>
               {error === undefined &&
                 modelStatus !== undefined &&
-                onRetryStatus !== undefined &&
+                (onRetryStatus ?? onRetryModels) !== undefined &&
                 !loading && (
                   <Button
                     size="sm"
@@ -593,7 +599,7 @@ function PickerContent({
                       // The Retry row may disappear while loading; keep the keyboard in this picker.
                       if (document.activeElement === event.currentTarget)
                         searchRef.current?.focus();
-                      onRetryStatus();
+                      (onRetryStatus ?? onRetryModels)?.();
                     }}
                   >
                     Retry
@@ -626,38 +632,47 @@ function PickerContent({
                 ))}
               </div>
             ) : selectedLevels.length > 0 ? (
-              <Toolbar.Root
-                orientation="vertical"
-                aria-label="Thinking"
-                className="model-picker-levels"
-              >
-                {selectedLevels.map((value, index) => (
-                  <Toolbar.Button
-                    key={value}
-                    ref={value === level || (!level && index === 0) ? thinkingRef : undefined}
-                    type="button"
-                    data-level={value}
-                    className="model-picker-level"
-                    aria-pressed={canChangeLevel && value === level}
-                    disabled={busy || (canChangeLevel ? !onLevel : !canChooseCandidateLevel)}
-                    onClick={(event) => {
-                      wantedLevel.current = value;
-                      event.currentTarget.focus();
-                      if (canChangeLevel) onLevel?.(value);
-                      else if (selected && canChooseCandidateLevel)
-                        onModelLevel?.(selected.key, value);
-                    }}
-                  >
-                    <span className="model-picker-level-name">{value}</span>
-                    {canChangeLevel && value === level && (
-                      <CheckIcon aria-hidden="true" className="model-picker-level-check" />
-                    )}
-                  </Toolbar.Button>
-                ))}
-              </Toolbar.Root>
+              <>
+                <Toolbar.Root
+                  orientation="vertical"
+                  aria-label="Thinking"
+                  className="model-picker-levels"
+                >
+                  {selectedLevels.map((value, index) => (
+                    <Toolbar.Button
+                      key={value}
+                      ref={value === level || (!level && index === 0) ? thinkingRef : undefined}
+                      type="button"
+                      data-level={value}
+                      className="model-picker-level"
+                      aria-pressed={canChangeLevel && value === level}
+                      disabled={busy || (canChangeLevel ? !onLevel : !canChooseCandidateLevel)}
+                      onClick={(event) => {
+                        wantedLevel.current = value;
+                        event.currentTarget.focus();
+                        if (canChangeLevel) onLevel?.(value);
+                        else if (selected && canChooseCandidateLevel)
+                          onModelLevel?.(selected.key, value);
+                      }}
+                    >
+                      <span className="model-picker-level-name">{value}</span>
+                      {canChangeLevel && value === level && (
+                        <CheckIcon aria-hidden="true" className="model-picker-level-check" />
+                      )}
+                    </Toolbar.Button>
+                  ))}
+                </Toolbar.Root>
+                {/* A reason the levels cannot be trusted still applies when the last report left
+                    some: the list alone would look selectable without it. */}
+                {levelStatus !== undefined && (
+                  <div className="model-picker-levels-empty" role="status">
+                    {levelStatus}
+                  </div>
+                )}
+              </>
             ) : (
               <div className="model-picker-levels-empty">
-                {reasoningStatus ??
+                {levelStatus ??
                   (selected?.levels === undefined
                     ? "Reasoning levels are unavailable."
                     : "This model has no reasoning levels.")}
