@@ -268,7 +268,7 @@ test("Current checkout switches to a new worktree and sends the chosen base bran
   if (!(context instanceof HTMLElement)) throw new Error("the composer has no context row");
   expect(context.textContent).toContain(project.name);
   expect(context.textContent).toContain("Current checkout");
-  expect(context.querySelector(".task-composer-branch")?.textContent).toBe("main");
+  await vi.waitFor(() => expect(checkoutRowBranch()?.textContent).toBe("main"));
   expect(context.textContent).not.toContain(project.path);
   expect(getComputedStyle(context).flexWrap).toBe("nowrap");
 
