@@ -1,7 +1,6 @@
 export {
   AgentLaunchPicker,
   ChatSupportNotice,
-  LaunchViewControls,
   launchPickerInstances,
 } from "./agent-launch-picker.tsx";
 export {
