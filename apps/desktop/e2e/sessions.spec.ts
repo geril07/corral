@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 import {
   addProject,
+  chooseTaskProject,
   createRepo,
   createTerminalTask,
   newTaskView,
@@ -70,6 +71,7 @@ test("an agent session is started, stopped and restarted, and a running one come
   // A pi agent that exited must stay stopped across the restart.
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyT");
+  await chooseTaskProject(window);
   await expect(titleField(window)).toBeFocused();
   await window.getByRole("combobox", { name: /^Agent / }).click();
   await window.getByRole("listbox").getByRole("option", { name: "pi", exact: true }).click();
