@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   addProject,
+  chooseTaskProject,
   createRepo,
   newTaskView,
   openedWindow,
@@ -47,6 +48,7 @@ view = "terminal"
   // primary session with the chosen profile.
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyT");
+  await chooseTaskProject(window);
   await expect(titleField(window)).toBeFocused();
   await window.getByRole("combobox", { name: /^Agent / }).click();
   const profile = window.getByRole("listbox").getByRole("option", { name: "Claude sonnet" });
