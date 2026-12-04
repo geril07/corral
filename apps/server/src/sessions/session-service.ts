@@ -587,8 +587,18 @@ export class SessionService {
             if (!chatWasLive) await this.#rollbackChatAttach(id);
             throw error;
           }
-          await this.#retireTerminal(id);
         }
+        if (target === "chat") {
+          // The native conversation may have changed model while the terminal was shown. Read it
+          // before anything can drain or send on the choice stored before the handoff.
+          try {
+            await this.#chat.reconcileHandoff(id);
+          } catch (error) {
+            if (!chatWasLive) await this.#rollbackChatAttach(id);
+            throw error;
+          }
+        }
+        if (target === "chat" && terminalWasAlive) await this.#retireTerminal(id);
         this.#store.setView(id, target);
         const activity = this.#live.get(id)?.openCodeActivity;
         if (target === "terminal" && activity !== undefined)

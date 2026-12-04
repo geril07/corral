@@ -10,6 +10,9 @@ import { frontendArgs, sessionsOf } from "../../test/session-helpers.ts";
 import { isRecord } from "../../test/json.ts";
 import { useServer, within } from "../../test/server-fixture.ts";
 import type { Launch } from "../../test/fake-agents.ts";
+import { SqliteChatChoices } from "./sqlite-chat-choices.ts";
+import type { ChatChoiceScope } from "./chat-choices.ts";
+import { openDatabase } from "../storage/database.ts";
 
 const server = useServer({
   chat: { dialogTimeoutMs: 2000, readyTimeoutMs: 6000, exitGraceMs: 400, writerWaitMs: 2000 },
@@ -23,6 +26,21 @@ beforeEach(() => {
 });
 
 type Api = Awaited<ReturnType<typeof server.rpc>>;
+
+/** Seeds a row the way a live agent's read-back would, for tests about shared reads, not writes. */
+function seedConfirmedMemory(
+  dataDir: string,
+  scope: ChatChoiceScope,
+  model: { provider: string | null; id: string },
+  level: string,
+): void {
+  const db = openDatabase(dataDir);
+  try {
+    new SqliteChatChoices(db).rememberLevel(scope, model, level);
+  } finally {
+    db.close();
+  }
+}
 
 async function codexTask(view: "chat" | "terminal", prompt = "stream please", projectId?: string) {
   const project = projectId === undefined ? (await addProject(server)).project : { id: projectId };
@@ -531,7 +549,7 @@ test("an unoffered Codex launch effort cannot overwrite an existing preference",
   await untilChat(api, session.id, (view) => view.state.turn === "settled", "the first turn");
   const model = { provider: "stub", id: "stub-two" };
   const scope = { kind: "codex" as const, profileId: null };
-  await api.models.rememberThinking({ scope, context: { projectId }, model, level: "high" });
+  seedConfirmedMemory(server.dataDir, scope, model, "high");
   const task = await api.tasks.create({
     projectId,
     prompt: "do not send invalid effort",
@@ -556,9 +574,8 @@ test("a captured remembered Codex choice does not overwrite a newer client's pre
   const other = await server.rpc();
   const scope = { kind: "codex" as const, profileId: null };
   const model = { provider: "stub", id: "stub-two" };
-  const memoryInput = { scope, context: { projectId }, model };
-  await api.models.rememberThinking({ ...memoryInput, level: "high" });
-  await other.models.rememberThinking({ ...memoryInput, level: "low" });
+  seedConfirmedMemory(server.dataDir, scope, model, "high");
+  seedConfirmedMemory(server.dataDir, scope, model, "low");
   const task = await api.tasks.create({
     projectId,
     prompt: "captured high",

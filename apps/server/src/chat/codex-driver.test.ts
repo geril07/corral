@@ -167,6 +167,19 @@ test("a successful catalog without the configured model is not a catalog failure
   }
 });
 
+test("reconcileNativeSelection re-reads the thread instead of keeping a stale chat model", async () => {
+  const h = await harness();
+  try {
+    const { timeline } = await h.open({ model: "stub-two", provider: "stub" });
+    await until(() => timeline.state.model?.id === "stub-two", "the thread's model");
+    timeline.setState({ model: { provider: "stub", id: "stale", name: "Stale" } });
+    await h.drivers[0]!.reconcileNativeSelection();
+    expect(timeline.state.model).toMatchObject({ provider: "stub", id: "stub-two" });
+  } finally {
+    await h.close();
+  }
+});
+
 test("a successful empty catalog is ready and keeps the configured model", async () => {
   const h = await harness();
   const emptyFile = join(agents.codexHome, "catalog-empty");

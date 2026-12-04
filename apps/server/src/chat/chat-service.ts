@@ -95,6 +95,8 @@ interface TurnControl {
   /** The agent and profile a thinking level is remembered under; fixed for the session. */
   scope: ChatChoiceScope;
   selection: ChatModelSelection | null;
+  /** Increments when a client explicitly chooses; a handoff does not drop a choice made during it. */
+  selectionRevision: number;
   /** The part of `selection` the live driver has not confirmed; never persisted. */
   selectionIssue: ChatSelectionIssue | null;
   queue: ChatQueuedMessage[];
@@ -132,6 +134,17 @@ interface TurnControl {
   recoveryAgain: boolean;
   /** The selection this launch already tried and failed to apply, so it is not retried in a loop. */
   failedSelection: string | null;
+  /**
+   * A terminal-to-chat attach holds later sends and queued work until the native session's current
+   * model has been read and any pre-terminal choice has been dropped. It is never persisted.
+   */
+  handoffPending: boolean;
+  /**
+   * A reconciled handoff leaves the native model in charge until the user chooses one. Prompts and
+   * queued rows then carry no model or effort override, so an OpenCode variant or a Codex effort is
+   * not rewritten merely because chat attached.
+   */
+  inheritNative: boolean;
   unsubscribe: () => void;
 }
 
@@ -189,7 +202,12 @@ export class ChatService {
   readonly #boundaryWaitMs: number;
   readonly #choices: ChatChoiceStore;
   readonly #memoryEpochs = new Map<string, number>();
-  readonly #pendingInitialMemory = new Map<
+  /**
+   * An explicit level whose native confirmation has not arrived yet, by session. It is written to
+   * the shared memory only when the live driver confirms the same choice; a refusal, a catalog
+   * check, a remembered level or a newer memory write never produces one.
+   */
+  readonly #pendingMemory = new Map<
     string,
     { scope: ChatChoiceScope; selection: ChatModelSelection; epoch: number }
   >();
@@ -232,19 +250,19 @@ export class ChatService {
     remember: boolean,
   ): void {
     this.#choices.setSelection(sessionId, selection);
-    if (remember && selection.level !== null) {
-      if (scope.kind === "pi") {
-        this.#pendingInitialMemory.set(sessionId, {
-          scope,
-          selection,
-          epoch: this.#memoryEpoch(scope, selection.model),
-        });
-      } else this.rememberLevel(scope, selection.model, selection.level);
+    // Only pi exposes a pre-launch path whose live driver can read the level back. Codex's catalog
+    // check and outgoing effort are not confirmation, so its explicit launch choice is not saved.
+    if (remember && selection.level !== null && scope.kind === "pi") {
+      this.#pendingMemory.set(sessionId, {
+        scope,
+        selection,
+        epoch: this.#memoryEpoch(scope, selection.model),
+      });
     }
   }
 
   cancelInitialSelection(sessionId: string): void {
-    this.#pendingInitialMemory.delete(sessionId);
+    this.#pendingMemory.delete(sessionId);
   }
 
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {
@@ -261,18 +279,38 @@ export class ChatService {
     return this.#memoryEpochs.get(`${modelScopeKey(scope)}\n${modelKey(model)}`) ?? 0;
   }
 
-  #confirmInitialMemory(control: TurnControl, selection: ChatModelSelection): void {
-    const pending = this.#pendingInitialMemory.get(control.sessionId);
-    if (pending === undefined || selectionKey(pending.selection) !== selectionKey(selection))
-      return;
-    this.#pendingInitialMemory.delete(control.sessionId);
+  /**
+   * Arms a memory write for an explicit choice that the driver will actually apply and read back.
+   * A driver that only validates against a catalog (`prepareSelection`) has no native confirmation,
+   * so its explicit level is not armed and never replaces the scoped memory.
+   */
+  #pendingMemoryFor(
+    control: TurnControl,
+    driver: ChatDriver,
+    selection: ChatModelSelection,
+    explicit: boolean,
+  ): void {
+    if (!explicit || selection.level === null || driver.prepareSelection !== undefined) return;
+    this.#pendingMemory.set(control.sessionId, {
+      scope: control.scope,
+      selection,
+      epoch: this.#memoryEpoch(control.scope, selection.model),
+    });
+  }
+
+  #confirmMemory(control: TurnControl, selection: ChatModelSelection): void {
+    const pending = this.#pendingMemory.get(control.sessionId);
     if (
-      selection.level !== null &&
-      control.selection !== null &&
-      selectionKey(control.selection) === selectionKey(selection) &&
-      this.#memoryEpoch(pending.scope, selection.model) === pending.epoch
+      pending === undefined ||
+      pending.selection.level === null ||
+      selectionKey(pending.selection) !== selectionKey(selection)
     )
-      this.rememberLevel(pending.scope, selection.model, selection.level);
+      return;
+    this.#pendingMemory.delete(control.sessionId);
+    // Another client's confirmed choice landed while this one waited for the native answer; the
+    // stale confirmation must not replace it.
+    if (this.#memoryEpoch(pending.scope, selection.model) !== pending.epoch) return;
+    this.rememberLevel(pending.scope, selection.model, pending.selection.level);
   }
 
   /**
@@ -453,6 +491,52 @@ export class ChatService {
       await driver.whenReady();
     } catch (error) {
       throw new ChatLaunchError(messageOf(error));
+    }
+  }
+
+  /**
+   * Reconciles a terminal-to-chat attach with the native session it joins. The terminal may have
+   * changed the model while chat was not the shown view, so the live frontend re-reads the agent's
+   * current setting (not a catalog or an earlier assistant item). The pre-terminal choice is then
+   * dropped from both live and durable state, and later sends inherit the native session instead
+   * of writing the stale value. The queue keeps the selections its rows captured.
+   *
+   * The attach is blocked until this finishes: re-projection or a concurrent send must not apply
+   * the old choice while the authoritative read is in flight.
+   */
+  async reconcileHandoff(sessionId: string): Promise<void> {
+    const driver = this.#drivers.get(sessionId);
+    if (driver === undefined || driver.closed) return;
+    const control = this.#turns.get(sessionId);
+    if (control === undefined || control.driver !== driver) return;
+    control.handoffPending = true;
+    const revision = control.selectionRevision;
+    try {
+      await this.#serialize(control, async () => {
+        try {
+          await driver.reconcileNativeSelection?.();
+        } catch {
+          // The driver reports an unreadable native session as `model: null`. A read that threw
+          // still means the old choice is not evidence, so it is dropped below either way.
+        }
+        if (control.selectionRevision === revision) {
+          control.selection = null;
+          // A successful attach adopts the native state; a failed one never reaches here, so a
+          // choice that was live before the terminal stays durable instead of being lost.
+          this.#choices.clearSelection(sessionId);
+          this.cancelInitialSelection(sessionId);
+          control.selectionIssue = null;
+          control.failedSelection = null;
+        }
+        control.handoffPending = false;
+        control.inheritNative = true;
+        this.#publish(control);
+        if (!driver.closed) this.#scheduleDrive(control);
+      });
+    } catch {
+      // The frontend was replaced while the read was in flight; its successor starts without this
+      // control and has nothing to unblock.
+      if (this.#turns.get(sessionId) === control) control.handoffPending = false;
     }
   }
 
@@ -659,14 +743,15 @@ export class ChatService {
       const selection: ChatModelSelection = { model, level: level ?? remembered };
       if (level !== undefined && driver.prepareSelection !== undefined)
         await driver.prepareSelection(selection, { forDispatch: false });
-      // An explicit level is the user's memory even if applying it fails now; a remembered one is
-      // already there. The stored selection keeps the request either way; `selectionIssue` is what
-      // says the live driver has not confirmed it.
+      // An explicit level is remembered only after the live agent confirms it. A catalog check, a
+      // deferred choice, a refusal and a remembered level are not confirmation; the stored
+      // selection keeps the request either way, and `selectionIssue` says what is unconfirmed.
       this.cancelInitialSelection(subject.sessionId);
-      if (level !== undefined) this.rememberLevel(control.scope, model, level);
+      this.#pendingMemoryFor(control, driver, selection, level !== undefined);
       if (control.selection === null || selectionKey(control.selection) !== selectionKey(selection))
         control.selectionIssue = null;
       control.selection = selection;
+      control.selectionRevision += 1;
       control.failedSelection = null;
       this.#choices.setSelection(subject.sessionId, selection);
       this.#publish(control);
@@ -714,10 +799,11 @@ export class ChatService {
       if (driver.prepareSelection !== undefined)
         await driver.prepareSelection(selection, { forDispatch: false });
       this.cancelInitialSelection(subject.sessionId);
-      this.rememberLevel(control.scope, model, level);
+      this.#pendingMemoryFor(control, driver, selection, true);
       if (control.selection === null || selectionKey(control.selection) !== selectionKey(selection))
         control.selectionIssue = null;
       control.selection = selection;
+      control.selectionRevision += 1;
       control.failedSelection = null;
       this.#choices.setSelection(subject.sessionId, selection);
       this.#publish(control);
@@ -765,7 +851,12 @@ export class ChatService {
       driver,
       sessionId: request.sessionId,
       scope: { kind: request.kind, profileId: request.profileId ?? null },
-      selection: this.#choices.selection(request.sessionId),
+      // A handoff attaches to a conversation another frontend has been driving; its native model
+      // is the authority, not the choice saved before the terminal. Queue rows keep their own
+      // captured selections and are not touched.
+      selection:
+        request.existingConversation === true ? null : this.#choices.selection(request.sessionId),
+      selectionRevision: 0,
       selectionIssue: null,
       queue,
       ready: false,
@@ -791,6 +882,8 @@ export class ChatService {
       recoveryQueued: false,
       recoveryAgain: false,
       failedSelection: null,
+      handoffPending: request.existingConversation === true,
+      inheritNative: false,
       unsubscribe: () => undefined,
     };
     this.#turns.set(request.sessionId, control);
@@ -1166,6 +1259,7 @@ export class ChatService {
     const terminalLive =
       typeof control.terminalLive === "function" ? control.terminalLive() : control.terminalLive;
     return (
+      control.handoffPending ||
       control.initialPending ||
       control.attempt !== null ||
       (!options.ignoreSharedTerminal && control.sharedTerminal && terminalLive) ||
@@ -1182,13 +1276,23 @@ export class ChatService {
     );
   }
 
+  /**
+   * What a new prompt or queued row captures: the session's explicit choice, or the model the live
+   * frontend confirmed. After a handoff the native session is in charge, so no override is captured
+   * until the user chooses a model again. Codex already used the native path because an omitted
+   * effort must not inherit a level from the previous turn.
+   */
+  #entrySelection(control: TurnControl): ChatModelSelection | null {
+    if (control.selection !== null) return control.selection;
+    if (control.inheritNative || control.scope.kind === "codex") return null;
+    return appliedSelection(control.driver);
+  }
+
   #createEntry(control: TurnControl, text: string, id = `queued:${newId()}`): ChatQueuedMessage {
     const entry: ChatQueuedMessage = {
       id,
       text,
-      selection:
-        control.selection ??
-        (control.scope.kind === "codex" ? null : appliedSelection(control.driver)),
+      selection: this.#entrySelection(control),
       status: "queued",
     };
     this.#choices.enqueue(control.sessionId, entry);
@@ -1433,7 +1537,7 @@ export class ChatService {
         record(issue);
         throw new ChatReasoningUnsupportedError(level, mentionOf(issue));
       }
-      this.#confirmInitialMemory(control, selection);
+      this.#confirmMemory(control, selection);
       record(null);
       return null;
     } finally {
@@ -1503,7 +1607,7 @@ export class ChatService {
       const message: ChatQueuedMessage = {
         id: `queued:${newId()}`,
         text,
-        selection: control.selection ?? appliedSelection(driver),
+        selection: this.#entrySelection(control),
         status: "queued",
       };
       this.#choices.enqueue(subject.sessionId, message);

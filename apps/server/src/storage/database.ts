@@ -99,6 +99,13 @@ export const MIGRATIONS: readonly Migration[] = [
      ) STRICT;
      CREATE INDEX IF NOT EXISTS chat_queue_by_session ON chat_queue(session_id);`);
   },
+  // A thinking level is only usable if the live agent confirmed the explicit choice. Rows the
+  // draft persisted from a catalog check (or from an earlier build) have no such evidence, so the
+  // default marks them unconfirmed and they stay as data without being applied.
+  (db) => {
+    if (!tableHasColumn(db, "chat_thinking_memory", "confirmed"))
+      db.exec("ALTER TABLE chat_thinking_memory ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0");
+  },
 ];
 
 /** Whether `table` already has `column`; the guard a conditional schema step writes. */

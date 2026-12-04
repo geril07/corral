@@ -369,19 +369,11 @@ export function createRpcRouter({
       thinking: os.models.thinking.handler(({ input }) =>
         chat.rememberedLevel(input.scope, input.model),
       ),
-      rememberThinking: os.models.rememberThinking.handler(async ({ input, errors }) => {
-        if (input.scope.kind !== "pi" && input.scope.kind !== "codex")
-          throw errors.MODEL_THINKING_UNAVAILABLE();
-        const catalog = await modelCatalog.catalog(input);
-        if (catalog.status !== "ready") throw errors.MODEL_THINKING_UNCONFIRMED();
-        const model = catalog.models.find(
-          (candidate) =>
-            candidate.provider === input.model.provider && candidate.id === input.model.id,
-        );
-        if (model?.reasoningLevels === undefined) throw errors.MODEL_THINKING_UNCONFIRMED();
-        if (!model.reasoningLevels.includes(input.level)) throw errors.MODEL_THINKING_UNAVAILABLE();
-        chat.rememberLevel(input.scope, input.model, input.level);
-        return { level: input.level };
+      rememberThinking: os.models.rememberThinking.handler(async ({ errors }) => {
+        // Availability is not confirmation: only the live agent's read-back of this exact choice
+        // may replace the scoped memory. This route has no session and no native answer, so it can
+        // no longer create one; the UI chooses through `chat.setModel`/`chat.setReasoning`.
+        throw errors.MODEL_THINKING_UNCONFIRMED();
       }),
     },
     config: {

@@ -245,10 +245,15 @@ const openCodeTuiReady =
 async function openCodeTuiInput(line: string): Promise<void> {
   await openCodeTuiReady;
   const prompt = /^prompt (.+)$/.exec(line)?.[1];
+  const model = /^model (\S+)\/(\S+)$/.exec(line);
   const session = `/${attachedSession}`;
   let response: Response;
   if (prompt !== undefined) {
     response = await openCodeTuiRequest(`${session}/prompt`, { text: prompt });
+  } else if (model !== null) {
+    response = await openCodeTuiRequest(`${session}/model`, {
+      model: { id: model[2]!, providerID: model[1]! },
+    });
   } else if (line === "allow") {
     response = await openCodeTuiRequest(`${session}/permission/per_1/reply`, { decision: "once" });
   } else if (line === "interrupt") {
@@ -368,7 +373,7 @@ function startTuiFake(): void {
       }
       if (
         openCodeTuiReady !== undefined &&
-        /^(prompt .+|allow|interrupt|(?:dis|re)connect-events)$/.test(line)
+        /^(prompt .+|model \S+\/\S+|allow|interrupt|(?:dis|re)connect-events)$/.test(line)
       ) {
         void openCodeTuiInput(line).catch(() => console.log(`fake opencode failed ${line}`));
         continue;

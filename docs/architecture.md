@@ -70,22 +70,27 @@ uncertainty stay visible, and formerly queued messages are not restarted. A busy
 and shared native servers without a correlated recovery boundary, remain blocked. Claude Code 2.1.330 echoed prompt UUIDs in
 two isolated turns with a local model stub; a version or turn without an echo remains unconfirmed.
 This is at-most-once dispatch from Corral, not exactly-once execution.
-The user's last explicit thinking level is remembered per agent, profile and model; a level the live
-driver no longer offers stays remembered without being applied or replaced, and a failed discovery
-is not evidence that it was removed. While the live report does not offer it, the session state says
-so and the server refuses to start a turn on that selection rather than delivering it on another
-level. The choice is separate from the launch snapshot on purpose: the snapshot records how the
-conversation was opened, while these rows record what its next turn should run. pi resumes without
-the snapshot's model flags; otherwise the original launch choice can override the conversation's
-subsequent choice. A selection without an explicit or remembered level sends no thinking command;
-it does not claim that a native default is known or that an existing level was reset. Pi 1.5.2 and
-1.6.0 reset to the configured native level when `set_model` runs, but the reported level rather
-than an assumed cross-version reset remains the evidence for the running model.
-Before starting a pi or Codex chat, explicit levels are saved only against a fresh scoped catalog;
-the live driver confirms the model and level again before the first prompt. A remembered level is
-restored only when the new frontend reports that it is offered. Other agents do not yet expose this
-pre-launch thinking path. A session row and its selection precede frontend startup so a fast initial
-prompt cannot outrun their durable records.
+The user's last explicit thinking level is remembered per agent, profile and model, but only after
+the live agent confirms that exact choice: pi's read-back, or Claude's accepted set command. A
+catalog answer, a refusal, a remembered or fallback level, an automatically reused selection, and a
+confirmation for another choice never replace it. Codex has no exact read-back for an effort, so its
+explicit level is not remembered. Rows written before that provenance existed stay as data but are
+not applied, so the queue and task records survive without an unconfirmed level becoming a choice. A
+level the live driver no longer offers stays remembered without being applied or replaced, and a
+failed discovery is not evidence that it was removed. While the live report does not offer it, the
+session state says so and the server refuses to start a turn on that selection rather than
+delivering it on another level. The choice is separate from the launch snapshot on purpose: the
+snapshot records how the conversation was opened, while these rows record what its next turn should
+run. pi resumes without the snapshot's model flags; otherwise the original launch choice can
+override the conversation's subsequent choice. A selection without an explicit or remembered level
+sends no thinking command; it does not claim that a native default is known or that an existing
+level was reset. Pi 1.5.2 and 1.6.0 reset to the configured native level when `set_model` runs, but
+the reported level rather than an assumed cross-version reset remains the evidence for the running
+model.
+Before starting a pi chat, an explicit level is held until the live driver reads it back; a
+remembered level is restored only when the new frontend reports that it is offered. Other agents do
+not yet expose this pre-launch thinking path. A session row and its selection precede frontend
+startup so a fast initial prompt cannot outrun their durable records.
 
 Codex 0.166.0's `turn/start` model and effort overrides affect subsequent turns as well. In an
 isolated local-provider probe, an omitted effort inherited the previous turn's explicit effort even
@@ -102,8 +107,13 @@ for example, does not lock its session file. Switching such a busy session can l
 state. For a both-live driver, two frontends may instead be clients of the same agent server.
 Switching such a session from an idle terminal to chat waits for chat's own readiness before the
 terminal leg is closed, so a failed attach leaves the terminal as it was; the terminal view then
-starts a fresh client on the same conversation. Use the driver's declared capabilities rather than
-applying one rule to every agent.
+starts a fresh client on the same conversation. That attach also reads the native session's current
+model, because the terminal may have changed it while chat was not shown. The native model wins over
+the choice saved before the terminal; the saved next-turn choice is dropped from live and durable
+state, while queued rows keep the selection each captured. If the native model cannot be read, the
+session reports no model and later sends inherit the native session without a model or effort
+override. An explicit choice made after the handoff applies normally. Use the driver's declared
+capabilities rather than applying one rule to every agent.
 
 OpenCode shares one server among sessions of a Corral run. The first client starts it with that
 launch's command, working directory and environment; subsequent clients join it. Sessions use
@@ -117,10 +127,10 @@ An OpenCode terminal launch and chat prompt dispatch reserve the session against
 the terminal is live or the dispatch's receipt has answered (accepted, refused or unknown). Unknown
 prompt delivery remains a durable refusal to open the terminal, including without a chat frontend.
 An ambiguous model-switch response is different: the prompt was not sent, but a late native write
-may still change the session. Both terminal launch and later chat dispatch are refused for that
-native server generation. The shared server's exit, not frontend exit or a later read, ends that
-model-write uncertainty. The 204 completion boundary is based on the OpenCode 2.2.5 source, not a
-cross-version promise.
+may still change the session. An unexpected 2xx answer to the 204-only switch is that case, not a
+refusal. Both terminal launch and later chat dispatch are refused for that native server generation.
+The shared server's exit, not frontend exit or a later read, ends that model-write uncertainty. The
+204 completion boundary is based on the OpenCode 2.2.5 source, not a cross-version promise.
 
 ## Workspace data
 

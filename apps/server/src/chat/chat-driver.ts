@@ -284,6 +284,13 @@ export interface ChatDriver {
     options: { forDispatch: boolean },
   ): Promise<void>;
   refreshModels?(): Promise<void>;
+  /**
+   * Re-reads the native session's current model for a terminal-to-chat attach. It must use the
+   * agent's own session state, not a catalog, a preference or an earlier assistant message. A read
+   * that cannot name the model sets the timeline's model to `null` rather than guessing. A driver
+   * that is not both-live may omit it.
+   */
+  reconcileNativeSelection?(): Promise<void>;
   /** On a resumed exclusive frontend, confirm native idle without inferring prior delivery. */
   recoverIdle?(): Promise<boolean>;
   abort(): Promise<void>;

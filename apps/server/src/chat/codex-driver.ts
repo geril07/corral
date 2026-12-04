@@ -368,6 +368,35 @@ export class CodexDriver implements ChatDriver {
     }
   }
 
+  /**
+   * The terminal may have changed the thread's model or effort while chat was not the shown view.
+   * `thread/resume` is the app-server's own current state for that exact thread; the catalog and
+   * `turn/start` parameters are not. A thread that cannot be read reports no model instead of
+   * keeping the stale one.
+   */
+  async reconcileNativeSelection(): Promise<void> {
+    if (this.#closed) return;
+    try {
+      const current = await this.#call("thread/resume", { threadId: this.#thread() });
+      if (this.#closed) return;
+      const thread = recordOf(current["thread"]) ?? {};
+      const id = stringOf(thread["model"]) ?? stringOf(current["model"]);
+      const provider =
+        stringOf(thread["modelProvider"]) ?? stringOf(current["modelProvider"]) ?? this.#provider;
+      if (id === undefined) {
+        this.timeline.setState({ model: null });
+        return;
+      }
+      this.#provider = provider;
+      this.#projection.sessionState({ id, provider });
+      const effort = current["reasoningEffort"] ?? thread["reasoningEffort"];
+      if (typeof effort === "string") this.timeline.setState({ reasoning: effort });
+      else if (effort === null) this.timeline.setState({ reasoning: null });
+    } catch {
+      if (!this.#closed) this.timeline.setState({ model: null });
+    }
+  }
+
   async setReasoning(level: string): Promise<void> {
     throw new ChatReasoningUnsupportedError(
       level,

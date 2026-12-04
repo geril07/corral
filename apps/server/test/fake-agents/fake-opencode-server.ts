@@ -8,8 +8,9 @@
 // a tool call (`stream`), a turn that keeps running until it is interrupted (`hold`), or a turn
 // that asks for permission first (`ask`). No model is called and no network is touched.
 // `POST …/model` updates the session's reported model and is journalled; a `model-switch-mode`
-// file holding `fail` answers it with 400, `error` with a 500 body, `lost` writes then drops the
-// response, and `hold` keeps the request open until the file changes. A `session-read-mode` file
+// file holding `fail` answers it with 400, `error` with a 500 body, `success` with a 200 JSON body
+// after applying it, `lost` writes then drops the response, and `hold` keeps the request open until
+// the file changes. A `session-read-mode` file
 // holding `fail` answers `GET /api/session/:id` with 500, the shape of a server that cannot report
 // the session.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -613,6 +614,14 @@ export function runFakeOpenCodeServer(options: {
         }
         if (mode === "error") {
           json(response, 500, { message: "provider secret should not be shown" });
+          return;
+        }
+        if (mode === "success") {
+          // A server that applied the write but answered a different 2xx shape. The client cannot
+          // tell whether the late write landed, so it must not treat this as a refusal.
+          session.model = model;
+          save(session);
+          json(response, 200, { applied: true, message: "provider secret should not be shown" });
           return;
         }
         if (mode === "hold") {

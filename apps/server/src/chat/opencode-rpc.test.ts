@@ -689,6 +689,54 @@ test("an ambiguous model-switch answer shows no provider text and is not retried
   }
 });
 
+test("an unexpected OpenCode 2xx model write is ambiguous, not a refusal or a retry", async () => {
+  const { api, session } = await openCodeTask();
+  await untilChat(
+    api,
+    session.id,
+    (view) => view.state.turn === "settled" && (view.state.queue?.length ?? 0) === 0,
+    "the first turn",
+  );
+  await api.chat.setModel({
+    sessionId: session.id,
+    model: { provider: "other", id: "other-model" },
+  });
+  await fakeScenario("model-switch-mode", "success");
+  try {
+    await api.chat.send({ sessionId: session.id, text: "keep these words", mode: "prompt" });
+    const view = await untilChat(
+      api,
+      session.id,
+      (snapshot) =>
+        snapshot.state.queue?.some(
+          (entry) => entry.text === "keep these words" && entry.status === "undelivered",
+        ) === true,
+      "the ambiguous write",
+    );
+    // The prompt was never sent, the response body never reaches the client, and the write is not
+    // reported as a refusal that would let the queue or a later prompt try again.
+    expect(JSON.stringify(view.items)).not.toContain("provider secret");
+    expect(JSON.stringify(view.items)).toContain("the model switch outcome is unknown");
+    expect(JSON.stringify(view.state.queue)).not.toContain("provider secret");
+    expect((await modelSwitches()).filter((entry) => entry["mode"] === "success")).toHaveLength(1);
+    expect(
+      (await openCodeJournal())
+        .filter((entry) => entry["action"] === "prompt")
+        .map((entry) => entry["text"]),
+    ).toEqual(["stream please"]);
+    await expect(
+      api.chat.send({ sessionId: session.id, text: "do not send", mode: "prompt" }),
+    ).rejects.toMatchObject({ data: { reason: "turn-unconfirmed" } });
+    await expect(
+      api.sessions.setView({ id: session.id, view: "terminal", size: SIZE }),
+    ).rejects.toMatchObject({ data: { message: expect.stringContaining("model switch") } });
+    // The late write landed, so the native session keeps the model the ambiguous answer applied.
+    expect(await modelSwitches()).toHaveLength(1);
+  } finally {
+    await fakeScenario("model-switch-mode", "ok");
+  }
+});
+
 test("terminal opening is refused while a model switch is in flight", async () => {
   const { api, session, projectId } = await openCodeTask();
   await untilChat(
@@ -1075,6 +1123,79 @@ test("a prompt-free OpenCode terminal task continues in chat and returns on a ne
   ).toHaveLength(2);
   // Each message was sent once: the handoff and the return replayed nothing.
   expect((await promptsOf()).map((entry) => entry["text"])).toHaveLength(2);
+});
+
+test("an OpenCode return to chat adopts the terminal's model and drops the stale choice", async () => {
+  const { api, session } = await openCodeTerminalTask(null);
+  const first = await server.attach(session.terminalId!);
+  await first.waitForScreen("fake opencode ready");
+  const current = async () => sessionNow(api, session.id);
+  await expect.poll(async () => (await current())?.status?.state, { timeout: 10_000 }).toBe("idle");
+
+  // Chat first, with a choice that predates the terminal.
+  await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
+  const stale = { provider: "other", id: "other-model" };
+  await api.chat.setModel({ sessionId: session.id, model: stale });
+  await untilChat(
+    api,
+    session.id,
+    (view) => view.state.selection?.model.id === stale.id,
+    "the pre-terminal choice",
+  );
+
+  // The terminal switches the native session's model while chat stays live.
+  const terminal = await api.sessions.setView({ id: session.id, view: "terminal", size: SIZE });
+  const tui = await server.attach(terminal.terminalId!);
+  await tui.waitForScreen("fake opencode ready");
+  tui.type("model stub/stub-model\n");
+  await tui.waitForScreen("fake opencode accepted model stub/stub-model: 204");
+
+  const back = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
+  expect(back).toMatchObject({ view: "chat", terminalId: null, state: "running" });
+  const adopted = await untilChat(
+    api,
+    session.id,
+    (view) => view.state.model?.id === "stub-model" && view.state.selection === null,
+    "the terminal's native model",
+  );
+  expect(adopted.state.model).toMatchObject({ provider: "stub", id: "stub-model" });
+
+  // An ordinary prompt inherits the native session: no write for its already-current model.
+  const before = (await modelSwitches()).length;
+  await api.chat.send({ sessionId: session.id, text: "after the native switch", mode: "prompt" });
+  await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.items.some(
+        (item) => item.kind === "user-message" && item.text === "after the native switch",
+      ) && view.state.turn === "settled",
+    "the inherited-model turn",
+  );
+  expect((await modelSwitches()).length).toBe(before);
+
+  // A fresh explicit choice after the handoff works.
+  const chosen = { provider: "other", id: "other-model" };
+  await api.chat.setModel({ sessionId: session.id, model: chosen });
+  await api.chat.send({
+    sessionId: session.id,
+    text: "explicit after the native switch",
+    mode: "prompt",
+  });
+  await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.items.some(
+        (item) => item.kind === "user-message" && item.text === "explicit after the native switch",
+      ) && view.state.turn === "settled",
+    "the explicit-model turn",
+  );
+  expect(
+    (await modelSwitches()).some(
+      (entry) => isRecord(entry["model"]) && entry["model"]["id"] === "other-model",
+    ),
+  ).toBe(true);
 });
 
 test("a failed OpenCode chat attach leaves the terminal and its PTY unchanged", async () => {

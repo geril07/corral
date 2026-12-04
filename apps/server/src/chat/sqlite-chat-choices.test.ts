@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { modelKey, modelScopeKey } from "@corral/protocol/models";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import { openDatabase } from "../storage/database.ts";
 import { SqliteChatChoices } from "./sqlite-chat-choices.ts";
@@ -112,6 +113,31 @@ test("a row without a captured selection is a message that still runs on the dri
     expect(choices.queue(sessionId)).toEqual([
       { id: "queued:no-choice", text: "plain", selection: null, status: "queued" },
     ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("a thinking row without native confirmation is kept but never applied", () => {
+  const db = openDatabase(dataDir);
+  try {
+    const scope = { kind: "pi" as const, profileId: null };
+    const model = { provider: "stub", id: "stub-1" };
+    db.prepare(
+      `INSERT INTO chat_thinking_memory (scope, model, level, updated_at) VALUES (?, ?, ?, ?)`,
+    ).run(modelScopeKey(scope), modelKey(model), "high", 1);
+
+    const choices = new SqliteChatChoices(db);
+    // The draft's row predates provenance: it is data, not the agent's confirmation.
+    expect(choices.rememberedLevel(scope, model)).toBeNull();
+    expect(
+      db
+        .prepare("SELECT level FROM chat_thinking_memory WHERE scope = ?")
+        .get(modelScopeKey(scope)),
+    ).toMatchObject({ level: "high" });
+
+    choices.rememberLevel(scope, model, "low");
+    expect(choices.rememberedLevel(scope, model)).toBe("low");
   } finally {
     db.close();
   }

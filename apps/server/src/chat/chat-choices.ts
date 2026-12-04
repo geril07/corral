@@ -25,8 +25,11 @@ export interface ChatChoiceStore {
   /** The session's next-turn selection, or `null` when it has none. */
   selection(sessionId: string): ChatModelSelection | null;
   setSelection(sessionId: string, selection: ChatModelSelection): void;
-  /** The level last explicitly chosen for this scope and model, or `null` when none was. */
+  /** Drops the next-turn selection without touching the queue; a handoff adopts the native state. */
+  clearSelection(sessionId: string): void;
+  /** The level last explicitly chosen and confirmed for this scope and model, or `null`. */
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null;
+  /** Records an explicit level the live agent confirmed; never an availability answer. */
   rememberLevel(scope: ChatChoiceScope, model: ChatModelRef, level: string): void;
   /** The session's queued turns, oldest first. */
   queue(sessionId: string): ChatQueuedMessage[];
@@ -62,6 +65,10 @@ export class MemoryChatChoices implements ChatChoiceStore {
 
   setSelection(sessionId: string, selection: ChatModelSelection): void {
     this.#selections.set(sessionId, selection);
+  }
+
+  clearSelection(sessionId: string): void {
+    this.#selections.delete(sessionId);
   }
 
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {

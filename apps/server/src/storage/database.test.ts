@@ -163,6 +163,8 @@ test("a version-3 database from the chat branch gains launch data and keeps its 
       VALUES ('s', 't', 'pi', 'conversation', 'running', 2);
     INSERT INTO chat_queue (id, session_id, text, status, created_at)
       VALUES ('q', 's', 'queued before the upgrade', 'queued', 3);
+    INSERT INTO chat_thinking_memory (scope, model, level, updated_at)
+      VALUES ('s', 'm', 'high', 4);
   `);
 
   migrate(db, MIGRATIONS);
@@ -179,6 +181,10 @@ test("a version-3 database from the chat branch gains launch data and keeps its 
     text: "queued before the upgrade",
     status: "queued",
   });
+  // A draft row had no native confirmation; the upgrade marks it so instead of applying it.
+  expect(
+    db.prepare("SELECT level, confirmed FROM chat_thinking_memory WHERE scope = 's'").get(),
+  ).toEqual({ level: "high", confirmed: 0 });
   db.close();
 });
 

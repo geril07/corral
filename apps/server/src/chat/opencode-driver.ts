@@ -303,6 +303,29 @@ export class OpenCodeDriver implements ChatDriver {
   }
 
   /**
+   * A terminal may have switched the native session's model while chat stayed live. Read the
+   * session itself; a catalog or the last assistant message is not that fact. An unreadable
+   * session reports no model instead of keeping a stale one.
+   */
+  async reconcileNativeSelection(): Promise<void> {
+    if (this.#closed) return;
+    try {
+      const current = await this.#sessionModel();
+      if (this.#closed) return;
+      const existing = this.timeline.state.model;
+      this.timeline.setState({
+        model: {
+          provider: current.provider,
+          id: current.id,
+          name: existing !== null && sameModelRef(existing, current) ? existing.name : current.id,
+        },
+      });
+    } catch {
+      if (!this.#closed) this.timeline.setState({ model: null });
+    }
+  }
+
+  /**
    * Applies a prompt's own model before its text: the service prepared it at the boundary, and a
    * prepared choice that names another model proves the two calls are out of step, so the turn is
    * refused instead of running on either. The session's current model is read first: a switch for
@@ -387,8 +410,12 @@ export class OpenCodeDriver implements ChatDriver {
       );
     } catch (error) {
       // A 4xx is the server answering and refusing the write, so nothing changed. A lost
-      // connection, a 5xx or an unexpected success status may have applied it before the answer
-      // went missing, and only the native server's own generation can end that doubt.
+      // connection, a 5xx or an unexpected 2xx may have applied it before the answer went missing,
+      // and only the native server's own generation can end that doubt.
+      if (error instanceof OpenCodeHttpError && error.unexpectedSuccess) {
+        this.#request.onModelWriteUnknown?.();
+        throw new ChatRefusalError("the model switch outcome is unknown; the message was not sent");
+      }
       if (error instanceof OpenCodeHttpError && error.status < 500 && error.status !== 408)
         throw new ChatRefusalError(messageOf(error));
       this.#request.onModelWriteUnknown?.();
@@ -829,7 +856,10 @@ export class OpenCodeDriver implements ChatDriver {
     if (expectedStatus !== undefined && response.status !== expectedStatus)
       throw new OpenCodeHttpError(
         response.status,
-        "the opencode server gave an unexpected response",
+        response.ok
+          ? "the opencode server answered with an unexpected success status"
+          : "the opencode server gave an unexpected response",
+        response.ok,
       );
     if (response.status === 204) return undefined;
     const text = await response.text();
@@ -845,11 +875,14 @@ export class OpenCodeDriver implements ChatDriver {
 /** A non-2xx answer from the server; `status` lets a caller tell a missing session from a dead one. */
 class OpenCodeHttpError extends Error {
   readonly status: number;
+  /** A 2xx where the caller expected a different success status: the write may have succeeded. */
+  readonly unexpectedSuccess: boolean;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, unexpectedSuccess = false) {
     super(message);
     this.name = "OpenCodeHttpError";
     this.status = status;
+    this.unexpectedSuccess = unexpectedSuccess;
   }
 }
 

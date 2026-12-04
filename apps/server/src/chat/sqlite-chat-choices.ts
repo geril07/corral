@@ -61,9 +61,15 @@ export class SqliteChatChoices implements ChatChoiceStore {
       .run(sessionId, JSON.stringify(selection), Date.now());
   }
 
+  clearSelection(sessionId: string): void {
+    this.#db.prepare("DELETE FROM chat_session_selections WHERE session_id = ?").run(sessionId);
+  }
+
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {
     const row = this.#db
-      .prepare("SELECT level FROM chat_thinking_memory WHERE scope = ? AND model = ?")
+      .prepare(
+        "SELECT level FROM chat_thinking_memory WHERE scope = ? AND model = ? AND confirmed = 1",
+      )
       .get(modelScopeKey(scope), modelKey(model));
     return typeof row?.["level"] === "string" ? row["level"] : null;
   }
@@ -71,9 +77,10 @@ export class SqliteChatChoices implements ChatChoiceStore {
   rememberLevel(scope: ChatChoiceScope, model: ChatModelRef, level: string): void {
     this.#db
       .prepare(
-        `INSERT INTO chat_thinking_memory (scope, model, level, updated_at) VALUES (?, ?, ?, ?)
+        `INSERT INTO chat_thinking_memory (scope, model, level, confirmed, updated_at)
+         VALUES (?, ?, ?, 1, ?)
          ON CONFLICT(scope, model) DO UPDATE SET level = excluded.level,
-           updated_at = excluded.updated_at`,
+           confirmed = 1, updated_at = excluded.updated_at`,
       )
       .run(modelScopeKey(scope), modelKey(model), level, Date.now());
   }

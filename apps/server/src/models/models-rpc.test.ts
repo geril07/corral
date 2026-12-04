@@ -1,5 +1,6 @@
 import { defaultModelPolicy, modelVisible, ModelPreferences } from "@corral/protocol/models";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import type { ChatModelRef } from "@corral/protocol/chat";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { expect, test, vi } from "vite-plus/test";
@@ -7,11 +8,29 @@ import { useServer, within } from "../../test/server-fixture.ts";
 import { useFakeAgents } from "../../test/fake-agents.ts";
 import { addProject } from "../../test/project-fixture.ts";
 import { processExists, sessionsOf } from "../../test/session-helpers.ts";
+import { SqliteChatChoices } from "../chat/sqlite-chat-choices.ts";
+import type { ChatChoiceScope } from "../chat/chat-choices.ts";
+import { openDatabase } from "../storage/database.ts";
 
 const server = useServer({ modelCatalogTimeoutMs: 2000 });
 const agents = useFakeAgents();
 const scope = { kind: "pi" as const, profileId: null };
 const codexScope = (profileId: string) => ({ kind: "codex" as const, profileId });
+
+/** Seeds a row the way a live agent's read-back would, for tests about shared reads, not writes. */
+function seedConfirmedMemory(
+  dataDir: string,
+  choiceScope: ChatChoiceScope,
+  model: ChatModelRef,
+  level: string,
+): void {
+  const db = openDatabase(dataDir);
+  try {
+    new SqliteChatChoices(db).rememberLevel(choiceScope, model, level);
+  } finally {
+    db.close();
+  }
+}
 
 test("shared preferences watch/save conflict and survive restart without native launches", async () => {
   await mkdir(server.configDir, { recursive: true });
@@ -163,33 +182,31 @@ test("new discovery models obey saved provider rules; failed refresh keeps inven
   expect(JSON.stringify(stale)).not.toContain("secret-native-diagnostic");
 });
 
-test("pre-launch thinking memory is shared and rejects stale or unavailable native levels", async () => {
+test("pre-launch thinking memory requires native confirmation and is shared once confirmed", async () => {
   const { project } = await addProject(server, "thinking-memory");
   const a = await server.rpc();
   const b = await server.rpc();
   const input = { scope, context: { projectId: project.id } };
   const model = { provider: "stub", id: "stub-2" };
-  await expect(a.models.rememberThinking({ ...input, model, level: "low" })).rejects.toMatchObject({
-    code: "MODEL_THINKING_UNAVAILABLE",
-  });
-  await a.models.rememberThinking({ ...input, model, level: "high" });
+  expect((await a.models.catalog(input)).status).toBe("ready");
+  // A catalog answer (or a failed discovery) is not the agent confirming this exact choice.
+  await expect(a.models.rememberThinking({ ...input, model, level: "high" })).rejects.toMatchObject(
+    {
+      code: "MODEL_THINKING_UNCONFIRMED",
+    },
+  );
+  expect(await b.models.thinking({ scope, model })).toBeNull();
+  expect((await b.models.catalog(input)).rememberedThinking).toEqual([]);
+
+  seedConfirmedMemory(server.dataDir, scope, model, "high");
   expect((await b.models.catalog(input)).rememberedThinking).toContainEqual({
     model,
     level: "high",
   });
-  await mkdir(agents.piRpcHome, { recursive: true });
-  await writeFile(join(agents.piRpcHome, "catalog-error"), "");
-  expect((await a.models.catalog({ ...input, refresh: true })).status).toBe("stale");
-  await expect(b.models.rememberThinking({ ...input, model, level: "off" })).rejects.toMatchObject({
-    code: "MODEL_THINKING_UNCONFIRMED",
-  });
-  expect((await b.models.catalog(input)).rememberedThinking).toContainEqual({
-    model,
-    level: "high",
-  });
-  await rm(join(agents.piRpcHome, "catalog-error"));
+  await expect(b.models.thinking({ scope, model })).resolves.toBe("high");
   await server.restart();
   const resumed = await server.rpc();
+  await expect(resumed.models.thinking({ scope, model })).resolves.toBe("high");
   expect((await resumed.models.catalog(input)).rememberedThinking).toContainEqual({
     model,
     level: "high",
@@ -331,7 +348,7 @@ test("Codex discovery names the implicit OpenAI provider when native config omit
   expect(catalog.models[0]?.provider).toBe("openai");
 });
 
-test("Codex effort memory is shared, rejects unoffered and stale choices, and survives restart", async () => {
+test("Codex thinking memory is shared only after a native confirmation and survives restart", async () => {
   const { project } = await addProject(server, "codex memory");
   const a = await server.rpc();
   const b = await server.rpc();
@@ -341,18 +358,16 @@ test("Codex effort memory is shared, rejects unoffered and stale choices, and su
   };
   const model = { provider: "stub", id: "stub-two" };
   expect((await a.models.catalog(input)).status).toBe("ready");
-  await a.models.rememberThinking({ ...input, model, level: "high" });
+  // Codex's model list and outgoing effort are not a native confirmation of this exact level.
+  await expect(a.models.rememberThinking({ ...input, model, level: "high" })).rejects.toMatchObject(
+    {
+      code: "MODEL_THINKING_UNCONFIRMED",
+    },
+  );
+  expect(await b.models.thinking({ scope: input.scope, model })).toBeNull();
+
+  seedConfirmedMemory(server.dataDir, input.scope, model, "high");
   await expect(b.models.thinking({ scope: input.scope, model })).resolves.toBe("high");
-  await expect(b.models.rememberThinking({ ...input, model, level: "off" })).rejects.toMatchObject({
-    code: "MODEL_THINKING_UNAVAILABLE",
-  });
-  await mkdir(agents.codexHome, { recursive: true });
-  await writeFile(join(agents.codexHome, "catalog-error"), "");
-  expect((await b.models.catalog({ ...input, refresh: true })).status).toBe("stale");
-  await expect(b.models.rememberThinking({ ...input, model, level: "low" })).rejects.toMatchObject({
-    code: "MODEL_THINKING_UNCONFIRMED",
-  });
-  await rm(join(agents.codexHome, "catalog-error"));
   await server.restart();
   const resumed = await server.rpc();
   await expect(resumed.models.thinking({ scope: input.scope, model })).resolves.toBe("high");
@@ -396,7 +411,7 @@ env = [{ targetName = "DISCOVERY_ACCOUNT", fromEnv = "CODEX_PROFILE_TWO" }]
   ]);
   expect(catalogs.map((catalog) => catalog.status)).toEqual(["ready", "ready"]);
   expect(JSON.stringify(catalogs)).not.toContain("-secret");
-  await api.models.rememberThinking({ ...input("one"), model, level: "high" });
+  seedConfirmedMemory(server.dataDir, codexScope("one"), model, "high");
   expect(await api.models.thinking({ scope: codexScope("one"), model })).toBe("high");
   expect(await api.models.thinking({ scope: codexScope("two"), model })).toBeNull();
   expect(

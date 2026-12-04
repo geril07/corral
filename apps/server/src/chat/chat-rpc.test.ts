@@ -15,6 +15,9 @@ import { expect, test, vi } from "vite-plus/test";
 import { z } from "zod";
 import { floorPath } from "./sequence-floor.ts";
 import { recordWriter, writerPath } from "./writer-claim.ts";
+import { SqliteChatChoices } from "./sqlite-chat-choices.ts";
+import type { ChatChoiceScope } from "./chat-choices.ts";
+import { openDatabase } from "../storage/database.ts";
 import { useFakeAgents } from "../../test/fake-agents.ts";
 import { addProject, addTask } from "../../test/project-fixture.ts";
 import { useServer, within } from "../../test/server-fixture.ts";
@@ -31,6 +34,21 @@ const agents = useFakeAgents();
 const SIZE = { cols: 80, rows: 24 };
 
 type Api = Awaited<ReturnType<typeof server.rpc>>;
+
+/** Seeds a row the way a live agent's read-back would, for tests about shared reads, not writes. */
+function seedConfirmedMemory(
+  dataDir: string,
+  scope: ChatChoiceScope,
+  model: { provider: string | null; id: string },
+  level: string,
+): void {
+  const db = openDatabase(dataDir);
+  try {
+    new SqliteChatChoices(db).rememberLevel(scope, model, level);
+  } finally {
+    db.close();
+  }
+}
 
 /** The task's state in the watched feed, which is what the sidebar, board and header read. */
 async function taskStateOf(api: Api, taskId: string): Promise<Task["state"] | undefined> {
@@ -1200,12 +1218,7 @@ test("an unoffered direct pi launch cannot poison another session's thinking mem
   const api = await server.rpc();
   const scope = { kind: "pi" as const, profileId: null };
   const model = { provider: "stub", id: "stub-2" };
-  await api.models.rememberThinking({
-    scope,
-    context: { projectId: project.id },
-    model,
-    level: "high",
-  });
+  seedConfirmedMemory(server.dataDir, scope, model, "high");
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "keep unoffered pi prompt",
@@ -1233,48 +1246,6 @@ test("an unoffered direct pi launch cannot poison another session's thinking mem
     ).toEqual([]);
   } finally {
     await chat.close();
-  }
-});
-
-test("a direct pi choice cannot overwrite a newer client's memory while native confirmation waits", async () => {
-  vi.stubEnv("FAKE_PI_RPC_DIALOG", "none");
-  const { project } = await addProject(server, "pi-memory-race");
-  const api = await server.rpc();
-  const other = await server.rpc();
-  const scope = { kind: "pi" as const, profileId: null };
-  const model = { provider: "stub", id: "stub-2" };
-  await mkdir(agents.piRpcHome, { recursive: true });
-  await writeFile(join(agents.piRpcHome, "hold-thinking"), "");
-  try {
-    const task = await api.tasks.create({
-      projectId: project.id,
-      prompt: "captured pi high",
-      agent: { kind: "pi", view: "chat", model: "stub/stub-2", thinking: { model, level: "high" } },
-      workspace: { type: "main-worktree" },
-    });
-    const session = (await sessionsOf(api)).find((entry) => entry.id === task.primarySessionId)!;
-    await expect.poll(() => existsSync(join(agents.piRpcHome, "thinking-waiting"))).toBe(true);
-    await other.models.rememberThinking({
-      scope,
-      context: { projectId: project.id },
-      model,
-      level: "max",
-    });
-    await rm(join(agents.piRpcHome, "hold-thinking"));
-    const chat = follow(api, session.id);
-    try {
-      await chat.until((view) => view.state.turn === "settled", "the captured pi turn");
-      await expect
-        .poll(async () =>
-          (await piCommands(session.agentSessionId!)).find((entry) => entry.type === "prompt"),
-        )
-        .toMatchObject({ text: "captured pi high", level: "high" });
-      expect(await other.models.thinking({ scope, model })).toBe("max");
-    } finally {
-      await chat.close();
-    }
-  } finally {
-    await rm(join(agents.piRpcHome, "hold-thinking"), { force: true });
   }
 });
 

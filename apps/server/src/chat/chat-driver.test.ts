@@ -1,7 +1,9 @@
 import type {
   ChatAnswer,
   ChatDriverCapabilities,
+  ChatModel,
   ChatModelRef,
+  ChatModelSelection,
   ChatSessionState,
   ChatStreamMessage,
 } from "@corral/protocol/chat";
@@ -167,6 +169,67 @@ function echoRegistry(): Harness {
   const started: EchoDriver[] = [];
   return {
     registry: { ...CHAT_DRIVER_REGISTRY, claude: echoRegistration(started) },
+    started,
+  };
+}
+
+/**
+ * A both-live frontend whose start reports one model and whose handoff read reports another, the
+ * shape of a terminal changing the native model while chat stayed live. Its `send` keeps the
+ * per-turn selection so a test can say whether a plain prompt carried an override.
+ */
+class HandoffDriver extends EchoDriver {
+  readonly sent: string[] = [];
+  readonly sentSelections: (ChatModelSelection | null)[] = [];
+  readonly #initial: ChatModel;
+  readonly #native: ChatModel | null;
+
+  constructor(launch: ChatDriverStart, initial: ChatModel, native: ChatModel | null) {
+    super(launch);
+    this.#initial = initial;
+    this.#native = native;
+  }
+
+  override start(): void {
+    super.start();
+    this.timeline.setState({ model: this.#initial, models: [this.#initial] });
+  }
+
+  override send(
+    text: string,
+    mode: ChatSendMode,
+    selection?: ChatModelSelection | null,
+  ): ChatSendReceipt {
+    this.sent.push(text);
+    this.sentSelections.push(selection ?? null);
+    return super.send(text, mode);
+  }
+
+  async reconcileNativeSelection(): Promise<void> {
+    this.timeline.setState({
+      model: this.#native,
+      models: this.#native === null ? [] : [this.#native],
+    });
+  }
+}
+
+function handoffRegistry(
+  initial: ChatModel,
+  native: ChatModel | null,
+): { registry: ChatDriverRegistry; started: HandoffDriver[] } {
+  const started: HandoffDriver[] = [];
+  return {
+    registry: {
+      ...CHAT_DRIVER_REGISTRY,
+      claude: {
+        ...echoRegistration([]),
+        create: (launch) => {
+          const driver = new HandoffDriver(launch, initial, native);
+          started.push(driver);
+          return driver;
+        },
+      },
+    },
     started,
   };
 }
@@ -493,7 +556,7 @@ test("selection issues follow the selected model and level during a running turn
     await expect(chat.send(session, "blocked again", "follow-up")).rejects.toThrow(
       'thinking level "max"',
     );
-    expect(chat.rememberedLevel({ kind: "claude", profileId: null }, b)).toBe("max");
+    expect(chat.rememberedLevel({ kind: "claude", profileId: null }, b)).toBeNull();
   } finally {
     await chat.closeAll();
   }
@@ -597,6 +660,164 @@ test("a driver is one registry entry: it answers chat.capabilities and starts th
 
     // A send goes through the driver and comes back as an item id, as the contract promises.
     expect(await chat.send(subject("echo-1", "claude"), "again", "steer")).toBe("echo-2");
+  } finally {
+    await chat.closeAll();
+  }
+});
+
+test("a handoff attach blocks on the native read, drops the stale choice and keeps queued rows", async () => {
+  const stale = { provider: "stub", id: "stale", name: "Stale" };
+  const native = { provider: "other", id: "native", name: "Native" };
+  const choices = new MemoryChatChoices();
+  const sessionId = "handoff-state";
+  choices.setSelection(sessionId, {
+    model: { provider: stale.provider, id: stale.id },
+    level: "high",
+  });
+  const queued = {
+    id: "queued:kept",
+    text: "queued before the handoff",
+    selection: { model: { provider: stale.provider, id: stale.id }, level: "high" as const },
+    status: "undelivered" as const,
+  };
+  choices.enqueue(sessionId, queued);
+  const harness = handoffRegistry(stale, native);
+  const chat = chatService(harness, choices);
+  const session = subject(sessionId, "claude");
+  try {
+    await chat.launch({ ...request(sessionId, "claude"), existingConversation: true });
+    const driver = harness.started[0]!;
+    // Re-projection and a concurrent send cannot apply the saved choice before the native read.
+    await expect(chat.send(session, "before the read", "prompt")).rejects.toThrow("previous turn");
+    expect(driver.sent).toEqual([]);
+
+    await chat.reconcileHandoff(sessionId);
+    const first = await firstMessage(chat, sessionId, "claude");
+    const state = first?.type === "snapshot" ? first.snapshot.state : undefined;
+    expect(state?.model).toMatchObject({ provider: native.provider, id: native.id });
+    expect(state?.selection).toBeNull();
+    expect(choices.selection(sessionId)).toBeNull();
+    // The row keeps the selection it captured; the handoff clears only the next-turn choice.
+    expect(choices.queue(sessionId)).toEqual([queued]);
+
+    // A plain prompt inherits the native model rather than writing B back.
+    await chat.send(session, "plain after the handoff", "prompt");
+    expect(driver.sentSelections.at(-1)).toBeNull();
+
+    const chosen = { provider: "stub", id: "chosen", name: "Chosen" };
+    driver.timeline.setState({ models: [native, chosen] });
+    await chat.setModel(session, { provider: chosen.provider, id: chosen.id });
+    expect(choices.selection(sessionId)).toEqual({
+      model: { provider: chosen.provider, id: chosen.id },
+      level: null,
+    });
+    await chat.send(session, "after the fresh choice", "prompt");
+    expect(driver.sent).toContain("after the fresh choice");
+    expect(driver.sentSelections.at(-1)).toEqual({
+      model: { provider: chosen.provider, id: chosen.id },
+      level: null,
+    });
+  } finally {
+    await chat.closeAll();
+  }
+});
+
+test("a handoff whose native model cannot be read sends no model or effort override", async () => {
+  const stale = { provider: "stub", id: "stale", name: "Stale" };
+  const choices = new MemoryChatChoices();
+  const sessionId = "handoff-unknown";
+  choices.setSelection(sessionId, {
+    model: { provider: stale.provider, id: stale.id },
+    level: "high",
+  });
+  const harness = handoffRegistry(stale, null);
+  const chat = chatService(harness, choices);
+  const session = subject(sessionId, "claude");
+  try {
+    await chat.launch({ ...request(sessionId, "claude"), existingConversation: true });
+    await chat.reconcileHandoff(sessionId);
+    const first = await firstMessage(chat, sessionId, "claude");
+    const state = first?.type === "snapshot" ? first.snapshot.state : undefined;
+    expect(state?.model).toBeNull();
+    expect(state?.selection).toBeNull();
+    await chat.send(session, "plain prompt", "prompt");
+    expect(harness.started[0]!.sentSelections).toEqual([null]);
+  } finally {
+    await chat.closeAll();
+  }
+});
+
+test("an explicit level reaches shared memory only after the live driver confirms it", async () => {
+  const harness = boundaryRegistry();
+  const choices = new MemoryChatChoices();
+  const chat = chatService(harness, choices);
+  const scope = { kind: "claude" as const, profileId: null };
+  const model = { provider: "stub", id: "stub-1" };
+  const session = subject("memory-confirm", "claude");
+  try {
+    await chat.launch(request("memory-confirm", "claude"));
+    const driver = harness.started[0]!;
+    // A catalog/preparation answer is not native confirmation.
+    Object.assign(driver, { prepareSelection: async () => undefined });
+    await chat.setModel(session, model, "high");
+    expect(choices.rememberedLevel(scope, model)).toBeNull();
+    expect(driver.state.selection?.level).toBe("high");
+
+    // The real driver reads the level back; only then does it replace the scoped memory.
+    Reflect.deleteProperty(driver, "prepareSelection");
+    await chat.setModel(session, model, "low");
+    expect(choices.rememberedLevel(scope, model)).toBe("low");
+  } finally {
+    await chat.closeAll();
+  }
+});
+
+test("a stale confirmation does not replace a newer shared memory", async () => {
+  const harness = boundaryRegistry();
+  const choices = new MemoryChatChoices();
+  const chat = chatService(harness, choices);
+  const scope = { kind: "claude" as const, profileId: null };
+  const model = { provider: "stub", id: "stub-1" };
+  const session = subject("memory-stale", "claude");
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    await chat.launch(request("memory-stale", "claude"));
+    const driver = harness.started[0]!;
+    driver.setReasoning = async (level) => {
+      started.resolve();
+      await release.promise;
+      driver.timeline.setState({ reasoning: level });
+    };
+    const confirming = chat.setModel(session, model, "high");
+    await started.promise;
+    // Another client's choice is confirmed while this one waits on the agent.
+    chat.rememberLevel(scope, model, "max");
+    release.resolve();
+    await confirming;
+    expect(choices.rememberedLevel(scope, model)).toBe("max");
+  } finally {
+    await chat.closeAll();
+  }
+});
+
+test("a refused explicit level does not replace confirmed shared memory", async () => {
+  const harness = boundaryRegistry();
+  const choices = new MemoryChatChoices();
+  const chat = chatService(harness, choices);
+  const scope = { kind: "claude" as const, profileId: null };
+  const model = { provider: "stub", id: "stub-1" };
+  const session = subject("memory-refused", "claude");
+  choices.rememberLevel(scope, model, "high");
+  try {
+    await chat.launch(request("memory-refused", "claude"));
+    const driver = harness.started[0]!;
+    driver.setReasoning = async (level) => {
+      throw new ChatReasoningUnsupportedError(level, "the live model refused it");
+    };
+    await expect(chat.setModel(session, model, "low")).rejects.toThrow("refused");
+    await expect(chat.setReasoning(session, "off")).rejects.toThrow("refused");
+    expect(choices.rememberedLevel(scope, model)).toBe("high");
   } finally {
     await chat.closeAll();
   }
@@ -1471,7 +1692,7 @@ test("a resumed frontend hands over a task prompt the agent never received", asy
   }
 });
 
-test("a both-live native terminal holds prompt and model application without blocking steer", async () => {
+test("a both-live native terminal holds follow-ups but lets a chat prompt write", async () => {
   const harness = echoRegistry();
   const chat = chatService(harness);
   let terminalLive = true;
@@ -1488,13 +1709,14 @@ test("a both-live native terminal holds prompt and model application without blo
     });
     await chat.setModel(session, { provider: "stub", id: "b" });
     expect(driver.state.model?.id).toBe("a");
-    await expect(chat.send(session, "next", "prompt")).rejects.toMatchObject({
-      reason: "turn-unconfirmed",
-    });
+    // A prompt is a new turn and is still allowed while the terminal is a client; a follow-up is
+    // Corral's queue and waits until the other writer leaves.
+    await expect(chat.send(session, "next", "prompt")).resolves.toBeDefined();
+    await expect(chat.send(session, "queued", "follow-up")).resolves.toBeDefined();
     await expect(chat.send(session, "steer", "steer")).resolves.toBeDefined();
     terminalLive = false;
-    await chat.send(session, "next", "prompt");
-    expect(driver.state.model?.id).toBe("b");
+    chat.terminalExited("native-writer");
+    await vi.waitFor(() => expect(driver.state.model?.id).toBe("b"));
   } finally {
     await chat.closeAll();
   }
