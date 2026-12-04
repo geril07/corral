@@ -788,6 +788,81 @@ test("a handoff whose native model cannot be read sends no model or effort overr
   }
 });
 
+test("a handoff whose native read throws on a live frontend still drops the choice", async () => {
+  const stale = { provider: "stub", id: "stale", name: "Stale" };
+  const selection = { model: { provider: stale.provider, id: stale.id }, level: null };
+  const choices = new MemoryChatChoices();
+  const sessionId = "handoff-read-threw";
+  choices.setSelection(sessionId, selection);
+  const harness = handoffRegistry(stale, { provider: "other", id: "native", name: "Native" });
+  const chat = chatService(harness, choices);
+  const session = subject(sessionId, "claude");
+  try {
+    await chat.launch({ ...request(sessionId, "claude"), existingConversation: true });
+    const driver = harness.started[0]!;
+    driver.reconcileNativeSelection = async () => {
+      throw new Error("the session could not be read");
+    };
+    // The read failed, not the attach: the old choice is still no evidence, so it is dropped and
+    // the prompt inherits whatever the live agent runs.
+    await chat.reconcileHandoff(sessionId);
+    expect(choices.selection(sessionId)).toBeNull();
+    await chat.send(session, "plain after the failed read", "prompt");
+    expect(driver.sentSelections).toEqual([null]);
+  } finally {
+    await chat.closeAll();
+  }
+});
+
+test("a handoff whose frontend already stopped rejects and keeps the saved choice", async () => {
+  const stale = { provider: "stub", id: "stale", name: "Stale" };
+  const selection = { model: { provider: stale.provider, id: stale.id }, level: null };
+  const choices = new MemoryChatChoices();
+  const sessionId = "handoff-stopped";
+  choices.setSelection(sessionId, selection);
+  const harness = handoffRegistry(stale, null);
+  const chat = chatService(harness, choices);
+  try {
+    await chat.launch({ ...request(sessionId, "claude"), existingConversation: true });
+    await chat.stop(sessionId);
+    // A successful return here would move the view to chat with no frontend behind it and never
+    // retire the terminal the caller waits on.
+    await expect(chat.reconcileHandoff(sessionId)).rejects.toThrow("frontend");
+    expect(choices.selection(sessionId)).toEqual(selection);
+  } finally {
+    await chat.closeAll();
+  }
+});
+
+test("a handoff whose frontend stops during the native read rejects before dropping the choice", async () => {
+  const stale = { provider: "stub", id: "stale", name: "Stale" };
+  const selection = { model: { provider: stale.provider, id: stale.id }, level: null };
+  const choices = new MemoryChatChoices();
+  const sessionId = "handoff-lost-during-read";
+  choices.setSelection(sessionId, selection);
+  const harness = handoffRegistry(stale, null);
+  const chat = chatService(harness, choices);
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    await chat.launch({ ...request(sessionId, "claude"), existingConversation: true });
+    const driver = harness.started[0]!;
+    driver.reconcileNativeSelection = async () => {
+      reading.resolve();
+      await release.promise;
+    };
+    const handoff = chat.reconcileHandoff(sessionId);
+    await reading.promise;
+    await chat.stop(sessionId);
+    release.resolve();
+    await expect(handoff).rejects.toThrow("frontend");
+    expect(choices.selection(sessionId)).toEqual(selection);
+  } finally {
+    release.resolve();
+    await chat.closeAll();
+  }
+});
+
 test("an explicit level reaches shared memory only after the live driver confirms it", async () => {
   const harness = boundaryRegistry();
   const choices = new MemoryChatChoices();
@@ -1733,8 +1808,9 @@ test("a resumed frontend hands over a task prompt the agent never received", asy
   }
 });
 
-test("a both-live native terminal holds follow-ups but lets a chat prompt write", async () => {
-  const harness = echoRegistry();
+test("a both-live native terminal lets a plain prompt write without an override", async () => {
+  const initial = { provider: "stub", id: "a", name: "A" };
+  const harness = handoffRegistry(initial, initial);
   const chat = chatService(harness);
   let terminalLive = true;
   try {
@@ -1744,20 +1820,82 @@ test("a both-live native terminal holds follow-ups but lets a chat prompt write"
     });
     const driver = harness.started[0]!;
     const session = subject("native-writer", "claude");
-    driver.timeline.setState({
-      model: { provider: "stub", id: "a", name: "A" },
-      models: [{ provider: "stub", id: "b", name: "B" }],
-    });
-    await chat.setModel(session, { provider: "stub", id: "b" });
-    expect(driver.state.model?.id).toBe("a");
-    // A prompt is a new turn and is still allowed while the terminal is a client; a follow-up is
-    // Corral's queue and waits until the other writer leaves.
-    await expect(chat.send(session, "next", "prompt")).resolves.toBeDefined();
+    // No Corral choice is outstanding, so the prompt keeps the old shared path; its row must not
+    // capture the driver's current model as an override the terminal never asked for.
+    await expect(chat.send(session, "plain", "prompt")).resolves.toBeDefined();
+    expect(driver.sentSelections).toEqual([null]);
+    // A follow-up is Corral's queue and waits until the other writer leaves; a steer is unchanged.
     await expect(chat.send(session, "queued", "follow-up")).resolves.toBeDefined();
     await expect(chat.send(session, "steer", "steer")).resolves.toBeDefined();
+  } finally {
+    await chat.closeAll();
+  }
+});
+
+test("a both-live native terminal refuses a prompt carrying a chat choice", async () => {
+  const initial = { provider: "stub", id: "a", name: "A" };
+  const chosen = { provider: "stub", id: "b", name: "B" };
+  const harness = handoffRegistry(initial, initial);
+  const chat = chatService(harness);
+  let terminalLive = true;
+  try {
+    await chat.launch({
+      ...request("native-choice", "claude"),
+      terminalLive: () => terminalLive,
+    });
+    const driver = harness.started[0]!;
+    const session = subject("native-choice", "claude");
+    driver.timeline.setState({ models: [initial, chosen] });
+    await chat.setModel(session, chosen);
+    expect(driver.state.model?.id).toBe("a");
+    // Applying the choice under the terminal would rewrite the model it may have set; sending
+    // without it would run on the agent's default, which is not what the user chose.
+    await expect(chat.send(session, "chosen", "prompt")).rejects.toThrow("previous turn");
+    expect(driver.sent).toEqual([]);
     terminalLive = false;
-    chat.terminalExited("native-writer");
+    chat.terminalExited("native-choice");
     await vi.waitFor(() => expect(driver.state.model?.id).toBe("b"));
+    await expect(chat.send(session, "after the terminal", "prompt")).resolves.toBeDefined();
+    expect(driver.sentSelections.at(-1)).toMatchObject({
+      model: { provider: "stub", id: "b" },
+      level: null,
+    });
+  } finally {
+    await chat.closeAll();
+  }
+});
+
+test("a terminal opening while a prompt applies its choice refuses the prompt", async () => {
+  const initial = { provider: "stub", id: "a", name: "A" };
+  const chosen = { provider: "stub", id: "b", name: "B" };
+  const harness = handoffRegistry(initial, initial);
+  const chat = chatService(harness);
+  let terminalLive = true;
+  try {
+    await chat.launch({
+      ...request("native-race", "claude"),
+      terminalLive: () => terminalLive,
+    });
+    const driver = harness.started[0]!;
+    const session = subject("native-race", "claude");
+    driver.timeline.setState({ models: [initial, chosen] });
+    await chat.setModel(session, chosen);
+    terminalLive = false;
+    const applying = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    driver.setModel = async (model) => {
+      applying.resolve();
+      await release.promise;
+      driver.timeline.setState({ model: { ...model, name: model.id } });
+    };
+    const sending = chat.send(session, "raced", "prompt");
+    await applying.promise;
+    // The terminal attaches while the choice is being written; the guard after that await must
+    // still refuse to hand the words over.
+    terminalLive = true;
+    release.resolve();
+    await expect(sending).rejects.toThrow("previous turn");
+    expect(driver.sent).toEqual([]);
   } finally {
     await chat.closeAll();
   }

@@ -512,12 +512,13 @@ export class ChatService {
     options: { beforeCommit?: (() => Promise<void>) | undefined } = {},
   ): Promise<void> {
     const driver = this.#drivers.get(sessionId);
-    if (driver === undefined || driver.closed) return;
+    if (driver === undefined || driver.closed)
+      throw new ChatUnavailableError("the chat frontend stopped before the handoff", "exited");
     const control = this.#turns.get(sessionId);
-    if (control === undefined || control.driver !== driver) return;
+    if (control === undefined || control.driver !== driver)
+      throw new ChatUnavailableError("the chat frontend was replaced", "exited");
     control.handoffPending = true;
     const revision = control.selectionRevision;
-    let rejected = false;
     try {
       await this.#serialize(control, async () => {
         try {
@@ -526,14 +527,11 @@ export class ChatService {
           // The driver reports an unreadable native session as `model: null`. A read that threw
           // still means the old choice is not evidence, so it is dropped below either way.
         }
-        if (options.beforeCommit !== undefined) {
-          try {
-            await options.beforeCommit();
-          } catch (error) {
-            rejected = true;
-            throw error;
-          }
-        }
+        // A frontend that vanished during the read never joined the conversation; a read failure
+        // on a live one is tolerated and simply leaves the native model unknown.
+        if (this.#turns.get(sessionId) !== control || driver.closed)
+          throw new ChatUnavailableError("the chat frontend was replaced", "exited");
+        if (options.beforeCommit !== undefined) await options.beforeCommit();
         if (control.selectionRevision === revision) {
           control.selection = null;
           // A successful attach adopts the native state; a failed one never reaches here, so a
@@ -549,10 +547,10 @@ export class ChatService {
         if (!driver.closed) this.#scheduleDrive(control);
       });
     } catch (error) {
-      // The frontend was replaced while the read was in flight; its successor starts without this
-      // control and has nothing to unblock. A rejected readiness check is the caller's to report.
+      // A failed or replaced attach is the caller's to report: the commit above never ran, so the
+      // terminal and the saved choice stay as they were for its rollback.
       if (this.#turns.get(sessionId) === control) control.handoffPending = false;
-      if (rejected) throw error;
+      throw error;
     }
   }
 
@@ -673,9 +671,12 @@ export class ChatService {
         const head = control.queue.find((entry) => entry.status === "queued");
         if (head !== undefined) await this.#runQueued(control, head);
       }
+      // The shared terminal is ignored only for a prompt with no Corral choice to apply: a choice
+      // cannot be written under the terminal's own model and must not fall back to the default.
       if (
         mode === "prompt" &&
-        (this.#blocked(control, { ignoreSharedTerminal: true }) || driver.state.turn === "working")
+        (this.#blocked(control, { ignoreSharedTerminal: control.selection === null }) ||
+          driver.state.turn === "working")
       )
         throw turnUnconfirmed();
       if (mode === "prompt" && control.queue.some((entry) => entry.status === "queued"))
@@ -689,13 +690,16 @@ export class ChatService {
         // have: the user asked for this one, and the state says it cannot be applied.
         if (issue !== null) throw new ChatReasoningUnsupportedError(issue.level, mentionOf(issue));
         if (
-          this.#blocked(control, { ignoreSharedTerminal: true }) ||
+          this.#blocked(control, { ignoreSharedTerminal: control.selection === null }) ||
           driver.timeline.state.turn === "working"
         )
           throw turnUnconfirmed();
       }
       if (mode !== "prompt") return driver.send(text, mode).id;
-      const entry = this.#createEntry(control, text);
+      // A prompt let through under a live shared terminal runs on the native model; capturing the
+      // driver's current state would send it back as Corral's own override.
+      const nativeOnly = control.selection === null && this.#sharedTerminalAttached(control);
+      const entry = this.#createEntry(control, text, nativeOnly ? { selection: null } : {});
       return this.#dispatch(control, entry);
     });
   }
@@ -1277,14 +1281,25 @@ export class ChatService {
     if (status === "undelivered" && !control.driver.closed) this.#scheduleDrive(control);
   }
 
+  /**
+   * A terminal sharing the agent is a second writer on the same conversation; it may have chosen
+   * its own model or effort. A prompt carrying a Corral choice cannot apply it there, and the
+   * agent's default is not that choice. A prompt without one keeps the old shared path, which
+   * Codex needs to route a pending request to the terminal.
+   */
+  #sharedTerminalAttached(control: TurnControl): boolean {
+    if (!control.sharedTerminal) return false;
+    return typeof control.terminalLive === "function"
+      ? control.terminalLive()
+      : control.terminalLive;
+  }
+
   #blocked(control: TurnControl, options: { ignoreSharedTerminal?: boolean } = {}): boolean {
-    const terminalLive =
-      typeof control.terminalLive === "function" ? control.terminalLive() : control.terminalLive;
     return (
       control.handoffPending ||
       control.initialPending ||
       control.attempt !== null ||
-      (!options.ignoreSharedTerminal && control.sharedTerminal && terminalLive) ||
+      (!options.ignoreSharedTerminal && this.#sharedTerminalAttached(control)) ||
       (control.scope.kind === "opencode" &&
         (this.#openCodeReservations.has(control.sessionId) ||
           (control.server !== undefined &&
@@ -1313,18 +1328,18 @@ export class ChatService {
   #createEntry(
     control: TurnControl,
     text: string,
-    id = `queued:${newId()}`,
-    first = false,
+    options: { id?: string; first?: boolean; selection?: ChatModelSelection | null } = {},
   ): ChatQueuedMessage {
     const entry: ChatQueuedMessage = {
-      id,
+      id: options.id ?? `queued:${newId()}`,
       text,
-      selection: this.#entrySelection(control),
+      selection:
+        options.selection === undefined ? this.#entrySelection(control) : options.selection,
       status: "queued",
     };
-    if (first) this.#choices.enqueueFirst(control.sessionId, entry);
+    if (options.first === true) this.#choices.enqueueFirst(control.sessionId, entry);
     else this.#choices.enqueue(control.sessionId, entry);
-    control.queue = first ? [entry, ...control.queue] : [...control.queue, entry];
+    control.queue = options.first === true ? [entry, ...control.queue] : [...control.queue, entry];
     this.#publish(control);
     return entry;
   }
@@ -1345,7 +1360,10 @@ export class ChatService {
         this.#choices.setSelection(sessionId, control.selection);
         this.#publish(control);
         if (text !== null) {
-          const entry = this.#createEntry(control, text, initialId(sessionId), true);
+          const entry = this.#createEntry(control, text, {
+            id: initialId(sessionId),
+            first: true,
+          });
           this.#setQueueStatus(control, entry.id, "undelivered");
           this.#surfaceQueued(control, entry.id, "the selected model was not confirmed");
         } else {
@@ -1376,7 +1394,7 @@ export class ChatService {
         return;
       }
       if (control.scope.kind === "opencode") {
-        this.#createEntry(control, text, initialId(sessionId), true);
+        this.#createEntry(control, text, { id: initialId(sessionId), first: true });
         this.#scheduleDrive(control);
         return;
       }
@@ -1395,7 +1413,7 @@ export class ChatService {
       if (issue !== null) throw new ChatReasoningUnsupportedError(issue.level, mentionOf(issue));
       if (this.#blocked(control) || control.driver.timeline.state.turn === "working")
         throw turnUnconfirmed();
-      this.#dispatch(control, this.#createEntry(control, text, initialId(sessionId)));
+      this.#dispatch(control, this.#createEntry(control, text, { id: initialId(sessionId) }));
     }).catch((error: unknown) => {
       this.#surfaceError(
         control,
