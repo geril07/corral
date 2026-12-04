@@ -1,4 +1,4 @@
-import type { AgentSettings, LaunchProfile, TaskView } from "@corral/protocol/config";
+import type { AgentSettings, LaunchProfile } from "@corral/protocol/config";
 import type { RefObject } from "react";
 import type { ModelContext } from "@corral/protocol/models";
 import { modelKey } from "@corral/protocol/models";
@@ -56,36 +56,6 @@ export function ChatSupportNotice({
         </Button>
       )}
     </span>
-  );
-}
-
-export function LaunchViewControls({
-  value,
-  support,
-  onChange,
-  disabled,
-}: {
-  value: TaskView;
-  support: ChatSupport;
-  onChange: (view: TaskView) => void;
-  disabled?: boolean | undefined;
-}) {
-  return (
-    <div role="group" aria-label="Launch view" className="flex items-center gap-1">
-      {(["chat", "terminal"] as const).map((view) => (
-        <Button
-          key={view}
-          size="sm"
-          variant={value === view ? "secondary" : "ghost"}
-          aria-label={`Open in ${view}`}
-          aria-pressed={value === view}
-          disabled={disabled || (view === "chat" && support !== "supported")}
-          onClick={() => onChange(view)}
-        >
-          {view === "chat" ? "Chat" : "Terminal"}
-        </Button>
-      ))}
-    </div>
   );
 }
 

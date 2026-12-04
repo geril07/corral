@@ -19,6 +19,7 @@ const { newClient } = realServerClients();
 const composer = () => page.getByRole("form", { name: "New task" });
 const promptField = () => composer().getByRole("textbox", { name: "Prompt" });
 const createButton = () => composer().getByRole("button", { name: /Create task|Creating task/ });
+const agentPicker = () => page.getByRole("dialog", { name: "Agent and model" });
 const newTaskButton = () => page.getByRole("button", { name: "New task" });
 const searchProjects = () => projectChoice().getByRole("combobox", { name: "Search projects" });
 const projectNames = () =>
@@ -890,5 +891,86 @@ test("a disabled instance is filtered from new choices and invalidates the curre
     .element(page.getByRole("radiogroup", { name: "Instances" }).getByRole("radio", { name: "pi" }))
     .not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
+  await screen.unmount();
+});
+
+test("a stale profile selection keeps the draft and needs an explicit reselect before create", async () => {
+  await writeConfig(
+    '[tasks]\nagent = "claude"\nview = "chat"\n\n[profiles.claude-gateway]\nname = "Claude gateway"\nagent = "claude"\nmodel = "claude-sonnet-4-5"\n',
+  );
+  const { client, project, screen } = await appWithProject("composer-stale-profile");
+  await expect
+    .poll(() =>
+      client.config.getSnapshot().profiles.find((profile) => profile.id === "claude-gateway"),
+    )
+    .toBeDefined();
+
+  await openProjectDraft(project);
+  await expect.element(composer()).toBeVisible();
+  const prompt = "Keep this draft through the profile change";
+  await promptField().fill(prompt);
+
+  await composer()
+    .getByRole("button", { name: /^Agent / })
+    .click();
+  await expect.element(agentPicker()).toBeVisible();
+  await agentPicker().getByRole("radio", { name: "Claude gateway" }).click();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(agentPicker()).not.toBeInTheDocument();
+  await expect.element(createButton()).toBeEnabled();
+  const agentButton = () => composer().getByRole("button", { name: /^Agent Claude gateway/ });
+
+  const revision = () =>
+    client.config.getSnapshot().profiles.find((profile) => profile.id === "claude-gateway")
+      ?.revision;
+  const before = revision();
+  await writeConfig(
+    '[tasks]\nagent = "claude"\nview = "chat"\n\n[profiles.claude-gateway]\nname = "Claude gateway"\nagent = "claude"\nmodel = "claude-haiku-4"\n',
+  );
+  await vi.waitFor(() => expect(revision()).not.toBe(before));
+
+  // The pinned selection still names the reviewed model; create refuses it in place.
+  await expect
+    .element(composer().getByRole("button", { name: "Agent Claude gateway · claude-sonnet-4-5" }))
+    .toBeVisible();
+  await expect
+    .element(composer().getByRole("alert"))
+    .toHaveTextContent(
+      'The profile "Claude gateway" changed on the server. Review it and choose it again.',
+    );
+  await expect.element(createButton()).toBeDisabled();
+  await expect.element(promptField()).toHaveValue(prompt);
+  expect(client.tasks.getSnapshot().tasks).toHaveLength(0);
+
+  // Only an explicit reselect accepts the new revision, and the draft stays as it was.
+  await agentButton().click();
+  await expect.element(agentPicker()).toBeVisible();
+  await agentPicker().getByRole("radio", { name: "Claude gateway" }).click();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(agentPicker()).not.toBeInTheDocument();
+  await expect
+    .element(composer().getByRole("button", { name: "Agent Claude gateway · claude-haiku-4" }))
+    .toBeVisible();
+  await expect.element(composer().getByRole("alert")).not.toBeInTheDocument();
+  await expect.element(createButton()).toBeEnabled();
+  await expect.element(promptField()).toHaveValue(prompt);
+
+  await createButton().click();
+  const task = await vi.waitFor(() => {
+    const found = client.tasks.getSnapshot().tasks.find((candidate) => candidate.prompt === prompt);
+    if (found === undefined) throw new Error("the task is not in the store yet");
+    return found;
+  });
+  const session = await vi.waitFor(() => {
+    const found = client.sessions
+      .getSnapshot()
+      .sessions.find((candidate) => candidate.id === task.primarySessionId);
+    if (found === undefined) throw new Error("the primary session is not in the store yet");
+    return found;
+  });
+  expect(session.launch).toMatchObject({
+    profile: { id: "claude-gateway" },
+    model: "claude-haiku-4",
+  });
   await screen.unmount();
 });
