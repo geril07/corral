@@ -504,12 +504,19 @@ export class ChatService {
    * The attach is blocked until this finishes: re-projection or a concurrent send must not apply
    * the old choice while the authoritative read is in flight. `beforeCommit` runs after that read
    * and before the choice is dropped, while the block is still held: the caller's last readiness
-   * check and the terminal retirement can happen there, so work a terminal starts during the read
-   * refuses the handoff without clearing the saved choice.
+   * check happens there, so work a terminal starts during the read refuses the handoff without
+   * clearing the saved choice. `retire` is the caller's irreversible act (closing the terminal)
+   * and starts in the same tick as the check that the frontend survived `beforeCommit`: an await
+   * between that check and retiring would leave a window where a dead frontend is still reported
+   * as a successful handoff. A frontend that dies once `retire` has begun can no longer undo the
+   * retirement, so the handoff rejects without persisting its success and the saved choice stays.
    */
   async reconcileHandoff(
     sessionId: string,
-    options: { beforeCommit?: (() => Promise<void>) | undefined } = {},
+    options: {
+      beforeCommit?: (() => Promise<void>) | undefined;
+      retire?: (() => Promise<void>) | undefined;
+    } = {},
   ): Promise<void> {
     const driver = this.#drivers.get(sessionId);
     if (driver === undefined || driver.closed)
@@ -529,9 +536,15 @@ export class ChatService {
         }
         // A frontend that vanished during the read never joined the conversation; a read failure
         // on a live one is tolerated and simply leaves the native model unknown.
-        if (this.#turns.get(sessionId) !== control || driver.closed)
-          throw new ChatUnavailableError("the chat frontend was replaced", "exited");
+        this.#requireLiveHandoffFrontend(sessionId, control, driver);
         if (options.beforeCommit !== undefined) await options.beforeCommit();
+        // The check may wait on the terminal, so the frontend can die while it runs. Re-check and
+        // start retiring in the same tick: there is no await in between where a death could slip.
+        this.#requireLiveHandoffFrontend(sessionId, control, driver);
+        if (options.retire !== undefined) await options.retire();
+        // Retirement may already be irreversible, but a dead frontend is not a successful handoff:
+        // leaving the choice durable lets the caller report the failure without a false commit.
+        this.#requireLiveHandoffFrontend(sessionId, control, driver);
         if (control.selectionRevision === revision) {
           control.selection = null;
           // A successful attach adopts the native state; a failed one never reaches here, so a
@@ -928,6 +941,15 @@ export class ChatService {
     if (control === undefined || control.driver !== driver)
       throw new ChatUnavailableError("the chat frontend was replaced", "exited");
     return control;
+  }
+
+  /**
+   * A handoff commits only while the frontend it reconciled is still the session's live driver: a
+   * replacement or exit invalidates the conversation and the model it just read.
+   */
+  #requireLiveHandoffFrontend(sessionId: string, control: TurnControl, driver: ChatDriver): void {
+    if (this.#turns.get(sessionId) !== control || driver.closed)
+      throw new ChatUnavailableError("the chat frontend was replaced", "exited");
   }
 
   /**

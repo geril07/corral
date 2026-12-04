@@ -593,11 +593,17 @@ export class SessionService {
           // before anything can drain or send on the choice stored before the handoff. The final
           // readiness check and the retirement run inside that serialized window: a terminal that
           // starts work during the read refuses the handoff before its saved choice is dropped.
+          // They stay separate callbacks so chat re-checks its frontend after the awaited check
+          // and retires in the same tick, rather than closing a PTY on behalf of a dead driver.
           try {
             await this.#chat.reconcileHandoff(id, {
               beforeCommit: terminalWasAlive
                 ? async () => {
                     await this.#requireViewSwitchAvailable(stored, target);
+                  }
+                : undefined,
+              retire: terminalWasAlive
+                ? async () => {
                     await this.#retireTerminal(id);
                   }
                 : undefined,

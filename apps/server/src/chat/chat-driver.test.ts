@@ -763,6 +763,63 @@ test("a handoff rejected at its final readiness check keeps the saved choice and
   }
 });
 
+test("a frontend that stops while the final readiness check is held retires nothing and keeps the choice", async () => {
+  const stale = { provider: "stub", id: "stale", name: "Stale" };
+  const selection = { model: { provider: stale.provider, id: stale.id }, level: null };
+  const choices = new MemoryChatChoices();
+  const sessionId = "handoff-lost-at-final-check";
+  choices.setSelection(sessionId, selection);
+  const harness = handoffRegistry(stale, { provider: "other", id: "native", name: "Native" });
+  const chat = chatService(harness, choices);
+  const checking = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const retired = vi.fn<() => Promise<void>>(async () => undefined);
+  try {
+    await chat.launch({ ...request(sessionId, "claude"), existingConversation: true });
+    const handoff = chat.reconcileHandoff(sessionId, {
+      // The readiness check waits on the terminal; the frontend dies while it is in flight.
+      beforeCommit: async () => {
+        checking.resolve();
+        await release.promise;
+      },
+      retire: retired,
+    });
+    await checking.promise;
+    await chat.stop(sessionId);
+    release.resolve();
+    await expect(handoff).rejects.toThrow("frontend");
+    // A dead frontend must not cost the terminal: retirement is a separate act after the re-check.
+    expect(retired).not.toHaveBeenCalled();
+    expect(choices.selection(sessionId)).toEqual(selection);
+  } finally {
+    release.resolve();
+    await chat.closeAll();
+  }
+});
+
+test("a frontend that stops once retirement began is not recorded as a successful handoff", async () => {
+  const stale = { provider: "stub", id: "stale", name: "Stale" };
+  const selection = { model: { provider: stale.provider, id: stale.id }, level: null };
+  const choices = new MemoryChatChoices();
+  const sessionId = "handoff-lost-at-retirement";
+  choices.setSelection(sessionId, selection);
+  const harness = handoffRegistry(stale, { provider: "other", id: "native", name: "Native" });
+  const chat = chatService(harness, choices);
+  const retired = vi.fn<() => Promise<void>>(async () => {
+    // The terminal close has begun and cannot be undone when the frontend exits.
+    await chat.stop(sessionId);
+  });
+  try {
+    await chat.launch({ ...request(sessionId, "claude"), existingConversation: true });
+    await expect(chat.reconcileHandoff(sessionId, { retire: retired })).rejects.toThrow("frontend");
+    expect(retired).toHaveBeenCalledOnce();
+    // The retirement was irreversible, but the choice is not erased and no success is reported.
+    expect(choices.selection(sessionId)).toEqual(selection);
+  } finally {
+    await chat.closeAll();
+  }
+});
+
 test("a handoff whose native model cannot be read sends no model or effort override", async () => {
   const stale = { provider: "stub", id: "stale", name: "Stale" };
   const choices = new MemoryChatChoices();
