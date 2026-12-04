@@ -1209,16 +1209,15 @@ test("a live turn with nothing to hide is a plain Working row", async () => {
     { kind: "user-message", id: "u1", text: "Say hi." },
     { kind: "assistant-message", id: "a1", text: "Hi", streaming: true },
   ];
-  const chat = await renderChat(
+  await renderChat(
     recorded([], { state: workingChat({ turnStartedAt: Date.now() - 12_000 }), items }),
   );
-  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
 
   // Nothing to disclose, so the row is not a control; the streaming answer stays outside it.
   // The base layer is the accessible text; the shimmer copy is hidden from assistive technology.
-  const base = document.querySelector('[data-slot="text-shimmer-base"]');
-  if (!(base instanceof HTMLElement)) throw new Error("the live label has no base layer");
-  await expect.element(page.elementLocator(base)).toMatchTextContent(/^Working for \d+s$/);
+  await expect
+    .poll(() => document.querySelector('[data-slot="text-shimmer-base"]')?.textContent)
+    .toMatch(/^Working for \d+s$/);
   expect(page.getByRole("button", { name: /^Working/ }).elements()).toHaveLength(0);
   await expect.element(page.getByText("Hi", { exact: true })).toBeVisible();
 });
