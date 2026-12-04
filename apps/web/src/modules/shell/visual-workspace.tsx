@@ -168,6 +168,16 @@ export function VisualWorkspace({
   // Creates in flight, by draft incarnation. A draft's busy state is its own: a create from a
   // closed draft must not keep the next one from submitting.
   const [creatingKeys, setCreatingKeys] = useState<readonly number[]>([]);
+  // The same list before the commit, so a discard that arrives in the click that started the
+  // create still sees the draft as busy and refuses to remove it.
+  const creatingKeysRef = useRef<readonly number[]>([]);
+  const setCreating = useCallback((key: number, pending: boolean) => {
+    const next = pending
+      ? [...creatingKeysRef.current.filter((entry) => entry !== key), key]
+      : creatingKeysRef.current.filter((entry) => entry !== key);
+    creatingKeysRef.current = next;
+    setCreatingKeys(next);
+  }, []);
   const [createErrors, setCreateErrors] = useState<ReadonlyMap<number, string>>(() => new Map());
   const creating = activeDraft !== undefined && creatingKeys.includes(activeDraft.key);
   const createError = activeDraft === undefined ? undefined : createErrors.get(activeDraft.key);
@@ -177,7 +187,18 @@ export function VisualWorkspace({
   const [source, setSource] = useState<Task>();
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [configProblemsOpen, setConfigProblemsOpen] = useState(false);
-  const discardUndo = useRef<{ draft: TaskDraft } | undefined>(undefined);
+  const discardUndo = useRef<
+    | {
+        draft: TaskDraft;
+        /** The discarded draft was the open composer, so Undo may reopen it. */
+        wasActive: boolean;
+        /** The task the shell had selected when the draft left. */
+        selectedRowId: string | undefined;
+        /** The selection count at that moment, so reselecting the same row still counts. */
+        selectionEpoch: number;
+      }
+    | undefined
+  >(undefined);
   const clearDiscardUndo = useCallback(() => {
     if (discardUndo.current === undefined) return;
     discardUndo.current = undefined;
@@ -234,6 +255,15 @@ export function VisualWorkspace({
     selectedTaskId === null
       ? undefined
       : (listedRows.find((row) => row.id === selectedTaskId) ?? rows[0]);
+  // The current selection at the moment a discard finishes, so Undo can tell whether the user
+  // has chosen something else since.
+  const selectedRowIdRef = useRef<string | undefined>(selectedRow?.id);
+  useEffect(() => {
+    selectedRowIdRef.current = selectedRow?.id;
+  }, [selectedRow?.id]);
+  // Selecting the row that was already current is still a user choice: the id alone cannot tell
+  // it from the selection a discard left behind, so the count can.
+  const selectionEpoch = useRef(0);
   const currentProjectId =
     selectedRow === undefined
       ? null
@@ -479,6 +509,10 @@ export function VisualWorkspace({
       const opening = configLoaded ? defaultLaunch(settings, profiles, config.agents) : undefined;
       // One draft per project, reused (T3): an existing draft comes back with its text and picks.
       const existing = draftForProject(draftsRef.current, projectId);
+      // New task for another project is another draft the user chose; reopening the discarded
+      // composer through Undo would steal it. The same project's fresh empty composer is the
+      // placeholder the restored draft replaces.
+      if (discardUndo.current?.draft.composer.projectId !== projectId) selectionEpoch.current += 1;
       pickedProject.current = true;
       setProjectChoice(false);
       if (existing === undefined) {
@@ -511,11 +545,23 @@ export function VisualWorkspace({
 
   const selectDraft = useCallback(
     (id: string) => {
+      selectionEpoch.current += 1;
       setActiveDraftId(id);
       setFocusRequest((request) => request + 1);
     },
     [setActiveDraftId, setFocusRequest],
   );
+
+  const focusDraftOrFallback = useCallback((id: string | undefined) => {
+    requestAnimationFrame(() => {
+      const target = id === undefined ? null : listFocus.current?.draftElement(id);
+      if (target !== null && target !== undefined) {
+        target.focus();
+        return;
+      }
+      listFocus.current?.fallbackElement()?.focus();
+    });
+  }, []);
 
   /**
    * The row menu's explicit destructive action. A discard is undoable, and Escape is not that
@@ -527,9 +573,20 @@ export function VisualWorkspace({
       const index = current.findIndex((entry) => entry.id === id);
       if (index === -1) return;
       const discarded = current[index]!;
+      // A create carries this exact incarnation's fields to the server. Removing the draft before
+      // it settles would make the completion either resurrect or misreport it, so its own discard
+      // is unavailable; other drafts and navigation keep working.
+      if (creatingKeysRef.current.includes(discarded.key)) return;
+      const wasActive = activeDraftIdRef.current === id;
+      const selectedRowId = selectedRowIdRef.current;
+      const epoch = selectionEpoch.current;
+      const visible = current.filter(draftHasContent);
+      const rowIndex = visible.findIndex((draft) => draft.id === id);
+      const focusAfter =
+        rowIndex === -1 ? undefined : (visible[rowIndex + 1]?.id ?? visible[rowIndex - 1]?.id);
       changeDrafts((all) => all.filter((entry) => entry.id !== id));
       clearDiscardUndo();
-      const undo = { draft: discarded };
+      const undo = { draft: discarded, wasActive, selectedRowId, selectionEpoch: epoch };
       discardUndo.current = undo;
       toast.add({
         id: DISCARD_TOAST_ID,
@@ -553,24 +610,41 @@ export function VisualWorkspace({
               const at = Math.min(index, rest.length);
               return [...rest.slice(0, at), draft, ...rest.slice(at)];
             });
-            // Restoring a row never takes the view: if that project's empty composer is still
-            // open, it now shows the restored text instead of the placeholder it replaced.
-            if (replacement !== undefined && activeDraftIdRef.current === replacement.id) {
+            const activeId = activeDraftIdRef.current;
+            // Reopen only the draft that was discarded open, and only while the user has not moved
+            // to another task or draft. A fresh empty composer for the same project is not a
+            // newer choice: the restored text takes its place.
+            if (
+              undo.wasActive &&
+              selectionEpoch.current === undo.selectionEpoch &&
+              selectedRowIdRef.current === undo.selectedRowId &&
+              (activeId === undefined || (replacement !== undefined && activeId === replacement.id))
+            ) {
               setActiveDraftId(draft.id);
               setFocusRequest((request) => request + 1);
+              return;
             }
+            // The row comes back in the sidebar; the working area keeps whatever is selected now.
+            focusDraftOrFallback(draft.id);
           },
         },
         onClose: () => {
           if (discardUndo.current === undo) discardUndo.current = undefined;
         },
       });
-      if (activeDraftIdRef.current !== id) return;
-      // The composer closes as the row leaves; the draft is gone, so this is not Escape's path.
-      setActiveDraftId(undefined);
-      requestAnimationFrame(() => listFocus.current?.fallbackElement()?.focus());
+      if (wasActive) setActiveDraftId(undefined);
+      // The clicked control leaves with the row, so the keyboard lands on the row that took its
+      // place, or the shell's existing fallback when no draft remains.
+      focusDraftOrFallback(focusAfter);
     },
-    [changeDrafts, clearDiscardUndo, draftsRef, setActiveDraftId, setFocusRequest],
+    [
+      changeDrafts,
+      clearDiscardUndo,
+      draftsRef,
+      focusDraftOrFallback,
+      setActiveDraftId,
+      setFocusRequest,
+    ],
   );
 
   const chooseProjectFirst = useCallback(() => {
@@ -612,6 +686,7 @@ export function VisualWorkspace({
 
   const selectTask = useCallback(
     (id: string | null) => {
+      selectionEpoch.current += 1;
       hideDraft();
       setProjectChoice(false);
       onSelectTask(id);
@@ -623,7 +698,7 @@ export function VisualWorkspace({
     (input: CreateTaskInput) => {
       const submitted = activeDraft;
       if (submitted === undefined) return;
-      setCreatingKeys((pending) => [...pending, submitted.key]);
+      setCreating(submitted.key, true);
       setCreateErrors((errors) => withoutError(errors, submitted.key));
       void client.connection.api.tasks
         .create(input)
@@ -679,7 +754,7 @@ export function VisualWorkspace({
           }
         })
         .finally(() => {
-          setCreatingKeys((pending) => pending.filter((key) => key !== submitted.key));
+          setCreating(submitted.key, false);
         });
     },
     [
@@ -690,7 +765,7 @@ export function VisualWorkspace({
       draftsRef,
       selectTask,
       setCreateErrors,
-      setCreatingKeys,
+      setCreating,
       setFocusRequest,
     ],
   );
@@ -773,6 +848,10 @@ export function VisualWorkspace({
       }),
     [drafts, projects.projects],
   );
+  const pendingDraftIds = useMemo(
+    () => drafts.filter((entry) => creatingKeys.includes(entry.key)).map((entry) => entry.id),
+    [creatingKeys, drafts],
+  );
 
   const draftStorageFailed = storageFailed || taskWorkspace.draftStorageFailed;
   useEffect(() => {
@@ -825,6 +904,7 @@ export function VisualWorkspace({
         onOpenSettings={onOpenSettings}
         drafts={draftRows}
         activeDraftId={activeDraft?.id}
+        pendingDraftIds={pendingDraftIds}
         onSelectDraft={selectDraft}
         onDiscardDraft={discardDraft}
         composerOpen={activeDraft !== undefined}

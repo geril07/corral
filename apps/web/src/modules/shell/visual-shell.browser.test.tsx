@@ -173,6 +173,38 @@ test("drafts stay listed while the task list fails to load", async () => {
   expect(onDiscardDraft).toHaveBeenCalledWith("draft-a");
 });
 
+test("a task-list failure hides stale shelf rows along with the active list", async () => {
+  const active: VisualTaskRow = { ...FIRST, id: "stale-active" };
+  const snoozed: VisualTaskRow = { ...FIRST, id: "stale-snoozed", snoozed: true };
+  const settled: VisualTaskRow = { ...FIRST, id: "stale-settled", settled: true };
+  const drafts: readonly VisualDraftRow[] = [
+    { id: "draft-a", project: "Atlas", projectInitial: "A", preview: "Fix the parser" },
+  ];
+  const { container } = await render(
+    <VisualShellView
+      rows={[active]}
+      snoozedRows={[snoozed]}
+      settledRows={[settled]}
+      drafts={drafts}
+      selectedId={null}
+      projectsLoaded
+      tasksLoaded
+      hasProjects
+      shortcut={undefined}
+      failure="Server unavailable"
+      onSelectTask={() => undefined}
+    />,
+  );
+
+  // Drafts never reached the server and stay usable; every row that came from the failed list,
+  // including the shelves' stale copies, leaves with the failure sentence.
+  await expect.element(page.getByRole("region", { name: "Drafts" })).toBeVisible();
+  await expect.element(page.getByRole("alert")).toMatchTextContent("Server unavailable");
+  expect(container.querySelectorAll("[data-task-id]")).toHaveLength(0);
+  await expect.element(page.getByRole("button", { name: /^Snoozed \(/ })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /^Settled \(/ })).not.toBeInTheDocument();
+});
+
 function Harness({
   status,
   onFindTask,

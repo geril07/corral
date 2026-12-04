@@ -510,6 +510,8 @@ export interface VisualDraftCardProps {
   onSelect: (id: string) => void;
   onNavigate: (id: string, direction: -1 | 1) => void;
   onDiscard: (id: string) => void;
+  /** The draft's create is in flight, so its discard controls cannot run yet. */
+  discardDisabled?: boolean | undefined;
   /** The row's secondary actions; the shell supplies the explicit Discard draft item. */
   menu?: ReactNode | undefined;
 }
@@ -525,6 +527,7 @@ export function VisualDraftCard({
   onSelect,
   onNavigate,
   onDiscard,
+  discardDisabled = false,
   menu,
 }: VisualDraftCardProps) {
   const hit = (
@@ -581,6 +584,8 @@ export function VisualDraftCard({
                 type="button"
                 className="visual-task-action"
                 aria-label="Discard draft"
+                aria-disabled={discardDisabled ? "true" : undefined}
+                disabled={discardDisabled}
                 onClick={() => onDiscard(row.id)}
               >
                 <Icon name="close" />
