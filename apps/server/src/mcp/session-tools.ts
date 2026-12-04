@@ -141,7 +141,7 @@ export class AgentToolSessions implements SessionToolAccess {
     return {
       workspacePath: bound.workspacePath,
       branch: bound.branch,
-      ownsWorktree: false,
+      ownsWorktree: bound.ownsWorktree,
       changed: bound.changed,
     };
   }

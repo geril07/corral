@@ -223,7 +223,12 @@ export class TaskService implements ProjectTasks {
     caller: { taskId: string; launchCwd: string; authorized(): boolean },
     path: string,
     home: string,
-  ): Promise<{ workspacePath: string; branch: string | null; changed: boolean }> {
+  ): Promise<{
+    workspacePath: string;
+    branch: string | null;
+    changed: boolean;
+    ownsWorktree: boolean;
+  }> {
     return this.#workspaces.run(async () => {
       if (!caller.authorized()) throw new GitError("the calling agent session is no longer active");
       const task = this.get(caller.taskId);
@@ -232,8 +237,15 @@ export class TaskService implements ProjectTasks {
       const worktree = await attachedWorktree(project.path, caller.launchCwd, path, home);
       const previous = await realpath(task.workspacePath).catch(() => undefined);
       if (!caller.authorized()) throw new GitError("the calling agent session is no longer active");
+      // Re-attaching the task's own workspace leaves the row alone, so its ownership is the
+      // row's, not a guess: a task that owns its worktree still owns it after the no-op.
       if (previous === worktree.path)
-        return { workspacePath: task.workspacePath, branch: task.branch, changed: false };
+        return {
+          workspacePath: task.workspacePath,
+          branch: task.branch,
+          changed: false,
+          ownsWorktree: task.ownsWorktree,
+        };
 
       const owned = this.#store
         .list()
@@ -247,7 +259,13 @@ export class TaskService implements ProjectTasks {
         throw new TaskNotFoundError(task.id);
       this.#changes.notify();
       this.#workspaceChanged?.(task.id);
-      return { workspacePath: worktree.path, branch: worktree.branch, changed: true };
+      // An attach always binds an external worktree, which is never owned by the task.
+      return {
+        workspacePath: worktree.path,
+        branch: worktree.branch,
+        changed: true,
+        ownsWorktree: false,
+      };
     });
   }
 
