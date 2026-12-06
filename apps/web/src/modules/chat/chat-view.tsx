@@ -21,6 +21,7 @@ import {
 } from "react";
 import { useEnterGuard } from "../../common/hooks/use-enter-guard.ts";
 import {
+  AgentIcon,
   Alert,
   AlertDescription,
   Button,
@@ -99,6 +100,15 @@ export interface ChatViewProps {
   onChangeModel: () => void;
   /** Opens the reasoning-level chooser, likewise. */
   onChangeReasoning: () => void;
+  /**
+   * False for the terminal-backed view: the running TUI owns model and reasoning, so the composer
+   * shows only the agent-confirmed values and offers no picker.
+   */
+  modelControls?: boolean | undefined;
+  /** False while the terminal chat cannot safely interrupt: the stop control is not offered. */
+  canAbort?: boolean | undefined;
+  /** False while a terminal turn runs: a send is refused rather than turned into a steer. */
+  sendWhileWorking?: boolean | undefined;
   /** Local links of the messages: resolved against the task's workspace by the workspace. */
   files: ChatFiles;
   /**
@@ -131,6 +141,9 @@ export function ChatView({
   onRespond,
   onChangeModel,
   onChangeReasoning,
+  modelControls = true,
+  canAbort = true,
+  sendWhileWorking = true,
   files,
   memory,
   autoFocus = true,
@@ -337,6 +350,7 @@ export function ChatView({
   };
 
   const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
+    if (!sendWhileWorking && working) return;
     const text = draft.trim();
     if (text === "" || sending) return;
     if (mode === "steer" && steerDiffers && options.bypassSteerCheck !== true) {
@@ -637,6 +651,7 @@ export function ChatView({
                     // Shift+Enter stays a newline; the textarea's own default does that.
                     if (event.shiftKey) return;
                     event.preventDefault();
+                    if (working && !sendWhileWorking) return;
                     if (!working) void send("prompt");
                     else if (followUpOffered && (event.metaKey || event.ctrlKey))
                       void send("follow-up");
@@ -644,42 +659,67 @@ export function ChatView({
                   }}
                 />
                 <ComposerToolbar busy={aborting}>
-                  <ModelPickerButton
-                    ref={modelPickerAnchor}
-                    kind={agent}
-                    label={chosenName ?? "Choose model"}
-                    aria-label={`Model ${chosenName ?? "none"}`}
-                    disabled={!canChooseAgent && snapshot.state.models.length === 0}
-                    onClick={onChangeModel}
-                  />
-                  <Button
-                    ref={reasoningPickerAnchor}
-                    variant="ghost"
-                    size="sm"
-                    aria-label={
-                      variants
-                        ? `Variant ${reasoning}`
-                        : reasoning === "Thinking"
-                          ? reasoning
-                          : `Reasoning ${reasoning}`
-                    }
-                    onClick={onChangeReasoning}
-                  >
-                    <span
-                      ref={observeReasoning}
-                      className="min-w-0 truncate"
-                      title={clippedReasoning ? reasoning : undefined}
+                  {modelControls ? (
+                    <ModelPickerButton
+                      ref={modelPickerAnchor}
+                      kind={agent}
+                      label={chosenName ?? "Choose model"}
+                      aria-label={`Model ${chosenName ?? "none"}`}
+                      disabled={!canChooseAgent && snapshot.state.models.length === 0}
+                      onClick={onChangeModel}
+                    />
+                  ) : (
+                    snapshot.state.model !== null && (
+                      <span
+                        className="flex items-center gap-1.5 px-2 text-sm text-muted-foreground"
+                        title="Last known from the terminal"
+                        aria-label={`Model ${snapshot.state.model.name}`}
+                      >
+                        <AgentIcon kind={agent} size="chrome" />
+                        <span className="max-w-48 truncate">{snapshot.state.model.name}</span>
+                      </span>
+                    )
+                  )}
+                  {modelControls ? (
+                    <Button
+                      ref={reasoningPickerAnchor}
+                      variant="ghost"
+                      size="sm"
+                      aria-label={
+                        variants
+                          ? `Variant ${reasoning}`
+                          : reasoning === "Thinking"
+                            ? reasoning
+                            : `Reasoning ${reasoning}`
+                      }
+                      onClick={onChangeReasoning}
                     >
-                      {reasoning}
-                    </span>
-                  </Button>
+                      <span
+                        ref={observeReasoning}
+                        className="min-w-0 truncate"
+                        title={clippedReasoning ? reasoning : undefined}
+                      >
+                        {reasoning}
+                      </span>
+                    </Button>
+                  ) : (
+                    snapshot.state.reasoning !== null && (
+                      <span
+                        className="px-2 text-sm text-muted-foreground"
+                        title="Last known from the terminal"
+                        aria-label={`Reasoning ${snapshot.state.reasoning}`}
+                      >
+                        {snapshot.state.reasoning}
+                      </span>
+                    )
+                  )}
                   <span className="ml-auto flex items-center gap-1">
                     {snapshot.state.context !== null && (
                       <ChatContextMeter usage={snapshot.state.context} />
                     )}
                     {/* One control with two states, as OpenCode's composer submit: a stop square
                         while a turn runs and nothing is typed, the send arrow once there is text. */}
-                    {stopping ? (
+                    {stopping && canAbort ? (
                       <Button
                         type="button"
                         size="icon-sm"
@@ -698,7 +738,7 @@ export function ChatView({
                         type="submit"
                         size="icon-sm"
                         aria-label={working ? "Steer" : "Send"}
-                        disabled={draft.trim() === "" || sending}
+                        disabled={draft.trim() === "" || sending || (working && !sendWhileWorking)}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={keepKeyboardInComposer}
                       >
