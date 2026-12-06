@@ -759,14 +759,25 @@ export class ChatService {
       if (mode === "prompt" && control.queue.some((entry) => entry.status === "queued"))
         throw turnUnconfirmed();
       if (mode === "prompt" && driver.state.turn !== "working") {
-        const issue = await this.#applySelection(control, control.selection, {
-          strict: false,
-          forDispatch: true,
-          allowRememberedFallback: true,
-        });
+        let issue: ChatSelectionIssue | null;
+        try {
+          issue = await this.#applySelection(control, control.selection, {
+            strict: false,
+            forDispatch: true,
+            allowRememberedFallback: true,
+          });
+        } catch (error) {
+          if (error instanceof ChatVariantUnconfirmedError)
+            this.#recordVariantRefusal(control, text, error.variant, "unconfirmed");
+          throw error;
+        }
         // A skipped level or variant is not a reason to deliver the words on whatever the agent
         // happens to have: the user asked for this one, and the state says it cannot be applied.
-        if (issue !== null) throw issueError(issue);
+        if (issue !== null) {
+          if (issue.variant !== undefined)
+            this.#recordVariantRefusal(control, text, issue.variant, issue.reason);
+          throw issueError(issue);
+        }
         if (
           this.#blocked(control, { ignoreSharedTerminal: control.selection === null }) ||
           driver.timeline.state.turn === "working"
@@ -1467,14 +1478,19 @@ export class ChatService {
   #createEntry(
     control: TurnControl,
     text: string,
-    options: { id?: string; first?: boolean; selection?: ChatModelSelection | null } = {},
+    options: {
+      id?: string;
+      first?: boolean;
+      selection?: ChatModelSelection | null;
+      status?: "queued" | "undelivered";
+    } = {},
   ): ChatQueuedMessage {
     const entry: ChatQueuedMessage = {
       id: options.id ?? `queued:${newId()}`,
       text,
       selection:
         options.selection === undefined ? this.#entrySelection(control) : options.selection,
-      status: "queued",
+      status: options.status ?? "queued",
     };
     if (options.first === true) this.#choices.enqueueFirst(control.sessionId, entry);
     else this.#choices.enqueue(control.sessionId, entry);
@@ -1969,6 +1985,25 @@ export class ChatService {
       id: `chat:queue:${id}`,
       text: chatVariantMessageFailure(variant, reason),
     });
+  }
+
+  #recordVariantRefusal(
+    control: TurnControl,
+    text: string,
+    variant: string,
+    reason: "unconfirmed" | "unavailable",
+  ): void {
+    const selection = control.selection;
+    if (
+      control.scope.kind !== "opencode" ||
+      selection?.variant?.kind !== "named" ||
+      selection.variant.name !== variant ||
+      control.driver.closed ||
+      this.#drivers.get(control.sessionId) !== control.driver
+    )
+      return;
+    const entry = this.#createEntry(control, text, { selection, status: "undelivered" });
+    this.#surfaceVariantFailure(control, entry.id, variant, reason);
   }
 
   #surfaceEntry(control: TurnControl, entry: ChatQueuedMessage, reason?: string): void {

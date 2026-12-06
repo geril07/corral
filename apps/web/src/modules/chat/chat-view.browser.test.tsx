@@ -709,6 +709,59 @@ test("a refused send keeps the whole draft and shows its sentence", async () => 
   await expect.element(send).toBeEnabled();
 });
 
+test("a variant-refused ordinary send keeps the edited draft and shows its own unsent row", async () => {
+  const pending = Promise.withResolvers<void>();
+  const model = { provider: "stub", id: "stub", name: "Stub" };
+  const selection = { model, level: null, variant: { kind: "named" as const, name: "high" } };
+  const chat = await renderChat(recorded([], { state: { ...IDLE_CHAT, selection } }), {
+    onSend: async () => {
+      await pending.promise;
+      throw new Error("opencode has not confirmed this model's variants");
+    },
+  });
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  const composer = page.getByRole("textbox", { name: "Message" });
+  await userEvent.keyboard("Keep these words{Enter}");
+  await vi.waitFor(() => expect(chat.sent).toEqual([{ text: "Keep these words", mode: "prompt" }]));
+  await userEvent.keyboard(" and this edit");
+  chat.script.push(
+    {
+      type: "event",
+      sequence: 1,
+      event: {
+        type: "state",
+        state: {
+          ...IDLE_CHAT,
+          selection,
+          queue: [{ id: "attempt", text: "Keep these words", selection, status: "undelivered" }],
+        },
+      },
+    },
+    {
+      type: "event",
+      sequence: 2,
+      event: {
+        type: "item",
+        item: {
+          kind: "error",
+          id: "chat:queue:attempt",
+          text: "Variant high unconfirmed. Message not sent.",
+        },
+      },
+    },
+  );
+  pending.resolve();
+  await expect.element(page.getByText("Not sent: Keep these words")).toBeVisible();
+  await expect
+    .element(page.getByRole("region", { name: "Not sent" }).getByRole("status"))
+    .toHaveTextContent("Variant high unconfirmed. Message not sent.");
+  await expect
+    .element(page.getByRole("button", { name: "Cancel this queued message" }))
+    .toBeDisabled();
+  await expect.element(composer).toHaveValue("Keep these words and this edit");
+  expect(chat.sent).toHaveLength(1);
+});
+
 test("the submit control is Stop while a turn runs with an empty draft, Steer once there is text", async () => {
   const chat = await renderChat(recorded([], { state: workingChat() }));
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
@@ -1140,6 +1193,58 @@ test("a legacy follow-up without an id is visible but cannot be cancelled", asyn
     .toBeDisabled();
   expect(cancelled).not.toHaveBeenCalled();
 });
+
+test.each(["single", "multiple"] as const)(
+  "long %s queue text scrolls by keyboard without hiding the composer at the desktop minimum",
+  async (shape) => {
+    const original = { width: window.innerWidth, height: window.innerHeight };
+    try {
+      await page.viewport(1024, 640);
+      const longText = `${"long message words ".repeat(1000)}end marker`;
+      const queue =
+        shape === "single"
+          ? [{ id: "one", text: longText, selection: null, status: "undelivered" as const }]
+          : [
+              { id: "one", text: longText, selection: null, status: "undelivered" as const },
+              { id: "two", text: longText, selection: null, status: "uncertain" as const },
+              { id: "three", text: longText, selection: null, status: "queued" as const },
+            ];
+      const chat = await renderChat(
+        recorded([], {
+          state: { ...IDLE_CHAT, queue },
+          items: [{ kind: "user-message", id: "history", text: "Earlier message" }],
+        }),
+        { onCancelQueued: async () => null },
+      );
+      await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+      const region = page.getByRole("region", {
+        name: shape === "single" ? "Not sent" : "Not sent, Delivery unknown, Queued",
+      });
+      const scroller = region.element();
+      const composer = page.getByRole("textbox", { name: "Message" }).element();
+      const bounds = composer.getBoundingClientRect();
+      expect(bounds.top).toBeGreaterThanOrEqual(0);
+      expect(bounds.bottom).toBeLessThanOrEqual(640);
+      expect(scroller.clientHeight).toBeLessThanOrEqual(160);
+      expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
+      expect(scroller.textContent).toContain(longText);
+      composer.focus();
+      await userEvent.keyboard(
+        shape === "single" ? "{Shift>}{Tab}{/Shift}" : "{Shift>}{Tab}{Tab}{/Shift}",
+      );
+      await expect.element(region).toHaveFocus();
+      await userEvent.keyboard("{End}");
+      await expect.poll(() => scroller.scrollTop).toBeGreaterThan(0);
+      await expect
+        .poll(() => scroller.scrollTop + scroller.clientHeight)
+        .toBeGreaterThanOrEqual(scroller.scrollHeight - 1);
+      composer.focus();
+      await expect.element(page.getByRole("textbox", { name: "Message" })).toHaveFocus();
+    } finally {
+      await page.viewport(original.width, original.height);
+    }
+  },
+);
 
 test("an unanswered driver capability still queues a follow-up", async () => {
   // `undefined` is the store before its answer, or an agent without a record: not a refusal.

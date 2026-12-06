@@ -561,6 +561,134 @@ test("a later ordinary OpenCode send inherits native state without a live catalo
   expect(await modelSwitches()).toEqual([]);
 }, 20_000);
 
+test("ordinary variant refusals retain each unsent attempt without changing RPC refusal or replaying", async () => {
+  const { api, session } = await openCodeTask("first before refusal");
+  await untilChat(
+    api,
+    session.id,
+    (view) => view.state.turn === "settled" && (view.state.queue?.length ?? 0) === 0,
+    "the first turn",
+  );
+  const model = { provider: "stub", id: "stub-model" };
+  await api.chat.setModel({
+    sessionId: session.id,
+    model,
+    variant: { kind: "named", name: "high" },
+  });
+  await fakeScenario("catalog-mode", "single-variant");
+  const text = "keep this refused draft";
+  await expect(
+    api.chat.send({ sessionId: session.id, text, mode: "prompt" }),
+  ).rejects.toMatchObject({
+    code: "CHAT_UNAVAILABLE",
+  });
+  await expect(
+    api.chat.send({ sessionId: session.id, text, mode: "prompt" }),
+  ).rejects.toMatchObject({
+    code: "CHAT_UNAVAILABLE",
+  });
+  const refused = await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.state.queue?.filter((entry) => entry.text === text && entry.status === "undelivered")
+        .length === 2,
+    "both definitely unsent attempts",
+  );
+  const attempts = refused.state.queue!.filter((entry) => entry.text === text);
+  expect(new Set(attempts.map((entry) => entry.id)).size).toBe(2);
+  for (const entry of attempts) {
+    expect(entry.selection).toMatchObject({ model, variant: { kind: "named", name: "high" } });
+    expect(refused.items).toContainEqual({
+      kind: "error",
+      id: `chat:queue:${entry.id}`,
+      text: "Variant high unconfirmed. Message not sent.",
+    });
+  }
+  expect((await promptsOf()).filter((entry) => entry["text"] === text)).toEqual([]);
+  expect(await modelSwitches()).toEqual([]);
+
+  await fakeScenario("catalog-mode", "normal");
+  await api.sessions.stop({ id: session.id });
+  await api.sessions.restart({ id: session.id, size: SIZE });
+  const restored = await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.state.queue?.filter((entry) => entry.text === text && entry.status === "undelivered")
+        .length === 2 &&
+      view.state.models.some((candidate) => candidate.variants?.includes("high")),
+    "both unsent attempts after restart",
+  );
+  expect(
+    restored.state.queue?.filter((entry) => entry.text === text).map((entry) => entry.id),
+  ).toEqual(attempts.map((entry) => entry.id));
+  expect((await promptsOf()).filter((entry) => entry["text"] === text)).toEqual([]);
+}, 20_000);
+
+test("a variant refusal remains attached to its attempted choice when another client changes selection", async () => {
+  const { api, session } = await openCodeTask("before racing choice");
+  await untilChat(
+    api,
+    session.id,
+    (view) => view.state.turn === "settled" && (view.state.queue?.length ?? 0) === 0,
+    "the first turn",
+  );
+  const model = { provider: "stub", id: "stub-model" };
+  await api.chat.setModel({
+    sessionId: session.id,
+    model,
+    variant: { kind: "named", name: "high" },
+  });
+  await fakeScenario("catalog-mode", "hold");
+  const sending = api.chat
+    .send({ sessionId: session.id, text: "original choice", mode: "prompt" })
+    .catch((error: unknown) => error);
+  await expect
+    .poll(
+      async () => (await openCodeJournal()).some((entry) => entry["action"] === "catalog-held"),
+      {
+        timeout: 10_000,
+      },
+    )
+    .toBe(true);
+  const other = await server.rpc();
+  const changing = other.chat.setModel({
+    sessionId: session.id,
+    model,
+    variant: { kind: "default" },
+  });
+  try {
+    await fakeScenario("catalog-mode", "single-variant");
+    process.kill((await serveLaunches())[0]!.pid, "SIGUSR2");
+    expect(await sending).toMatchObject({ code: "CHAT_UNAVAILABLE" });
+    await changing;
+    const snapshot = await untilChat(
+      api,
+      session.id,
+      (view) =>
+        view.state.selection?.variant?.kind === "default" &&
+        view.state.queue?.some(
+          (entry) => entry.text === "original choice" && entry.status === "undelivered",
+        ) === true,
+      "the refusal and later choice",
+    );
+    const entry = snapshot.state.queue!.find((candidate) => candidate.text === "original choice")!;
+    expect(entry.selection?.variant).toEqual({ kind: "named", name: "high" });
+    expect(snapshot.items).toContainEqual({
+      kind: "error",
+      id: `chat:queue:${entry.id}`,
+      text: "Variant high unconfirmed. Message not sent.",
+    });
+    expect(
+      (await promptsOf()).filter((candidate) => candidate["text"] === "original choice"),
+    ).toEqual([]);
+    expect(await modelSwitches()).toEqual([]);
+  } finally {
+    await fakeScenario("catalog-mode", "normal");
+  }
+}, 20_000);
+
 test.each(["empty", "single-variant"] as const)(
   "a partial OpenCode %s snapshot leaves the remembered variant unconfirmed and unsent",
   async (mode) => {

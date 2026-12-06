@@ -406,7 +406,17 @@ export function ChatView({
     );
   const hints =
     snapshot.state.steering.length + queueEntries.length > 0 || waitingForDelivery ? (
-      <div className="flex flex-col gap-0.5">
+      <div
+        role="region"
+        aria-label={[
+          ...new Set([
+            ...(snapshot.state.steering.length > 0 ? ["Steering"] : []),
+            ...queueEntries.map((entry) => queueLabels[entry.status]),
+          ]),
+        ].join(", ")}
+        tabIndex={0}
+        className="chat-message-hints flex flex-col gap-0.5 focus-visible:outline focus-visible:outline-ring"
+      >
         {waitingForDelivery && (
           <p role="status" className="m-0 text-xs text-muted-foreground">
             Waiting for the previous message and turn to be confirmed. Later turns are paused.

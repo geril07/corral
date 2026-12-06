@@ -12,3 +12,9 @@
   padding-left: 1rem;
   padding-right: calc(1rem + var(--chat-scrollbar, 0px));
 }
+
+.chat-message-hints {
+  max-height: min(12rem, 25vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}

@@ -437,6 +437,11 @@ export function runFakeOpenCodeServer(options: {
         if (mode === "hold") {
           journal({ action: "catalog-held" });
           await new Promise<void>((resolve) => process.once("SIGUSR2", resolve));
+          try {
+            mode = readFileSync(join(options.stateDir ?? "", "catalog-mode"), "utf8");
+          } catch {
+            mode = "";
+          }
         }
         if (mode === "partial-error" && modelReads > 1) {
           json(response, 503, {});
