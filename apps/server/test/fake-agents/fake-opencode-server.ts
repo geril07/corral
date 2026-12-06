@@ -442,6 +442,10 @@ export function runFakeOpenCodeServer(options: {
           json(response, 503, {});
           return;
         }
+        if (mode === "error") {
+          json(response, 503, {});
+          return;
+        }
         const limited = mode === "partial-error" || (mode === "growing" && modelReads === 1);
         json(response, 200, {
           location: { directory: process.cwd() },
@@ -454,10 +458,32 @@ export function runFakeOpenCodeServer(options: {
                     providerID: "stub",
                     name: "Stub Model",
                     enabled: true,
-                    variants: { balanced: {}, high: {} },
+                    variants:
+                      mode === "malformed-variants"
+                        ? [{ id: "balanced" }, { settings: {} }]
+                        : mode === "single-variant"
+                          ? [{ id: "solo" }]
+                          : [
+                              { id: "balanced", settings: { apiKey: "overlay-secret-settings" } },
+                              { id: "high", headers: { authorization: "overlay-secret-header" } },
+                              { id: "custom", body: { token: "overlay-secret-body" } },
+                              { id: "Default", settings: { custom: true } },
+                            ],
                   },
-                  { id: "other-model", providerID: "other", name: "Other Model", enabled: true },
-                  { id: "disabled-model", providerID: "stub", name: "Disabled", enabled: false },
+                  {
+                    id: "other-model",
+                    providerID: "other",
+                    name: "Other Model",
+                    enabled: true,
+                    variants: [],
+                  },
+                  {
+                    id: "disabled-model",
+                    providerID: "stub",
+                    name: "Disabled",
+                    enabled: false,
+                    variants: [],
+                  },
                 ].slice(0, limited ? 1 : undefined),
         });
         return;

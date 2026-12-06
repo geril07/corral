@@ -18,6 +18,7 @@ import { boundedJson } from "./catalog-json.ts";
 import { readCodexCatalog } from "./codex-discovery.ts";
 import { readClaudeCatalog } from "./claude-discovery.ts";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
+import { OpenCodeVariantNames } from "./opencode-variants.ts";
 
 export interface CatalogLaunch {
   kind: AgentKind;
@@ -43,7 +44,7 @@ const OpenCodeModels = z.object({
       providerID: z.string().min(1),
       name: z.string(),
       enabled: z.boolean(),
-      variants: z.record(z.string(), z.unknown()).optional(),
+      variants: OpenCodeVariantNames.optional(),
     }),
   ),
 });
@@ -124,8 +125,7 @@ export async function readNativeCatalog(
               id: m.id,
               name: m.name || m.id,
             };
-            if (m.variants !== undefined)
-              model.variants = Object.keys(m.variants).filter((name) => name !== "");
+            if (m.variants !== undefined) model.variants = m.variants;
             return model;
           });
         const fingerprint = JSON.stringify(models);

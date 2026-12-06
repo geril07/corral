@@ -6,6 +6,7 @@ import type {
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import type { ChatSendMode, AgentStatus } from "@corral/protocol/rpc";
+import { OpenCodeVariantNames } from "../models/opencode-variants.ts";
 import {
   ChatModelUnsupportedError,
   ChatReasoningUnsupportedError,
@@ -1058,13 +1059,10 @@ function variantAfterSelection(
   return null;
 }
 
-/**
- * The names of a model's variants, without their overlays. OpenCode reports them as an object keyed
- * by name; a custom variant may change anything in the request, so nothing but the name is exposed.
- */
+/** Custom variants may change anything in the request, so nothing but the name is exposed. */
 function variantNames(value: unknown): string[] | undefined {
-  if (!isRecord(value)) return undefined;
-  return Object.keys(value).filter((name) => name !== "");
+  const parsed = OpenCodeVariantNames.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
 }
 
 function stringField(value: unknown, key: string): string | undefined {

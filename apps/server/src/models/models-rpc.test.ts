@@ -228,9 +228,15 @@ test("OpenCode probes its own server, gets enabled provider/model identities and
   // Equal startup snapshots do not prove plugin loading finished, so the inventory is partial.
   expect(catalog.status).toBe("partial");
   expect(catalog.models).toEqual([
-    { provider: "stub", id: "stub-model", name: "Stub Model", variants: ["balanced", "high"] },
-    { provider: "other", id: "other-model", name: "Other Model" },
+    {
+      provider: "stub",
+      id: "stub-model",
+      name: "Stub Model",
+      variants: ["balanced", "high", "custom", "Default"],
+    },
+    { provider: "other", id: "other-model", name: "Other Model", variants: [] },
   ]);
+  expect(JSON.stringify(catalog)).not.toContain("overlay-secret");
   const journal = await readFile(agents.openCodeLog, "utf8");
   expect(journal).toContain('"action":"model-list"');
   expect(journal).not.toContain('"action":"session-create"');
@@ -254,6 +260,23 @@ test("partial OpenCode refreshes retain useful models and saved rules, while gro
   const growing = await api.models.catalog({ ...input, refresh: true });
   expect(growing.status).toBe("partial");
   expect(growing.models).toEqual(full.models);
+});
+
+test("OpenCode discovery accepts a single named variant and treats malformed lists as failed refreshes", async () => {
+  const { project } = await addProject(server, "opencode-variants");
+  const api = await server.rpc();
+  const input = {
+    scope: { kind: "opencode" as const, profileId: null },
+    context: { projectId: project.id },
+  };
+  await mkdir(agents.openCodeState, { recursive: true });
+  await writeFile(join(agents.openCodeState, "catalog-mode"), "single-variant");
+  const single = await api.models.catalog(input);
+  expect(single.models[0]?.variants).toEqual(["solo"]);
+  await writeFile(join(agents.openCodeState, "catalog-mode"), "malformed-variants");
+  const failed = await api.models.catalog({ ...input, refresh: true });
+  expect(failed.status).toBe("stale");
+  expect(failed.models).toEqual(single.models);
 });
 
 test("separate profiles resolve their own references, reject stale revisions, and never expose values", async () => {

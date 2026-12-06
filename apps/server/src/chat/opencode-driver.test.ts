@@ -336,10 +336,11 @@ test("a prepared selection switches the model before its prompt, and the catalog
         provider: "stub",
         id: "stub-model",
         name: "Stub Model",
-        variants: ["balanced", "high"],
+        variants: ["balanced", "high", "custom", "Default"],
       },
-      { provider: "other", id: "other-model", name: "Other Model" },
+      { provider: "other", id: "other-model", name: "Other Model", variants: [] },
     ]);
+    expect(JSON.stringify(test1.timeline.state)).not.toContain("overlay-secret");
 
     const selection = { model: { provider: "other", id: "other-model" }, level: null };
     await test1.driver.prepareSelection(selection, { forDispatch: true });
@@ -358,6 +359,50 @@ test("a prepared selection switches the model before its prompt, and the catalog
     });
     expect(switched).toBeLessThan(prompted);
     expect(test1.timeline.state.model).toMatchObject({ provider: "other", id: "other-model" });
+  } finally {
+    await test1.stop();
+  }
+});
+
+test("an empty variant offer rejects a named choice without switching or sending", async () => {
+  const test1 = await harness();
+  try {
+    await until(() => test1.timeline.state.models.length > 0, "the model catalog");
+    await expect(
+      test1.driver.prepareSelection(
+        {
+          model: { provider: "other", id: "other-model" },
+          level: null,
+          variant: { kind: "named", name: "high" },
+        },
+        { forDispatch: true },
+      ),
+    ).rejects.toMatchObject({ name: "ChatVariantUnsupportedError" });
+    expect(await modelSwitches()).toEqual([]);
+    expect(await prompts()).toEqual([]);
+  } finally {
+    await test1.stop();
+  }
+});
+
+test("a malformed live variant list stays unknown rather than rejecting a missing name as removed", async () => {
+  writeFakeState("catalog-mode", "malformed-variants");
+  const test1 = await harness();
+  try {
+    await until(() => test1.timeline.state.models.length > 0, "the model catalog");
+    expect(test1.timeline.state.models[0]?.variants).toBeUndefined();
+    await expect(
+      test1.driver.prepareSelection(
+        {
+          model: { provider: "stub", id: "stub-model" },
+          level: null,
+          variant: { kind: "named", name: "balanced" },
+        },
+        { forDispatch: true },
+      ),
+    ).rejects.toMatchObject({ name: "ChatUnavailableError" });
+    expect(await modelSwitches()).toEqual([]);
+    expect(await prompts()).toEqual([]);
   } finally {
     await test1.stop();
   }

@@ -337,7 +337,7 @@ test("an OpenCode launch and later turn distinguish a named variant from explici
       kind: "opencode",
       view: "chat",
       expectedModel: model,
-      thinking: { model, variant: { kind: "named", name: "high" } },
+      thinking: { model, variant: { kind: "named", name: "Default" } },
     },
     workspace: { type: "new-branch" },
   });
@@ -351,18 +351,23 @@ test("an OpenCode launch and later turn distinguish a named variant from explici
       (view.state.queue?.length ?? 0) === 0,
     "the variant launch turn",
   );
-  expect(
-    (await modelSwitches()).find(
-      (entry) => isRecord(entry["model"]) && entry["model"]["id"] === "stub-model",
-    ),
-  ).toMatchObject({ model: { id: "stub-model", providerID: "stub", variant: "high" } });
-  expect(settled.state.variant).toBe("high");
+  const entries = await openCodeJournal();
+  const switched = entries.findIndex((entry) => entry["action"] === "model-switch");
+  const prompted = entries.findIndex((entry) => entry["action"] === "prompt");
+  expect(entries[switched]).toMatchObject({
+    model: { id: "stub-model", providerID: "stub", variant: "Default" },
+  });
+  expect(switched).toBeGreaterThanOrEqual(0);
+  expect(switched).toBeLessThan(prompted);
+  expect(JSON.stringify(entries[switched])).not.toContain("overlay-secret");
+  expect(JSON.stringify(settled.state)).not.toContain("overlay-secret");
+  expect(settled.state.variant).toBe("Default");
   expect(
     await api.models.thinking({
       scope: { kind: "opencode", profileId: null },
       model,
     }),
-  ).toEqual({ level: null, variant: { kind: "named", name: "high" } });
+  ).toEqual({ level: null, variant: { kind: "named", name: "Default" } });
 
   await api.chat.setModel({
     sessionId: session.id,
@@ -388,6 +393,29 @@ test("an OpenCode launch and later turn distinguish a named variant from explici
       model,
     }),
   ).toEqual({ level: null, variant: { kind: "default" } });
+}, 20_000);
+
+test("a configured OpenCode launch survives failed pre-launch discovery", async () => {
+  const project = (await addProject(server)).project;
+  const api = await server.rpc();
+  await fakeScenario("catalog-mode", "error");
+  const catalog = await api.models.catalog({
+    scope: { kind: "opencode", profileId: null },
+    context: { projectId: project.id },
+  });
+  expect(catalog.status).toBe("error");
+  await fakeScenario("catalog-mode", "normal");
+  const { session } = await openCodeTask("configured launch", "new-branch", project.id);
+  await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.state.turn === "settled" &&
+      view.items.some((item) => item.kind === "user-message" && item.text === "configured launch"),
+    "the configured launch after discovery recovered",
+  );
+  expect((await openCodeJournal()).filter((entry) => entry["action"] === "prompt")).toHaveLength(1);
+  expect(await modelSwitches()).toEqual([]);
 }, 20_000);
 
 test("a new OpenCode chat applies the remembered variant when the launch carries no thinking", async () => {
