@@ -39,6 +39,7 @@ import {
   ChatView,
   chatTranscriptStore,
   reconcileTranscriptMemory,
+  TerminalChatView,
   useChatSession,
   useChatTurn,
   type ChatFiles,
@@ -238,6 +239,9 @@ export function useTaskWorkspace({
     [change],
   );
   const chatDrafts = useChatDrafts();
+  // A presentation choice, not `Session.view`: the terminal keeps running and `setView` never
+  // sees this. Keyed by session id so switching tabs or opening Settings does not stop the TUI.
+  const [terminalChats, setTerminalChats] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingTabs, setPendingTabs] = useState<readonly PendingSessionTab[]>([]);
   // Scroll offset and open folds per session, beside the draft: a tab switch unmounts the pane.
   const [transcriptMemory, setTranscriptMemory] = useState<
@@ -721,6 +725,15 @@ export function useTaskWorkspace({
     void switchSession(focusedSession);
   }, [focusedSession, setFailure, switchSession]);
 
+  const toggleTerminalChat = useCallback((session: Session) => {
+    setTerminalChats((current) => {
+      const next = new Set(current);
+      if (next.has(session.id)) next.delete(session.id);
+      else next.add(session.id);
+      return next;
+    });
+  }, []);
+
   const restartSession = useCallback(
     async (session: Session) => {
       setFailure(undefined);
@@ -1068,26 +1081,50 @@ export function useTaskWorkspace({
     />
   );
 
-  const strip = (group: TaskTabGroup) => (
-    <VisualTabStrip
-      label={group === "main" ? "Sessions" : "Companion tabs"}
-      items={sessionItems(group)}
-      position={position}
-      onSelect={select}
-      onClose={(id) => close(id)}
-      dragGroup={group}
-      add={addSessionControl(group)}
-      actions={
-        mainHasTabs && companionHasTabs ? (
-          <VisualIconButton
-            label={layout?.expanded === group ? "Restore panel size" : "Maximize panel"}
-            icon={layout?.expanded === group ? "minimize" : "maximize"}
-            onClick={() => toggleGroup(group)}
-          />
-        ) : undefined
-      }
-    />
-  );
+  const strip = (group: TaskTabGroup) => {
+    const selected = group === "main" ? mainSession : companionSession;
+    const selectedTerminal =
+      selected?.terminalId == null ? undefined : terminalById.get(selected.terminalId);
+    const terminalChatOffered =
+      selected !== undefined &&
+      selected.kind === "opencode" &&
+      selected.view === "terminal" &&
+      selected.state === "running" &&
+      selectedTerminal !== undefined &&
+      selectedTerminal.exit === null;
+    const terminalChatShown = selected !== undefined && terminalChats.has(selected.id);
+    return (
+      <VisualTabStrip
+        label={group === "main" ? "Sessions" : "Companion tabs"}
+        items={sessionItems(group)}
+        position={position}
+        onSelect={select}
+        onClose={(id) => close(id)}
+        dragGroup={group}
+        add={addSessionControl(group)}
+        actions={
+          terminalChatOffered || (mainHasTabs && companionHasTabs) ? (
+            <>
+              {terminalChatOffered && selected !== undefined && (
+                <VisualIconButton
+                  label={terminalChatShown ? "Terminal" : "Chat"}
+                  icon={terminalChatShown ? "terminal" : "chat"}
+                  onClick={() => toggleTerminalChat(selected)}
+                />
+              )}
+              {mainHasTabs && companionHasTabs && (
+                <VisualIconButton
+                  label={layout?.expanded === group ? "Restore panel size" : "Maximize panel"}
+                  icon={layout?.expanded === group ? "minimize" : "maximize"}
+                  onClick={() => toggleGroup(group)}
+                />
+              )}
+            </>
+          ) : undefined
+        }
+      />
+    );
+  };
 
   const sessionPane = (session: Session | undefined, group: TaskTabGroup): ReactNode => {
     if (session === undefined) return null;
@@ -1100,6 +1137,29 @@ export function useTaskWorkspace({
       session.launchError == null &&
       (session.state !== "running" || terminal?.exit != null);
     if (shellOver) return null;
+    if (
+      terminalChats.has(session.id) &&
+      session.view === "terminal" &&
+      session.state === "running" &&
+      session.kind === "opencode" &&
+      terminal !== undefined &&
+      terminal.exit === null
+    ) {
+      const files = chatFilesBySession.get(session.id);
+      if (files === undefined) return null;
+      return (
+        <TerminalChatView
+          key={`terminal-chat:${session.id}`}
+          client={client}
+          session={session}
+          draft={chatDrafts.get(session.id)}
+          onDraftChange={(update) => chatDrafts.change(session.id, update)}
+          files={files}
+          memory={memories.get(session.id) ?? chatTranscriptStore()}
+          autoFocus={focusGroup === group && (group === "main" ? mainVisible : companionVisible)}
+        />
+      );
+    }
     if (
       session.view === "chat" &&
       session.state === "running" &&

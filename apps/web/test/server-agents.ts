@@ -14,9 +14,12 @@ const logFile = join(root, "launches.jsonl");
 export function useFakeAgents() {
   mkdirSync(join(root, "codex"), { recursive: true });
   mkdirSync(join(root, "claude"), { recursive: true });
+  mkdirSync(join(root, "opencode"), { recursive: true });
   process.env["PATH"] = `${FAKE_BIN}${delimiter}${process.env["PATH"] ?? ""}`;
   process.env["CODEX_HOME"] = join(root, "codex");
   process.env["CLAUDE_CONFIG_DIR"] = join(root, "claude");
+  process.env["OPENCODE_CONFIG_DIR"] = join(root, "opencode");
+  process.env["OPENCODE_CONFIG_CONTENT"] = "";
   process.env["FAKE_CLAUDE_TRANSCRIPT"] = "lazy";
   process.env["FAKE_AGENT_LOG"] = logFile;
   process.env["FAKE_CODEX_ROLLOUT"] = "eager";
