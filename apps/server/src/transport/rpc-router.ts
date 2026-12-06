@@ -1,6 +1,8 @@
 import { contract } from "@corral/protocol/rpc";
 import { implement } from "@orpc/server";
 import type { ChatService } from "../chat/chat-service.ts";
+import type { TerminalChatService } from "../chat/terminal-chat.ts";
+import { TerminalChatRefusalError } from "../chat/terminal-chat.ts";
 import {
   ChatChoiceChangedError,
   ChatModelUnsupportedError,
@@ -108,6 +110,7 @@ export interface RpcServices {
   tasks: TaskService;
   sessions: SessionService;
   chat: ChatService;
+  terminalChat: TerminalChatService;
   changes: ChangesService;
   terminals: TerminalRegistry;
   files: FilesService;
@@ -342,6 +345,7 @@ export function createRpcRouter({
   tasks,
   sessions,
   chat,
+  terminalChat,
   changes,
   terminals,
   files,
@@ -781,6 +785,25 @@ export function createRpcRouter({
             error instanceof SessionNotFoundError
               ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
               : chatError(error, errors),
+        ),
+      ),
+    },
+    terminalChat: {
+      watch: os.terminalChat.watch.handler(({ input, errors, signal }) => {
+        if (sessions.chatSubject(input.sessionId) === undefined)
+          throw errors.SESSION_NOT_FOUND({ data: { id: input.sessionId } });
+        return terminalChat.watch(input.sessionId, input.after, signal);
+      }),
+      send: os.terminalChat.send.handler(({ input, errors }) =>
+        translating(
+          () => terminalChat.send(input.sessionId, input.text),
+          (error) => {
+            if (error instanceof SessionNotFoundError)
+              return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
+            if (error instanceof TerminalChatRefusalError)
+              return errors.BAD_REQUEST({ data: { message: error.message } });
+            return undefined;
+          },
         ),
       ),
     },

@@ -3,6 +3,7 @@ import type { AgentStatus, CreateTerminalInput, TerminalInfo } from "@corral/pro
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { ChangeFeed } from "../changes/change-feed.ts";
+import type { TerminalScreen } from "./headless-terminal.ts";
 import { TerminalSession } from "./terminal-session.ts";
 
 export class TerminalRegistry {
@@ -15,6 +16,11 @@ export class TerminalRegistry {
 
   get(id: string): TerminalSession | undefined {
     return this.#sessions.get(id);
+  }
+
+  /** The terminal's current screen, or undefined when the id is unknown. */
+  async screen(id: string): Promise<TerminalScreen | null | undefined> {
+    return this.#sessions.get(id)?.screen();
   }
 
   /**

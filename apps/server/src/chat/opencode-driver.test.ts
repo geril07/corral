@@ -887,6 +887,169 @@ test(
   },
 );
 
+test(
+  "history is complete below, at and above the native page size, newest last",
+  { timeout: 60_000 },
+  async () => {
+    /* oxlint-disable no-await-in-loop -- one native history read per size, then its reconnect */
+    for (const count of [199, 200, 201]) {
+      const root = await mkdtemp(join(tmpdir(), "corral-opencode-pages-"));
+      const servers = new OpenCodeServers({ dataDir: root, readyTimeoutMs: 10_000 });
+      const command = join(import.meta.dirname, "../..", "test", "fake-agents", "bin", "opencode");
+      const server = await servers.acquire("chat:pages", {
+        command,
+        cwd: root,
+        env: processEnv(),
+      });
+      const sessionId = `ses_pages${count}000000000000000`;
+      const first = new ChatTimeline(0);
+      const driver = new OpenCodeDriver({
+        sessionId: "corral-pages",
+        timeline: first,
+        command: "opencode",
+        args: [],
+        cwd: root,
+        env: processEnv(),
+        model: null,
+        how: "start",
+        prompt: null,
+        agentSessionId: sessionId,
+        server,
+        writer: { record: () => {}, release: () => {} },
+        dialogTimeoutMs: 3000,
+        readyTimeoutMs: 5000,
+        exitGraceMs: 500,
+        onStatus: () => {},
+        onExit: () => {},
+      });
+      try {
+        driver.start();
+        await driver.whenReady();
+        await seedMessages(server, sessionId, count);
+        await driver.stop();
+
+        const rebuilt = new ChatTimeline(0);
+        const statuses: string[] = [];
+        const second = driverOn(server, sessionId, { timeline: rebuilt, statuses });
+        second.start();
+        await second.whenReady();
+        await until(() => statuses.length > 0, `the rebuilt ${count}-message transcript`);
+        const users = rebuilt
+          .snapshot()
+          .items.filter((item) => item.kind === "user-message")
+          .map((item) => item.text);
+        expect(users, `${count} messages`).toEqual(
+          Array.from({ length: count }, (_, index) => `user ${index}`),
+        );
+        await second.stop();
+
+        // A second attach after the first stopped is the reconnect path: the cursor contract has
+        // to rebuild the newest page again, not resume from the middle of the previous read.
+        const reconnected = new ChatTimeline(0);
+        const third = driverOn(server, sessionId, { timeline: reconnected });
+        third.start();
+        await third.whenReady();
+        expect(
+          reconnected
+            .snapshot()
+            .items.filter((item) => item.kind === "user-message")
+            .map((item) => item.text)
+            .at(-1),
+        ).toBe(`user ${count - 1}`);
+        await third.stop();
+      } finally {
+        await servers.closeAll();
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+    /* oxlint-enable no-await-in-loop */
+  },
+);
+
+test(
+  "a failed history page is marked incomplete instead of being shown as the whole transcript",
+  { timeout: 30_000 },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "corral-opencode-page-fail-"));
+    const servers = new OpenCodeServers({ dataDir: root, readyTimeoutMs: 10_000 });
+    const command = join(import.meta.dirname, "../..", "test", "fake-agents", "bin", "opencode");
+    const server = await servers.acquire("chat:page-fail", {
+      command,
+      cwd: root,
+      env: processEnv(),
+    });
+    const sessionId = "ses_pagefail0000000000000000";
+    const first = new ChatTimeline(0);
+    const driver = new OpenCodeDriver({
+      sessionId: "corral-page-fail",
+      timeline: first,
+      command: "opencode",
+      args: [],
+      cwd: root,
+      env: processEnv(),
+      model: null,
+      how: "start",
+      prompt: null,
+      agentSessionId: sessionId,
+      server,
+      writer: { record: () => {}, release: () => {} },
+      dialogTimeoutMs: 3000,
+      readyTimeoutMs: 5000,
+      exitGraceMs: 500,
+      onStatus: () => {},
+      onExit: () => {},
+    });
+    try {
+      driver.start();
+      await driver.whenReady();
+      await seedMessages(server, sessionId, 201);
+      await driver.stop();
+
+      writeFakeState("message-page-fail", "");
+
+      const rebuilt = new ChatTimeline(0);
+      const second = driverOn(server, sessionId, { timeline: rebuilt });
+      second.start();
+      await expect(second.whenReady()).rejects.toThrow("could not be read");
+      // A failed page ends hydration instead of presenting the first page as the transcript.
+      expect(rebuilt.snapshot().items.filter((item) => item.kind === "user-message")).toHaveLength(
+        0,
+      );
+      await second.stop();
+    } finally {
+      await servers.closeAll();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+async function seedMessages(
+  server: { url: string; password: string },
+  sessionId: string,
+  count: number,
+): Promise<void> {
+  const messages = Array.from({ length: count }, (_, index) => ({
+    id: `msg_seed${String(index).padStart(6, "0")}`,
+    type: "user",
+    text: `user ${index}`,
+    time: { created: index },
+  }));
+  const response = await fetch(
+    `${server.url}/api/session/${encodeURIComponent(sessionId)}/fake-seed-messages`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Basic ${Buffer.from(`opencode:${server.password}`).toString("base64")}`,
+        "content-type": "application/json",
+        "x-fake-client": "tui",
+      },
+      body: JSON.stringify({ messages }),
+    },
+  );
+  expect(response.status).toBe(204);
+  await response.body?.cancel();
+}
+
 test("a server that dies is reported as an exit with the reason, not as silence", async () => {
   const test1 = await harness();
   try {

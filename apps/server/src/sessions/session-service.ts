@@ -24,6 +24,8 @@ import { ChatLaunchError, type ChatSubject } from "../chat/chat-errors.ts";
 import type { CodexServers } from "../chat/codex-server.ts";
 import type { OpenCodeServerAddress, OpenCodeServers } from "../chat/opencode-server.ts";
 import { OpenCodeTerminalActivity } from "../chat/opencode-terminal-activity.ts";
+import { OpenCodeTuiIdentity } from "../chat/opencode-tui-identity.ts";
+import type { TerminalChatTarget } from "../chat/terminal-chat.ts";
 import {
   codexHome,
   watchForCodexSession,
@@ -123,6 +125,13 @@ interface Live {
   /** A terminal leg that fell back to OpenCode's own private server because the shared one could not start. */
   standaloneOpenCode: boolean;
   /**
+   * The shared OpenCode server this terminal leg joined, when it did. The terminal-backed chat
+   * reads the identified conversation through it; a private-server fallback has none.
+   */
+  openCodeServer?: OpenCodeServerAddress | undefined;
+  /** This launch's identity-report token; a report from a previous terminal is refused. */
+  tuiIdentityToken: string;
+  /**
    * A Codex terminal leg that runs plain `codex` (its own managed daemon) because the tested
    * app-server is not available: an untested CLI version, or a server that would not start.
    * Chat refuses such a session for this run, because a second app-server would be a second
@@ -134,6 +143,16 @@ interface Live {
 }
 
 export type StatusReportOutcome = "accepted" | "unknown-session" | "forbidden";
+
+/** What a TUI plugin reports about the route this Corral-managed terminal currently shows. */
+export interface TuiIdentityReport {
+  instance?: string | undefined;
+  pid?: number | undefined;
+  route: { type: string; sessionID?: string | undefined };
+}
+
+/** A missing heartbeat is unknown identity, not "unchanged": the plugin polls every 100 ms. */
+const TUI_IDENTITY_FRESH_MS = 2500;
 
 /**
  * A chat launch's frontend is started by the same resume decision as its terminal leg: one
@@ -150,7 +169,9 @@ export class SessionService {
   readonly #beforeOpenCodeTerminal: ((sessionId: string) => Promise<void>) | undefined;
   readonly #live = new Map<string, Live>();
   readonly #statusUrl: (sessionId: string) => string;
+  readonly #tuiIdentityUrl: (sessionId: string) => string;
   readonly #openCode: OpenCodeIntegration;
+  readonly #openCodeTuiIdentity: OpenCodeTuiIdentity;
   /** The one `opencode serve` of this Corral run; both legs of an OpenCode session are its clients. */
   readonly #openCodeServers: OpenCodeServers;
   /** One `codex app-server` per Codex session; both of that session's legs are its clients. */
@@ -164,6 +185,13 @@ export class SessionService {
   // Why the last launch failed; visible to clients that connect after a restore. Not persisted.
   readonly #launchErrors = new Map<string, string>();
   readonly #changes = new ChangeFeed();
+  /** Identity reports by session; token-checked so a replaced terminal cannot report again. */
+  readonly #tuiIdentities = new Map<
+    string,
+    { token: string; report: TuiIdentityReport; at: number }
+  >();
+  /** Terminal chat watches wake when a route, terminal or launch changes, not on every status. */
+  readonly #tuiIdentityChanges = new ChangeFeed();
   // Starting, stopping and removing wait for processes; one at a time keeps a session's steps in order.
   readonly #queue = new SerialQueue();
   readonly #tools: Pick<AgentToolSessions, "begin" | "revoke" | "revokeAll"> | undefined;
@@ -179,7 +207,11 @@ export class SessionService {
     beforeOpenCodeTerminal?: (sessionId: string) => Promise<void>;
     /** Where an agent of this session POSTs its status; resolved at launch, when the server is listening. */
     statusUrl: (sessionId: string) => string;
+    /** Where this launch's TUI plugin reports its active route; resolved at launch. */
+    tuiIdentityUrl: (sessionId: string) => string;
     openCode: OpenCodeIntegration;
+    /** Installs and overlays the TUI identity plugin without touching the user's config. */
+    openCodeTuiIdentity: OpenCodeTuiIdentity;
     /** The shared OpenCode server of this run; started lazily, stopped with its last client. */
     openCodeServers: OpenCodeServers;
     /** The per-session Codex app-servers; started lazily, stopped with each session's last client. */
@@ -199,7 +231,9 @@ export class SessionService {
     this.#chat = options.chat;
     this.#beforeOpenCodeTerminal = options.beforeOpenCodeTerminal;
     this.#statusUrl = options.statusUrl;
+    this.#tuiIdentityUrl = options.tuiIdentityUrl;
     this.#openCode = options.openCode;
+    this.#openCodeTuiIdentity = options.openCodeTuiIdentity;
     this.#openCodeServers = options.openCodeServers;
     this.#codexServers = options.codexServers;
     this.#config = options.config;
@@ -793,6 +827,88 @@ export class SessionService {
     return "accepted";
   }
 
+  /**
+   * A TUI plugin's route report. The token names this launch, so a report from a terminal that was
+   * replaced cannot bind the new one; the server never turns a stale heartbeat into "unchanged".
+   */
+  reportTuiIdentity(id: string, token: string, report: TuiIdentityReport): StatusReportOutcome {
+    if (!this.#store.get(id)) return "unknown-session";
+    const live = this.#live.get(id);
+    const running =
+      live !== undefined &&
+      live.terminalId !== null &&
+      this.#terminals.get(live.terminalId)?.info.exit === null;
+    if (!live || !running || !tokensEqual(live.tuiIdentityToken, token)) return "forbidden";
+    this.#tuiIdentities.set(id, { token, report, at: Date.now() });
+    this.#tuiIdentityChanges.notify();
+    // Freshness is time-based; a watcher has to wake when the last heartbeat ages out, not only
+    // when another report arrives.
+    setTimeout(() => this.#tuiIdentityChanges.notify(), TUI_IDENTITY_FRESH_MS + 50).unref();
+    return "accepted";
+  }
+
+  /**
+   * What the terminal-backed chat may read now. Identity is only `available` while the same live
+   * terminal's plugin heartbeat is fresh and names a native session; everything else is a reason
+   * for the view to refuse a guessed transcript or send target.
+   */
+  terminalChatTarget(id: string): TerminalChatTarget | undefined {
+    const stored = this.#store.get(id);
+    if (stored === undefined) return undefined;
+    if (stored.kind !== "opencode")
+      return { kind: "unavailable", message: "Only an OpenCode terminal can be shown as chat." };
+    const live = this.#live.get(id);
+    if (live === undefined || live.terminalId === null || !this.#terminalAlive(id))
+      return {
+        kind: "unavailable",
+        message: "This session's terminal is not running. Return to the terminal to continue.",
+      };
+    if (live.standaloneOpenCode)
+      return {
+        kind: "unavailable",
+        message:
+          "This terminal runs on OpenCode's own private server; its conversation cannot be read from chat.",
+      };
+    if (live.openCodeServer === undefined)
+      return {
+        kind: "unavailable",
+        message: "This terminal is not attached to the server that owns its conversation.",
+      };
+    const identity = this.#tuiIdentities.get(id);
+    if (identity === undefined || identity.token !== live.tuiIdentityToken)
+      return {
+        kind: "unavailable",
+        message:
+          "The terminal's conversation is not confirmed. Return to the terminal to continue.",
+      };
+    if (Date.now() - identity.at > TUI_IDENTITY_FRESH_MS)
+      return {
+        kind: "unavailable",
+        message:
+          "The terminal's conversation is no longer confirmed. Return to the terminal to continue.",
+      };
+    const route = identity.report.route;
+    if (route.type !== "session" || route.sessionID === undefined)
+      return {
+        kind: "unavailable",
+        message: "The terminal is not showing a conversation. Return to the terminal to continue.",
+      };
+    return {
+      kind: "available",
+      terminalId: live.terminalId,
+      conversationId: route.sessionID,
+      server: live.openCodeServer,
+    };
+  }
+
+  /** The terminal chat's target now and after every route, terminal or launch change. */
+  watchTerminalChatTargets(
+    id: string,
+    signal: AbortSignal | undefined,
+  ): AsyncGenerator<TerminalChatTarget | undefined> {
+    return this.#tuiIdentityChanges.watch(() => this.terminalChatTarget(id), signal);
+  }
+
   /** Closing a session's terminal stops the session; any other terminal is just closed. False when the id is unknown. */
   async closeTerminal(terminalId: string): Promise<boolean> {
     const sessionId = this.#terminals.get(terminalId)?.info.sessionId;
@@ -1129,6 +1245,7 @@ export class SessionService {
     }
     const spec = this.#launchSpec(stored, privateLaunch);
     const statusToken = newStatusToken();
+    const tuiIdentityToken = newStatusToken();
     const { env, sensitiveValues } = this.#launchEnv(stored, spec);
     // Registered before the process exists, so its first tool call finds an identity. Only the
     // agents wired to receive a scoped credential get one; a lease left on a kind with no
@@ -1244,6 +1361,14 @@ export class SessionService {
           env["OPENCODE_SERVER_PASSWORD"] = openCodeServer.password;
           args = [...openCodeServerArgs(openCodeServer.url), ...args];
         }
+        // The route report is a CLI-side plugin: it must load even when the core config already
+        // carries the status plugin through OPENCODE_CONFIG_CONTENT. The overlay re-emits every
+        // configured CLI plugin and never writes the user's file.
+        env["CORRAL_TUI_IDENTITY_URL"] = this.#tuiIdentityUrl(stored.id);
+        env["CORRAL_TUI_IDENTITY_TOKEN"] = tuiIdentityToken;
+        env["CORRAL_TUI_IDENTITY_INSTANCE"] = stored.id;
+        const identity = this.#openCodeTuiIdentity.launch(env);
+        if (identity) Object.assign(env, identity.env);
       }
       if (stored.kind === "codex") {
         // Measured: a plain `codex` starts its own managed daemon, and
@@ -1331,6 +1456,8 @@ export class SessionService {
       chatStatusToken: statusToken,
       reportedOverHttp: false,
       standaloneOpenCode: standalone,
+      ...(openCodeServer === undefined ? {} : { openCodeServer }),
+      tuiIdentityToken,
       standaloneCodex,
       codexChatReason,
     };
@@ -1339,9 +1466,12 @@ export class SessionService {
     live.statusToken = statusToken;
     live.reportedOverHttp = false;
     live.standaloneOpenCode = standalone;
+    live.openCodeServer = openCodeServer;
+    live.tuiIdentityToken = tuiIdentityToken;
     live.standaloneCodex = standaloneCodex;
     live.codexChatReason = codexChatReason;
     this.#live.set(stored.id, live);
+    this.#tuiIdentityChanges.notify();
     live.openCodeActivity?.close();
     live.openCodeActivity = undefined;
     if (openCodeServer !== undefined && recordedConversationId !== null) {
@@ -1436,6 +1566,8 @@ export class SessionService {
       chatStatusToken: statusToken,
       reportedOverHttp: false,
       standaloneOpenCode: false,
+      openCodeServer: undefined,
+      tuiIdentityToken: statusToken,
       standaloneCodex: false,
       codexChatReason: undefined,
     };
@@ -1544,6 +1676,7 @@ export class SessionService {
         if (live.terminalId === null) this.#live.delete(sessionId);
         this.#settle(sessionId);
       }
+      this.#tuiIdentityChanges.notify();
       this.#changes.notify();
     });
   }
@@ -1605,9 +1738,11 @@ export class SessionService {
     live.terminalId = null;
     live.openCodeActivity?.close();
     live.openCodeActivity = undefined;
+    live.openCodeServer = undefined;
     await this.#terminals.close(terminalId);
     await this.#openCodeServers.release(openCodeOwner("terminal", id));
     await this.#codexServers.release(codexOwner("terminal", id), id);
+    this.#tuiIdentityChanges.notify();
   }
 
   /** Kills the session's frontend, closes its terminal and ends the search for its id. */
@@ -1626,12 +1761,15 @@ export class SessionService {
     }
     if (live.terminalId !== null) {
       live.openCodeActivity?.close();
+      live.openCodeServer = undefined;
       await this.#terminals.close(live.terminalId);
       await this.#openCodeServers.release(openCodeOwner("terminal", id));
       await this.#codexServers.release(codexOwner("terminal", id), id);
     }
     await live.discovery?.finish();
     this.#live.delete(id);
+    this.#tuiIdentities.delete(id);
+    this.#tuiIdentityChanges.notify();
   }
 
   #setStatus(id: string, status: AgentStatus | null): void {

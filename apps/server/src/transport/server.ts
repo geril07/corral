@@ -34,6 +34,13 @@ import { ProjectStore } from "../projects/project-store.ts";
 import { SessionService } from "../sessions/session-service.ts";
 import { SessionStore } from "../sessions/session-store.ts";
 import { OpenCodeIntegration } from "../status/opencode-integration.ts";
+import { OpenCodeTuiIdentity } from "../chat/opencode-tui-identity.ts";
+import { TerminalChatService } from "../chat/terminal-chat.ts";
+import {
+  handleTuiIdentityReport,
+  tuiIdentityPath,
+  tuiIdentitySessionId,
+} from "../chat/tui-identity-http.ts";
 import { handleStatusReport, statusReportSessionId } from "../status/status-report-http.ts";
 import { openDatabase } from "../storage/database.ts";
 import { TaskService } from "../tasks/task-service.ts";
@@ -186,7 +193,9 @@ export function startServer(options: {
       ? {}
       : { beforeOpenCodeTerminal: options.beforeOpenCodeTerminal }),
     statusUrl: (sessionId) => `${httpOrigin}${statusReportPath(sessionId)}`,
+    tuiIdentityUrl: (sessionId) => `${httpOrigin}${tuiIdentityPath(sessionId)}`,
     openCode: OpenCodeIntegration.install(dataDir),
+    openCodeTuiIdentity: OpenCodeTuiIdentity.install(dataDir),
     openCodeServers,
     codexServers,
     config,
@@ -214,6 +223,11 @@ export function startServer(options: {
   const issues = new IssueImportService({ timeoutMs: issueImportTimeoutMs(process.env) });
   const projects = new ProjectService(projectStore, tasks, issues, { home });
   const files = new FilesService({ tasks, sessions: sessionStore, terminals, config });
+  const terminalChat = new TerminalChatService({
+    terminals,
+    target: (sessionId) => sessions.terminalChatTarget(sessionId),
+    watchTargets: (sessionId, signal) => sessions.watchTerminalChatTargets(sessionId, signal),
+  });
   const rpc = new RPCHandler(
     createRpcRouter({
       config,
@@ -221,6 +235,7 @@ export function startServer(options: {
       tasks,
       sessions,
       chat,
+      terminalChat,
       changes,
       terminals,
       files,
@@ -229,16 +244,23 @@ export function startServer(options: {
     }),
   );
   const http = createServer((request, response) => {
-    if (new URL(request.url ?? "/", "http://localhost").pathname === MCP_PATH) {
+    const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+    if (pathname === MCP_PATH) {
       handleMcpRequest(request, response, sessionTools).catch(() => {
         if (!response.headersSent) response.writeHead(500);
         response.end();
       });
       return;
     }
-    const sessionId = statusReportSessionId(
-      new URL(request.url ?? "/", "http://localhost").pathname,
-    );
+    const identitySession = tuiIdentitySessionId(pathname);
+    if (identitySession !== undefined) {
+      handleTuiIdentityReport(request, response, identitySession, sessions).catch(() => {
+        if (!response.headersSent) response.writeHead(500);
+        response.end();
+      });
+      return;
+    }
+    const sessionId = statusReportSessionId(pathname);
     if (sessionId === undefined) {
       response.writeHead(404).end();
       return;

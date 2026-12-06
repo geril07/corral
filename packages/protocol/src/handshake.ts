@@ -77,8 +77,13 @@ import { z } from "zod";
  * would apply a choice to the running turn and keep the queue client-side, so neither side may
  * treat the other's answer as its own. The model-choice branch used interim numbers 23–25 whose
  * contracts differ from this one; both are refused.
+ * Version 27 adds terminal-backed chat: a client offers the Chat control and reads the running
+ * TUI's conversation through `terminalChat.*`, which a version 26 daemon does not serve. It
+ * requires the opaque `terminalChat.send` binding and returns `TERMINAL_CHAT_REFUSED` for guarded
+ * refusals; a 26 daemon would treat the binding as an unknown field and answer `BAD_REQUEST`, so
+ * neither peer may read the other's send result as its own.
  */
-export const PROTOCOL_VERSION = 26;
+export const PROTOCOL_VERSION = 27;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

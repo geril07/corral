@@ -642,6 +642,13 @@ export const ChatCancelQueuedOutput = z.object({
 });
 export type ChatCancelQueuedOutput = z.infer<typeof ChatCancelQueuedOutput>;
 
+/** What `terminalChat.send` takes: the text typed into the running TUI's composer. */
+export const TerminalChatSendInput = z.object({
+  sessionId: SessionId,
+  text: z.string().min(1),
+});
+export type TerminalChatSendInput = z.infer<typeof TerminalChatSendInput>;
+
 export const ChatRespondInput = z.object({
   sessionId: SessionId,
   /** The `id` of the `user-request` item to answer. */
@@ -1209,6 +1216,30 @@ export const contract = {
         CHAT_REASONING_UNSUPPORTED: { data: z.object({ level: z.string() }) },
       })
       .input(ChatSetReasoningInput)
+      .output(z.void()),
+  },
+  terminalChat: {
+    /**
+     * The conversation the running terminal shows, read through the native API and streamed with
+     * the same snapshot/event contract as `chat.watch`. It is a reader only: when the terminal's
+     * route cannot be confirmed, the snapshot says so and carries no guessed transcript. An
+     * identity change ends the stream, so the next watch starts the new conversation from its own
+     * snapshot. Each watch reads a fresh native transcript, so it always starts with a snapshot;
+     * `after` is accepted for the shared input shape but is not a cursor into a previous attach.
+     */
+    watch: oc
+      .errors({ ...sessionNotFound })
+      .input(ChatWatchInput)
+      .output(eventIterator(ChatStreamMessage)),
+    /**
+     * Types one message into the running TUI's recognized empty composer and submits it once.
+     * There is no delivery acknowledgement in the PTY, so success means only that the bytes and
+     * Enter were written; the transcript is the evidence that follows. A refusal keeps the user's
+     * chat text recoverable and never clears or overwrites the TUI's own draft.
+     */
+    send: oc
+      .errors({ ...sessionNotFound, ...badRequest })
+      .input(TerminalChatSendInput)
       .output(z.void()),
   },
   changes: {

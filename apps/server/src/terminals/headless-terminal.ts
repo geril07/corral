@@ -32,6 +32,18 @@ interface XtermInternals {
   };
 }
 
+/** The active screen as text, for code that has to inspect what the program drew. */
+export interface TerminalScreen {
+  cols: number;
+  rows: number;
+  /** The viewport, top row first; trailing blanks are trimmed. */
+  lines: string[];
+  /** The cursor in viewport coordinates. */
+  cursor: { x: number; y: number };
+  /** A full-screen program (an alternate buffer) has the keyboard; its text is not a prompt. */
+  alternate: boolean;
+}
+
 /** An `@xterm/headless` terminal that can describe itself as VT data for a client to replay. */
 export class HeadlessTerminal {
   readonly #terminal: Terminal;
@@ -61,6 +73,27 @@ export class HeadlessTerminal {
 
   resize(size: TerminalSize): void {
     this.#terminal.resize(size.cols, size.rows);
+  }
+
+  /**
+   * The viewport the program currently shows, not the scrollback. `translateToString(true)` keeps
+   * cursor column geometry while trimming trailing blanks, which is what a prompt recogniser reads.
+   */
+  screen(): TerminalScreen {
+    const buffer = this.#terminal.buffer.active;
+    const { cols, rows } = this.#terminal;
+    const top = buffer.baseY;
+    const lines: string[] = [];
+    for (let row = 0; row < rows; row += 1) {
+      lines.push(buffer.getLine(top + row)?.translateToString(true) ?? "");
+    }
+    return {
+      cols,
+      rows,
+      lines,
+      cursor: { x: this.#terminal.buffer.active.cursorX, y: this.#terminal.buffer.active.cursorY },
+      alternate: buffer.type === "alternate",
+    };
   }
 
   dispose(): void {

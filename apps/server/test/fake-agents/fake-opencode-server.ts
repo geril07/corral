@@ -574,6 +574,16 @@ export function runFakeOpenCodeServer(options: {
           json(response, 500, { message: "the stub cannot rebuild this transcript" });
           return;
         }
+        const pageFailing = scenario("message-page-fail");
+        if (
+          pageFailing !== undefined &&
+          existsSync(pageFailing) &&
+          url.searchParams.get("cursor") !== null
+        ) {
+          journal({ action: "message-page-failed", sessionID: session.id });
+          json(response, 500, { message: "the stub cannot read another page" });
+          return;
+        }
         const gate = scenario("message-read-gate");
         if (gate !== undefined && existsSync(gate)) {
           journal({ action: "message-read-wait", sessionID: session.id });
@@ -651,6 +661,23 @@ export function runFakeOpenCodeServer(options: {
       }
       if (request.method === "GET" && rest === "/form") {
         json(response, 200, { data: [] });
+        return;
+      }
+      if (tui && request.method === "POST" && rest === "/fake-seed-messages") {
+        const body = await readBody(request);
+        const seeded = body["messages"];
+        if (!Array.isArray(seeded)) {
+          json(response, 400, { message: "messages must be an array" });
+          return;
+        }
+        session.messages = seeded.filter(isSessionMessage);
+        save(session);
+        journal({
+          action: "seed-messages",
+          sessionID: session.id,
+          count: session.messages.length,
+        });
+        response.writeHead(204).end();
         return;
       }
       if (tui && request.method === "POST" && rest === "/fake-disconnect-events") {
@@ -872,6 +899,11 @@ function modelOfBody(value: unknown): SessionModel | undefined {
     providerID,
     ...(typeof variant === "string" && variant !== "" ? { variant } : {}),
   };
+}
+
+/** A seeded record must carry the two fields the history reader keys an item by. */
+function isSessionMessage(value: unknown): value is SessionMessage {
+  return isRecord(value) && typeof value["id"] === "string" && typeof value["type"] === "string";
 }
 
 /** The fake's own session record, after a restart read it back from disk. */
