@@ -44,6 +44,7 @@ import {
   useChatTurn,
   type ChatFiles,
   type ChatTranscriptStore,
+  type TerminalSubmission,
 } from "../chat/index.ts";
 import {
   ACTION_LABELS,
@@ -125,9 +126,9 @@ function viewOffer(
     };
   const target = session.view === "chat" ? "terminal" : "chat";
   const live = driver.terminalView === "both-live";
-  // Opening the terminal adds a client beside live chat; the reverse retires that terminal once
-  // chat attached, so it replaces the view rather than adding one.
-  const label = live && target === "terminal" ? `Open the ${target} view` : `Switch to ${target}`;
+  // This is the structured-chat handoff, not the terminal-backed presentation: the former hands
+  // off to a separate chat, the latter shows the running TUI's own conversation.
+  const label = target === "chat" ? "Continue in a separate chat" : "Terminal";
   if (session.terminalId !== null && !terminals.get(session.terminalId)?.exit) {
     const reason = terminalToChatRefusal(session);
     if (reason !== undefined) return { label, target, reason };
@@ -242,6 +243,31 @@ export function useTaskWorkspace({
   // A presentation choice, not `Session.view`: the terminal keeps running and `setView` never
   // sees this. Keyed by session id so switching tabs or opening Settings does not stop the TUI.
   const [terminalChats, setTerminalChats] = useState<ReadonlySet<string>>(() => new Set());
+  // Send attempts outlive the mounted composer: a pending or uncertain write stays recoverable
+  // across a presentation switch and a reconnect, bound to the conversation it was written to.
+  const [terminalSubmissions, setTerminalSubmissions] = useState<
+    ReadonlyMap<string, TerminalSubmission>
+  >(() => new Map());
+  const terminalSubmissionActions = useMemo(
+    () => ({
+      add: (submission: TerminalSubmission) =>
+        setTerminalSubmissions((current) => new Map(current).set(submission.id, submission)),
+      update: (id: string, patch: Partial<Pick<TerminalSubmission, "state" | "note">>) =>
+        setTerminalSubmissions((current) => {
+          const existing = current.get(id);
+          if (existing === undefined) return current;
+          return new Map(current).set(id, { ...existing, ...patch });
+        }),
+      remove: (id: string) =>
+        setTerminalSubmissions((current) => {
+          if (!current.has(id)) return current;
+          const next = new Map(current);
+          next.delete(id);
+          return next;
+        }),
+    }),
+    [],
+  );
   const [pendingTabs, setPendingTabs] = useState<readonly PendingSessionTab[]>([]);
   // Scroll offset and open folds per session, beside the draft: a tab switch unmounts the pane.
   const [transcriptMemory, setTranscriptMemory] = useState<
@@ -1107,7 +1133,7 @@ export function useTaskWorkspace({
             <>
               {terminalChatOffered && selected !== undefined && (
                 <VisualIconButton
-                  label={terminalChatShown ? "Terminal" : "Chat"}
+                  label={terminalChatShown ? "Terminal" : "Show terminal as chat"}
                   icon={terminalChatShown ? "terminal" : "chat"}
                   onClick={() => toggleTerminalChat(selected)}
                 />
@@ -1152,11 +1178,14 @@ export function useTaskWorkspace({
           key={`terminal-chat:${session.id}`}
           client={client}
           session={session}
-          draft={chatDrafts.get(session.id)}
-          onDraftChange={(update) => chatDrafts.change(session.id, update)}
+          draft={chatDrafts}
           files={files}
           memory={memories.get(session.id) ?? chatTranscriptStore()}
           autoFocus={focusGroup === group && (group === "main" ? mainVisible : companionVisible)}
+          submissions={[...terminalSubmissions.values()].filter(
+            (submission) => submission.sessionId === session.id,
+          )}
+          submissionActions={terminalSubmissionActions}
         />
       );
     }

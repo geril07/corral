@@ -377,3 +377,23 @@ test("close stops the watch and no message is applied afterwards", async () => {
     chat.stop();
   }
 });
+
+test("close aborts the live watch instead of leaving its iterator waiting", async () => {
+  const state = new Store<ConnectionState>({ status: "connected" });
+  let signal: AbortSignal | undefined;
+  const watch = (input: ChatWatchInput, nextSignal?: AbortSignal) => {
+    void input;
+    signal = nextSignal;
+    const iterator = {
+      next: () =>
+        new Promise<IteratorResult<ChatStreamMessage>>((_, reject) => {
+          nextSignal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        }),
+    };
+    return Promise.resolve({ [Symbol.asyncIterator]: () => iterator });
+  };
+  const store = createChatStore({ state, watch }, SESSION);
+  await waitFor(() => expect(signal).toBeDefined());
+  store.close();
+  expect(signal?.aborted).toBe(true);
+});

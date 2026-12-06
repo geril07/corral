@@ -2,6 +2,7 @@ import type { ChatNotice, ChatStreamMessage } from "@corral/protocol/chat";
 import type { TerminalRegistry } from "../terminals/terminal-registry.ts";
 import type { TerminalScreen } from "../terminals/headless-terminal.ts";
 import type { OpenCodeServerAddress } from "./opencode-server.ts";
+import { openCodeAuthHeaders } from "./opencode-server.ts";
 import { OpenCodeTerminalReader } from "./opencode-terminal-reader.ts";
 import { classifyTerminalPrompt, terminalChatTextRefusal } from "./terminal-prompt.ts";
 import { emptyChatState, ChatTimeline } from "./timeline.ts";
@@ -13,6 +14,8 @@ export type TerminalChatTarget =
       terminalId: string;
       conversationId: string;
       server: OpenCodeServerAddress;
+      /** Opaque to the client; send echoes it and the server compares it to the current target. */
+      binding: string;
     }
   | { kind: "unavailable"; message: string };
 
@@ -89,6 +92,7 @@ export class TerminalChatService {
         // oxlint-disable-next-line no-await-in-loop -- the conversation must be read before its stream
         await Promise.race([reader.whenReady(), untilAborted(stop.signal)]);
         if (stop.signal.aborted) return;
+        reader.timeline.setState({ terminalBinding: target.binding });
         yield* reader.timeline.watch(undefined, stop.signal);
       } catch (error) {
         if (stop.signal.aborted) return;
@@ -104,18 +108,17 @@ export class TerminalChatService {
       }
       if (signal?.aborted) return;
       if (sameTarget(this.#target(sessionId), target)) return;
+      // Do not leave the previous conversation visible while the new one hydrates. The empty
+      // snapshot also carries no binding, so a send cannot target the old conversation.
+      yield loadingSnapshot();
     }
   }
 
-  async send(sessionId: string, text: string): Promise<void> {
+  async send(sessionId: string, text: string, binding: string): Promise<void> {
     if (text.trim() === "") throw new TerminalChatRefusalError("The message is empty.");
-    if (text.includes("\n") || text.includes("\r"))
-      throw new TerminalChatRefusalError(
-        "Multi-line messages are not sent from this view; use the terminal.",
-      );
     const textRefusal = terminalChatTextRefusal(text);
     if (textRefusal !== undefined) throw new TerminalChatRefusalError(textRefusal);
-    const target = this.#requireAvailable(sessionId);
+    const target = this.#requireAvailable(sessionId, binding);
     const terminal = this.#terminals.get(target.terminalId);
     if (terminal === undefined || terminal.info.exit !== null)
       throw new TerminalChatRefusalError("The terminal is no longer running; use the terminal.");
@@ -133,17 +136,19 @@ export class TerminalChatService {
       throw new TerminalChatRefusalError(
         "The terminal screen is not a recognized OpenCode prompt; the message was not sent.",
       );
+    const pending = await this.#pendingInput(target);
+    if (pending === null)
+      throw new TerminalChatRefusalError(
+        "The terminal's input state could not be confirmed; the message was not sent.",
+      );
+    if (pending)
+      throw new TerminalChatRefusalError(
+        "The terminal is waiting for input; the message was not sent. Continue in the terminal.",
+      );
     // Identity is read again immediately before the first byte. There is still a race between
     // this read, the plugin's next route report and the write; the probe measured route only by
     // polling, so this is a bounded check, not an atomic guarantee of the target.
-    const checked = this.#requireAvailable(sessionId);
-    if (
-      checked.terminalId !== target.terminalId ||
-      checked.conversationId !== target.conversationId
-    )
-      throw new TerminalChatRefusalError(
-        "The terminal's conversation changed; the message was not sent and is still in chat.",
-      );
+    this.#requireAvailable(sessionId, binding);
     try {
       terminal.write(new TextEncoder().encode(text));
     } catch {
@@ -155,7 +160,15 @@ export class TerminalChatService {
     const typed = await this.#waitForTyped(terminal);
     if (typed.state !== "draft" || typed.detail !== text)
       throw new TerminalChatRefusalError(
-        "The terminal did not show exactly the typed message; nothing was submitted and the text is still in chat.",
+        "Corral did not press Enter. The text may already be in the terminal composer; the chat copy is kept.",
+        { uncertain: true },
+      );
+    // The echo wait is the longest window in which the TUI can navigate. Check once more before
+    // the only Enter Corral writes; a mismatch leaves the typed text in the terminal composer.
+    const afterTyping = this.#target(sessionId);
+    if (afterTyping?.kind !== "available" || afterTyping.binding !== binding)
+      throw new TerminalChatRefusalError(
+        "The terminal's conversation changed after typing. Corral did not press Enter; the text may be in the terminal composer and the chat copy is kept.",
         { uncertain: true },
       );
     try {
@@ -168,11 +181,41 @@ export class TerminalChatService {
     }
   }
 
-  #requireAvailable(sessionId: string): Extract<TerminalChatTarget, { kind: "available" }> {
+  #requireAvailable(
+    sessionId: string,
+    binding: string,
+  ): Extract<TerminalChatTarget, { kind: "available" }> {
     const target = this.#target(sessionId);
     if (target === undefined) throw new TerminalChatRefusalError("The session does not exist.");
     if (target.kind === "unavailable") throw new TerminalChatRefusalError(target.message);
+    if (target.binding !== binding)
+      throw new TerminalChatRefusalError(
+        "This chat no longer shows the terminal's current conversation; the message was not sent and is still in chat.",
+      );
     return target;
+  }
+
+  /**
+   * A form or permission in this conversation blocks input in the TUI. Read it at send time, not
+   * only in the reader, so a stale/absent reader cannot make a blocked terminal look writable.
+   * `null` means the state could not be established and the send is refused.
+   */
+  async #pendingInput(
+    target: Extract<TerminalChatTarget, { kind: "available" }>,
+  ): Promise<boolean | null> {
+    const base = `/api/session/${encodeURIComponent(target.conversationId)}`;
+    const headers = { ...openCodeAuthHeaders(target.server), accept: "application/json" };
+    const signal = AbortSignal.timeout(2000);
+    try {
+      const [permissions, forms] = await Promise.all([
+        fetch(`${target.server.url}${base}/permission`, { headers, signal }).then(readList),
+        fetch(`${target.server.url}${base}/form`, { headers, signal }).then(readList),
+      ]);
+      if (permissions === null || forms === null) return null;
+      return permissions.length > 0 || forms.length > 0;
+    } catch {
+      return null;
+    }
   }
 
   async #waitForTyped(terminal: {
@@ -230,7 +273,8 @@ function sameTarget(a: TerminalChatTarget | undefined, b: TerminalChatTarget): b
   return (
     a.terminalId === b.terminalId &&
     a.conversationId === b.conversationId &&
-    a.server.url === b.server.url
+    a.server.url === b.server.url &&
+    a.binding === b.binding
   );
 }
 
@@ -238,8 +282,44 @@ function noticeSnapshot(message: string): ChatStreamMessage {
   const item: ChatNotice = { kind: "notice", id: "terminal-chat:unavailable", text: message };
   return {
     type: "snapshot",
-    snapshot: { sequence: 0, state: emptyChatState(), items: [item] },
+    snapshot: {
+      sequence: 0,
+      state: { ...emptyChatState(), terminalBinding: null },
+      items: [item],
+    },
   };
+}
+
+/** Replaces the previous conversation at once while the new target is being read. */
+function loadingSnapshot(): ChatStreamMessage {
+  const item: ChatNotice = {
+    kind: "notice",
+    id: "terminal-chat:loading",
+    text: "Loading the terminal's conversation…",
+  };
+  return {
+    type: "snapshot",
+    snapshot: {
+      sequence: 0,
+      state: { ...emptyChatState(), terminalBinding: null },
+      items: [item],
+    },
+  };
+}
+
+async function readList(response: Response): Promise<unknown[] | null> {
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  try {
+    const body: unknown = await response.json();
+    if (typeof body !== "object" || body === null) return null;
+    const data = Reflect.get(body, "data");
+    return Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  }
 }
 
 function delay(ms: number): Promise<void> {

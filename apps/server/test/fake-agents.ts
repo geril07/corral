@@ -19,6 +19,8 @@ export interface Launch {
     CORRAL_TASK_ID?: string;
     CORRAL_STATUS_URL?: string;
     CORRAL_STATUS_TOKEN?: string;
+    CORRAL_TUI_IDENTITY_URL?: string;
+    CORRAL_TUI_IDENTITY_TOKEN?: string;
   };
   /** The variables named by $FAKE_AGENT_LOG_ENV, so a test can see an explicit profile value. */
   envSentinels: Record<string, string | undefined>;

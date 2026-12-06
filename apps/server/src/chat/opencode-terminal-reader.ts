@@ -1,6 +1,6 @@
 import type { ChatModel } from "@corral/protocol/chat";
 import type { ChatTimeline } from "./timeline.ts";
-import { readOpenCodeHistory } from "./opencode-history.ts";
+import { openCodeMessagePath, readOpenCodeHistory } from "./opencode-history.ts";
 import { OpenCodeProjection } from "./opencode-projection.ts";
 import { openCodeAuthHeaders, type OpenCodeServerAddress } from "./opencode-server.ts";
 import { ServerSentEvents } from "./server-sent-events.ts";
@@ -9,7 +9,6 @@ const RECONNECT_DELAY_MS = 250;
 const RECONNECT_ATTEMPTS = 3;
 const READY_TIMEOUT_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 10_000;
-const MODEL_REFRESH_MS = 2000;
 
 export class TerminalChatReaderError extends Error {
   constructor(message: string) {
@@ -34,9 +33,11 @@ export class OpenCodeTerminalReader {
   #closed = false;
   #hydrated = false;
   #connecting = false;
-  #modelRefresh: NodeJS.Timeout | undefined;
   #readyTimer: NodeJS.Timeout | undefined;
-  #refreshing = false;
+  /** False until a permission/form listing was read in full; events alone cannot fill the gap. */
+  #requestsKnown = false;
+  readonly #permissions = new Set<string>();
+  readonly #forms = new Set<string>();
 
   constructor(options: {
     server: OpenCodeServerAddress;
@@ -52,6 +53,7 @@ export class OpenCodeTerminalReader {
     this.#projection = new OpenCodeProjection(this.timeline, {
       now: () => Date.now(),
       dialogTimeoutMs: options.dialogTimeoutMs ?? 10 * 60 * 1000,
+      publishHistoryModel: false,
     });
     void this.#ready.promise.catch(() => undefined);
   }
@@ -78,7 +80,6 @@ export class OpenCodeTerminalReader {
     this.#closed = true;
     clearTimeout(this.#readyTimer);
     if (!this.#hydrated) this.#ready.reject(new Error("the conversation read stopped"));
-    clearInterval(this.#modelRefresh);
     void this.#body?.cancel().catch(() => undefined);
     this.timeline.close();
   }
@@ -88,6 +89,7 @@ export class OpenCodeTerminalReader {
     while (!this.#closed) {
       // oxlint-disable-next-line no-await-in-loop -- one connection attempt per iteration is the point
       const outcome = await this.#connect();
+      if (this.#hydrated && !this.#closed) this.timeline.setState({ transcriptStale: true });
       if (outcome === "connected") {
         attempts = 0;
         if (this.#closed) return;
@@ -159,12 +161,7 @@ export class OpenCodeTerminalReader {
       const info = await this.#json("GET", `/api/session/${encodeURIComponent(this.#sessionId)}`);
       this.#applySessionInfo(info);
       const history = await readOpenCodeHistory((cursor) =>
-        this.#json(
-          "GET",
-          `/api/session/${encodeURIComponent(this.#sessionId)}/message?limit=200&order=asc${
-            cursor === undefined ? "" : `&cursor=${encodeURIComponent(cursor)}`
-          }`,
-        ),
+        this.#json("GET", openCodeMessagePath(this.#sessionId, cursor)),
       );
       if (!history.complete)
         throw new TerminalChatReaderError(
@@ -174,15 +171,51 @@ export class OpenCodeTerminalReader {
       // History carries the model each old turn used; the session info is the agent's current
       // selection and has to win, or a model switched in the TUI would be hidden by yesterday's turn.
       this.#applySessionInfo(info);
+      // A permission or form the terminal is blocked on makes a send unsafe, so the reader has to
+      // establish it with the transcript. A failed read is unknown, never "nothing pending".
+      try {
+        const [permissions, forms] = await Promise.all([
+          this.#json("GET", `/api/session/${encodeURIComponent(this.#sessionId)}/permission`),
+          this.#json("GET", `/api/session/${encodeURIComponent(this.#sessionId)}/form`),
+        ]);
+        this.#requestsKnown = this.#replacePending(permissions, forms);
+      } catch {
+        this.#requestsKnown = false;
+      }
+      this.timeline.setState({
+        transcriptStale: false,
+        externalInputRequired: this.#requestsKnown ? this.#pendingCount() > 0 : null,
+      });
       this.#hydrated = true;
       clearTimeout(this.#readyTimer);
       this.#ready.resolve();
-      this.#startModelRefresh();
       return undefined;
     } catch (error) {
       if (this.#closed) return "closed";
       return error instanceof Error ? error.message : String(error);
     }
+  }
+
+  /** Replaces both sets only when both listings were lists; otherwise the old state stays unknown. */
+  #replacePending(permissions: unknown, forms: unknown): boolean {
+    const permissionList = arrayField(permissions);
+    const formList = arrayField(forms);
+    if (permissionList === undefined || formList === undefined) return false;
+    this.#permissions.clear();
+    this.#forms.clear();
+    for (const entry of permissionList) {
+      const id = stringField(entry, "id");
+      if (id !== undefined) this.#permissions.add(id);
+    }
+    for (const entry of formList) {
+      const id = stringField(entry, "id");
+      if (id !== undefined) this.#forms.add(id);
+    }
+    return true;
+  }
+
+  #pendingCount(): number {
+    return this.#permissions.size + this.#forms.size;
   }
 
   /** Records the last values the agent confirmed for this conversation, never a TUI-local choice. */
@@ -202,29 +235,42 @@ export class OpenCodeTerminalReader {
     const type = typeOfEvent(event);
     if (type === undefined) return;
     const data = recordOf(recordField(event, "data"));
-    if (data === undefined || stringField(data, "sessionID") !== this.#sessionId) return;
+    if (data === undefined) return;
+    const sessionId =
+      stringField(data, "sessionID") ?? stringField(recordOf(data["form"]), "sessionID");
+    if (sessionId !== this.#sessionId) return;
     if (type === "session.model.selected") {
       const model = modelOf(data["model"]);
       if (model !== null) this.timeline.setState({ model, reasoning: reasoningOf(data["model"]) });
       return;
     }
-    if (type.startsWith("permission.") || type.startsWith("form.")) return;
+    if (type.startsWith("permission.") || type.startsWith("form.")) {
+      this.#applyRequestEvent(type, data);
+      return;
+    }
     this.#projection.applyEvent({ type, data, ...eventShape(event) }, { replay });
   }
 
-  #startModelRefresh(): void {
-    if (this.#modelRefresh !== undefined) return;
-    this.#modelRefresh = setInterval(() => {
-      if (this.#closed || this.#refreshing) return;
-      this.#refreshing = true;
-      void this.#json("GET", `/api/session/${encodeURIComponent(this.#sessionId)}`)
-        .then((info) => this.#applySessionInfo(info))
-        .catch(() => undefined)
-        .finally(() => {
-          this.#refreshing = false;
-        });
-    }, MODEL_REFRESH_MS);
-    this.#modelRefresh.unref();
+  #applyRequestEvent(type: string, data: Record<string, unknown>): void {
+    if (type === "permission.asked") {
+      const id = stringField(data, "id");
+      if (id !== undefined) this.#permissions.add(id);
+    } else if (type === "permission.replied") {
+      const id = stringField(data, "requestID");
+      if (id !== undefined) this.#permissions.delete(id);
+    } else if (type === "form.created") {
+      const id = stringField(recordOf(data["form"]), "id") ?? stringField(data, "id");
+      if (id !== undefined) this.#forms.add(id);
+    } else if (type === "form.replied" || type === "form.cancelled") {
+      const id =
+        stringField(recordOf(data["form"]), "id") ??
+        stringField(data, "id") ??
+        stringField(data, "formID");
+      if (id !== undefined) this.#forms.delete(id);
+    }
+    this.timeline.setState({
+      externalInputRequired: this.#requestsKnown ? this.#pendingCount() > 0 : null,
+    });
   }
 
   #fail(reason: string): void {
@@ -319,6 +365,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function recordField(value: unknown, key: string): unknown {
   return recordOf(value)?.[key];
+}
+
+function arrayField(value: unknown): unknown[] | undefined {
+  const data = recordField(value, "data");
+  return Array.isArray(data) ? data : undefined;
 }
 
 function stringField(value: unknown, key: string): string | undefined {

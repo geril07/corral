@@ -36,6 +36,20 @@ export function chatUnavailableReason(error: unknown): ChatUnavailableReason | u
     : undefined;
 }
 
+/**
+ * A guarded terminal send refusal and whether the native composer may already hold the text.
+ * `undefined` for every other error.
+ */
+export function terminalChatRefusal(
+  error: unknown,
+): { message: string; uncertain: boolean } | undefined {
+  const defined = definedError(error);
+  if (defined?.code !== "TERMINAL_CHAT_REFUSED") return undefined;
+  const message = field(defined.data, "message");
+  const uncertain = field(defined.data, "uncertain");
+  return typeof message === "string" ? { message, uncertain: uncertain === true } : undefined;
+}
+
 /** The files that block removing a task's worktree, when that is why the call failed. */
 export function dirtyWorktreeFiles(error: unknown): string[] | undefined {
   const defined = definedError(error);
@@ -126,6 +140,8 @@ export function describeError(error: unknown): string {
       case "HAS_LIVE_TERMINALS":
         return "The project has tasks with running terminals. Close them first.";
       case "BAD_REQUEST":
+        return String(field(data, "message"));
+      case "TERMINAL_CHAT_REFUSED":
         return String(field(data, "message"));
       case "WORKTREE_DIRTY":
         return "The worktree has local changes, including ignored files.";

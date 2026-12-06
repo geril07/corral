@@ -796,12 +796,18 @@ export function createRpcRouter({
       }),
       send: os.terminalChat.send.handler(({ input, errors }) =>
         translating(
-          () => terminalChat.send(input.sessionId, input.text),
+          () => {
+            if (sessions.chatSubject(input.sessionId) === undefined)
+              throw new SessionNotFoundError(input.sessionId);
+            return terminalChat.send(input.sessionId, input.text, input.binding);
+          },
           (error) => {
             if (error instanceof SessionNotFoundError)
               return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
             if (error instanceof TerminalChatRefusalError)
-              return errors.BAD_REQUEST({ data: { message: error.message } });
+              return errors.TERMINAL_CHAT_REFUSED({
+                data: { message: error.message, uncertain: error.uncertain },
+              });
             return undefined;
           },
         ),
