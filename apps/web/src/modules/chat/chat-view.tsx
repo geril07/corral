@@ -429,6 +429,8 @@ export function ChatView({
           </p>
         ))}
         {queueEntries.map((entry, index) => {
+          const canCancel =
+            entry.status === "queued" && entry.id !== undefined && onCancelQueued !== undefined;
           const variantFailure =
             entry.status === "undelivered" && entry.id !== undefined && entry.variant !== undefined
               ? snapshot.items.find(
@@ -452,13 +454,11 @@ export function ChatView({
                 </p>
                 <IconButton
                   label="Cancel this queued message"
+                  tooltip={canCancel ? undefined : queueLabels[entry.status]}
                   icon="close"
                   size="icon-micro"
-                  disabled={
-                    entry.status !== "queued" ||
-                    entry.id === undefined ||
-                    onCancelQueued === undefined
-                  }
+                  disabled={!canCancel}
+                  focusableWhenDisabled
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
                     keepKeyboardInComposer(event);

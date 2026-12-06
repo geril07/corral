@@ -1082,10 +1082,25 @@ test("queue rows name their delivery state and only an addressable queued row ca
   await expect.element(buttons.first()).toBeEnabled();
   for (let index = 1; index < statuses.length; index++) {
     // oxlint-disable-next-line no-await-in-loop -- check every non-cancellable status
-    await expect.element(buttons.nth(index)).toBeDisabled();
+    await expect.element(buttons.nth(index)).toHaveAttribute("aria-disabled", "true");
   }
   buttons.first().element().focus();
   await expect.element(buttons.first()).toHaveFocus();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(buttons.nth(1)).toHaveFocus();
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent("Sending");
+  await userEvent.keyboard("{Enter} ");
+  page.getByRole("textbox", { name: "Message" }).element().focus();
+  await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+  await userEvent.hover(buttons.nth(1));
+  await expect.element(page.getByRole("tooltip", { name: "Sending" })).toBeVisible();
+  buttons
+    .nth(1)
+    .element()
+    .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(getComputedStyle(buttons.nth(1).element()).opacity).toBe("0.5");
+  expect(cancelled).toEqual([]);
+  buttons.first().element().focus();
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(cancelled).toEqual(["queued"]));
   await expect
@@ -1155,7 +1170,7 @@ test("a queued row cancels only before delivery and returns its text to an empty
   const composer = page.getByRole("textbox", { name: "Message" });
   const controls = page.getByRole("button", { name: "Cancel this queued message" });
   await expect.element(controls.first()).toBeEnabled();
-  await expect.element(controls.nth(1)).toBeDisabled();
+  await expect.element(controls.nth(1)).toHaveAttribute("aria-disabled", "true");
 
   await controls.first().click();
   await vi.waitFor(() => expect(cancelled).toEqual(["q-queued"]));
@@ -1190,7 +1205,7 @@ test("a legacy follow-up without an id is visible but cannot be cancelled", asyn
   await expect.element(page.getByText("Queued: legacy")).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "Cancel this queued message" }))
-    .toBeDisabled();
+    .toHaveAttribute("aria-disabled", "true");
   expect(cancelled).not.toHaveBeenCalled();
 });
 
@@ -1230,7 +1245,7 @@ test.each(["single", "multiple"] as const)(
       expect(scroller.textContent).toContain(longText);
       composer.focus();
       await userEvent.keyboard(
-        shape === "single" ? "{Shift>}{Tab}{/Shift}" : "{Shift>}{Tab}{Tab}{/Shift}",
+        shape === "single" ? "{Shift>}{Tab}{Tab}{/Shift}" : "{Shift>}{Tab}{Tab}{Tab}{Tab}{/Shift}",
       );
       await expect.element(region).toHaveFocus();
       await userEvent.keyboard("{End}");
