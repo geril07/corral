@@ -55,6 +55,8 @@ export interface CorralClient {
   recover(): void;
   /** Follows one session's chat until the caller closes the returned store. */
   openChat(sessionId: SessionId): ChatStore;
+  /** Follows the conversation shown by a running OpenCode terminal, read-only and identity-bound. */
+  openTerminalChat(sessionId: SessionId): ChatStore;
   close(): void;
 }
 
@@ -109,6 +111,14 @@ export function createCorralClient(options: CorralClientOptions): CorralClient {
         {
           state: connection.state,
           watch: (input) => connection.api.chat.watch(input),
+        },
+        sessionId,
+      ),
+    openTerminalChat: (sessionId) =>
+      createChatStore(
+        {
+          state: connection.state,
+          watch: (input) => connection.api.terminalChat.watch(input),
         },
         sessionId,
       ),

@@ -13,6 +13,7 @@ import { TaskStore } from "../tasks/task-store.ts";
 import { CodexServers } from "../chat/codex-server.ts";
 import { OpenCodeServers } from "../chat/opencode-server.ts";
 import { OpenCodeIntegration } from "../status/opencode-integration.ts";
+import { OpenCodeTuiIdentity } from "../chat/opencode-tui-identity.ts";
 import { openDatabase } from "../storage/database.ts";
 import { TerminalRegistry } from "../terminals/terminal-registry.ts";
 import { SessionService } from "./session-service.ts";
@@ -40,7 +41,9 @@ function openServer(): void {
     terminals,
     chat: new ChatService({ dataDir }),
     statusUrl: (sessionId) => `http://127.0.0.1:9${sessionId}/report`,
+    tuiIdentityUrl: (sessionId) => `http://127.0.0.1:9${sessionId}/tui-identity`,
     openCode: OpenCodeIntegration.install(dataDir),
+    openCodeTuiIdentity: OpenCodeTuiIdentity.install(dataDir),
     openCodeServers: new OpenCodeServers({ dataDir }),
     codexServers: new CodexServers({ dataDir }),
     // A start and a resume read no profile; a config without profiles makes asking for one

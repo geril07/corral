@@ -1,6 +1,6 @@
 import type { AgentStatus, TerminalExit, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
 import { spawn, type IPty } from "node-pty";
-import { HeadlessTerminal } from "./headless-terminal.ts";
+import { HeadlessTerminal, type TerminalScreen } from "./headless-terminal.ts";
 import { OutputCredit } from "./output-credit.ts";
 import { PendingInputTail } from "./pending-input-tail.ts";
 import { sameStatus } from "../status/agent-status.ts";
@@ -182,6 +182,24 @@ export class TerminalSession {
       this.#killTimer.unref();
     }
     return this.#exited;
+  }
+
+  /** The screen as the program left it, after every byte written so far is parsed; null if gone. */
+  screen(): Promise<TerminalScreen | null> {
+    if (this.#closed) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (screen: TerminalScreen | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(screen);
+      };
+      // A dispose can drop queued write callbacks; the caller must learn the screen is unavailable
+      // rather than wait forever on a terminal that is already gone.
+      const timer = setTimeout(() => finish(null), 1000).unref();
+      this.#headless.write("", () => finish(this.#closed ? null : this.#headless.screen()));
+    });
   }
 
   /** Runs `action` after everything written to the headless terminal so far has been parsed. */

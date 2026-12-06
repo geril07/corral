@@ -22,6 +22,7 @@
 //   A test asserts that file never appears: it is the boundary check that "one frontend at a time"
 //   holds, not just the aftermath of the launch journal.
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -210,6 +211,8 @@ if (name === "opencode" && argv[0] === "serve") {
     hostname: argumentValue(argv, "--hostname") ?? "127.0.0.1",
     port: Number(argumentValue(argv, "--port") ?? "0"),
   });
+  // The server owns this process; the TUI half below is for a client launch.
+  await new Promise(() => {});
 }
 
 // The TUI attaching to a Corral server (`--server <url>`): announce itself to the fake server so
@@ -224,6 +227,7 @@ function openCodeTuiRequest(path: string, body?: object): Promise<Response> {
       "x-fake-client": "tui",
       ...(body === undefined ? {} : { "content-type": "application/json" }),
     },
+    signal: AbortSignal.timeout(1000),
     ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
   });
 }
@@ -329,7 +333,79 @@ function rpcModeRequested(launchArgs: readonly string[]): boolean {
 }
 
 function startTuiFake(): void {
-  console.log(`fake ${name} ready`);
+  // Only the OpenCode stand-in draws a prompt the terminal-chat guard parses. The other agents
+  // keep the plain line echo their existing tests assert.
+  const isOpenCodeTui = name === "opencode";
+  let route: { type: "session"; sessionID: string } | { type: "home" } =
+    attachedSession === undefined
+      ? { type: "home" }
+      : { type: "session", sessionID: attachedSession };
+  let identityTimer: NodeJS.Timeout | undefined;
+  let lastEcho = "";
+
+  let currentDraft = "";
+  const drawComposer = (draft = currentDraft): void => {
+    currentDraft = draft;
+    const width = process.stdout.columns ?? 80;
+    const lines = [
+      lastEcho || `fake ${name} ready`,
+      "Build · fake",
+      `┃ ${draft}`,
+      "┃",
+      `╹${"▀".repeat(Math.max(3, width - 2))}`,
+      " ctrl+p commands",
+      "",
+    ];
+    process.stdout.write(`\x1b[2J\x1b[H${lines.join("\r\n")}`);
+    process.stdout.write(`\x1b[4A\r\x1b[${2 + draft.length}C`);
+  };
+  const postIdentity = async (): Promise<void> => {
+    const url = process.env["CORRAL_TUI_IDENTITY_URL"];
+    const token = process.env["CORRAL_TUI_IDENTITY_TOKEN"];
+    if (!url || !token) return;
+    // The route names a native session; announcing it before the TUI's own create call settles
+    // would let the server read a 404 and call a real conversation unavailable.
+    await openCodeTuiReady;
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          instance: process.env["CORRAL_TUI_IDENTITY_INSTANCE"] ?? String(process.pid),
+          pid: process.pid,
+          route,
+        }),
+      });
+      await response.body?.cancel();
+    } catch {
+      // The next heartbeat retries.
+    }
+  };
+  const startIdentity = (): void => {
+    void postIdentity();
+    identityTimer ??= setInterval(() => void postIdentity(), 1000);
+    identityTimer.unref();
+  };
+  const stopIdentity = (): void => {
+    clearInterval(identityTimer);
+    identityTimer = undefined;
+  };
+  if (isOpenCodeTui) {
+    drawComposer();
+    process.stdout.on("resize", () => drawComposer());
+    startIdentity();
+    process.once("exit", stopIdentity);
+  } else {
+    console.log(`fake ${name} ready`);
+  }
+
+  const sendPrompt = (text: string): void => {
+    if (route.type !== "session") return;
+    const session = route.sessionID;
+    void openCodeTuiReady
+      ?.then(() => openCodeTuiRequest(`/${session}/prompt`, { text }))
+      .catch(() => undefined);
+  };
 
   // oxlint-disable-next-line no-control-regex -- the reply is an escape sequence
   const PROBE_REPLY = /\x1b\]7501;\?:states=[a-z,]+:kinds=[a-z,]+\x1b\\/;
@@ -368,7 +444,39 @@ function startTuiFake(): void {
       }
       const post = /^post (.+)$/.exec(line);
       if (post) {
-        void postStatus(post[1]!);
+        void postFakeStatus(post[1]!);
+        continue;
+      }
+      if (line === "dialog") {
+        drawDialogScreen();
+        continue;
+      }
+      if (line === "new") {
+        route = { type: "home" };
+        drawComposer();
+        void postIdentity();
+        continue;
+      }
+      if (line === "stop-identity") {
+        stopIdentity();
+        continue;
+      }
+      if (line === "noecho") {
+        // Turn off the tty's echo on this process's own stdin. A guarded send can then type
+        // without the screen changing, which is the unverifiable case the server must refuse.
+        execFileSync("stty", ["-echo"], { stdio: ["inherit", "ignore", "ignore"] });
+        drawComposer();
+        continue;
+      }
+      if (line.startsWith("draft ")) {
+        drawComposer(line.slice("draft ".length));
+        continue;
+      }
+      const routeLine = /^(?:resume|route) (\S+)$/.exec(line);
+      if (routeLine?.[1] !== undefined) {
+        route = { type: "session", sessionID: routeLine[1] };
+        drawComposer();
+        void postIdentity();
         continue;
       }
       if (
@@ -380,21 +488,31 @@ function startTuiFake(): void {
       }
       if (rolloutMode === "lazy") writeRolloutOnce();
       if (transcriptMode === "lazy") writeTranscriptOnce();
+      if (attachedSession !== undefined && line !== "") {
+        lastEcho = `fake ${name} got: ${line}`;
+        sendPrompt(line);
+        drawComposer();
+        continue;
+      }
       console.log(`fake ${name} got: ${line}`);
     }
   });
+}
 
-  async function postStatus(json: string): Promise<void> {
-    const response = await fetch(process.env["CORRAL_STATUS_URL"]!, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${process.env["CORRAL_STATUS_TOKEN"]}`,
-        "content-type": "application/json",
-      },
-      body: json,
-    });
-    console.log(`fake ${name} posted ${response.status}`);
-  }
+function drawDialogScreen(): void {
+  process.stdout.write("\x1b[2J\x1b[HSearch sessions in work\r\n work ctrl+p commands\r\n");
+}
+
+async function postFakeStatus(json: string): Promise<void> {
+  const response = await fetch(process.env["CORRAL_STATUS_URL"]!, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${process.env["CORRAL_STATUS_TOKEN"]}`,
+      "content-type": "application/json",
+    },
+    body: json,
+  });
+  console.log(`fake ${name} posted ${response.status}`);
 }
 
 /** The value after `name`, or undefined; pi's launch flags put it wherever the adapter chose. */
