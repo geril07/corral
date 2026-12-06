@@ -505,7 +505,13 @@ export function runFakeOpenCodeServer(options: {
         };
         sessions.set(id, session);
         save(session);
-        journal({ action: "session-create", sessionID: id, directory: session.directory, model });
+        journal({
+          action: "session-create",
+          sessionID: id,
+          directory: session.directory,
+          model,
+          requestedModel: modelOfBody(body["model"]) ?? null,
+        });
         emit("session.created", { sessionID: id });
         json(response, 200, { data: sessionInfo(session) });
         return;
@@ -547,7 +553,9 @@ export function runFakeOpenCodeServer(options: {
             while (existsSync(gate)) await new Promise((resolve) => setTimeout(resolve, 10));
           }
         }
-        json(response, 200, { data: sessionInfo(session) });
+        const info = sessionInfo(session);
+        if (mode === "no-model") delete info.model;
+        json(response, 200, { data: info });
         return;
       }
       if (request.method === "GET" && rest === "/message") {
@@ -706,7 +714,14 @@ export function runFakeOpenCodeServer(options: {
           typeof body["id"] === "string"
             ? body["id"]
             : `msg_fakeuser${session.messages.length + 1}`;
-        journal({ action: "prompt", sessionID: session.id, delivery: delivery ?? null, text });
+        journal({
+          action: "prompt",
+          sessionID: session.id,
+          delivery: delivery ?? null,
+          text,
+          modelOverride: body["model"] ?? null,
+          variantOverride: body["variant"] ?? null,
+        });
         // `resume: false` admits the input without scheduling the agent; the real 2.2.5 stores
         // nothing and emits nothing in that case (measured).
         if (body["resume"] === false) {
@@ -730,6 +745,16 @@ export function runFakeOpenCodeServer(options: {
           sessionID: session.id,
           item: { type: "user", payload: { text }, delivery: delivery ?? "steer" },
         });
+        let promptMode = "";
+        try {
+          promptMode = readFileSync(join(options.stateDir ?? "", "prompt-mode"), "utf8").trim();
+        } catch {
+          /* no scenario */
+        }
+        if (promptMode === "lost") {
+          response.destroy();
+          return;
+        }
         json(response, 200, {
           data: {
             id,

@@ -1526,7 +1526,16 @@ export class ChatService {
         return;
       }
       if (control.scope.kind === "opencode") {
-        this.#createEntry(control, text, { id: initialId(sessionId), first: true });
+        // A newly configured native launch is not a Chat model choice. Capturing the reported
+        // native model as one would make dispatch depend on a catalog and could overwrite a later
+        // native variant. Stored selections and explicit launch choices still require validation.
+        const nativeLaunch =
+          !control.resumed && control.expectedModel === undefined && control.selection === null;
+        this.#createEntry(control, text, {
+          id: initialId(sessionId),
+          first: true,
+          ...(nativeLaunch ? { selection: null } : {}),
+        });
         this.#scheduleDrive(control);
         return;
       }

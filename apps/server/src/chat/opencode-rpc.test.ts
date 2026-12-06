@@ -418,6 +418,200 @@ test("a configured OpenCode launch survives failed pre-launch discovery", async 
   expect(await modelSwitches()).toEqual([]);
 }, 20_000);
 
+test("a native OpenCode launch sends its first prompt once without a live catalog or override", async () => {
+  await fakeScenario("catalog-mode", "error");
+  const { api, session } = await openCodeTask("native catalog unavailable");
+  const settled = await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.state.turn === "settled" &&
+      view.items.some(
+        (item) => item.kind === "user-message" && item.text === "native catalog unavailable",
+      ),
+    "the native launch turn",
+  );
+  expect(settled.state.selection).toBeNull();
+  expect(settled.state.model).toMatchObject({ provider: "stub", id: "stub-model" });
+  const entries = await openCodeJournal();
+  expect(entries.find((entry) => entry["action"] === "session-create")).toMatchObject({
+    sessionID: session.agentSessionId,
+    requestedModel: null,
+  });
+  expect(entries.filter((entry) => entry["action"] === "prompt")).toMatchObject([
+    {
+      sessionID: session.agentSessionId,
+      text: "native catalog unavailable",
+      modelOverride: null,
+      variantOverride: null,
+    },
+  ]);
+  expect(await modelSwitches()).toEqual([]);
+  const db = new DatabaseSync(join(server.dataDir, "corral.db"));
+  try {
+    expect(
+      db
+        .prepare("SELECT selection FROM chat_queue WHERE session_id = ? AND id LIKE 'initial:%'")
+        .get(session.id),
+    ).toMatchObject({ selection: null });
+  } finally {
+    db.close();
+  }
+  await api.sessions.stop({ id: session.id });
+  await api.sessions.restart({ id: session.id, size: SIZE });
+  await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.items.some(
+        (item) => item.kind === "user-message" && item.text === "native catalog unavailable",
+      ),
+    "the resumed native conversation",
+  );
+  expect(
+    (await promptsOf()).filter((entry) => entry["text"] === "native catalog unavailable"),
+  ).toHaveLength(1);
+  expect(await modelSwitches()).toEqual([]);
+}, 20_000);
+
+test.each(["expected", "explicit-variant", "remembered-variant"] as const)(
+  "an OpenCode %s launch remains unsent when the live catalog is unavailable",
+  async (choice) => {
+    const model = { provider: "stub", id: "stub-model" };
+    if (choice === "remembered-variant")
+      seedConfirmedVariant(server.dataDir, { kind: "opencode", profileId: null }, model, {
+        kind: "named",
+        name: "high",
+      });
+    await fakeScenario("catalog-mode", "error");
+    const project = (await addProject(server)).project;
+    const api = await server.rpc();
+    const text = `unavailable ${choice}`;
+    const task = await api.tasks.create({
+      projectId: project.id,
+      prompt: text,
+      agent: {
+        kind: "opencode",
+        view: "chat",
+        expectedModel: model,
+        ...(choice === "explicit-variant"
+          ? { thinking: { model, variant: { kind: "named" as const, name: "high" } } }
+          : {}),
+      },
+      workspace: { type: "new-branch" },
+    });
+    const session = (await sessionsOf(api)).find((each) => each.id === task.primarySessionId)!;
+    const refused = await untilChat(
+      api,
+      session.id,
+      (view) =>
+        view.state.queue?.some((entry) => entry.text === text && entry.status === "undelivered") ===
+        true,
+      "the preserved unsent initial prompt",
+    );
+    expect(refused.state.queue?.find((entry) => entry.text === text)?.selection).toMatchObject({
+      model,
+      ...(choice === "expected" ? {} : { variant: { kind: "named", name: "high" } }),
+    });
+    expect((await promptsOf()).filter((entry) => entry["text"] === text)).toEqual([]);
+    expect(await modelSwitches()).toEqual([]);
+    await fakeScenario("catalog-mode", "normal");
+    await api.sessions.stop({ id: session.id });
+    await api.sessions.restart({ id: session.id, size: SIZE });
+    await untilChat(
+      api,
+      session.id,
+      (view) =>
+        view.state.queue?.some((entry) => entry.text === text && entry.status === "undelivered") ===
+        true,
+      "the preserved prompt after restart",
+    );
+    expect((await promptsOf()).filter((entry) => entry["text"] === text)).toEqual([]);
+  },
+  20_000,
+);
+
+test("a native initial prompt with unknown delivery is not replayed after recovery", async () => {
+  await fakeScenario("catalog-mode", "error");
+  await fakeScenario("prompt-mode", "lost");
+  const { api, session } = await openCodeTask("possibly delivered initial");
+  const uncertain = await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.state.queue?.some(
+        (entry) => entry.text === "possibly delivered initial" && entry.status === "uncertain",
+      ) === true,
+    "the uncertain initial prompt",
+  );
+  expect(
+    uncertain.state.queue?.find((entry) => entry.text === "possibly delivered initial"),
+  ).toMatchObject({ selection: null });
+  await fakeScenario("catalog-mode", "normal");
+  await fakeScenario("prompt-mode", "normal");
+  await api.sessions.stop({ id: session.id });
+  await api.sessions.restart({ id: session.id, size: SIZE });
+  await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.state.queue?.some(
+        (entry) => entry.text === "possibly delivered initial" && entry.status === "uncertain",
+      ) === true,
+    "the uncertainty after restart",
+  );
+  expect(
+    (await promptsOf()).filter((entry) => entry["text"] === "possibly delivered initial"),
+  ).toHaveLength(1);
+  await expect(
+    api.sessions.setView({ id: session.id, view: "terminal", size: SIZE }),
+  ).rejects.toMatchObject({ data: { message: expect.stringContaining("delivery") } });
+}, 20_000);
+
+test("a stored non-null queue selection of unknown provenance still requires catalog validation", async () => {
+  const { api, session } = await openCodeTask("first before old queue");
+  await untilChat(
+    api,
+    session.id,
+    (view) => view.state.turn === "settled" && (view.state.queue?.length ?? 0) === 0,
+    "the first turn",
+  );
+  await api.sessions.stop({ id: session.id });
+  const selection = { model: { provider: "stub", id: "stub-model" }, level: null };
+  const db = new DatabaseSync(join(server.dataDir, "corral.db"));
+  try {
+    db.prepare(
+      `INSERT INTO chat_queue (id, session_id, text, selection, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "queued:old-selection",
+      session.id,
+      "old queued choice",
+      JSON.stringify(selection),
+      "queued",
+      1,
+    );
+  } finally {
+    db.close();
+  }
+  await fakeScenario("catalog-mode", "error");
+  await api.sessions.restart({ id: session.id, size: SIZE });
+  const refused = await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.state.queue?.some(
+        (entry) => entry.text === "old queued choice" && entry.status === "undelivered",
+      ) === true,
+    "the old choice refused without a catalog",
+  );
+  expect(
+    refused.state.queue?.find((entry) => entry.text === "old queued choice")?.selection,
+  ).toEqual(selection);
+  expect((await promptsOf()).filter((entry) => entry["text"] === "old queued choice")).toEqual([]);
+  expect(await modelSwitches()).toEqual([]);
+}, 20_000);
+
 test("a new OpenCode chat applies the remembered variant when the launch carries no thinking", async () => {
   const model = { provider: "stub", id: "stub-model" };
   const scope = { kind: "opencode" as const, profileId: null };
@@ -1380,6 +1574,46 @@ test("an OpenCode return to chat adopts the terminal's model and drops the stale
     ),
   ).toBe(true);
 });
+
+test("an unknown terminal model is not replaced by a stale chat choice on ordinary send", async () => {
+  const { api, session } = await openCodeTerminalTask(null);
+  const first = await server.attach(session.terminalId!);
+  await first.waitForScreen("fake opencode ready");
+  await expect
+    .poll(async () => (await sessionNow(api, session.id))?.status?.state, { timeout: 10_000 })
+    .toBe("idle");
+  await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
+  await api.chat.setModel({
+    sessionId: session.id,
+    model: { provider: "other", id: "other-model" },
+  });
+  const terminal = await api.sessions.setView({ id: session.id, view: "terminal", size: SIZE });
+  const tui = await server.attach(terminal.terminalId!);
+  await tui.waitForScreen("fake opencode ready");
+  await fakeScenario("session-read-mode", "no-model");
+  await fakeScenario("catalog-mode", "error");
+  await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
+  const unknown = await untilChat(
+    api,
+    session.id,
+    (view) => view.state.model === null && view.state.selection === null,
+    "the unknown native model",
+  );
+  expect(unknown.state.variant).toBeUndefined();
+  await api.chat.send({ sessionId: session.id, text: "inherit unknown", mode: "prompt" });
+  await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.items.some((item) => item.kind === "user-message" && item.text === "inherit unknown") &&
+      view.state.turn === "settled",
+    "the native prompt",
+  );
+  expect(await modelSwitches()).toEqual([]);
+  expect((await promptsOf()).filter((entry) => entry["text"] === "inherit unknown")).toMatchObject([
+    { sessionID: session.agentSessionId },
+  ]);
+}, 20_000);
 
 test("a failed OpenCode chat attach leaves the terminal and its PTY unchanged", async () => {
   const { api, session } = await openCodeTerminalTask();
