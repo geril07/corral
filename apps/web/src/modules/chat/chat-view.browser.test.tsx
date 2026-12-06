@@ -62,6 +62,7 @@ interface Sent {
 interface ChatActionHooks {
   onSend?: (text: string, mode: ChatSendMode) => Promise<void>;
   onAbort?: () => Promise<void>;
+  onCancelQueued?: (id: string) => Promise<string | null>;
 }
 
 async function renderChat(
@@ -97,6 +98,7 @@ async function renderChat(
         }}
         onChangeModel={openModel}
         onChangeReasoning={openReasoning}
+        {...(hooks.onCancelQueued === undefined ? {} : { onCancelQueued: hooks.onCancelQueued })}
       />
     </div>,
   );
@@ -871,6 +873,105 @@ test("a steer after a model change asks for an explicit safe action", async () =
   await userEvent.keyboard("Steer instead{Enter}");
   await page.getByRole("button", { name: "Steer on A" }).click();
   await vi.waitFor(() => expect(chat.sent[1]).toEqual({ text: "Steer instead", mode: "steer" }));
+});
+
+test("a level-only steer asks on the levels, dismisses without the draft, and clears on a picker change", async () => {
+  const a = { provider: "stub", id: "a", name: "A" };
+  const chat = await renderChat(
+    recorded([], {
+      state: workingChat({
+        model: a,
+        models: [a],
+        reasoning: "high",
+        selection: { model: a, level: "low" },
+      }),
+    }),
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  const composer = page.getByRole("textbox", { name: "Message" });
+
+  await userEvent.keyboard("Keep this text{Enter}");
+  await expect.element(composer).toHaveValue("Keep this text");
+  expect(chat.sent).toEqual([]);
+  const choice = page.getByRole("group", { name: "Steer choice" });
+  await expect.element(choice).toBeVisible();
+  expect(choice.element().textContent).toContain(
+    "The next turn is set to low; the running turn is on high.",
+  );
+  await expect.element(choice.getByRole("button", { name: "Steer on high" })).toBeVisible();
+  await expect.element(choice.getByRole("button", { name: "Queue on low" })).toBeVisible();
+
+  // The dismiss control leaves the words where the user wrote them.
+  await choice.getByRole("button", { name: "Dismiss; keep the text" }).click();
+  await expect.element(page.getByRole("group", { name: "Steer choice" })).not.toBeInTheDocument();
+  await expect.element(composer).toHaveValue("Keep this text");
+
+  // A selection change through the picker is a different action now: do not keep the old offer.
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("group", { name: "Steer choice" })).toBeVisible();
+  chat.script.push({
+    type: "event",
+    sequence: 1,
+    event: {
+      type: "state",
+      state: workingChat({
+        model: a,
+        models: [a],
+        reasoning: "high",
+        selection: { model: a, level: "max" },
+      }),
+    },
+  });
+  await expect.element(page.getByRole("group", { name: "Steer choice" })).not.toBeInTheDocument();
+});
+
+test("a queued row cancels only before delivery and returns its text to an empty composer", async () => {
+  const cancelled: string[] = [];
+  const chat = await renderChat(
+    recorded([], {
+      state: workingChat({
+        queue: [
+          { id: "q-queued", text: "fix the test", selection: null, status: "queued" },
+          { id: "q-sending", text: "already leaving", selection: null, status: "sending" },
+        ],
+        followUp: ["fix the test"],
+      }),
+    }),
+    {
+      onCancelQueued: async (id) => {
+        cancelled.push(id);
+        return id === "q-queued" ? "fix the test" : null;
+      },
+    },
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  const composer = page.getByRole("textbox", { name: "Message" });
+  const controls = page.getByRole("button", { name: "Cancel this queued message" });
+  await expect.element(controls.first()).toBeEnabled();
+  await expect.element(controls.nth(1)).toBeDisabled();
+
+  await controls.first().click();
+  await vi.waitFor(() => expect(cancelled).toEqual(["q-queued"]));
+  await expect.element(composer).toHaveValue("fix the test");
+  await expect.element(composer).toHaveFocus();
+});
+
+test("a cancelled row does not overwrite text already in the composer", async () => {
+  const chat = await renderChat(
+    recorded([], {
+      state: workingChat({
+        queue: [{ id: "q-queued", text: "cancelled words", selection: null, status: "queued" }],
+        followUp: ["cancelled words"],
+      }),
+    }),
+    { onCancelQueued: async () => "cancelled words" },
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  const composer = page.getByRole("textbox", { name: "Message" });
+  await userEvent.keyboard("newer words");
+
+  await page.getByRole("button", { name: "Cancel this queued message" }).click();
+  await expect.element(composer).toHaveValue("newer words");
 });
 
 test("an unanswered driver capability still queues a follow-up", async () => {

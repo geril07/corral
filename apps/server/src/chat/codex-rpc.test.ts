@@ -415,6 +415,207 @@ test("an unavailable remembered Codex level falls back to the model's own defaul
   expect(await api.models.thinking({ scope, model })).toEqual({ level: "xhigh", variant: null });
 });
 
+test("a fresh explicit Codex level dropped by a live report refuses the text instead of defaulting", async () => {
+  const project = (await addProject(server)).project;
+  const api = await server.rpc();
+  const model = { provider: "stub", id: "stub-two" };
+  const scope = { kind: "codex" as const, profileId: null };
+  const task = await api.tasks.create({
+    projectId: project.id,
+    title: "Explicit level",
+    agent: {
+      kind: "codex",
+      view: "chat",
+      model: "stub-two",
+      expectedModel: model,
+      thinking: { model, level: "high" },
+    },
+    workspace: { type: "new-branch" },
+  });
+  const session = (await sessionsOf(api)).find((entry) => entry.id === task.primarySessionId)!;
+  await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.state.models.some(
+        (candidate) => candidate.id === "stub-two" && candidate.reasoningLevels?.includes("high"),
+      ) && view.state.turn !== "working",
+    "the launch catalog",
+  );
+
+  // The live driver reports the same model without the freshly chosen level.
+  await mkdir(agents.codexHome, { recursive: true });
+  await writeFile(join(agents.codexHome, "drop-effort"), "high");
+  try {
+    await api.chat.refreshModels({ sessionId: session.id });
+    await untilChat(
+      api,
+      session.id,
+      (view) =>
+        view.state.models.some(
+          (candidate) =>
+            candidate.id === "stub-two" && !candidate.reasoningLevels?.includes("high"),
+        ),
+      "the fresh report without the level",
+    );
+
+    // The first prompt must not leave on the native default the user did not choose.
+    await expect(
+      api.chat.send({ sessionId: session.id, text: "must not leave", mode: "prompt" }),
+    ).rejects.toMatchObject({ code: "CHAT_REASONING_UNSUPPORTED" });
+    const refused = await timelineOf(api, session.id);
+    expect(refused.state.selection).toEqual({ model, level: "high" });
+    expect(refused.items.some((item) => item.kind === "user-message")).toBe(false);
+    expect(
+      refused.items.some(
+        (item) => item.kind === "notice" && item.text.includes("Codex's default is used"),
+      ),
+    ).toBe(false);
+    expect((await threadRecord(server.dataDir, session.id))?.["turns"]).toEqual([]);
+    // The explicit value is also still the user's remembered preference.
+    expect(await api.models.thinking({ scope, model })).toEqual({ level: "high", variant: null });
+  } finally {
+    await rm(join(agents.codexHome, "drop-effort"), { force: true });
+  }
+
+  // Once the live agent offers it again, the preserved choice is what runs.
+  await api.chat.refreshModels({ sessionId: session.id });
+  await api.chat.send({ sessionId: session.id, text: "after restore", mode: "prompt" });
+  await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.items.some((item) => item.kind === "user-message" && item.text === "after restore") &&
+      view.state.turn === "settled",
+    "the restored first turn",
+  );
+  expect((await threadRecord(server.dataDir, session.id))?.["turns"]).toMatchObject([
+    { requestedModel: "stub-two", requestedEffort: "high" },
+  ]);
+});
+
+test("a queued Codex row whose level disappears is not sent on another value and keeps the choice", async () => {
+  const { api, session } = await codexTask("chat", "SLOW first turn");
+  const model = { provider: "stub", id: "stub-two" };
+  await untilChat(
+    api,
+    session.id,
+    (view) => view.state.turn === "working" && view.state.models.length > 0,
+    "the running first turn",
+  );
+  await api.chat.setModel({ sessionId: session.id, model, level: "high" });
+  await untilChat(
+    api,
+    session.id,
+    (view) => view.state.selection?.level === "high",
+    "the explicit next-turn level",
+  );
+  const queuedId = await api.chat.send({
+    sessionId: session.id,
+    text: "queued high",
+    mode: "follow-up",
+  });
+
+  await mkdir(agents.codexHome, { recursive: true });
+  await writeFile(join(agents.codexHome, "drop-effort"), "high");
+  try {
+    await api.chat.refreshModels({ sessionId: session.id });
+    const refused = await untilChat(
+      api,
+      session.id,
+      (view) => view.state.queue?.find((entry) => entry.id === queuedId)?.status === "undelivered",
+      "the queued row that cannot run on its level",
+    );
+    // The row never ran on another effort, and the durable next-turn choice kept its level.
+    expect(refused.state.selection).toEqual({ model, level: "high" });
+    expect(
+      refused.items.some((item) => item.kind === "user-message" && item.text === "queued high"),
+    ).toBe(false);
+    expect(
+      refused.items.some(
+        (item) => item.kind === "notice" && item.text.includes("Codex's default is used"),
+      ),
+    ).toBe(false);
+    expect((await threadRecord(server.dataDir, session.id))?.["turns"]).toHaveLength(1);
+  } finally {
+    await rm(join(agents.codexHome, "drop-effort"), { force: true });
+  }
+
+  // The preserved level still runs once the live report offers it again.
+  await api.chat.refreshModels({ sessionId: session.id });
+  await api.chat.send({ sessionId: session.id, text: "after restore", mode: "prompt" });
+  await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.items.some((item) => item.kind === "user-message" && item.text === "after restore") &&
+      view.state.turn === "settled",
+    "the restored turn",
+  );
+  await expect
+    .poll(async () => (await threadRecord(server.dataDir, session.id))?.["turns"])
+    .toMatchObject([{}, { requestedModel: "stub-two", requestedEffort: "high" }]);
+});
+
+test("a new Codex chat applies the remembered effort when the launch carries no thinking", async () => {
+  const model = { provider: "stub", id: "stub-two" };
+  seedConfirmedMemory(server.dataDir, { kind: "codex", profileId: null }, model, "high");
+  const project = (await addProject(server)).project;
+  const api = await server.rpc();
+  const task = await api.tasks.create({
+    projectId: project.id,
+    prompt: "remembered first turn",
+    agent: {
+      kind: "codex",
+      view: "chat",
+      model: "stub-two",
+      expectedModel: model,
+    },
+    workspace: { type: "new-branch" },
+  });
+  const session = (await sessionsOf(api)).find((entry) => entry.id === task.primarySessionId)!;
+  await untilChat(
+    api,
+    session.id,
+    (view) => view.state.turn === "settled",
+    "the remembered first turn",
+  );
+  expect((await threadRecord(server.dataDir, session.id))?.["turns"]).toMatchObject([
+    { requestedModel: "stub-two", requestedEffort: "high" },
+  ]);
+});
+
+test("a remembered Codex level the new chat does not offer keeps memory and runs the native default", async () => {
+  const model = { provider: "stub", id: "stub-two" };
+  const scope = { kind: "codex" as const, profileId: null };
+  seedConfirmedMemory(server.dataDir, scope, model, "xhigh");
+  const project = (await addProject(server)).project;
+  const api = await server.rpc();
+  const task = await api.tasks.create({
+    projectId: project.id,
+    prompt: "remembered unavailable",
+    agent: {
+      kind: "codex",
+      view: "chat",
+      model: "stub-two",
+      expectedModel: model,
+    },
+    workspace: { type: "new-branch" },
+  });
+  const session = (await sessionsOf(api)).find((entry) => entry.id === task.primarySessionId)!;
+  await untilChat(
+    api,
+    session.id,
+    (view) => view.state.turn === "settled",
+    "the native-default first turn",
+  );
+  expect((await threadRecord(server.dataDir, session.id))?.["turns"]).toMatchObject([
+    { requestedModel: "stub-two", requestedEffort: "low" },
+  ]);
+  // The unavailable value is still the preference; it is not replaced by what ran.
+  expect(await api.models.thinking({ scope, model })).toEqual({ level: "xhigh", variant: null });
+});
+
 test("a Codex model-only switch uses its model default for consecutive turns", async () => {
   const { api, session } = await codexTask("chat", "first native turn");
   await untilChat(api, session.id, (view) => view.state.turn === "settled", "the first turn");

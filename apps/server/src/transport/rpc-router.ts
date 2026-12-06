@@ -699,6 +699,19 @@ export function createRpcRouter({
               : chatError(error, errors),
         ),
       ),
+      cancelQueued: os.chat.cancelQueued.handler(({ input, errors }) =>
+        translating(
+          async () => {
+            const subject = sessions.chatSubject(input.sessionId);
+            if (!subject) throw new SessionNotFoundError(input.sessionId);
+            return chat.cancelQueued(subject, input.id);
+          },
+          (error) =>
+            error instanceof SessionNotFoundError
+              ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
+              : chatError(error, errors),
+        ),
+      ),
       abort: os.chat.abort.handler(({ input, errors }) =>
         translating(
           async () => {

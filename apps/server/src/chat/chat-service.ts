@@ -100,6 +100,12 @@ interface TurnControl {
   /** The agent and profile a thinking level is remembered under; fixed for the session. */
   scope: ChatChoiceScope;
   selection: ChatModelSelection | null;
+  /**
+   * How `selection` was made: a fresh explicit choice, a remembered preference, or a value loaded
+   * without provenance (a restart, or a row written before this build). Codex may fall back to its
+   * native default only for a remembered level; an explicit one is refused instead.
+   */
+  selectionSource: SelectionSource;
   /** Increments when a client explicitly chooses; a handoff does not drop a choice made during it. */
   selectionRevision: number;
   /** The part of `selection` the live driver has not confirmed; never persisted. */
@@ -208,6 +214,12 @@ export class ChatService {
   readonly #choices: ChatChoiceStore;
   readonly #memoryEpochs = new Map<string, number>();
   /**
+   * The provenance of a launch's stored selection, written before the frontend exists. It lives
+   * only until `#startTurns` reads it: a later launch of the same session has no proof of how the
+   * stored value was chosen, so it is treated as unknown rather than guessed from the memory.
+   */
+  readonly #selectionSources = new Map<string, SelectionSource>();
+  /**
    * An explicit level whose native confirmation has not arrived yet, by session. It is written to
    * the shared memory only when the live driver confirms the same choice; a refusal, a catalog
    * check, a remembered level or a newer memory write never produces one.
@@ -255,6 +267,7 @@ export class ChatService {
     remember: boolean,
   ): void {
     this.#choices.setSelection(sessionId, selection);
+    this.#selectionSources.set(sessionId, remember ? "explicit" : "remembered");
     if (!remember) return;
     // Codex has no exact confirmation to wait for: its explicit launch choice is the user's
     // remembered preference immediately. pi, Claude and OpenCode remember only after the live
@@ -273,6 +286,7 @@ export class ChatService {
 
   cancelInitialSelection(sessionId: string): void {
     this.#pendingMemory.delete(sessionId);
+    this.#selectionSources.delete(sessionId);
   }
 
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {
@@ -595,6 +609,7 @@ export class ChatService {
         this.#requireLiveHandoffFrontend(sessionId, control, driver);
         if (control.selectionRevision === revision) {
           control.selection = null;
+          control.selectionSource = "unknown";
           // A successful attach adopts the native state; a failed one never reaches here, so a
           // choice that was live before the terminal stays durable instead of being lost.
           this.#choices.clearSelection(sessionId);
@@ -746,6 +761,7 @@ export class ChatService {
         const issue = await this.#applySelection(control, control.selection, {
           strict: false,
           forDispatch: true,
+          allowRememberedFallback: true,
         });
         // A skipped level or variant is not a reason to deliver the words on whatever the agent
         // happens to have: the user asked for this one, and the state says it cannot be applied.
@@ -791,6 +807,22 @@ export class ChatService {
       // The queued message's own failure is surfaced by `#dispatch`; this prompt is then judged
       // on the queue as it stands.
     }
+  }
+
+  /**
+   * Takes one message the server has not handed to the driver out of the durable queue. A row
+   * whose attempt started may already have reached the agent, so it stays and reports `null`; a
+   * steer is the driver's, not this queue, and is never addressable here.
+   */
+  cancelQueued(subject: ChatSubject, id: string): Promise<{ text: string | null }> {
+    return this.#mutate(subject, async (driver) => {
+      const control = this.#control(subject.sessionId, driver);
+      const entry = control.queue.find((candidate) => candidate.id === id);
+      if (entry === undefined || entry.status !== "queued" || control.attempt?.id === id)
+        return { text: null };
+      this.#removeQueued(control, id);
+      return { text: entry.text };
+    });
   }
 
   async abort(subject: ChatSubject): Promise<void> {
@@ -853,6 +885,7 @@ export class ChatService {
       if (control.selection === null || selectionKey(control.selection) !== selectionKey(selection))
         control.selectionIssue = null;
       control.selection = selection;
+      control.selectionSource = explicit ? "explicit" : "remembered";
       control.selectionRevision += 1;
       control.failedSelection = null;
       this.#choices.setSelection(subject.sessionId, selection);
@@ -866,7 +899,10 @@ export class ChatService {
         }
         return;
       }
-      const issue = await this.#applySelection(control, selection, { strict: explicit });
+      const issue = await this.#applySelection(control, selection, {
+        strict: explicit,
+        allowRememberedFallback: true,
+      });
       if (explicit && issue !== null) throw issueError(issue);
     });
   }
@@ -906,6 +942,7 @@ export class ChatService {
       if (control.selection === null || selectionKey(control.selection) !== selectionKey(selection))
         control.selectionIssue = null;
       control.selection = selection;
+      control.selectionSource = "explicit";
       control.selectionRevision += 1;
       control.failedSelection = null;
       this.#choices.setSelection(subject.sessionId, selection);
@@ -950,6 +987,11 @@ export class ChatService {
         this.#choices.setQueueStatus(request.sessionId, entry.id, status);
       return Object.assign({}, entry, { status });
     });
+    // A selection this launch wrote has a known provenance; a stored one from an earlier run does
+    // not, and must not be read as a remembered preference merely because the memory still holds
+    // the same value.
+    const selectionSource = this.#selectionSources.get(request.sessionId) ?? "unknown";
+    this.#selectionSources.delete(request.sessionId);
     const control: TurnControl = {
       driver,
       sessionId: request.sessionId,
@@ -959,6 +1001,7 @@ export class ChatService {
       // captured selections and are not touched.
       selection:
         request.existingConversation === true ? null : this.#choices.selection(request.sessionId),
+      selectionSource: request.existingConversation === true ? "unknown" : selectionSource,
       selectionRevision: 0,
       selectionIssue: null,
       queue,
@@ -1132,7 +1175,10 @@ export class ChatService {
     const key = selectionKey(selection);
     if (control.failedSelection === key) return;
     try {
-      const issue = await this.#applySelection(control, selection, { strict: false });
+      const issue = await this.#applySelection(control, selection, {
+        strict: false,
+        allowRememberedFallback: true,
+      });
       if (issue === null) {
         control.failedSelection = null;
         return;
@@ -1495,6 +1541,7 @@ export class ChatService {
       const issue = await this.#applySelection(control, control.selection, {
         strict: false,
         forDispatch: true,
+        allowRememberedFallback: true,
       });
       if (issue !== null) throw issueError(issue);
       if (this.#blocked(control) || control.driver.timeline.state.turn === "working")
@@ -1536,6 +1583,7 @@ export class ChatService {
     if (level === null || this.#levelOffer(control.driver, model, level) !== "offered") return;
     const selection = { model: { provider: model.provider, id: model.id }, level };
     control.selection = selection;
+    control.selectionSource = "remembered";
     this.#choices.setSelection(control.sessionId, selection);
     this.#publish(control);
   }
@@ -1596,7 +1644,7 @@ export class ChatService {
   async #applySelection(
     control: TurnControl,
     selection: ChatModelSelection | null,
-    options: { strict: boolean; forDispatch?: boolean },
+    options: { strict: boolean; forDispatch?: boolean; allowRememberedFallback?: boolean },
   ): Promise<ChatSelectionIssue | null> {
     if (selection === null) {
       if (control.selection === null) this.#setSelectionIssue(control, null);
@@ -1613,9 +1661,13 @@ export class ChatService {
     };
     // Codex has no confirmation to wait for and no safe invented level. If a remembered level is
     // freshly gone, the user's model choice still runs on Codex's own default when the driver can
-    // establish it; the preference stays in memory and can return with a later catalog.
+    // establish it; the preference stays in memory and can return with a later catalog. A fresh
+    // explicit choice is never substituted, and a queued row is never prepared for another level:
+    // either would make the turn run (or claim to run) on a value the user did not choose.
     if (
       records &&
+      options.allowRememberedFallback === true &&
+      control.selectionSource === "remembered" &&
       control.scope.kind === "codex" &&
       !options.strict &&
       selection.level !== null &&
@@ -1751,7 +1803,12 @@ export class ChatService {
   /** Records the unconfirmed part of the selection; publishing only when it changed. */
   #setSelectionIssue(control: TurnControl, issue: ChatSelectionIssue | null): void {
     const current = control.selectionIssue;
-    if (current?.level === issue?.level && current?.reason === issue?.reason) return;
+    if (
+      current?.level === issue?.level &&
+      current?.variant === issue?.variant &&
+      current?.reason === issue?.reason
+    )
+      return;
     control.selectionIssue = issue;
     this.#publish(control);
   }
@@ -1963,6 +2020,9 @@ function initialId(sessionId: string): string {
 
 /** What a live report says about one level: offered, freshly gone, or not yet confirmed. */
 type LevelOffer = "offered" | "removed" | "unconfirmed";
+
+/** Where the session's stored selection came from; only a remembered one may use a native default. */
+type SelectionSource = "explicit" | "remembered" | "unknown";
 
 /** The user-facing explanation of a selection part the live driver has not confirmed. */
 function mentionOf(issue: ChatSelectionIssue): string {

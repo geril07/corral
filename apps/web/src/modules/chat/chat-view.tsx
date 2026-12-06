@@ -1,6 +1,6 @@
 import type { ChatStore } from "@corral/client/chat-store";
 import { describeError } from "@corral/client/rpc-errors";
-import type { ChatAnswer } from "@corral/protocol/chat";
+import type { ChatAnswer, ChatQueueStatus } from "@corral/protocol/chat";
 import type { AgentKind, ChatSendMode } from "@corral/protocol/rpc";
 import {
   useCallback,
@@ -24,6 +24,7 @@ import {
   ComposerToolbar,
   ContentLane,
   Icon,
+  IconButton,
   ModelPickerButton,
   SelectionAction,
   Textarea,
@@ -64,6 +65,11 @@ export interface ChatViewProps {
   modelPickerAnchor?: Ref<HTMLButtonElement> | undefined;
   reasoningPickerAnchor?: Ref<HTMLButtonElement> | undefined;
   onSend: ChatSend;
+  /**
+   * Removes one queued message that has not started, returning its text for the composer, or
+   * `null` when it had already left the queue. Absent only in harnesses that do not exercise it.
+   */
+  onCancelQueued?: ((id: string) => Promise<string | null>) | undefined;
   /** Shared by the button, prefix and palette; true while the abort RPC is pending. */
   aborting: boolean;
   onAbort: () => Promise<void>;
@@ -98,6 +104,7 @@ export function ChatView({
   modelPickerAnchor,
   reasoningPickerAnchor,
   onSend,
+  onCancelQueued,
   aborting,
   onAbort,
   onRespond,
@@ -151,11 +158,10 @@ export function ChatView({
   const { observe: observeReasoning, clipped: clippedReasoning } = useTruncatedText(reasoning);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<string>();
-  const [steerChoice, setSteerChoice] = useState<{
-    text: string;
-    applied: string;
-    selected: string;
-  } | null>(null);
+  // The bar's labels come from the live state, so a selection change cannot leave a stale promise.
+  // It records the selection it was opened for; a different one hides it during render rather than
+  // synchronising state from an effect.
+  const [steerChoice, setSteerChoice] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => memory.read().expanded);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const focusAllowed = useRef(autoFocus);
@@ -251,24 +257,75 @@ export function ChatView({
    * A steer writes into the turn that is running, so a different pending model or level cannot be
    * applied by it. Offer the explicit safe actions instead of silently steering on the old choice.
    */
-  const steerDiffers =
+  const modelDiffers =
     working &&
     nextChoice !== null &&
-    ((!sameModel &&
-      (nextChoice.model.id !== applied?.id || nextChoice.model.provider !== applied?.provider)) ||
-      (!variants && nextChoice.level !== null && nextChoice.level !== snapshot.state.reasoning) ||
-      (variants &&
-        nextChoice.variant !== undefined &&
-        variantChoiceKey(nextChoice.variant) !== variantChoiceKey(snapshot.state.variant)));
+    (nextChoice.model.id !== applied?.id || nextChoice.model.provider !== applied?.provider);
+  const levelDiffers =
+    working &&
+    nextChoice !== null &&
+    !variants &&
+    nextChoice.level !== null &&
+    nextChoice.level !== snapshot.state.reasoning;
+  const variantDiffers =
+    working &&
+    nextChoice !== null &&
+    variants &&
+    nextChoice.variant !== undefined &&
+    variantChoiceKey(nextChoice.variant) !== variantChoiceKey(snapshot.state.variant);
+  const steerDiffers = modelDiffers || levelDiffers || variantDiffers;
+  const nextLevelKey = variants
+    ? nextChoice?.variant === undefined
+      ? undefined
+      : variantChoiceKey(nextChoice.variant)
+    : (nextChoice?.level ?? undefined);
+  const runningLevelKey = variants
+    ? variantChoiceKey(snapshot.state.variant)
+    : (snapshot.state.reasoning ?? undefined);
+  const levelText = (key: string | undefined) =>
+    key === undefined ? undefined : variants ? variantChoiceLabel(key) : key;
+  const nextLevel = levelText(nextLevelKey);
+  const runningLevel = levelText(runningLevelKey);
+  const nextModel = chosenName ?? nextChoice?.model.id ?? "the selected model";
+  const runningModel = applied?.name ?? applied?.id ?? "the running model";
+  const describeTurn = (...parts: Array<string | undefined>) =>
+    parts.filter((part): part is string => part !== undefined && part !== "").join(" · ");
+  const nextTurnDescription = modelDiffers
+    ? describeTurn(nextModel, levelDiffers || variantDiffers ? nextLevel : undefined)
+    : describeTurn(nextLevel) || nextModel;
+  const runningTurnDescription = modelDiffers
+    ? describeTurn(runningModel, levelDiffers || variantDiffers ? runningLevel : undefined)
+    : describeTurn(runningLevel) || runningModel;
+  // A choice made through the picker replaces the action the bar promised; a bar that outlived the
+  // running turn has nothing left to steer either. Typing and sending clear it above.
+  const selectionSignature =
+    nextChoice === null
+      ? ""
+      : `${nextChoice.model.provider ?? ""}/${nextChoice.model.id}/${nextChoice.level ?? ""}/${variantChoiceKey(nextChoice.variant) ?? ""}`;
+  const steerChoiceOpen = working && steerChoice === selectionSignature;
+
+  /**
+   * A cancelled row's text returns only to an empty composer; writing over a draft would lose the
+   * user's newer words, so an occupied one keeps them and the cancelled text is discarded.
+   */
+  const cancelQueued = async (id: string) => {
+    if (onCancelQueued === undefined) return;
+    setFailure(undefined);
+    try {
+      const text = await onCancelQueued(id);
+      if (text === null) return;
+      setDraft((current) => (current === "" ? text : current));
+      focusComposer();
+    } catch (error) {
+      setFailure(describeError(error));
+    }
+  };
+
   const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
     const text = draft.trim();
     if (text === "" || sending) return;
     if (mode === "steer" && steerDiffers && options.bypassSteerCheck !== true) {
-      setSteerChoice({
-        text,
-        applied: applied?.name ?? applied?.id ?? "the running model",
-        selected: chosenName ?? nextChoice?.model.id ?? "the selected model",
-      });
+      setSteerChoice(selectionSignature);
       return;
     }
     setSteerChoice(null);
@@ -298,32 +355,48 @@ export function ChatView({
     }
   };
 
+  // Every row still in the server's queue is shown with the selection it captured; a stream from
+  // before the queue became the server's has only texts, which cannot be addressed for cancelling.
+  const queueEntries: Array<{ id: string | undefined; text: string; status: ChatQueueStatus }> =
+    snapshot.state.queue === undefined
+      ? snapshot.state.followUp.map((text) => ({ id: undefined, text, status: "queued" }))
+      : snapshot.state.queue.filter((entry) => entry.status !== "completed");
+  const waitingForDelivery =
+    snapshot.state.turn !== "working" &&
+    queueEntries.some((entry) => entry.status === "sending" || entry.status === "accepted");
   const hints =
-    snapshot.state.steering.length + snapshot.state.followUp.length > 0 ||
-    (snapshot.state.turn !== "working" &&
-      snapshot.state.queue?.some(
-        (entry) => entry.status === "sending" || entry.status === "accepted",
-      )) ? (
+    snapshot.state.steering.length + queueEntries.length > 0 || waitingForDelivery ? (
       <div className="flex flex-col gap-0.5">
-        {snapshot.state.turn !== "working" &&
-          snapshot.state.queue?.some(
-            (entry) => entry.status === "sending" || entry.status === "accepted",
-          ) && (
-            <p role="status" className="m-0 text-xs text-muted-foreground">
-              Waiting for the previous message and turn to be confirmed. Later turns are paused.
-            </p>
-          )}
+        {waitingForDelivery && (
+          <p role="status" className="m-0 text-xs text-muted-foreground">
+            Waiting for the previous message and turn to be confirmed. Later turns are paused.
+          </p>
+        )}
         {snapshot.state.steering.map((text, index) => (
           // oxlint-disable-next-line react/no-array-index-key -- duplicates are allowed
           <p key={`steer-${index}`} className="m-0 truncate text-xs text-muted-foreground">
             Steering: {text}
           </p>
         ))}
-        {snapshot.state.followUp.map((text, index) => (
-          // oxlint-disable-next-line react/no-array-index-key -- duplicates are allowed
-          <p key={`follow-${index}`} className="m-0 truncate text-xs text-muted-foreground">
-            Queued: {text}
-          </p>
+        {queueEntries.map((entry, index) => (
+          <div key={entry.id ?? `follow-${index}`} className="flex min-w-0 items-center gap-1">
+            <p className="m-0 min-w-0 flex-1 truncate text-xs text-muted-foreground">
+              Queued: {entry.text}
+            </p>
+            {onCancelQueued !== undefined && entry.id !== undefined && (
+              <IconButton
+                label="Cancel this queued message"
+                icon="close"
+                size="icon-micro"
+                disabled={entry.status !== "queued"}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  keepKeyboardInComposer(event);
+                  void cancelQueued(entry.id!);
+                }}
+              />
+            )}
+          </div>
         ))}
       </div>
     ) : undefined;
@@ -405,14 +478,15 @@ export function ChatView({
               </div>
             )}
             {hints}
-            {steerChoice !== null && (
+            {steerChoiceOpen && (
               <div
                 role="group"
                 aria-label="Steer choice"
                 className="flex flex-wrap items-center gap-2 rounded-md border border-border px-2 py-1.5 text-xs"
               >
                 <span className="min-w-0 text-muted-foreground">
-                  The next turn is set to {steerChoice.selected}, not the running model.
+                  The next turn is set to {nextTurnDescription}; the running turn is on{" "}
+                  {runningTurnDescription}.
                 </span>
                 {applied !== null && (
                   <Button
@@ -421,7 +495,7 @@ export function ChatView({
                     variant="outline"
                     onClick={() => void send("steer", { bypassSteerCheck: true })}
                   >
-                    Steer on {steerChoice.applied}
+                    Steer on {runningTurnDescription}
                   </Button>
                 )}
                 <Button
@@ -430,8 +504,20 @@ export function ChatView({
                   variant="ghost"
                   onClick={() => void send("follow-up")}
                 >
-                  Queue on {steerChoice.selected}
+                  Queue on {nextTurnDescription}
                 </Button>
+                <span className="ml-auto">
+                  <IconButton
+                    label="Dismiss; keep the text"
+                    icon="close"
+                    size="icon-micro"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={(event) => {
+                      keepKeyboardInComposer(event);
+                      setSteerChoice(null);
+                    }}
+                  />
+                </span>
               </div>
             )}
             <form

@@ -1822,6 +1822,77 @@ test("queued turns run in order, each on the model it captured", async () => {
   }
 });
 
+test("cancelling a queued row removes only that row and leaves the running turn alone", async () => {
+  vi.stubEnv("FAKE_PI_RPC", "slow");
+  vi.stubEnv("FAKE_PI_RPC_DELAY_MS", "2000");
+  const { api, session } = await chatTask("Running stays");
+  const agentSessionId = session.agentSessionId!;
+  const chat = follow(api, session.id);
+  try {
+    await chat.until((view) => view.state.turn === "working", "the running turn");
+    const cancelled = await api.chat.send({
+      sessionId: session.id,
+      text: "cancel me",
+      mode: "follow-up",
+    });
+    await api.chat.send({ sessionId: session.id, text: "keep me", mode: "follow-up" });
+    await chat.until((view) => view.state.followUp.length === 2, "both queued rows");
+
+    expect(await api.chat.cancelQueued({ sessionId: session.id, id: cancelled })).toEqual({
+      text: "cancel me",
+    });
+    await chat.until((view) => view.state.followUp.length === 1, "the remaining row");
+    expect(chat.state.followUp).toEqual(["keep me"]);
+    expect(chat.state.queue?.map((entry) => entry.text)).not.toContain("cancel me");
+    expect(chat.state.queue?.map((entry) => entry.text)).toContain("keep me");
+    // The running turn is untouched: it still owns the composer's working state and its prompt.
+    expect(chat.state.turn).toBe("working");
+    expect(chat.itemOfKind("user-message")?.text).toBe("Running stays");
+    // A second cancel of the same row is a no-op, not a second removal.
+    expect(await api.chat.cancelQueued({ sessionId: session.id, id: cancelled })).toEqual({
+      text: null,
+    });
+
+    await finishTurn(chat, api, session.id);
+    await chat.until(
+      (view) => view.items.some((item) => item.kind === "user-message" && item.text === "keep me"),
+      "the remaining queued turn",
+    );
+    await chat.until((view) => view.state.turn === "settled", "the remaining turn settled");
+    const prompts = (await piCommands(agentSessionId))
+      .filter((entry) => entry.type === "prompt")
+      .map((entry) => entry.text);
+    expect(prompts).toEqual(["Running stays", "keep me"]);
+  } finally {
+    await chat.close();
+  }
+});
+
+test("a queued row whose delivery started is not cancellable", async () => {
+  vi.stubEnv("FAKE_PI_RPC_DIALOG", "none");
+  vi.stubEnv("FAKE_PI_RPC_ACCEPT_DELAY_MS", "1500");
+  const { api, session } = await chatTask("Settled first");
+  const first = follow(api, session.id);
+  try {
+    await first.until((view) => view.state.turn === "settled", "the settled first turn");
+  } finally {
+    await first.close();
+  }
+  const id = await api.chat.send({ sessionId: session.id, text: "in flight", mode: "follow-up" });
+  const chat = follow(api, session.id);
+  try {
+    await chat.until(
+      (view) => view.state.queue?.find((entry) => entry.id === id)?.status === "sending",
+      "the attempt in flight",
+    );
+    // The agent may already have the words; the server must not claim they were withdrawn.
+    expect(await api.chat.cancelQueued({ sessionId: session.id, id })).toEqual({ text: null });
+    expect(chat.state.queue?.find((entry) => entry.id === id)?.status).toBe("sending");
+  } finally {
+    await chat.close();
+  }
+});
+
 test("two clients see one selection and one queue", async () => {
   vi.stubEnv("FAKE_PI_RPC", "slow");
   vi.stubEnv("FAKE_PI_RPC_DELAY_MS", "800");

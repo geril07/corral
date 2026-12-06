@@ -13,6 +13,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 export interface ChatSessionHandle {
   store: ChatStore;
   send: (text: string, mode: ChatSendMode) => Promise<void>;
+  /** Removes one not-yet-sent queue row and returns its text, or `null` if it had left the queue. */
+  cancelQueued: (id: string) => Promise<string | null>;
   /** True while this session's abort RPC is pending, from the button, prefix or palette. */
   aborting: boolean;
   abort: () => Promise<void>;
@@ -51,6 +53,14 @@ export function useChatSession(
     async (text: string, mode: ChatSendMode) => {
       if (sessionId === undefined) return;
       await client.connection.api.chat.send({ sessionId, text, mode });
+    },
+    [client, sessionId],
+  );
+  const cancelQueued = useCallback(
+    async (id: string) => {
+      if (sessionId === undefined) return null;
+      const { text } = await client.connection.api.chat.cancelQueued({ sessionId, id });
+      return text;
     },
     [client, sessionId],
   );
@@ -99,7 +109,7 @@ export function useChatSession(
   );
   return store === undefined || sessionId === undefined
     ? undefined
-    : { store, send, abort, aborting, respond, setModel, setReasoning };
+    : { store, send, cancelQueued, abort, aborting, respond, setModel, setReasoning };
 }
 
 const NEVER_SUBSCRIBE = () => () => {};

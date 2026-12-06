@@ -384,9 +384,27 @@ export class SessionService {
             );
         }
       }
+      // A launch that names a model but no level is the picker's remembered row: what it showed
+      // selected is what the first prompt must run. OpenCode's variant and Codex's explicitly
+      // chosen effort are the remembered values; whether the live agent still offers them is
+      // decided by its fresh report before dispatch, not assumed from the memory.
+      const remembered =
+        thinking === undefined &&
+        expected !== undefined &&
+        (kind === "codex" || kind === "opencode")
+          ? this.#chat.rememberedChoice({ kind, profileId: profile?.id ?? null }, expected)
+          : undefined;
       const selectionThinking =
         thinking === undefined
-          ? undefined
+          ? remembered === undefined || (remembered.level === null && remembered.variant === null)
+            ? undefined
+            : {
+                model: expected!,
+                level: kind === "opencode" ? null : remembered.level,
+                ...(kind === "opencode" && remembered.variant !== null
+                  ? { variant: remembered.variant }
+                  : {}),
+              }
           : {
               model: thinking.model,
               level: thinking.level ?? null,

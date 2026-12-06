@@ -629,6 +629,19 @@ export const ChatSendInput = z.object({
 });
 export type ChatSendInput = z.infer<typeof ChatSendInput>;
 
+export const ChatCancelQueuedInput = z.object({
+  sessionId: SessionId,
+  /** The `id` of a queued entry in the session's `queue`. */
+  id: ChatItemId,
+});
+export type ChatCancelQueuedInput = z.infer<typeof ChatCancelQueuedInput>;
+
+/** The cancelled entry's text, or `null` when it had already left the queue. */
+export const ChatCancelQueuedOutput = z.object({
+  text: z.string().nullable(),
+});
+export type ChatCancelQueuedOutput = z.infer<typeof ChatCancelQueuedOutput>;
+
 export const ChatRespondInput = z.object({
   sessionId: SessionId,
   /** The `id` of the `user-request` item to answer. */
@@ -1120,6 +1133,16 @@ export const contract = {
       .errors({ ...sessionNotFound, ...chatUnavailable })
       .input(ChatWatchInput)
       .output(eventIterator(ChatStreamMessage)),
+    /**
+     * Takes one message that has not left the server out of the durable queue. A row whose
+     * delivery was attempted is not cancellable: it may already have reached the agent, and the
+     * answer says so by leaving the row and returning `text: null`. An empty `text` is impossible,
+     * so `null` is the only "not cancelled" answer.
+     */
+    cancelQueued: oc
+      .errors({ ...sessionNotFound, ...chatUnavailable })
+      .input(ChatCancelQueuedInput)
+      .output(ChatCancelQueuedOutput),
     /**
      * Sends a message: starts a turn, steers the running one, or queues one after it. A prompt
      * starts on the session's `selection`; a steer uses the turn already running and never changes

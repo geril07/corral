@@ -789,7 +789,12 @@ test("an OpenCode variant is a separate choice from Default and unknown", async 
     model: { provider: "stub", id: "stub-1", name: "Stub One" },
     models: [
       { provider: "stub", id: "stub-1", name: "Stub One", variants: ["balanced"] },
-      { provider: "stub", id: "stub-2", name: "Stub Two", variants: ["balanced", "high"] },
+      {
+        provider: "stub",
+        id: "stub-2",
+        name: "Stub Two",
+        variants: ["balanced", "high", "Default"],
+      },
     ],
     variant: "high",
     reasoning: null,
@@ -870,7 +875,14 @@ test("an OpenCode variant is a separate choice from Default and unknown", async 
     const dialog = page.getByRole("dialog", { name: "Chat model" });
     await dialog.getByRole("option", { name: /Stub Two/ }).hover();
     const variant = dialog.getByRole("group", { name: "Variant options" });
-    await expect.element(variant.getByRole("button", { name: "Default" })).toBeVisible();
+    // Native Default and a custom variant whose own name is `Default` are different choices and
+    // must not share one visible label or accessible name.
+    await expect
+      .element(variant.getByRole("button", { name: "Default", exact: true }))
+      .toBeVisible();
+    await expect
+      .element(variant.getByRole("button", { name: "Default (custom)", exact: true }))
+      .toBeVisible();
     await expect.element(variant.getByRole("button", { name: /^balanced/ })).toBeVisible();
     await expect
       .element(variant.getByRole("button", { name: /^balanced/ }))
@@ -884,9 +896,22 @@ test("an OpenCode variant is a separate choice from Default and unknown", async 
       }),
     );
 
+    // The custom entry requests the named overlay, not the native absence of one.
+    await page.getByRole("button", { name: "Model Stub One" }).click();
+    const second = page.getByRole("dialog", { name: "Chat model" });
+    await second.getByRole("option", { name: /Stub Two/ }).hover();
+    await second.getByRole("button", { name: "Default (custom)", exact: true }).click();
+    await vi.waitFor(() =>
+      expect(setModel).toHaveBeenLastCalledWith({
+        sessionId: chatSession,
+        model: { provider: "stub", id: "stub-2" },
+        variant: { kind: "named", name: "Default" },
+      }),
+    );
+
     await page.getByRole("button", { name: "Variant high" }).click();
     const reasoning = page.getByRole("dialog", { name: "Model variant" });
-    await reasoning.getByRole("button", { name: "Default" }).click();
+    await reasoning.getByRole("button", { name: "Default", exact: true }).click();
     await vi.waitFor(() =>
       expect(setModel).toHaveBeenLastCalledWith({
         sessionId: chatSession,

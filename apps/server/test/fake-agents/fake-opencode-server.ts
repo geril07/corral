@@ -299,6 +299,9 @@ export function runFakeOpenCodeServer(options: {
       outcome,
     });
     save(session);
+    // A test that must hand off once the native session is idle can observe the same moment the
+    // fake's active map becomes empty, instead of racing Corral's separately reported status.
+    journal({ action: "idle", sessionID: session.id, outcome });
     assistant = undefined;
     if (outcome === "succeeded") emit("session.execution.succeeded", { sessionID: session.id });
     else if (outcome === "interrupted")

@@ -8,6 +8,9 @@ import { isRecord } from "../../test/json.ts";
 import { addProject, addTask } from "../../test/project-fixture.ts";
 import { useServer } from "../../test/server-fixture.ts";
 import { processExists, sessionsOf } from "../../test/session-helpers.ts";
+import { openDatabase } from "../storage/database.ts";
+import { SqliteChatChoices } from "./sqlite-chat-choices.ts";
+import type { ChatChoiceScope } from "./chat-choices.ts";
 
 let terminalBarrier:
   | { entered: PromiseWithResolvers<string>; release: PromiseWithResolvers<void> }
@@ -135,6 +138,21 @@ async function serveLaunches() {
 /** The model switches the fake server journaled, in request order. */
 async function modelSwitches(): Promise<Record<string, unknown>[]> {
   return (await openCodeJournal()).filter((entry) => entry["action"] === "model-switch");
+}
+
+/** Seeds a variant the way a live read-back would, for tests about reads, not writes. */
+function seedConfirmedVariant(
+  dataDir: string,
+  scope: ChatChoiceScope,
+  model: { provider: string | null; id: string },
+  variant: { kind: "default" } | { kind: "named"; name: string },
+): void {
+  const db = openDatabase(dataDir);
+  try {
+    new SqliteChatChoices(db).rememberVariant(scope, model, variant);
+  } finally {
+    db.close();
+  }
 }
 
 /** A scenario file for the fake server, read on the request it applies to. */
@@ -372,6 +390,42 @@ test("an OpenCode launch and later turn distinguish a named variant from explici
   ).toEqual({ level: null, variant: { kind: "default" } });
 }, 20_000);
 
+test("a new OpenCode chat applies the remembered variant when the launch carries no thinking", async () => {
+  const model = { provider: "stub", id: "stub-model" };
+  const scope = { kind: "opencode" as const, profileId: null };
+  seedConfirmedVariant(server.dataDir, scope, model, { kind: "named", name: "high" });
+  const project = (await addProject(server)).project;
+  const api = await server.rpc();
+  const task = await api.tasks.create({
+    projectId: project.id,
+    prompt: "remembered variant",
+    agent: { kind: "opencode", view: "chat", expectedModel: model },
+    workspace: { type: "new-branch" },
+  });
+  const session = (await sessionsOf(api)).find((each) => each.id === task.primarySessionId)!;
+  const settled = await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.items.some(
+        (item) => item.kind === "user-message" && item.text === "remembered variant",
+      ) &&
+      view.state.turn === "settled" &&
+      (view.state.queue?.length ?? 0) === 0,
+    "the remembered variant turn",
+  );
+  expect(
+    (await modelSwitches()).find(
+      (entry) => isRecord(entry["model"]) && entry["model"]["id"] === "stub-model",
+    ),
+  ).toMatchObject({ model: { id: "stub-model", providerID: "stub", variant: "high" } });
+  expect(settled.state.variant).toBe("high");
+  expect(await api.models.thinking({ scope, model })).toEqual({
+    level: null,
+    variant: { kind: "named", name: "high" },
+  });
+});
+
 test("an OpenCode task created with a chosen model starts on it without a redundant switch", async () => {
   const project = (await addProject(server)).project;
   const api = await server.rpc();
@@ -548,10 +602,11 @@ test("a terminal launch reservation holds queued chat until its terminal exits",
         { timeout: 10_000 },
       )
       .toBeDefined();
-    const tui = (await agents.launches()).find(
-      (launch) => launch.agent === "opencode" && launch.argv[0] !== "serve",
-    )!;
-    process.kill(tui.pid, "SIGTERM");
+    // End the TUI through its own PTY input instead of a race with a just-spawned process: the
+    // session service confirms the exit, releases the queue, and the fake handles `exit` itself.
+    const tui = await server.attach(opened.terminalId!);
+    await tui.waitForScreen("fake opencode ready");
+    tui.type("exit\n");
     await untilChat(
       api,
       session.id,
@@ -568,7 +623,7 @@ test("a terminal launch reservation holds queued chat until its terminal exits",
   } finally {
     barrier.release.resolve();
   }
-});
+}, 20_000);
 
 test("an initial prompt queued during hydration runs before an early follow-up", async () => {
   await fakeScenario("catalog-mode", "hold");
@@ -1307,6 +1362,20 @@ test("a failed OpenCode chat attach leaves the terminal and its PTY unchanged", 
   client.type("prompt keep\n");
   await client.waitForScreen("fake opencode accepted prompt keep: 200");
   await expect.poll(async () => (await current())?.status?.state, { timeout: 10_000 }).toBe("idle");
+  // Corral's status can report idle a moment before the native active map releases the session;
+  // the handoff asks the native server, so wait for the fake's own idle record too.
+  await expect
+    .poll(
+      async () => {
+        const entries = await openCodeJournal();
+        const prompt = entries.findIndex(
+          (entry) => entry["action"] === "prompt" && entry["text"] === "keep",
+        );
+        return prompt >= 0 && entries.slice(prompt + 1).some((entry) => entry["action"] === "idle");
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(true);
   const tui = (await agents.launches()).find(
     (launch) => launch.agent === "opencode" && launch.argv[0] !== "serve",
   )!;

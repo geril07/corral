@@ -1126,6 +1126,7 @@ export function useTaskWorkspace({
           canChooseAgent={Object.values(config.agents).some((agent) => agent.enabled.value)}
           aborting={chat.aborting}
           onSend={chat.send}
+          onCancelQueued={chat.cancelQueued}
           onAbort={chat.abort}
           onRespond={chat.respond}
           onChangeModel={() => openModelPicker(session)}

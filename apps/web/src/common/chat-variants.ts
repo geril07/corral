@@ -19,9 +19,13 @@ export function variantChoiceOf(key: string): ChatVariantChoice {
   return key === DEFAULT_VARIANT_KEY ? { kind: "default" } : { kind: "named", name: key };
 }
 
-/** What the picker shows for a variant value; native Default is a word, names stay as sent. */
+/**
+ * What the picker shows for a variant value; native Default is a word. A custom variant whose own
+ * name is `Default` needs a different label, or the two choices would be indistinguishable.
+ */
 export function variantChoiceLabel(key: string): string {
-  return key === DEFAULT_VARIANT_KEY ? "Default" : key;
+  if (key === DEFAULT_VARIANT_KEY) return "Default";
+  return key === "Default" ? "Default (custom)" : key;
 }
 
 /** Default first, then the model's named variants in the agent's order. */

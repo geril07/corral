@@ -65,6 +65,28 @@ let counter = 0;
 /** JSON-RPC ids of the fake server's own requests: the real one numbers them from 0. */
 let requestCounter = 0;
 
+/**
+ * The model list this server reports. `CODEX_HOME/drop-effort` names one effort to leave out, so a
+ * test can make a live refresh differ from the pre-launch catalog without a second executable.
+ */
+function fakeCodexModels(): typeof FAKE_CODEX_MODELS {
+  const home = process.env["CODEX_HOME"];
+  if (home === undefined) return FAKE_CODEX_MODELS;
+  let drop = "";
+  try {
+    drop = readFileSync(join(home, "drop-effort"), "utf8").trim();
+  } catch {
+    return FAKE_CODEX_MODELS;
+  }
+  if (drop === "") return FAKE_CODEX_MODELS;
+  return FAKE_CODEX_MODELS.map((model) => ({
+    ...model,
+    supportedReasoningEfforts: model.supportedReasoningEfforts.filter(
+      (option) => option.reasoningEffort !== drop,
+    ),
+  }));
+}
+
 export const FAKE_CODEX_MODELS = [
   {
     id: "stub-model",
@@ -246,7 +268,7 @@ export async function startFakeCodexServer(
             process.env["CODEX_HOME"] !== undefined &&
             existsSync(join(process.env["CODEX_HOME"], "catalog-empty"))
               ? []
-              : FAKE_CODEX_MODELS,
+              : fakeCodexModels(),
           nextCursor: null,
         });
         return;
