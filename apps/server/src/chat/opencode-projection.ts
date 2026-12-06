@@ -108,7 +108,7 @@ export class OpenCodeProjection {
   /** Takes the model and activity the session itself reports (`GET /api/session/:id`). */
   sessionState(info: { model?: unknown; time?: unknown }): void {
     const model = modelOf(info.model);
-    if (model !== null) this.#timeline.setState({ model });
+    if (model !== null) this.#timeline.setState({ model, variant: variantOf(info.model) ?? null });
     if (busy(info.time)) this.#timeline.setState({ turn: "working" });
   }
 
@@ -374,7 +374,7 @@ export class OpenCodeProjection {
   #loadAssistant(messageId: string, message: Record<string, unknown>): void {
     const model = modelOf(message["model"]);
     if (model !== null) {
-      this.#timeline.setState({ model });
+      this.#timeline.setState({ model, variant: variantOf(message["model"]) ?? null });
       this.#messageModels.set(messageId, { provider: model.provider, id: model.id });
     }
     this.#recordUsage(message["tokens"], model ?? this.#timeline.state.model);
@@ -720,6 +720,11 @@ function modelOf(value: unknown): ChatModel | null {
     id,
     name: id,
   };
+}
+
+function variantOf(value: unknown): string | undefined {
+  const variant = stringOf(asRecord(value)?.["variant"]);
+  return variant === undefined || variant === "" ? undefined : variant;
 }
 
 function busy(value: unknown): boolean {

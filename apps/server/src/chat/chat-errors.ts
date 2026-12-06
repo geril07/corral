@@ -52,6 +52,25 @@ export class ChatReasoningUnsupportedError extends Error {
   }
 }
 
+/** A thinking or variant choice is not offered by the selected model. */
+export class ChatVariantUnsupportedError extends Error {
+  readonly variant: string;
+
+  constructor(variant: string, detail: string) {
+    super(detail);
+    this.name = "ChatVariantUnsupportedError";
+    this.variant = variant;
+  }
+}
+
+/** The remembered choice changed between the picker's preview and the click. */
+export class ChatChoiceChangedError extends Error {
+  constructor(message = "The remembered choice changed. Review the model and choose again.") {
+    super(message);
+    this.name = "ChatChoiceChangedError";
+  }
+}
+
 /** A model switch succeeded, but its requested reasoning level did not. */
 export class ChatModelLevelError extends Error {
   readonly model: ChatModelRef;

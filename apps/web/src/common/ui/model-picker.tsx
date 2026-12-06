@@ -82,6 +82,10 @@ export interface ModelPickerProps {
   onModel: (key: string) => void;
   levels?: readonly string[] | undefined;
   level?: string | null | undefined;
+  /** What the level column is for: thinking levels, or OpenCode variants. */
+  levelTitle?: string | undefined;
+  /** How one level value is shown; the value itself is never rewritten. */
+  levelLabel?: ((value: string) => string) | undefined;
   onLevel?: ((level: string) => void) | undefined;
   /** Atomically select a different candidate and one of its reported levels. */
   onModelLevel?: ((key: string, level: string) => void) | undefined;
@@ -189,6 +193,8 @@ function PickerContent({
   onModel,
   levels = NO_LEVELS,
   level,
+  levelTitle = "Thinking",
+  levelLabel,
   onLevel,
   onModelLevel,
   previewLevel,
@@ -639,7 +645,7 @@ function PickerContent({
           ref={levelsRoot}
           className="model-picker-thinking"
           role="group"
-          aria-label="Thinking levels"
+          aria-label={levelTitle === "Thinking" ? "Thinking levels" : `${levelTitle} options`}
           aria-busy={pendingLevels || undefined}
           onKeyDown={(event) => {
             if (event.key === "ArrowLeft") {
@@ -650,7 +656,7 @@ function PickerContent({
         >
           <div ref={levelsPanel} className="model-picker-thinking-panel">
             <div className="model-picker-thinking-head">
-              <span className="model-picker-thinking-title">Thinking</span>
+              <span className="model-picker-thinking-title">{levelTitle}</span>
             </div>
             {pendingLevels ? (
               <div className="model-picker-level-skeletons" aria-hidden="true">
@@ -662,7 +668,7 @@ function PickerContent({
               <>
                 <Toolbar.Root
                   orientation="vertical"
-                  aria-label="Thinking"
+                  aria-label={levelTitle}
                   className="model-picker-levels"
                 >
                   {selectedLevels.map((value, index) => (
@@ -682,7 +688,9 @@ function PickerContent({
                           onModelLevel?.(selected.key, value);
                       }}
                     >
-                      <span className="model-picker-level-name">{value}</span>
+                      <span className="model-picker-level-name">
+                        {levelLabel?.(value) ?? value}
+                      </span>
                       {canChangeLevel && value === level && (
                         <CheckIcon aria-hidden="true" className="model-picker-level-check" />
                       )}

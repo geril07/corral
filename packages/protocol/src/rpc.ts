@@ -5,7 +5,9 @@ import {
   ChatDriverCapabilities,
   ChatItemId,
   ChatModelRef,
+  ChatRememberedChoice,
   ChatStreamMessage,
+  ChatVariantChoice,
 } from "./chat.ts";
 import { AgentKind, EnvRef, TaskView, configContract } from "./config.ts";
 import { Label } from "./label.ts";
@@ -382,6 +384,19 @@ export const MAX_COMMIT_MESSAGE = 8192;
 export const MAX_PULL_REQUEST_TITLE = 256;
 
 /**
+ * A level or variant explicitly chosen before a chat starts. A level applies to pi, Claude and
+ * Codex; a variant applies to OpenCode, whose named variants are not thinking levels.
+ */
+export const ChatLaunchThinking = z.object({
+  model: ChatModelRef,
+  level: z.string().min(1).max(128).optional(),
+  variant: ChatVariantChoice.optional(),
+  /** The chosen value came from shared memory; it is not a new explicit choice. */
+  remembered: z.boolean().optional(),
+});
+export type ChatLaunchThinking = z.infer<typeof ChatLaunchThinking>;
+
+/**
  * An agent the task's primary session starts. The shape `sessions.start` takes, without a shell: a
  * task never starts one on its own.
  */
@@ -391,13 +406,7 @@ export const TaskAgent = z.object({
   expectedProfileRevision: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   expectedModel: ChatModelRef.optional(),
-  thinking: z
-    .object({
-      model: ChatModelRef,
-      level: z.string().min(1).max(128),
-      remembered: z.boolean().optional(),
-    })
-    .optional(),
+  thinking: ChatLaunchThinking.optional(),
   /**
    * How the primary session opens. Omitted takes the project's configured view (`[tasks] view`,
    * overridable per project); a `chat` view the agent has no driver for opens in the terminal.
@@ -635,6 +644,14 @@ export const ChatSetModelInput = z.object({
   model: ChatModelRef,
   /** When supplied, the level chosen with the model; omitted uses the level remembered for it. */
   level: z.string().min(1).optional(),
+  /** OpenCode's named variant or explicit `Default`; omitted leaves the native variant alone. */
+  variant: ChatVariantChoice.optional(),
+  /**
+   * The remembered choice the picker previewed for this model. When another client changed it
+   * before the click, the server refuses rather than applying a level or variant the user never
+   * saw. Omitted when no preview completed.
+   */
+  expectedMemory: ChatRememberedChoice.optional(),
 });
 export type ChatSetModelInput = z.infer<typeof ChatSetModelInput>;
 
@@ -1015,13 +1032,7 @@ export const contract = {
           expectedProfileRevision: z.string().min(1).optional(),
           model: z.string().min(1).optional(),
           expectedModel: ChatModelRef.optional(),
-          thinking: z
-            .object({
-              model: ChatModelRef,
-              level: z.string().min(1).max(128),
-              remembered: z.boolean().optional(),
-            })
-            .optional(),
+          thinking: ChatLaunchThinking.optional(),
           /** `terminal` when omitted; `chat` needs an agent with a chat driver. */
           view: SessionView.optional(),
         }),
@@ -1125,6 +1136,7 @@ export const contract = {
         ...chatUnavailable,
         CHAT_MODEL_UNSUPPORTED: { data: z.object({ model: ChatModelRef }) },
         CHAT_REASONING_UNSUPPORTED: { data: z.object({ level: z.string() }) },
+        CHAT_VARIANT_UNSUPPORTED: { data: z.object({ variant: z.string() }) },
         CHAT_MODEL_LEVEL_PARTIAL: { data: z.object({ model: ChatModelRef, level: z.string() }) },
       })
       .input(ChatSendInput)
@@ -1155,7 +1167,9 @@ export const contract = {
         ...chatUnavailable,
         CHAT_MODEL_UNSUPPORTED: { data: z.object({ model: ChatModelRef }) },
         CHAT_REASONING_UNSUPPORTED: { data: z.object({ level: z.string() }) },
+        CHAT_VARIANT_UNSUPPORTED: { data: z.object({ variant: z.string() }) },
         CHAT_MODEL_LEVEL_PARTIAL: { data: z.object({ model: ChatModelRef, level: z.string() }) },
+        CHAT_CHOICE_CHANGED: { status: 409 },
       })
       .input(ChatSetModelInput)
       .output(z.void()),

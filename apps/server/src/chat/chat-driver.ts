@@ -179,6 +179,12 @@ export interface ChatDriverLaunch {
   prompt: string | null;
   /** Reports the candidate initial prompt, or its absence, after native history was checked. */
   sendInitialPrompt?(text: string | null): void;
+  /**
+   * The native session confirmed it applied this exact selection. A driver whose switch happens
+   * inside `send`, after the service's preparation, reports it here; catalog validation is not
+   * this signal.
+   */
+  onSelectionApplied?(selection: ChatModelSelection): void;
   /** A resumed frontend observed activity ending and may be able to confirm recovery idle. */
   onRecoveryOpportunity?(): void;
   /**

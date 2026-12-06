@@ -22,7 +22,8 @@ export function useModelMenu(input: ModelCatalogInput, known?: KnownModelCatalog
       : undefined;
   const catalogStatus = inventory.catalog?.status;
   const catalogRetry =
-    !inventory.disconnected && (catalogStatus === "error" || catalogStatus === "stale")
+    !inventory.disconnected &&
+    (catalogStatus === "error" || catalogStatus === "stale" || catalogStatus === "partial")
       ? inventory.refresh
       : undefined;
   return {

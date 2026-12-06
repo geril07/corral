@@ -142,3 +142,28 @@ test("a thinking row without native confirmation is kept but never applied", () 
     db.close();
   }
 });
+
+test("a confirmed OpenCode variant is stored apart from a level, including explicit Default", () => {
+  const db = openDatabase(dataDir);
+  try {
+    const scope = { kind: "opencode" as const, profileId: null };
+    const model = { provider: "stub", id: "stub-1" };
+    const choices = new SqliteChatChoices(db);
+
+    choices.rememberVariant(scope, model, { kind: "named", name: "high" });
+    expect(choices.rememberedChoice(scope, model)).toEqual({
+      level: null,
+      variant: { kind: "named", name: "high" },
+    });
+
+    choices.rememberVariant(scope, model, { kind: "default" });
+    expect(choices.rememberedChoice(scope, model)).toEqual({
+      level: null,
+      variant: { kind: "default" },
+    });
+    // An explicit Default is not read back as a thinking level or an absent row.
+    expect(choices.rememberedLevel(scope, model)).toBeNull();
+  } finally {
+    db.close();
+  }
+});

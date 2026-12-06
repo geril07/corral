@@ -211,6 +211,7 @@ export function useTaskWorkspace({
     modelSwitch: boolean;
     modelRefresh?: boolean | undefined;
     reasoningLevels: boolean;
+    variants?: boolean | undefined;
     terminalView: string;
   }[];
   capabilitiesReady: boolean;
@@ -1119,6 +1120,7 @@ export function useTaskWorkspace({
           files={files}
           agent={session.kind}
           followUp={driver?.followUp}
+          variants={driver?.variants ?? false}
           modelPickerAnchor={group === "main" ? mainModelAnchor : companionModelAnchor}
           reasoningPickerAnchor={group === "main" ? mainReasoningAnchor : companionReasoningAnchor}
           canChooseAgent={Object.values(config.agents).some((agent) => agent.enabled.value)}
@@ -1259,6 +1261,7 @@ export function useTaskWorkspace({
                 profiles={profiles}
                 agents={config.agents}
                 levelsSupported={driver?.reasoningLevels ?? false}
+                variantsSupported={driver?.variants ?? false}
                 modelSwitchSupported={driver?.modelSwitch ?? false}
                 chatCapabilitiesUnknown={driver === undefined && !capabilitiesReady}
                 chatCapabilitiesFailed={capabilitiesFailed}

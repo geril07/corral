@@ -38,27 +38,49 @@ export const ChatModelRef = z.object({
 export type ChatModelRef = z.infer<typeof ChatModelRef>;
 
 /**
- * The model and level a session will use for a later turn. The level is the user's explicit choice
- * only: `null` means no explicit level (the agent's own default, whatever it is), which is a
- * different fact from an explicit `off` level and from a level nobody has reported.
+ * A named OpenCode request overlay, or its native `Default`: no overlay at all. An explicit
+ * `Default` is a choice and differs from an untouched variant, which the selection expresses by
+ * omitting `variant` altogether.
+ */
+export const ChatVariantChoice = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("default") }),
+  z.object({ kind: z.literal("named"), name: z.string().min(1).max(128) }),
+]);
+export type ChatVariantChoice = z.infer<typeof ChatVariantChoice>;
+
+/**
+ * The model and level or variant a session will use for a later turn. The level is the user's
+ * explicit choice only: `null` means no explicit level (the agent's own default, whatever it is),
+ * which is a different fact from an explicit `off` level and from a level nobody has reported.
+ * `variant` is absent when the native variant is left alone, and present when the user chose
+ * OpenCode's named variant or its explicit `Default`.
  */
 export const ChatModelSelection = z.object({
   model: ChatModelRef,
   level: z.string().nullable(),
+  variant: ChatVariantChoice.optional(),
 });
 export type ChatModelSelection = z.infer<typeof ChatModelSelection>;
 
 /**
- * Why a selection's level is stored but will not be applied. The level itself stays in `selection`
- * and in the agent's remembered preference: `unavailable` is a fresh report that does not offer it,
- * while `unconfirmed` is a report that is loading, failed or absent, which is not evidence that the
- * level was removed.
+ * Why a selection's level or variant is stored but will not be applied. The choice itself stays in
+ * `selection` and in the agent's remembered preference: `unavailable` is a fresh report that does
+ * not offer it, while `unconfirmed` is a report that is loading, failed or absent, which is not
+ * evidence that it was removed.
  */
 export const ChatSelectionIssue = z.object({
-  level: z.string().min(1),
+  level: z.string().min(1).optional(),
+  variant: z.string().min(1).optional(),
   reason: z.enum(["unavailable", "unconfirmed"]),
 });
 export type ChatSelectionIssue = z.infer<typeof ChatSelectionIssue>;
+
+/** The remembered choice for a model: at most one of a level or an OpenCode variant. */
+export const ChatRememberedChoice = z.object({
+  level: z.string().nullable(),
+  variant: ChatVariantChoice.nullable(),
+});
+export type ChatRememberedChoice = z.infer<typeof ChatRememberedChoice>;
 
 /**
  * A message the server will run as a distinct turn after the running one finishes. It is not a
@@ -257,6 +279,12 @@ export const ChatModel = ChatModelRef.extend({
   reasoningLevels: z.array(z.string()).optional(),
   /** Catalog default, when the native agent reports one; not necessarily the active setting. */
   defaultReasoningEffort: z.string().min(1).max(128).optional(),
+  /**
+   * Named request overlays the agent offers for this model. `Default` is always offered by agents
+   * whose control is a variant and is not repeated here; a custom variant named `Default` remains
+   * a named entry.
+   */
+  variants: z.array(z.string()).optional(),
 });
 export type ChatModel = z.infer<typeof ChatModel>;
 
@@ -310,6 +338,12 @@ export const ChatSessionState = z.object({
   modelsStatus: z.enum(["loading", "ready", "error"]).optional(),
   /** The reasoning level in effect; `null` when the driver has none or has not reported one. */
   reasoning: z.string().nullable(),
+  /**
+   * The OpenCode variant in effect. Absent when the driver has not reported one, `null` when the
+   * native session is on its explicit `Default`, and a name for a named variant. It is distinct
+   * from `selection.variant`, which is the next turn's choice.
+   */
+  variant: z.string().nullable().optional(),
   /** A model-only next-turn choice's native default; this is not the active turn's effort. */
   reasoningDefault: z
     .object({
@@ -421,6 +455,8 @@ export const ChatDriverCapabilities = z.object({
   modelSwitch: z.boolean(),
   modelRefresh: z.boolean().optional(),
   reasoningLevels: z.boolean(),
+  /** Whether the model control is OpenCode's named variant or `Default`, not a thinking level. */
+  variants: z.boolean().optional(),
   terminalView: ChatTerminalView,
 });
 export type ChatDriverCapabilities = z.infer<typeof ChatDriverCapabilities>;

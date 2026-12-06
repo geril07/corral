@@ -3,6 +3,8 @@ import type {
   ChatModelSelection,
   ChatQueuedMessage,
   ChatQueueStatus,
+  ChatRememberedChoice,
+  ChatVariantChoice,
 } from "@corral/protocol/chat";
 import type { AgentKind } from "@corral/protocol/config";
 import { modelKey, modelScopeKey } from "@corral/protocol/models";
@@ -29,8 +31,14 @@ export interface ChatChoiceStore {
   clearSelection(sessionId: string): void;
   /** The level last explicitly chosen and confirmed for this scope and model, or `null`. */
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null;
-  /** Records an explicit level the live agent confirmed; never an availability answer. */
+  /** Records an explicit level; confirmed for pi/Claude/OpenCode, a preference for Codex. */
   rememberLevel(scope: ChatChoiceScope, model: ChatModelRef, level: string): void;
+  /** The OpenCode variant last explicitly chosen and confirmed for this scope and model. */
+  rememberedVariant(scope: ChatChoiceScope, model: ChatModelRef): ChatVariantChoice | null;
+  /** Records an explicit variant the native OpenCode session confirmed. */
+  rememberVariant(scope: ChatChoiceScope, model: ChatModelRef, variant: ChatVariantChoice): void;
+  /** Both remembered forms for a model; at most one is set for a given agent. */
+  rememberedChoice(scope: ChatChoiceScope, model: ChatModelRef): ChatRememberedChoice;
   /** The session's queued turns, oldest first. */
   queue(sessionId: string): ChatQueuedMessage[];
   enqueue(sessionId: string, message: ChatQueuedMessage): void;
@@ -47,9 +55,16 @@ export function sameModelRef(left: ChatModelRef | null | undefined, right: ChatM
   );
 }
 
+/** A variant as the comparable string the picker and keys use. */
+export function variantKey(variant: ChatVariantChoice | null | undefined): string {
+  if (variant === undefined) return "";
+  if (variant === null) return "";
+  return variant.kind === "default" ? "\u0000default" : variant.name;
+}
+
 /** One selection as a comparable value, for deciding whether a choice changed. */
 export function selectionKey(selection: ChatModelSelection): string {
-  return `${modelKey(selection.model)}/${selection.level ?? ""}`;
+  return `${modelKey(selection.model)}/${selection.level ?? ""}/${variantKey(selection.variant)}`;
 }
 
 /**
@@ -59,6 +74,7 @@ export function selectionKey(selection: ChatModelSelection): string {
 export class MemoryChatChoices implements ChatChoiceStore {
   readonly #selections = new Map<string, ChatModelSelection>();
   readonly #memory = new Map<string, string>();
+  readonly #variantMemory = new Map<string, ChatVariantChoice>();
   readonly #queues = new Map<string, ChatQueuedMessage[]>();
 
   selection(sessionId: string): ChatModelSelection | null {
@@ -79,6 +95,21 @@ export class MemoryChatChoices implements ChatChoiceStore {
 
   rememberLevel(scope: ChatChoiceScope, model: ChatModelRef, level: string): void {
     this.#memory.set(memoryKey(scope, model), level);
+  }
+
+  rememberedVariant(scope: ChatChoiceScope, model: ChatModelRef): ChatVariantChoice | null {
+    return this.#variantMemory.get(memoryKey(scope, model)) ?? null;
+  }
+
+  rememberVariant(scope: ChatChoiceScope, model: ChatModelRef, variant: ChatVariantChoice): void {
+    this.#variantMemory.set(memoryKey(scope, model), variant);
+  }
+
+  rememberedChoice(scope: ChatChoiceScope, model: ChatModelRef): ChatRememberedChoice {
+    return {
+      level: this.rememberedLevel(scope, model),
+      variant: this.rememberedVariant(scope, model),
+    };
   }
 
   queue(sessionId: string): ChatQueuedMessage[] {

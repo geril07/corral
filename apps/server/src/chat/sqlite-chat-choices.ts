@@ -3,8 +3,13 @@ import type {
   ChatModelSelection,
   ChatQueuedMessage,
   ChatQueueStatus,
+  ChatRememberedChoice,
+  ChatVariantChoice,
 } from "@corral/protocol/chat";
-import { ChatModelSelection as SelectionSchema } from "@corral/protocol/chat";
+import {
+  ChatModelSelection as SelectionSchema,
+  ChatVariantChoice as VariantSchema,
+} from "@corral/protocol/chat";
 import { modelKey, modelScopeKey } from "@corral/protocol/models";
 import type { DatabaseSync } from "node:sqlite";
 import type { ChatChoiceScope, ChatChoiceStore } from "./chat-choices.ts";
@@ -71,18 +76,46 @@ export class SqliteChatChoices implements ChatChoiceStore {
         "SELECT level FROM chat_thinking_memory WHERE scope = ? AND model = ? AND confirmed = 1",
       )
       .get(modelScopeKey(scope), modelKey(model));
-    return typeof row?.["level"] === "string" ? row["level"] : null;
+    return typeof row?.["level"] === "string" && row["level"] !== "" ? row["level"] : null;
   }
 
   rememberLevel(scope: ChatChoiceScope, model: ChatModelRef, level: string): void {
     this.#db
       .prepare(
-        `INSERT INTO chat_thinking_memory (scope, model, level, confirmed, updated_at)
-         VALUES (?, ?, ?, 1, ?)
-         ON CONFLICT(scope, model) DO UPDATE SET level = excluded.level,
+        `INSERT INTO chat_thinking_memory (scope, model, level, variant, confirmed, updated_at)
+         VALUES (?, ?, ?, NULL, 1, ?)
+         ON CONFLICT(scope, model) DO UPDATE SET level = excluded.level, variant = NULL,
            confirmed = 1, updated_at = excluded.updated_at`,
       )
       .run(modelScopeKey(scope), modelKey(model), level, Date.now());
+  }
+
+  rememberedVariant(scope: ChatChoiceScope, model: ChatModelRef): ChatVariantChoice | null {
+    const row = this.#db
+      .prepare(
+        "SELECT variant FROM chat_thinking_memory WHERE scope = ? AND model = ? AND confirmed = 1",
+      )
+      .get(modelScopeKey(scope), modelKey(model));
+    if (typeof row?.["variant"] !== "string") return null;
+    return parseJson(row["variant"], (value) => VariantSchema.safeParse(value));
+  }
+
+  rememberVariant(scope: ChatChoiceScope, model: ChatModelRef, variant: ChatVariantChoice): void {
+    this.#db
+      .prepare(
+        `INSERT INTO chat_thinking_memory (scope, model, level, variant, confirmed, updated_at)
+         VALUES (?, ?, '', ?, 1, ?)
+         ON CONFLICT(scope, model) DO UPDATE SET level = '', variant = excluded.variant,
+           confirmed = 1, updated_at = excluded.updated_at`,
+      )
+      .run(modelScopeKey(scope), modelKey(model), JSON.stringify(variant), Date.now());
+  }
+
+  rememberedChoice(scope: ChatChoiceScope, model: ChatModelRef): ChatRememberedChoice {
+    return {
+      level: this.rememberedLevel(scope, model),
+      variant: this.rememberedVariant(scope, model),
+    };
   }
 
   queue(sessionId: string): ChatQueuedMessage[] {

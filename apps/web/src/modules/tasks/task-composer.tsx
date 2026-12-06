@@ -36,6 +36,7 @@ import {
   launchName,
   launchProblem,
   launchView,
+  type LaunchSelection,
 } from "../sessions/index.ts";
 import { defaultWorkspace } from "./new-task-defaults.ts";
 import { configuredDefaultProblem, configuredProfileProblem } from "./configured-problem.ts";
@@ -315,9 +316,9 @@ export function TaskComposer({
               )}
               <Hint
                 content={
-                  (agent?.kind === "pi" || agent?.kind === "codex") && view === "chat"
+                  view === "chat"
                     ? undefined
-                    : "Reasoning cannot be selected before launch for this agent."
+                    : "Thinking or a variant cannot be selected before launch for this agent."
                 }
               >
                 <Button
@@ -326,20 +327,20 @@ export function TaskComposer({
                   size="sm"
                   aria-label={
                     view === "chat" && agent?.thinking
-                      ? `Reasoning ${agent.thinking.level}`
-                      : "Reasoning"
+                      ? `${agent.kind === "opencode" ? "Variant" : "Reasoning"} ${launchThinkingLabel(agent)}`
+                      : agent?.kind === "opencode"
+                        ? "Variant"
+                        : "Reasoning"
                   }
-                  aria-disabled={
-                    (agent?.kind !== "pi" && agent?.kind !== "codex") || view !== "chat"
-                  }
+                  aria-disabled={view !== "chat"}
                   onClick={() => {
-                    if ((agent?.kind !== "pi" && agent?.kind !== "codex") || view !== "chat")
-                      return;
+                    if (view !== "chat") return;
                     setPickingReasoning(true);
                     setPickingAgent(true);
                   }}
                 >
-                  {(view === "chat" ? agent?.thinking?.level : undefined) ?? "Reasoning"}
+                  {(view === "chat" ? launchThinkingLabel(agent) : undefined) ??
+                    (agent?.kind === "opencode" ? "Variant" : "Reasoning")}
                 </Button>
               </Hint>
             </div>
@@ -543,6 +544,15 @@ export function TaskComposer({
       )}
     </div>
   );
+}
+
+function launchThinkingLabel(agent: LaunchSelection | undefined): string | undefined {
+  const thinking = agent?.thinking;
+  if (thinking === undefined) return undefined;
+  if (thinking.level !== undefined) return thinking.level;
+  if (thinking.variant !== undefined)
+    return thinking.variant.kind === "default" ? "Default" : thinking.variant.name;
+  return undefined;
 }
 
 function workspaceFromSettings(settings: ResolvedTaskSettings) {

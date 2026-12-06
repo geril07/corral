@@ -384,9 +384,35 @@ test("Codex refuses an unoffered effort before dispatch instead of passing it to
       scope: { kind: "codex", profileId: null },
       model: { provider: "stub", id: "stub-two" },
     }),
-  ).resolves.toBeNull();
+  ).resolves.toEqual({ level: "off", variant: null });
   const turns = (await threadRecord(server.dataDir, session.id))?.["turns"];
   expect(turns).toHaveLength(1);
+});
+
+test("an unavailable remembered Codex level falls back to the model's own default", async () => {
+  const { api, session } = await codexTask("chat", "first before fallback");
+  await untilChat(api, session.id, (view) => view.state.turn === "settled", "the first turn");
+  const model = { provider: "stub", id: "stub-two" };
+  const scope = { kind: "codex" as const, profileId: null };
+  seedConfirmedMemory(server.dataDir, scope, model, "xhigh");
+
+  await api.chat.setModel({ sessionId: session.id, model });
+  await api.chat.send({ sessionId: session.id, text: "fallback turn", mode: "prompt" });
+  await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.items.some((item) => item.kind === "user-message" && item.text === "fallback turn") &&
+      view.state.turn === "settled" &&
+      (view.state.queue?.length ?? 0) === 0,
+    "the fallback turn",
+  );
+  expect((await threadRecord(server.dataDir, session.id))?.["turns"]).toMatchObject([
+    {},
+    { requestedModel: "stub-two", requestedEffort: "low" },
+  ]);
+  // The unavailable value stays the remembered preference, not the applied one.
+  expect(await api.models.thinking({ scope, model })).toEqual({ level: "xhigh", variant: null });
 });
 
 test("a Codex model-only switch uses its model default for consecutive turns", async () => {
@@ -430,7 +456,7 @@ test("a configured Codex effort takes precedence over the model's different defa
       scope: { kind: "codex", profileId: null },
       model: { provider: "stub", id: "stub-two" },
     }),
-  ).toBeNull();
+  ).toEqual({ level: null, variant: null });
 });
 
 test("separate Codex profiles apply their own configured default without sharing memory", async () => {
@@ -490,7 +516,7 @@ env = [{ targetName = "FAKE_CODEX_EFFORT", fromEnv = "CODEX_EFFORT_B" }]
       scope: { kind: "codex", profileId },
       model: { provider: "stub", id: "stub-two" },
     });
-    expect(remembered).toBeNull();
+    expect(remembered).toEqual({ level: null, variant: null });
   }
 });
 
@@ -565,7 +591,26 @@ test("an unoffered Codex launch effort cannot overwrite an existing preference",
   const failed = (await sessionsOf(api)).find((entry) => entry.id === task.primarySessionId);
   expect(failed).toMatchObject({ state: "stopped" });
   expect(task.prompt).toBe("do not send invalid effort");
-  expect(await api.models.thinking({ scope, model })).toBe("high");
+  expect(await api.models.thinking({ scope, model })).toEqual({
+    level: "not-offered",
+    variant: null,
+  });
+});
+
+test("a plain model click refuses when the previewed Codex memory changed", async () => {
+  const { api, session } = await codexTask("chat", "preview guard");
+  await untilChat(api, session.id, (view) => view.state.turn === "settled", "the first turn");
+  const model = { provider: "stub", id: "stub-two" };
+  seedConfirmedMemory(server.dataDir, { kind: "codex", profileId: null }, model, "high");
+  await expect(
+    api.chat.setModel({
+      sessionId: session.id,
+      model,
+      expectedMemory: { level: "low", variant: null },
+    }),
+  ).rejects.toMatchObject({ code: "CHAT_CHOICE_CHANGED" });
+  const view = await timelineOf(api, session.id);
+  expect(view.state.selection).toBeNull();
 });
 
 test("a captured remembered Codex choice does not overwrite a newer client's preference", async () => {
@@ -593,7 +638,7 @@ test("a captured remembered Codex choice does not overwrite a newer client's pre
   await expect
     .poll(async () => (await threadRecord(server.dataDir, selected.id))?.["turns"])
     .toMatchObject([{ requestedModel: "stub-two", requestedEffort: "high" }]);
-  expect(await other.models.thinking({ scope, model })).toBe("low");
+  expect(await other.models.thinking({ scope, model })).toEqual({ level: "low", variant: null });
 });
 
 test("Codex retains a prompt after native turn refusal", async () => {
@@ -786,11 +831,29 @@ test("Codex configured launch works without discovery while an explicit selectio
     const session = (await sessionsOf(ordinary.api)).find(
       (entry) => entry.id === task.primarySessionId,
     )!;
-    expect(session).toMatchObject({
-      state: "stopped",
-      launchError: "The selected Codex thinking level was not confirmed.",
-    });
-    expect(await threadRecord(server.dataDir, session.id)).toBeUndefined();
+    // A failed discovery no longer blocks the configured launch. The explicit level is retained
+    // as the user's preference and the driver refuses it before the prompt, leaving the text.
+    expect(session).toMatchObject({ state: "running", launchError: null });
+    const refused = await untilChat(
+      ordinary.api,
+      session.id,
+      (view) =>
+        view.state.modelsStatus === "error" &&
+        view.items.some(
+          (item) =>
+            item.kind === "error" &&
+            item.text.includes("The initial prompt was not sent: keep this selected prompt"),
+        ),
+      "the refused initial prompt",
+    );
+    expect(refused.items.some((item) => item.kind === "user-message")).toBe(false);
+    expect((await threadRecord(server.dataDir, session.id))?.["turns"]).toEqual([]);
+    await expect(
+      ordinary.api.models.thinking({
+        scope: { kind: "codex", profileId: null },
+        model: { provider: "stub", id: "stub-two" },
+      }),
+    ).resolves.toEqual({ level: "high", variant: null });
     await rm(join(agents.codexHome, "catalog-error"), { force: true });
     await ordinary.api.chat.refreshModels({ sessionId: ordinary.session.id });
     const recovered = await timelineOf(ordinary.api, ordinary.session.id);
@@ -809,7 +872,7 @@ test("Codex configured launch works without discovery while an explicit selectio
         scope: { kind: "codex", profileId: null },
         model: { provider: "stub", id: "stub-two" },
       }),
-    ).resolves.toBeNull();
+    ).resolves.toEqual({ level: "high", variant: null });
     await server.restart();
     const resumed = await server.rpc();
     const updates = await resumed.tasks.watch();

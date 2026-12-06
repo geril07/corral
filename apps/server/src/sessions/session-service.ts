@@ -1,6 +1,7 @@
 import { agentCommand, type AgentKind, type LaunchProfile } from "@corral/protocol/config";
 import type {
   AgentStatus,
+  ChatLaunchThinking,
   CreateTerminalInput,
   Session,
   SessionKind,
@@ -91,13 +92,7 @@ export interface SessionStartChoice {
   expectedProfileRevision?: string | undefined;
   model?: string | undefined;
   expectedModel?: { provider: string | null; id: string } | undefined;
-  thinking?:
-    | {
-        model: { provider: string | null; id: string };
-        level: string;
-        remembered?: boolean | undefined;
-      }
-    | undefined;
+  thinking?: ChatLaunchThinking | undefined;
   /** What the agent starts working on; the first launch is the only one that gets it. */
   prompt?: string | undefined;
   /** `terminal` when omitted; `chat` needs an agent with a chat driver. */
@@ -289,27 +284,30 @@ export class SessionService {
       if (kind !== "shell" && !this.#agentEnabled(kind)) throw new AgentDisabledError(kind);
       const profile = choice.profileId === undefined ? undefined : this.#profile(choice.profileId);
       stored.launch = this.#launchSnapshot(kind, profile, choice);
-      if (choice.expectedModel !== undefined) {
-        const expected = choice.expectedModel;
+      const thinking = choice.thinking;
+      // OpenCode has no model launch flag: a pre-launch model choice is carried on the
+      // conversation and applied before the first prompt. pi, Claude and Codex name the model on
+      // their launch flag, so the flag and the catalog choice must agree.
+      const expected =
+        choice.expectedModel ??
+        (kind === "opencode" && thinking !== undefined ? thinking.model : undefined);
+      if (expected !== undefined) {
         const model = stored.launch?.model;
-        // pi and Codex name the model on their launch flag, so the flag and the catalog choice
-        // must agree. OpenCode has no model flag: its catalog choice is carried on the
-        // conversation (`POST /api/session`), applied before the first prompt, and it needs a
-        // provider because `Model.Ref` is provider-qualified.
         const launchMatches =
-          (kind === "pi" || kind === "codex") &&
+          (kind === "pi" || kind === "claude" || kind === "codex") &&
           stored.view === "chat" &&
           model != null &&
           (model === expected.id || model === `${expected.provider}/${expected.id}`) &&
           (stored.launch?.provider == null || stored.launch.provider === expected.provider) &&
-          (choice.thinking === undefined ||
-            (choice.thinking.model.id === expected.id &&
-              choice.thinking.model.provider === expected.provider));
+          (thinking === undefined ||
+            (thinking.model.id === expected.id && thinking.model.provider === expected.provider));
         const conversationMatches =
           kind === "opencode" &&
           stored.view === "chat" &&
-          choice.thinking === undefined &&
-          expected.provider !== null;
+          expected.provider !== null &&
+          (thinking === undefined || thinking.level === undefined) &&
+          (thinking === undefined ||
+            (thinking.model.id === expected.id && thinking.model.provider === expected.provider));
         if (!launchMatches && !conversationMatches) {
           throw new LaunchSpawnError(kind, "This launch cannot confirm the selected model.");
         }
@@ -320,27 +318,53 @@ export class SessionService {
       }
       privateLaunch = kind === "shell" ? null : this.#newLaunchSpec(kind, profile);
       const prompt = this.#promptFor(kind, choice.prompt);
-      if (choice.thinking !== undefined) {
-        const chosen = choice.thinking.model;
+      if (thinking !== undefined) {
+        const chosen = thinking.model;
         const model = stored.launch?.model;
-        if (
-          (kind !== "pi" && kind !== "codex") ||
-          stored.view !== "chat" ||
-          model == null ||
-          (model !== chosen.id && model !== `${chosen.provider}/${chosen.id}`) ||
-          (stored.launch?.provider != null && stored.launch.provider !== chosen.provider)
-        ) {
-          throw new LaunchSpawnError(
-            kind,
-            "This launch cannot apply the selected model and thinking level.",
-          );
+        if (kind === "opencode") {
+          if (
+            stored.view !== "chat" ||
+            thinking.level !== undefined ||
+            thinking.variant === undefined ||
+            stored.launch?.model != null
+          )
+            throw new LaunchSpawnError(
+              kind,
+              "This launch cannot apply the selected model and variant.",
+            );
+        } else if (kind === "pi" || kind === "claude" || kind === "codex") {
+          if (
+            stored.view !== "chat" ||
+            thinking.level === undefined ||
+            thinking.variant !== undefined ||
+            model == null ||
+            (model !== chosen.id && model !== `${chosen.provider}/${chosen.id}`) ||
+            (stored.launch?.provider != null && stored.launch.provider !== chosen.provider)
+          )
+            throw new LaunchSpawnError(
+              kind,
+              "This launch cannot apply the selected model and thinking level.",
+            );
+        } else {
+          throw new LaunchSpawnError(kind, "This agent cannot select a level before launch.");
         }
       }
+      // Codex records the explicit launch preference before any refusal; the other agents wait
+      // for the live driver to confirm the value.
+      if (kind === "codex" && thinking?.level !== undefined && thinking.remembered !== true)
+        this.#chat.rememberLevel(
+          { kind, profileId: profile?.id ?? null },
+          thinking.model,
+          thinking.level,
+        );
       if (
-        kind === "codex" &&
-        choice.thinking !== undefined &&
-        choice.thinking.remembered !== true
+        (kind === "codex" || kind === "claude") &&
+        thinking?.level !== undefined &&
+        thinking.remembered !== true
       ) {
+        // A ready catalog is the pre-spawn refusal. A failed discovery is not evidence that the
+        // level is gone, so it must not block an otherwise valid configured launch; the live
+        // driver revalidates before the first prompt.
         const catalog = await this.#modelCatalog?.catalog({
           scope: { kind, profileId: profile?.id ?? null },
           context: { taskId },
@@ -349,32 +373,36 @@ export class SessionService {
             ? {}
             : { expectedProfileRevision: choice.expectedProfileRevision }),
         });
-        const selected = catalog?.models.find(
-          (model) =>
-            model.provider === choice.thinking!.model.provider &&
-            model.id === choice.thinking!.model.id,
-        );
-        if (
-          catalog?.status !== "ready" ||
-          !selected?.reasoningLevels?.includes(choice.thinking.level)
-        )
-          throw new LaunchSpawnError(kind, "The selected Codex thinking level was not confirmed.");
+        if (catalog?.status === "ready") {
+          const selected = catalog.models.find(
+            (model) => model.provider === thinking.model.provider && model.id === thinking.model.id,
+          );
+          if (!selected?.reasoningLevels?.includes(thinking.level))
+            throw new LaunchSpawnError(
+              kind,
+              `The selected ${kind === "codex" ? "Codex" : "Claude"} thinking level was not confirmed.`,
+            );
+        }
       }
-      const thinking = choice.thinking;
-      const expectedModel = choice.expectedModel;
+      const selectionThinking =
+        thinking === undefined
+          ? undefined
+          : {
+              model: thinking.model,
+              level: thinking.level ?? null,
+              ...(thinking.variant === undefined ? {} : { variant: thinking.variant }),
+            };
       this.#store.insert(
         stored,
         privateLaunch,
         kind !== "shell" &&
-          (thinking !== undefined ||
-            ((kind === "codex" || kind === "opencode") && expectedModel !== undefined))
+          (selectionThinking !== undefined ||
+            ((kind === "codex" || kind === "opencode") && expected !== undefined))
           ? () =>
               this.#chat.initializeSelection(
                 stored.id,
                 { kind, profileId: profile?.id ?? null },
-                thinking === undefined
-                  ? { model: expectedModel!, level: null }
-                  : { model: thinking.model, level: thinking.level },
+                selectionThinking ?? { model: expected!, level: null },
                 thinking !== undefined && thinking.remembered !== true,
               )
           : undefined,

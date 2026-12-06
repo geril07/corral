@@ -30,6 +30,7 @@ import {
   useTruncatedText,
 } from "../../common/ui/index.ts";
 import { draftLeftAfterSend } from "./chat-draft.ts";
+import { variantChoiceKey, variantChoiceLabel } from "../../common/chat-variants.ts";
 import { ChatContextMeter } from "./chat-context.tsx";
 import { ChatFocusContext } from "./chat-focus.ts";
 import { pendingRequest } from "./chat-rows.ts";
@@ -57,6 +58,8 @@ export interface ChatViewProps {
    * when this build has no record for the agent, keeps today's offer instead of stripping it.
    */
   followUp: boolean | undefined;
+  /** This agent's model control is a named variant instead of a thinking level. */
+  variants?: boolean | undefined;
   canChooseAgent: boolean;
   modelPickerAnchor?: Ref<HTMLButtonElement> | undefined;
   reasoningPickerAnchor?: Ref<HTMLButtonElement> | undefined;
@@ -90,6 +93,7 @@ export function ChatView({
   onDraftChange: setDraft,
   agent,
   followUp,
+  variants = false,
   canChooseAgent,
   modelPickerAnchor,
   reasoningPickerAnchor,
@@ -125,17 +129,33 @@ export function ChatView({
   // A selected level the live driver has not confirmed is not what a send would use, so it is not
   // shown as the composer's level either; only a report for the chosen model can stand in for it.
   const selectionIssue = snapshot.state.selectionIssue ?? null;
+  const variant = (() => {
+    if (nextChoice?.variant !== undefined) return variantChoiceKey(nextChoice.variant);
+    // An untouched selection leaves the native variant alone; the confirmed native value is what
+    // the next turn still runs with.
+    if (nextChoice === null || sameModel) return variantChoiceKey(snapshot.state.variant);
+    return undefined;
+  })();
   const reasoning =
-    (selectionIssue === null
-      ? nextChoice === null
-        ? snapshot.state.reasoning
-        : (nextChoice.level ?? (sameModel ? snapshot.state.reasoning : null))
-      : sameModel
-        ? snapshot.state.reasoning
-        : null) ?? "Thinking";
+    (variants
+      ? variant === undefined
+        ? undefined
+        : variantChoiceLabel(variant)
+      : selectionIssue === null
+        ? nextChoice === null
+          ? snapshot.state.reasoning
+          : (nextChoice.level ?? (sameModel ? snapshot.state.reasoning : null))
+        : sameModel
+          ? snapshot.state.reasoning
+          : null) ?? (variants ? "Variant" : "Thinking");
   const { observe: observeReasoning, clipped: clippedReasoning } = useTruncatedText(reasoning);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<string>();
+  const [steerChoice, setSteerChoice] = useState<{
+    text: string;
+    applied: string;
+    selected: string;
+  } | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => memory.read().expanded);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const focusAllowed = useRef(autoFocus);
@@ -227,9 +247,31 @@ export function ChatView({
     else composerRef.current?.blur();
   }, [requestId, focusComposer]);
 
-  const send = async (mode: ChatSendMode) => {
+  /**
+   * A steer writes into the turn that is running, so a different pending model or level cannot be
+   * applied by it. Offer the explicit safe actions instead of silently steering on the old choice.
+   */
+  const steerDiffers =
+    working &&
+    nextChoice !== null &&
+    ((!sameModel &&
+      (nextChoice.model.id !== applied?.id || nextChoice.model.provider !== applied?.provider)) ||
+      (!variants && nextChoice.level !== null && nextChoice.level !== snapshot.state.reasoning) ||
+      (variants &&
+        nextChoice.variant !== undefined &&
+        variantChoiceKey(nextChoice.variant) !== variantChoiceKey(snapshot.state.variant)));
+  const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
     const text = draft.trim();
     if (text === "" || sending) return;
+    if (mode === "steer" && steerDiffers && options.bypassSteerCheck !== true) {
+      setSteerChoice({
+        text,
+        applied: applied?.name ?? applied?.id ?? "the running model",
+        selected: chosenName ?? nextChoice?.model.id ?? "the selected model",
+      });
+      return;
+    }
+    setSteerChoice(null);
     const submitted = draft;
     setSending(true);
     setFailure(undefined);
@@ -363,6 +405,35 @@ export function ChatView({
               </div>
             )}
             {hints}
+            {steerChoice !== null && (
+              <div
+                role="group"
+                aria-label="Steer choice"
+                className="flex flex-wrap items-center gap-2 rounded-md border border-border px-2 py-1.5 text-xs"
+              >
+                <span className="min-w-0 text-muted-foreground">
+                  The next turn is set to {steerChoice.selected}, not the running model.
+                </span>
+                {applied !== null && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void send("steer", { bypassSteerCheck: true })}
+                  >
+                    Steer on {steerChoice.applied}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void send("follow-up")}
+                >
+                  Queue on {steerChoice.selected}
+                </Button>
+              </div>
+            )}
             <form
               aria-label="Chat message"
               className="flex flex-col gap-1.5"
@@ -381,7 +452,10 @@ export function ChatView({
                   rows={2}
                   spellCheck={false}
                   value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
+                  onChange={(event) => {
+                    setSteerChoice(null);
+                    setDraft(event.target.value);
+                  }}
                   onCompositionStart={guard.start}
                   onCompositionEnd={guard.end}
                   onKeyDown={(event) => {
@@ -417,7 +491,13 @@ export function ChatView({
                     ref={reasoningPickerAnchor}
                     variant="ghost"
                     size="sm"
-                    aria-label={reasoning === "Thinking" ? reasoning : `Reasoning ${reasoning}`}
+                    aria-label={
+                      variants
+                        ? `Variant ${reasoning}`
+                        : reasoning === "Thinking"
+                          ? reasoning
+                          : `Reasoning ${reasoning}`
+                    }
                     onClick={onChangeReasoning}
                   >
                     <span

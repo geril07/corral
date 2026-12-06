@@ -332,7 +332,12 @@ test("a prepared selection switches the model before its prompt, and the catalog
   try {
     await until(() => test1.timeline.state.models.length > 0, "the model catalog");
     expect(test1.timeline.state.models).toEqual([
-      { provider: "stub", id: "stub-model", name: "Stub Model" },
+      {
+        provider: "stub",
+        id: "stub-model",
+        name: "Stub Model",
+        variants: ["balanced", "high"],
+      },
       { provider: "other", id: "other-model", name: "Other Model" },
     ]);
 
@@ -484,11 +489,70 @@ test("a prompt on the model the session already has keeps the terminal's variant
 
     expect(await prompts()).toHaveLength(1);
     expect(await modelSwitches()).toEqual([]);
+    expect(test1.timeline.state.variant).toBe("high");
     expect(await sessionModel(test1.server, sessionId)).toMatchObject({
       id: "stub-model",
       providerID: "stub",
       variant: "high",
     });
+  } finally {
+    await test1.stop();
+  }
+});
+
+test("a named variant is applied on the same model and an explicit Default removes it", async () => {
+  const test1 = await harness();
+  try {
+    await until(() => test1.timeline.state.models.length > 0, "the model catalog");
+    const sessionId = "ses_driver0000000000000000000";
+    const model = { provider: "stub", id: "stub-model" };
+
+    const named = { model, level: null, variant: { kind: "named" as const, name: "high" } };
+    await test1.driver.prepareSelection(named, { forDispatch: true });
+    test1.driver.send("named variant", "prompt", named);
+    await until(() => test1.timeline.state.turn === "settled", "the named-variant turn");
+    expect(await modelSwitches()).toMatchObject([
+      { model: { id: "stub-model", providerID: "stub", variant: "high" } },
+    ]);
+    expect(test1.timeline.state.variant).toBe("high");
+
+    const reset = { model, level: null, variant: { kind: "default" as const } };
+    await test1.driver.prepareSelection(reset, { forDispatch: true });
+    test1.driver.send("native default", "prompt", reset);
+    await until(
+      () =>
+        test1.timeline.state.turn === "settled" &&
+        items(test1.timeline).some(
+          (item) => item.kind === "user-message" && item.text === "native default",
+        ),
+      "the default turn",
+    );
+    const switches = await modelSwitches();
+    expect(switches).toHaveLength(2);
+    expect(isRecord(switches[1]?.model) ? switches[1].model["variant"] : "named").toBeUndefined();
+    expect(test1.timeline.state.variant).toBeNull();
+    expect(await sessionModel(test1.server, sessionId)).toMatchObject({
+      id: "stub-model",
+      providerID: "stub",
+    });
+  } finally {
+    await test1.stop();
+  }
+});
+
+test("a named variant the model does not offer is refused before the prompt", async () => {
+  const test1 = await harness();
+  try {
+    await until(() => test1.timeline.state.models.length > 0, "the model catalog");
+    const selection = {
+      model: { provider: "stub", id: "stub-model" },
+      level: null,
+      variant: { kind: "named" as const, name: "not-offered" },
+    };
+    await expect(test1.driver.prepareSelection(selection, { forDispatch: true })).rejects.toThrow(
+      "opencode did not offer this variant",
+    );
+    expect(await prompts()).toEqual([]);
   } finally {
     await test1.stop();
   }

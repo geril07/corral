@@ -1,6 +1,11 @@
 import type { ChatStore } from "@corral/client/chat-store";
 import type { CorralClient } from "@corral/client/corral-client";
-import type { ChatAnswer, ChatModelRef } from "@corral/protocol/chat";
+import type {
+  ChatAnswer,
+  ChatModelRef,
+  ChatRememberedChoice,
+  ChatVariantChoice,
+} from "@corral/protocol/chat";
 import type { ChatSendMode, Session } from "@corral/protocol/rpc";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
@@ -13,7 +18,12 @@ export interface ChatSessionHandle {
   abort: () => Promise<void>;
   respond: (requestId: string, value: ChatAnswer) => Promise<void>;
   /** Runs the session on another model from its `models` list. */
-  setModel: (model: ChatModelRef, level?: string) => Promise<void>;
+  setModel: (
+    model: ChatModelRef,
+    level?: string,
+    variant?: ChatVariantChoice,
+    expectedMemory?: ChatRememberedChoice,
+  ) => Promise<void>;
   /** Sets the reasoning level to one from `reasoningLevels`. */
   setReasoning: (level: string) => Promise<void>;
 }
@@ -63,9 +73,20 @@ export function useChatSession(
     [client, sessionId],
   );
   const setModel = useCallback(
-    async (model: ChatModelRef, level?: string) => {
+    async (
+      model: ChatModelRef,
+      level?: string,
+      variant?: ChatVariantChoice,
+      expectedMemory?: ChatRememberedChoice,
+    ) => {
       if (sessionId === undefined) return;
-      await client.connection.api.chat.setModel({ sessionId, model, ...(level ? { level } : {}) });
+      await client.connection.api.chat.setModel({
+        sessionId,
+        model,
+        ...(level ? { level } : {}),
+        ...(variant === undefined ? {} : { variant }),
+        ...(expectedMemory === undefined ? {} : { expectedMemory }),
+      });
     },
     [client, sessionId],
   );

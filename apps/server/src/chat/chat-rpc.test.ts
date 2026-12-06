@@ -352,6 +352,7 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
         approvals: true,
         modelSwitch: true,
         reasoningLevels: false,
+        variants: true,
         terminalView: "both-live",
       },
     ],
@@ -1240,7 +1241,7 @@ test("an unoffered direct pi launch cannot poison another session's thinking mem
         ),
       "the refused first prompt",
     );
-    expect(await api.models.thinking({ scope, model })).toBe("high");
+    expect(await api.models.thinking({ scope, model })).toEqual({ level: "high", variant: null });
     expect(
       (await piCommands(session.agentSessionId!)).filter((entry) => entry.type === "prompt"),
     ).toEqual([]);
@@ -1270,7 +1271,7 @@ test("a direct pi choice can be confirmed by its live driver when metadata disco
   const chat = follow(api, session.id);
   try {
     await chat.until((view) => view.state.turn === "settled", "the confirmed first turn");
-    expect(await api.models.thinking({ scope, model })).toBe("high");
+    expect(await api.models.thinking({ scope, model })).toEqual({ level: "high", variant: null });
   } finally {
     await chat.close();
   }

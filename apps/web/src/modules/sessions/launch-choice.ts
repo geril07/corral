@@ -7,7 +7,7 @@ import {
   type ResolvedTaskSettings,
   type TaskView,
 } from "@corral/protocol/config";
-import type { ChatModel, ChatModelRef } from "@corral/protocol/chat";
+import type { ChatModel, ChatModelRef, ChatVariantChoice } from "@corral/protocol/chat";
 import { modelKey, modelScopeKey, type ModelScope } from "@corral/protocol/models";
 import { AGENTS } from "@corral/client/session-state";
 import { agentDisabled, profileChanged, profileMissing } from "@corral/client/launch-messages";
@@ -19,8 +19,16 @@ export interface AgentLaunchChoice {
   expectedProfileRevision?: string;
   model?: string;
   expectedModel?: ChatModelRef | undefined;
-  thinking?: { model: ChatModelRef; level: string; remembered?: boolean | undefined } | undefined;
+  thinking?: LaunchThinking | undefined;
   view?: TaskView;
+}
+
+/** A level (pi/Claude/Codex) or a named variant/Default (OpenCode) chosen before launch. */
+export interface LaunchThinking {
+  model: ChatModelRef;
+  level?: string | undefined;
+  variant?: ChatVariantChoice | undefined;
+  remembered?: boolean | undefined;
 }
 
 /** A user selection pins its profile; live config updates cannot silently substitute a launch. */
@@ -30,7 +38,7 @@ export interface LaunchSelection {
   /** Raw input, including an unfinished/invalid native ID. Only submit trims and validates it. */
   model: string;
   expectedModel?: ChatModelRef | undefined;
-  thinking?: { model: ChatModelRef; level: string; remembered?: boolean | undefined } | undefined;
+  thinking?: LaunchThinking | undefined;
 }
 
 export function supportsModel(kind: AgentKind): boolean {

@@ -308,6 +308,70 @@ test("an OpenCode steer keeps the running model, while the queued turn starts on
   }
 });
 
+test("an OpenCode launch and later turn distinguish a named variant from explicit Default", async () => {
+  const project = (await addProject(server)).project;
+  const api = await server.rpc();
+  const model = { provider: "stub", id: "stub-model" };
+  const task = await api.tasks.create({
+    projectId: project.id,
+    prompt: "variant launch",
+    agent: {
+      kind: "opencode",
+      view: "chat",
+      expectedModel: model,
+      thinking: { model, variant: { kind: "named", name: "high" } },
+    },
+    workspace: { type: "new-branch" },
+  });
+  const session = (await sessionsOf(api)).find((each) => each.id === task.primarySessionId)!;
+  const settled = await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.items.some((item) => item.kind === "user-message" && item.text === "variant launch") &&
+      view.state.turn === "settled" &&
+      (view.state.queue?.length ?? 0) === 0,
+    "the variant launch turn",
+  );
+  expect(
+    (await modelSwitches()).find(
+      (entry) => isRecord(entry["model"]) && entry["model"]["id"] === "stub-model",
+    ),
+  ).toMatchObject({ model: { id: "stub-model", providerID: "stub", variant: "high" } });
+  expect(settled.state.variant).toBe("high");
+  expect(
+    await api.models.thinking({
+      scope: { kind: "opencode", profileId: null },
+      model,
+    }),
+  ).toEqual({ level: null, variant: { kind: "named", name: "high" } });
+
+  await api.chat.setModel({
+    sessionId: session.id,
+    model,
+    variant: { kind: "default" },
+  });
+  await api.chat.send({ sessionId: session.id, text: "native default", mode: "prompt" });
+  const reset = await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.items.some((item) => item.kind === "user-message" && item.text === "native default") &&
+      view.state.turn === "settled",
+    "the default turn",
+  );
+  const switches = await modelSwitches();
+  const last = switches.at(-1);
+  expect(isRecord(last?.["model"]) ? last.model["variant"] : "named").toBeUndefined();
+  expect(reset.state.variant).toBeNull();
+  expect(
+    await api.models.thinking({
+      scope: { kind: "opencode", profileId: null },
+      model,
+    }),
+  ).toEqual({ level: null, variant: { kind: "default" } });
+}, 20_000);
+
 test("an OpenCode task created with a chosen model starts on it without a redundant switch", async () => {
   const project = (await addProject(server)).project;
   const api = await server.rpc();
@@ -994,6 +1058,7 @@ test("an OpenCode chat task streams on the one server it starts, and opens its t
     approvals: true,
     modelSwitch: true,
     reasoningLevels: false,
+    variants: true,
     terminalView: "both-live",
   });
   expect(session).toMatchObject({ view: "chat", kind: "opencode", terminalId: null });

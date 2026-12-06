@@ -6,13 +6,18 @@ import { parse, stringify } from "smol-toml";
 import { expect, test, vi } from "vite-plus/test";
 import { useServer, within } from "../../test/server-fixture.ts";
 import { useFakeAgents } from "../../test/fake-agents.ts";
+import { DEFAULT_MODELS, FakeClaudeSdk } from "../../test/fake-agents/fake-claude-sdk.ts";
 import { addProject } from "../../test/project-fixture.ts";
 import { processExists, sessionsOf } from "../../test/session-helpers.ts";
 import { SqliteChatChoices } from "../chat/sqlite-chat-choices.ts";
 import type { ChatChoiceScope } from "../chat/chat-choices.ts";
 import { openDatabase } from "../storage/database.ts";
 
-const server = useServer({ modelCatalogTimeoutMs: 2000 });
+const server = useServer({
+  modelCatalogTimeoutMs: 2000,
+  // The metadata probe is the driver's own SDK seam; no real Claude install or login is involved.
+  claudeSdk: new FakeClaudeSdk({ models: DEFAULT_MODELS }),
+});
 const agents = useFakeAgents();
 const scope = { kind: "pi" as const, profileId: null };
 const codexScope = (profileId: string) => ({ kind: "codex" as const, profileId });
@@ -189,7 +194,7 @@ test("thinking memory is shared across clients only once confirmed and survives 
   const input = { scope, context: { projectId: project.id } };
   const model = { provider: "stub", id: "stub-2" };
   expect((await a.models.catalog(input)).status).toBe("ready");
-  expect(await b.models.thinking({ scope, model })).toBeNull();
+  expect(await b.models.thinking({ scope, model })).toEqual({ level: null, variant: null });
   expect((await b.models.catalog(input)).rememberedThinking).toEqual([]);
 
   seedConfirmedMemory(server.dataDir, scope, model, "high");
@@ -197,10 +202,16 @@ test("thinking memory is shared across clients only once confirmed and survives 
     model,
     level: "high",
   });
-  await expect(b.models.thinking({ scope, model })).resolves.toBe("high");
+  await expect(b.models.thinking({ scope, model })).resolves.toEqual({
+    level: "high",
+    variant: null,
+  });
   await server.restart();
   const resumed = await server.rpc();
-  await expect(resumed.models.thinking({ scope, model })).resolves.toBe("high");
+  await expect(resumed.models.thinking({ scope, model })).resolves.toEqual({
+    level: "high",
+    variant: null,
+  });
   expect((await resumed.models.catalog(input)).rememberedThinking).toContainEqual({
     model,
     level: "high",
@@ -214,9 +225,10 @@ test("OpenCode probes its own server, gets enabled provider/model identities and
     scope: { kind: "opencode", profileId: null },
     context: { projectId: project.id },
   });
-  expect(catalog.status).toBe("ready");
+  // Equal startup snapshots do not prove plugin loading finished, so the inventory is partial.
+  expect(catalog.status).toBe("partial");
   expect(catalog.models).toEqual([
-    { provider: "stub", id: "stub-model", name: "Stub Model" },
+    { provider: "stub", id: "stub-model", name: "Stub Model", variants: ["balanced", "high"] },
     { provider: "other", id: "other-model", name: "Other Model" },
   ]);
   const journal = await readFile(agents.openCodeLog, "utf8");
@@ -240,7 +252,7 @@ test("partial OpenCode refreshes retain useful models and saved rules, while gro
   expect(partial.models).toEqual(full.models);
   await writeFile(join(agents.openCodeState, "catalog-mode"), "growing");
   const growing = await api.models.catalog({ ...input, refresh: true });
-  expect(growing.status).toBe("ready");
+  expect(growing.status).toBe("partial");
   expect(growing.models).toEqual(full.models);
 });
 
@@ -352,13 +364,22 @@ test("Codex thinking memory is shared across clients once confirmed and survives
   };
   const model = { provider: "stub", id: "stub-two" };
   expect((await a.models.catalog(input)).status).toBe("ready");
-  expect(await b.models.thinking({ scope: input.scope, model })).toBeNull();
+  expect(await b.models.thinking({ scope: input.scope, model })).toEqual({
+    level: null,
+    variant: null,
+  });
 
   seedConfirmedMemory(server.dataDir, input.scope, model, "high");
-  await expect(b.models.thinking({ scope: input.scope, model })).resolves.toBe("high");
+  await expect(b.models.thinking({ scope: input.scope, model })).resolves.toEqual({
+    level: "high",
+    variant: null,
+  });
   await server.restart();
   const resumed = await server.rpc();
-  await expect(resumed.models.thinking({ scope: input.scope, model })).resolves.toBe("high");
+  await expect(resumed.models.thinking({ scope: input.scope, model })).resolves.toEqual({
+    level: "high",
+    variant: null,
+  });
 });
 
 test("Codex discovery and thinking memory remain isolated by profile", async () => {
@@ -400,8 +421,14 @@ env = [{ targetName = "DISCOVERY_ACCOUNT", fromEnv = "CODEX_PROFILE_TWO" }]
   expect(catalogs.map((catalog) => catalog.status)).toEqual(["ready", "ready"]);
   expect(JSON.stringify(catalogs)).not.toContain("-secret");
   seedConfirmedMemory(server.dataDir, codexScope("one"), model, "high");
-  expect(await api.models.thinking({ scope: codexScope("one"), model })).toBe("high");
-  expect(await api.models.thinking({ scope: codexScope("two"), model })).toBeNull();
+  expect(await api.models.thinking({ scope: codexScope("one"), model })).toEqual({
+    level: "high",
+    variant: null,
+  });
+  expect(await api.models.thinking({ scope: codexScope("two"), model })).toEqual({
+    level: null,
+    variant: null,
+  });
   expect(
     (await agents.launches())
       .map((launch) => launch.envSentinels["DISCOVERY_ACCOUNT"])
@@ -409,11 +436,22 @@ env = [{ targetName = "DISCOVERY_ACCOUNT", fromEnv = "CODEX_PROFILE_TWO" }]
   ).toEqual(["codex-one-secret", "codex-two-secret"]);
 });
 
-test("unsupported, removed-profile and missing-context reads never spawn a native process", async () => {
+test("a Claude metadata read and removed-profile or missing-context reads never spawn a process", async () => {
   const api = await server.rpc();
-  expect(
-    (await api.models.catalog({ scope: { kind: "claude", profileId: null }, context: {} })).status,
-  ).toBe("unsupported");
+  const claude = await api.models.catalog({
+    scope: { kind: "claude", profileId: null },
+    context: {},
+  });
+  expect(claude.status).toBe("ready");
+  expect(claude.models).toEqual([
+    {
+      provider: null,
+      id: "default",
+      name: "Default (recommended)",
+      reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+    },
+    { provider: null, id: "sonnet", name: "Sonnet", reasoningLevels: ["low", "high"] },
+  ]);
   expect(
     (await api.models.catalog({ scope: { kind: "pi", profileId: "gone" }, context: {} })).status,
   ).toBe("error");

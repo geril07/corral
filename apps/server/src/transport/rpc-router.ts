@@ -2,11 +2,13 @@ import { contract } from "@corral/protocol/rpc";
 import { implement } from "@orpc/server";
 import type { ChatService } from "../chat/chat-service.ts";
 import {
+  ChatChoiceChangedError,
   ChatModelUnsupportedError,
   ChatModelLevelError,
   ChatReasoningUnsupportedError,
   ChatRequestUnknownError,
   ChatUnavailableError,
+  ChatVariantUnsupportedError,
   OpenCodeInterlockError,
 } from "../chat/chat-errors.ts";
 import type { ChangesService } from "../changes/changes-service.ts";
@@ -258,9 +260,11 @@ function chatError(
       data: { model: { provider: string | null; id: string } };
     }) => Error;
     CHAT_REASONING_UNSUPPORTED?: (options: { data: { level: string } }) => Error;
+    CHAT_VARIANT_UNSUPPORTED?: (options: { data: { variant: string } }) => Error;
     CHAT_MODEL_LEVEL_PARTIAL?: (options: {
       data: { model: { provider: string | null; id: string }; level: string };
     }) => Error;
+    CHAT_CHOICE_CHANGED?: () => Error;
   },
 ): Error | undefined {
   if (error instanceof ChatUnavailableError)
@@ -271,6 +275,9 @@ function chatError(
     return errors.CHAT_MODEL_UNSUPPORTED?.({ data: { model: error.model } });
   if (error instanceof ChatReasoningUnsupportedError)
     return errors.CHAT_REASONING_UNSUPPORTED?.({ data: { level: error.level } });
+  if (error instanceof ChatVariantUnsupportedError)
+    return errors.CHAT_VARIANT_UNSUPPORTED?.({ data: { variant: error.variant } });
+  if (error instanceof ChatChoiceChangedError) return errors.CHAT_CHOICE_CHANGED?.();
   if (error instanceof ChatModelLevelError)
     return errors.CHAT_MODEL_LEVEL_PARTIAL?.({ data: { model: error.model, level: error.level } });
   return undefined;
@@ -359,15 +366,20 @@ export function createRpcRouter({
         return {
           ...catalog,
           rememberedThinking: catalog.models.flatMap((model) => {
-            const level = chat.rememberedLevel(input.scope, model);
-            return level === null
-              ? []
-              : [{ model: { provider: model.provider, id: model.id }, level }];
+            const remembered = chat.rememberedChoice(input.scope, model);
+            if (remembered.level === null && remembered.variant === null) return [];
+            return [
+              {
+                model: { provider: model.provider, id: model.id },
+                ...(remembered.level === null ? {} : { level: remembered.level }),
+                ...(remembered.variant === null ? {} : { variant: remembered.variant }),
+              },
+            ];
           }),
         };
       }),
       thinking: os.models.thinking.handler(({ input }) =>
-        chat.rememberedLevel(input.scope, input.model),
+        chat.rememberedChoice(input.scope, input.model),
       ),
     },
     config: {
@@ -718,7 +730,13 @@ export function createRpcRouter({
           async () => {
             const subject = sessions.chatSubject(input.sessionId);
             if (!subject) throw new SessionNotFoundError(input.sessionId);
-            await chat.setModel(subject, input.model, input.level);
+            await chat.setModel(
+              subject,
+              input.model,
+              input.level,
+              input.variant,
+              input.expectedMemory,
+            );
           },
           (error) =>
             error instanceof SessionNotFoundError

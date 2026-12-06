@@ -106,6 +106,11 @@ export class FakeClaudeSdk implements ClaudeSdk {
     return this.#history;
   }
 
+  /** Makes later metadata reads fail, as an unavailable or signed-out CLI would. */
+  setModelsFails(message: string | undefined): void {
+    this.#modelsFails = message;
+  }
+
   /** The query a driver is talking to (one launch has one). */
   get onlyQuery(): FakeClaudeQuery {
     const query = this.queries[0];

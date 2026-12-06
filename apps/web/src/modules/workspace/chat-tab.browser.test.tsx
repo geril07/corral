@@ -1,4 +1,9 @@
-import type { ChatDriverCapabilities, ChatModelRef, ChatSessionState } from "@corral/protocol/chat";
+import type {
+  ChatDriverCapabilities,
+  ChatModelRef,
+  ChatRememberedChoice,
+  ChatSessionState,
+} from "@corral/protocol/chat";
 import type { ModelScope } from "@corral/protocol/models";
 import type {
   ChatCapabilitiesSnapshot,
@@ -49,7 +54,7 @@ function seededClient(
   thinkingImpl: (input: {
     scope: ModelScope;
     model: ChatModelRef;
-  }) => Promise<string | null> = async () => null,
+  }) => Promise<ChatRememberedChoice> = async () => ({ level: null, variant: null }),
 ) {
   const real = newClient();
   const send = vi
@@ -73,7 +78,7 @@ function seededClient(
     .fn<(input: { sessionId: string }) => Promise<void>>()
     .mockResolvedValue(undefined);
   const thinking = vi
-    .fn<(input: { scope: ModelScope; model: ChatModelRef }) => Promise<string | null>>()
+    .fn<(input: { scope: ModelScope; model: ChatModelRef }) => Promise<ChatRememberedChoice>>()
     .mockImplementation(thinkingImpl);
   const api = new Proxy(real.connection.api, {
     get(target, property, receiver) {
@@ -568,11 +573,8 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     await page.getByRole("button", { name: "Model Stub One" }).click();
     await modelDialog.getByRole("option", { name: /Stub Two/ }).click();
     await vi.waitFor(() => expect(setModel).toHaveBeenCalledTimes(2));
-    await expect.element(modelDialog).toBeVisible();
     pendingModel.resolve();
-    // Stub Two offers its own level, so the picker stays open until the user closes it.
-    await expect.element(modelDialog).toBeVisible();
-    await userEvent.keyboard("{Escape}");
+    // Selecting a model closes the picker once its ordered model change is accepted.
     await expect.element(modelDialog).not.toBeInTheDocument();
     await expect.element(page.getByRole("textbox", { name: "Message" })).toHaveFocus();
 
@@ -581,8 +583,6 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     await search.fill("Stub Two");
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(setModel).toHaveBeenCalledTimes(3));
-    await expect.element(modelDialog).toBeVisible();
-    await userEvent.keyboard("{Escape}");
     await expect.element(modelDialog).not.toBeInTheDocument();
     await expect.element(page.getByRole("textbox", { name: "Message" })).toHaveFocus();
 
@@ -664,9 +664,9 @@ test("a highlighted model previews only its fresh remembered level, and a stale 
     reasoningLevels: ["off", "medium", "high"],
     modelsStatus: "ready",
   });
-  const two = Promise.withResolvers<string | null>();
-  const three = Promise.withResolvers<string | null>();
-  const four = Promise.withResolvers<string | null>();
+  const two = Promise.withResolvers<ChatRememberedChoice>();
+  const three = Promise.withResolvers<ChatRememberedChoice>();
+  const four = Promise.withResolvers<ChatRememberedChoice>();
   const { client, real, tasks, sessions, setModel, chatStore, chatSession, thinking } =
     seededClient(state, undefined, undefined, ({ model }) =>
       model.id === "stub-2"
@@ -675,7 +675,7 @@ test("a highlighted model previews only its fresh remembered level, and a stale 
           ? three.promise
           : model.id === "stub-4"
             ? four.promise
-            : Promise.resolve(null),
+            : Promise.resolve({ level: null, variant: null }),
     );
   const { repo } = await appWithProject(client);
   const project = await vi.waitFor(() => {
@@ -739,12 +739,12 @@ test("a highlighted model previews only its fresh remembered level, and a stale 
         model: { provider: "stub", id: "stub-3" },
       }),
     );
-    three.resolve("low");
+    three.resolve({ level: "low", variant: null });
     await expect
       .element(dialog.getByRole("button", { name: /^low/ }))
       .toMatchTextContent("Remembered");
     // The earlier row's read is stale now; it must not take the marker away from the new row.
-    two.resolve("high");
+    two.resolve({ level: "high", variant: null });
     await expect
       .element(dialog.getByRole("button", { name: /^low/ }))
       .toMatchTextContent("Remembered");
@@ -752,7 +752,7 @@ test("a highlighted model previews only its fresh remembered level, and a stale 
 
     // A remembered level the fresh report no longer offers is not shown as a preview.
     await dialog.getByRole("option", { name: /Stub Four/ }).hover();
-    four.resolve("high");
+    four.resolve({ level: "high", variant: null });
     await vi.waitFor(() =>
       expect(thinking).toHaveBeenCalledWith({
         scope,
@@ -763,12 +763,135 @@ test("a highlighted model previews only its fresh remembered level, and a stale 
       expect(dialog.getByRole("button", { name: /^medium/ }).element().textContent).toBe("medium"),
     );
 
-    // A plain click leaves the level out, so the server applies the same remembered one.
+    // A plain click leaves the level out and sends the previewed memory as a guard, so a
+    // concurrent change from another client cannot make it use a level the user did not see.
+    await dialog.getByRole("option", { name: /Stub Three/ }).hover();
+    await expect
+      .element(dialog.getByRole("button", { name: /^low/ }))
+      .toMatchTextContent("Remembered");
     await dialog.getByRole("option", { name: /Stub Three/ }).click();
     await vi.waitFor(() =>
       expect(setModel).toHaveBeenCalledExactlyOnceWith({
         sessionId: chatSession,
         model: { provider: "stub", id: "stub-3" },
+        expectedMemory: { level: "low", variant: null },
+      }),
+    );
+  } finally {
+    tasks.set({ loaded: true, tasks: [] });
+    sessions.set({ loaded: true, sessions: [] });
+    chatStore.close();
+  }
+});
+
+test("an OpenCode variant is a separate choice from Default and unknown", async () => {
+  const state = workingChat({
+    model: { provider: "stub", id: "stub-1", name: "Stub One" },
+    models: [
+      { provider: "stub", id: "stub-1", name: "Stub One", variants: ["balanced"] },
+      { provider: "stub", id: "stub-2", name: "Stub Two", variants: ["balanced", "high"] },
+    ],
+    variant: "high",
+    reasoning: null,
+    reasoningLevels: [],
+  });
+  const capabilities = new Store<ChatCapabilitiesSnapshot>({
+    loaded: true,
+    failed: false,
+    drivers: [
+      {
+        kind: "opencode",
+        steer: true,
+        followUp: true,
+        approvals: true,
+        modelSwitch: true,
+        reasoningLevels: false,
+        variants: true,
+        terminalView: "both-live",
+      },
+    ],
+  });
+  const capabilityStore: ChatCapabilitiesStore = {
+    subscribe: capabilities.subscribe,
+    getSnapshot: capabilities.getSnapshot,
+    retry: () => {},
+    close: () => {},
+  };
+  const { client, real, tasks, sessions, setModel, chatStore, chatSession } = seededClient(
+    state,
+    undefined,
+    capabilityStore,
+    async () => ({ level: null, variant: { kind: "named", name: "balanced" } }),
+  );
+  const { repo } = await appWithProject(client);
+  const project = await vi.waitFor(() => {
+    const found = real.projects.getSnapshot().projects.find((each) => each.path === repo);
+    if (found === undefined) throw new Error("the project is not in the list yet");
+    return found;
+  });
+  await vi.waitFor(() => expect(real.sessions.getSnapshot().loaded).toBe(true));
+
+  const task: Task = {
+    id: "task-opencode-variant",
+    projectId: project.id,
+    title: "OpenCode variant",
+    titleSource: "user",
+    prompt: null,
+    primarySessionId: chatSession,
+    branch: "main",
+    workspacePath: project.path,
+    ownsWorktree: false,
+    workspaceRevision: 0,
+    state: "active",
+    seenAt: null,
+    snoozedUntil: null,
+    snoozedAt: null,
+    createdAt: 1,
+  };
+  const session: Session = {
+    id: chatSession,
+    taskId: task.id,
+    launchCwd: project.path,
+    kind: "opencode",
+    view: "chat",
+    agentSessionId: "ses-seeded",
+    terminalId: null,
+    state: "running",
+    status: null,
+    createdAt: 1,
+  };
+  try {
+    tasks.set({ loaded: true, tasks: [task] });
+    sessions.set({ loaded: true, sessions: [session] });
+
+    await openSeededTask("OpenCode variant");
+    await expect.element(page.getByRole("button", { name: "Variant high" })).toBeVisible();
+    await page.getByRole("button", { name: "Model Stub One" }).click();
+    const dialog = page.getByRole("dialog", { name: "Chat model" });
+    await dialog.getByRole("option", { name: /Stub Two/ }).hover();
+    const variant = dialog.getByRole("group", { name: "Variant options" });
+    await expect.element(variant.getByRole("button", { name: "Default" })).toBeVisible();
+    await expect.element(variant.getByRole("button", { name: /^balanced/ })).toBeVisible();
+    await expect
+      .element(variant.getByRole("button", { name: /^balanced/ }))
+      .toMatchTextContent("Remembered");
+    await variant.getByRole("button", { name: /^high/ }).click();
+    await vi.waitFor(() =>
+      expect(setModel).toHaveBeenCalledWith({
+        sessionId: chatSession,
+        model: { provider: "stub", id: "stub-2" },
+        variant: { kind: "named", name: "high" },
+      }),
+    );
+
+    await page.getByRole("button", { name: "Variant high" }).click();
+    const reasoning = page.getByRole("dialog", { name: "Model variant" });
+    await reasoning.getByRole("button", { name: "Default" }).click();
+    await vi.waitFor(() =>
+      expect(setModel).toHaveBeenLastCalledWith({
+        sessionId: chatSession,
+        model: { provider: "stub", id: "stub-1" },
+        variant: { kind: "default" },
       }),
     );
   } finally {

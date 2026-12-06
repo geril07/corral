@@ -1,6 +1,6 @@
 import type { ChatStore } from "@corral/client/chat-store";
 import { describeError } from "@corral/client/rpc-errors";
-import type { ChatModelRef } from "@corral/protocol/chat";
+import type { ChatModelRef, ChatRememberedChoice, ChatVariantChoice } from "@corral/protocol/chat";
 import { modelKey, modelVisible, orderModels } from "@corral/protocol/models";
 import { useModelPreferences } from "../settings/index.ts";
 import type { AgentSettings, LaunchProfile } from "@corral/protocol/config";
@@ -17,6 +17,12 @@ import {
   launchScope,
   type LaunchSelection,
 } from "../sessions/index.ts";
+import {
+  variantChoiceKey,
+  variantChoiceLabel,
+  variantChoiceOf,
+  variantPickerKeys,
+} from "../../common/chat-variants.ts";
 import { chatModelKey } from "./chat-choices.ts";
 
 /** A running chat keeps the agent that owns its native conversation; another one is a new chat. */
@@ -31,6 +37,8 @@ export interface ChatChoiceDialogProps {
   agents: AgentSettings;
   /** Whether the running driver supports changing reasoning. */
   levelsSupported: boolean;
+  /** Whether the control is OpenCode's named variant instead of a thinking level. */
+  variantsSupported?: boolean | undefined;
   modelSwitchSupported?: boolean | undefined;
   /** No driver record yet, so support is unknown rather than absent. */
   chatCapabilitiesUnknown?: boolean | undefined;
@@ -38,7 +46,12 @@ export interface ChatChoiceDialogProps {
   chatCapabilitiesFailed?: boolean | undefined;
   onRetryChatCapabilities?: (() => void) | undefined;
   anchor: RefObject<HTMLElement | null>;
-  onSetModel: (model: ChatModelRef, level?: string) => Promise<void>;
+  onSetModel: (
+    model: ChatModelRef,
+    level?: string,
+    variant?: ChatVariantChoice,
+    expectedMemory?: ChatRememberedChoice,
+  ) => Promise<void>;
   onSetReasoning: (level: string) => Promise<void>;
   onRefreshModels?: (() => Promise<void>) | undefined;
   onClose: () => void;
@@ -56,6 +69,7 @@ export function ChatChoiceDialog({
   profiles,
   agents,
   levelsSupported,
+  variantsSupported = false,
   modelSwitchSupported = true,
   chatCapabilitiesUnknown = false,
   chatCapabilitiesFailed = false,
@@ -79,7 +93,13 @@ export function ChatChoiceDialog({
   const client = useCorralClient();
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [preview, setPreview] = useState<{ key: string; level: string } | null>(null);
+  // A completed read is distinct from a read that has not happened: `memory` with no value means
+  // the preview resolved with no remembered choice, and the click must still guard against a
+  // concurrent change from another client.
+  const [preview, setPreview] = useState<{
+    key: string;
+    memory: ChatRememberedChoice;
+  } | null>(null);
   const previewSequence = useRef(0);
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -93,6 +113,8 @@ export function ChatChoiceDialog({
   const selection = state.selection ?? null;
   const chosen = selection?.model ?? state.model;
   const reported = chosen ? chatModelKey(chosen) : undefined;
+  const sameModel =
+    chosen !== null && state.model !== null && chatModelKey(chosen) === chatModelKey(state.model);
   const chosenEntry =
     reported === undefined
       ? undefined
@@ -101,6 +123,12 @@ export function ChatChoiceDialog({
     state.modelsStatus === "ready" &&
     chosenEntry?.reasoningLevels !== undefined &&
     (state.model === null || reported !== chatModelKey(state.model));
+  const currentModel = chosen ?? (chosenEntry === undefined ? null : chosenEntry);
+  const currentEntry =
+    chosenEntry ??
+    (reported !== undefined && state.model !== null && reported === chatModelKey(state.model)
+      ? state.model
+      : undefined);
   const preferences = useModelPreferences(launchScope(current));
   const favorite = (model: { provider: string | null; id: string }) =>
     preferences.policy.favorites.some((entry) => modelKey(entry) === modelKey(model));
@@ -126,6 +154,14 @@ export function ChatChoiceDialog({
     policy,
     state.models.filter((model) => modelVisible(policy, model)),
   );
+  const choiceOf = (
+    model: { reasoningLevels?: string[] | undefined; variants?: string[] | undefined } | undefined,
+  ) =>
+    variantsSupported
+      ? variantPickerKeys(model?.variants)
+      : levelsSupported
+        ? (model?.reasoningLevels ?? [])
+        : [];
   const models: PickerModel[] = shown.map((model) => ({
     key: chatModelKey(model),
     name: model.name,
@@ -135,7 +171,7 @@ export function ChatChoiceDialog({
     disabled:
       !modelSwitchSupported || state.modelsStatus === "error" || state.modelsStatus === "loading",
     favorite: favorite(model),
-    levels: levelsSupported ? model.reasoningLevels : undefined,
+    levels: choiceOf(model),
   }));
   // A policy that hides the chosen model must not hide that the chat is on it.
   const chosenName =
@@ -156,20 +192,23 @@ export function ChatChoiceDialog({
       current: true,
       disabled: true,
       favorite: favorite(chosen),
-      levels: levelsSupported ? chosenEntry?.reasoningLevels : undefined,
+      levels: choiceOf(chosenEntry),
     });
   // The levels are the selected model's, not the running one's: a queued or next-turn model may be
   // different, and offering the other model's levels would be a choice it cannot take.
-  const levels =
-    chosenEntry?.reasoningLevels ??
-    (reported !== undefined && state.model !== null && reported === chatModelKey(state.model)
-      ? state.reasoningLevels
-      : []);
-  // A plain click on another model leaves the level out, so the server applies the remembered one.
-  // Read that level for the highlighted candidate, and keep only a response for the latest row and
-  // one the current report still offers; the request is scoped and reads no catalog.
+  const levels = variantsSupported
+    ? choiceOf(currentEntry)
+    : (currentEntry?.reasoningLevels ??
+      (reported !== undefined && state.model !== null && reported === chatModelKey(state.model)
+        ? state.reasoningLevels
+        : []));
+  // A plain click on another model leaves the level or variant out, so the server applies the
+  // remembered one. Read it for the highlighted candidate, and keep only a response for the latest
+  // row; the request is scoped and reads no catalog.
   const previewsSupported =
-    levelsSupported && state.modelsStatus !== "error" && state.modelsStatus !== "loading";
+    (levelsSupported || variantsSupported) &&
+    state.modelsStatus !== "error" &&
+    state.modelsStatus !== "loading";
   const reportHighlight = (key: string | null) => {
     const sequence = ++previewSequence.current;
     if (key === null || key === reported || !previewsSupported) {
@@ -177,8 +216,14 @@ export function ChatChoiceDialog({
       return;
     }
     const model = state.models.find((candidate) => chatModelKey(candidate) === key);
-    const offered = model?.reasoningLevels;
-    if (model === undefined || offered === undefined || offered.length === 0) {
+    if (model === undefined) {
+      setPreview(null);
+      return;
+    }
+    const offered = choiceOf(model);
+    // A model with no selectable reasoning level has nothing to preview; variants always have the
+    // native Default, so that branch still reads the remembered choice.
+    if (!variantsSupported && offered.length === 0) {
       setPreview(null);
       return;
     }
@@ -188,36 +233,49 @@ export function ChatChoiceDialog({
         model: { provider: model.provider, id: model.id },
       })
       .then(
-        (level) => {
+        (memory) => {
           if (!mounted.current || previewSequence.current !== sequence) return;
-          setPreview(level !== null && offered.includes(level) ? { key, level } : null);
+          setPreview({ key, memory });
         },
         () => {
           if (mounted.current && previewSequence.current === sequence) setPreview(null);
         },
       );
   };
-  const previewLevel =
-    preview !== null &&
-    previewsSupported &&
-    state.models.some(
-      (model) =>
-        chatModelKey(model) === preview.key && model.reasoningLevels?.includes(preview.level),
+  const previewLevel: { key: string; level: string } | null = (() => {
+    if (
+      preview === null ||
+      !previewsSupported ||
+      typeof preview.memory !== "object" ||
+      preview.memory === null
     )
-      ? preview
-      : null;
+      return null;
+    const model = state.models.find((candidate) => chatModelKey(candidate) === preview.key);
+    if (model === undefined) return null;
+    const offered = choiceOf(model);
+    const level = variantsSupported
+      ? variantChoiceKey(preview.memory.variant)
+      : (preview.memory.level ?? undefined);
+    return level !== undefined && offered.includes(level) ? { key: preview.key, level } : null;
+  })();
   // A level the live driver has not confirmed is stored, but it is not the choice a turn would
   // run on; marking it as selected here would claim it was applied.
   const selectionIssue = state.selectionIssue ?? null;
-  const selectedLevel =
-    selectionIssue !== null
-      ? undefined
-      : selection === null
-        ? state.reasoning
-        : (selection.level ??
+  const selectedLevel = (() => {
+    if (selectionIssue !== null) return undefined;
+    if (variantsSupported) {
+      if (selection?.variant !== undefined) return variantChoiceKey(selection.variant);
+      // An untouched selection leaves the native variant alone only on the same model; another
+      // model starts from its own Default and has no prediction to show here.
+      return selection !== null && !sameModel ? undefined : variantChoiceKey(state.variant);
+    }
+    return selection === null
+      ? state.reasoning
+      : (selection.level ??
           (reported !== undefined && state.model !== null && reported === chatModelKey(state.model)
             ? state.reasoning
             : null));
+  })();
   const apply = async (action: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -230,6 +288,10 @@ export function ChatChoiceDialog({
       setBusy(false);
     }
   };
+  const changeVariant = (
+    model: Pick<ChatModelRef, "provider" | "id">,
+    variant: ChatVariantChoice,
+  ) => onSetModel({ provider: model.provider, id: model.id }, undefined, variant);
   const chooseModel = (key: string) => {
     const model = state.models.find((candidate) => chatModelKey(candidate) === key);
     if (!model || busy) return;
@@ -237,12 +299,18 @@ export function ChatChoiceDialog({
       onClose();
       return;
     }
-    // A model with its own levels is only half the choice; leave the picker open so the level can
-    // be set on it. A model without levels completes the choice and closes.
-    const offersLevels = levelsSupported && (model.reasoningLevels?.length ?? 0) > 0;
+    // A plain click uses the remembered level or variant the highlight previewed. The guard makes
+    // a concurrent change from another client a visible refusal rather than a silent substitution.
+    const expectedMemory =
+      preview !== null && preview.key === key && previewsSupported ? preview.memory : undefined;
     void apply(async () => {
-      await onSetModel({ provider: model.provider, id: model.id });
-      if (mounted.current && !offersLevels) onClose();
+      await onSetModel(
+        { provider: model.provider, id: model.id },
+        undefined,
+        undefined,
+        expectedMemory,
+      );
+      if (mounted.current) onClose();
     });
   };
   // An unanswered `chat.capabilities` is not a driver that declared "no": say which it is, and
@@ -258,7 +326,9 @@ export function ChatChoiceDialog({
     state.modelsStatus !== "error" && state.modelsStatus !== "loading";
   return (
     <ModelPicker
-      title={kind === "model" ? "Chat model" : "Reasoning level"}
+      title={
+        kind === "model" ? "Chat model" : variantsSupported ? "Model variant" : "Reasoning level"
+      }
       anchor={anchor}
       restoreFocus="composer"
       focus={kind === "model" ? "search" : "thinking"}
@@ -288,15 +358,26 @@ export function ChatChoiceDialog({
       }
       levels={levels}
       level={selectedLevel}
+      levelTitle={variantsSupported ? "Variant" : "Thinking"}
+      levelLabel={variantsSupported ? variantChoiceLabel : undefined}
       previewLevel={previewLevel}
       onHighlightModel={reportHighlight}
       onLevel={
-        levelsSupported && state.modelsStatus !== "error" && state.modelsStatus !== "loading"
-          ? (level) => void apply(() => onSetReasoning(level))
+        (variantsSupported ? modelSwitchSupported : levelsSupported) &&
+        state.modelsStatus !== "error" &&
+        state.modelsStatus !== "loading"
+          ? (level) =>
+              void apply(() =>
+                variantsSupported
+                  ? currentModel === null
+                    ? Promise.resolve()
+                    : changeVariant(currentModel, variantChoiceOf(level))
+                  : onSetReasoning(level),
+              )
           : undefined
       }
       onModelLevel={
-        levelsSupported &&
+        (levelsSupported || variantsSupported) &&
         modelSwitchSupported &&
         state.modelsStatus !== "error" &&
         state.modelsStatus !== "loading"
@@ -304,13 +385,19 @@ export function ChatChoiceDialog({
               const model = state.models.find((candidate) => chatModelKey(candidate) === key);
               if (model)
                 void apply(async () => {
-                  await onSetModel({ provider: model.provider, id: model.id }, level);
+                  await onSetModel(
+                    { provider: model.provider, id: model.id },
+                    variantsSupported ? undefined : level,
+                    variantsSupported ? variantChoiceOf(level) : undefined,
+                  );
                   if (mounted.current) onClose();
                 });
             }
           : undefined
       }
-      levelsPending={state.reasoningStatus === "loading" && !chosenLevelsFromCatalog}
+      levelsPending={
+        !variantsSupported && state.reasoningStatus === "loading" && !chosenLevelsFromCatalog
+      }
       onRetryStatus={
         chatCapabilitiesUnknown && chatCapabilitiesFailed && capabilitiesStatusShown
           ? onRetryChatCapabilities
@@ -318,15 +405,21 @@ export function ChatChoiceDialog({
       }
       reasoningStatus={
         capabilitiesStatus ??
-        (!levelsSupported
-          ? "This agent does not support changing reasoning."
-          : selectionIssue !== null
-            ? selectionIssue.reason === "unavailable"
+        (selectionIssue !== null
+          ? selectionIssue.variant !== undefined
+            ? `The selected variant is ${
+                selectionIssue.reason === "unavailable" ? "no longer available" : "unconfirmed"
+              }. Choose another variant.`
+            : selectionIssue.reason === "unavailable"
               ? "The selected thinking level is no longer available. Choose another level."
               : "The selected thinking level could not be confirmed. Choose another level."
-            : state.reasoningStatus === "error" && !chosenLevelsFromCatalog
-              ? "Could not load reasoning levels."
-              : undefined)
+          : variantsSupported
+            ? undefined
+            : !levelsSupported
+              ? "This agent does not support changing reasoning."
+              : state.reasoningStatus === "error" && !chosenLevelsFromCatalog
+                ? "Could not load reasoning levels."
+                : undefined)
       }
       error={failure}
       busy={busy || state.modelSelectionPending === true}

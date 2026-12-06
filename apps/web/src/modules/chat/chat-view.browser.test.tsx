@@ -839,6 +839,40 @@ test("a driver without follow-up turns Ctrl/Cmd+Enter into steer", async () => {
   await vi.waitFor(() => expect(chat.sent[1]).toEqual({ text: "And this", mode: "steer" }));
 });
 
+test("a steer after a model change asks for an explicit safe action", async () => {
+  const a = { provider: "stub", id: "a", name: "A" };
+  const b = { provider: "stub", id: "b", name: "B" };
+  const chat = await renderChat(
+    recorded([], {
+      state: workingChat({
+        model: a,
+        models: [a, b],
+        reasoning: "high",
+        selection: { model: b, level: null },
+      }),
+    }),
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  const composer = page.getByRole("textbox", { name: "Message" });
+
+  await userEvent.keyboard("Keep this text{Enter}");
+  await expect.element(composer).toHaveValue("Keep this text");
+  expect(chat.sent).toEqual([]);
+  const choice = page.getByRole("group", { name: "Steer choice" });
+  await expect.element(choice.getByRole("button", { name: "Steer on A" })).toBeVisible();
+  await expect.element(choice.getByRole("button", { name: "Queue on B" })).toBeVisible();
+
+  await choice.getByRole("button", { name: "Queue on B" }).click();
+  await vi.waitFor(() =>
+    expect(chat.sent).toEqual([{ text: "Keep this text", mode: "follow-up" }]),
+  );
+
+  await userEvent.click(composer);
+  await userEvent.keyboard("Steer instead{Enter}");
+  await page.getByRole("button", { name: "Steer on A" }).click();
+  await vi.waitFor(() => expect(chat.sent[1]).toEqual({ text: "Steer instead", mode: "steer" }));
+});
+
 test("an unanswered driver capability still queues a follow-up", async () => {
   // `undefined` is the store before its answer, or an agent without a record: not a refusal.
   const chat = await renderChat(recorded([], { state: workingChat() }), {}, {});

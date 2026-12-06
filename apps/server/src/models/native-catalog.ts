@@ -16,6 +16,8 @@ import { pi } from "../agents/pi.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { boundedJson } from "./catalog-json.ts";
 import { readCodexCatalog } from "./codex-discovery.ts";
+import { readClaudeCatalog } from "./claude-discovery.ts";
+import type { ClaudeSdk } from "../chat/claude-driver.ts";
 
 export interface CatalogLaunch {
   kind: AgentKind;
@@ -41,6 +43,7 @@ const OpenCodeModels = z.object({
       providerID: z.string().min(1),
       name: z.string(),
       enabled: z.boolean(),
+      variants: z.record(z.string(), z.unknown()).optional(),
     }),
   ),
 });
@@ -49,8 +52,10 @@ const OpenCodeModels = z.object({
 export async function readNativeCatalog(
   launch: CatalogLaunch,
   active: Set<() => Promise<void>>,
+  claudeSdk?: ClaudeSdk,
 ): Promise<NativeCatalog> {
   if (launch.kind === "codex") return readCodexCatalog(launch, active);
+  if (launch.kind === "claude") return readClaudeCatalog(launch, active, claudeSdk);
   if (launch.kind === "pi") {
     const path = writerPath(launch.recordDir, "pi");
     await releasePreviousWriter(path);
@@ -113,10 +118,22 @@ export async function readNativeCatalog(
         const data = OpenCodeModels.parse(await boundedJson(response));
         const models = data.data
           .filter((m) => m.enabled)
-          .map((m) => ({ provider: m.providerID, id: m.id, name: m.name || m.id }));
+          .map((m) => {
+            const model: ChatModel = {
+              provider: m.providerID,
+              id: m.id,
+              name: m.name || m.id,
+            };
+            if (m.variants !== undefined)
+              model.variants = Object.keys(m.variants).filter((name) => name !== "");
+            return model;
+          });
         const fingerprint = JSON.stringify(models);
         latest = models.length > 0 ? models : latest;
-        if (models.length > 0 && fingerprint === previous) return { models, partial: false };
+        // Two equal snapshots are not proof that asynchronous plugins have finished: nothing in
+        // the API reports plugin settlement, so the list stays partial. A model or level missing
+        // from it is therefore not evidence of removal.
+        if (models.length > 0 && fingerprint === previous) return { models, partial: true };
         previous = fingerprint;
       } catch (error) {
         if (latest.length === 0) throw error;

@@ -446,7 +446,13 @@ export function runFakeOpenCodeServer(options: {
             mode === "empty"
               ? []
               : [
-                  { id: "stub-model", providerID: "stub", name: "Stub Model", enabled: true },
+                  {
+                    id: "stub-model",
+                    providerID: "stub",
+                    name: "Stub Model",
+                    enabled: true,
+                    variants: { balanced: {}, high: {} },
+                  },
                   { id: "other-model", providerID: "other", name: "Other Model", enabled: true },
                   { id: "disabled-model", providerID: "stub", name: "Disabled", enabled: false },
                 ].slice(0, limited ? 1 : undefined),

@@ -5,6 +5,7 @@ import type { TestProject } from "vite-plus/test/node";
 // The one place web code reaches into the server: browser tests run against the real thing.
 import { SERVER_TARGET_KEY } from "./server-url-key.ts";
 import { startServer } from "../../server/src/transport/server.ts";
+import { DEFAULT_MODELS, FakeClaudeSdk } from "../../server/test/fake-agents/fake-claude-sdk.ts";
 import { removeGitRepos } from "./git-repos.ts";
 import { useFakeIssueClis } from "./issue-clis.ts";
 import { useFakeAgents } from "./server-agents.ts";
@@ -18,7 +19,12 @@ export default async function setup(project: TestProject) {
   process.env["CORRAL_CONFIG_DIR"] = configDir;
   const removeAgents = useFakeAgents();
   const removeIssueClis = useFakeIssueClis();
-  const server = await startServer({ host: "127.0.0.1", port: 0 });
+  const server = await startServer({
+    host: "127.0.0.1",
+    port: 0,
+    // Claude metadata discovery uses the SDK seam; the fake keeps browser tests off a real install.
+    claudeSdk: new FakeClaudeSdk({ models: DEFAULT_MODELS }),
+  });
   // The provided-context interface can only be augmented through the vitest package, which
   // apps/web does not depend on directly, so its keys are typed `never` here.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see above

@@ -177,7 +177,8 @@ test("OpenCode named metadata uses the instance command and env, refusing extra 
     context: { projectId: project.id },
   };
   const result = await api.models.catalog(input);
-  expect(result.status).toBe("ready");
+  // An OpenCode startup snapshot is never proof that plugin loading finished.
+  expect(result.status).toBe("partial");
   expect(JSON.stringify(result)).not.toContain("oc-private");
   expect((await agents.launches())[0]?.envSentinels).toMatchObject({
     DISCOVERY_ACCOUNT: "oc-private",

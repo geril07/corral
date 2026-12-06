@@ -5,10 +5,12 @@ import type {
   ChatModelSelection,
   ChatQueuedMessage,
   ChatQueueStatus,
+  ChatRememberedChoice,
   ChatSelectionIssue,
   ChatSessionState,
   ChatStreamMessage,
   ChatTurnState,
+  ChatVariantChoice,
 } from "@corral/protocol/chat";
 import { rmSync } from "node:fs";
 import { AgentKind, type ChatSendMode } from "@corral/protocol/rpc";
@@ -19,6 +21,7 @@ import {
   MemoryChatChoices,
   sameModelRef,
   selectionKey,
+  variantKey,
   type ChatChoiceScope,
   type ChatChoiceStore,
 } from "./chat-choices.ts";
@@ -32,12 +35,14 @@ import type {
   ChatWriterClaim,
 } from "./chat-driver.ts";
 import {
+  ChatChoiceChangedError,
   ChatLaunchError,
   ChatModelLevelError,
   ChatModelUnsupportedError,
   ChatReasoningUnsupportedError,
   ChatRefusalError,
   ChatUnavailableError,
+  ChatVariantUnsupportedError,
   OpenCodeInterlockError,
   messageOf,
   type ChatSubject,
@@ -250,15 +255,20 @@ export class ChatService {
     remember: boolean,
   ): void {
     this.#choices.setSelection(sessionId, selection);
-    // Only pi exposes a pre-launch path whose live driver can read the level back. Codex's catalog
-    // check and outgoing effort are not confirmation, so its explicit launch choice is not saved.
-    if (remember && selection.level !== null && scope.kind === "pi") {
-      this.#pendingMemory.set(sessionId, {
-        scope,
-        selection,
-        epoch: this.#memoryEpoch(scope, selection.model),
-      });
+    if (!remember) return;
+    // Codex has no exact confirmation to wait for: its explicit launch choice is the user's
+    // remembered preference immediately. pi, Claude and OpenCode remember only after the live
+    // driver confirms the value.
+    if (scope.kind === "codex" && selection.level !== null) {
+      this.rememberLevel(scope, selection.model, selection.level);
+      return;
     }
+    if ((scope.kind === "pi" || scope.kind === "claude") && selection.level !== null) {
+      this.#armPendingMemory(scope, sessionId, selection);
+      return;
+    }
+    if (scope.kind === "opencode" && selection.variant !== undefined)
+      this.#armPendingMemory(scope, sessionId, selection);
   }
 
   cancelInitialSelection(sessionId: string): void {
@@ -271,8 +281,33 @@ export class ChatService {
 
   rememberLevel(scope: ChatChoiceScope, model: ChatModelRef, level: string): void {
     this.#choices.rememberLevel(scope, model, level);
+    this.#bumpMemoryEpoch(scope, model);
+  }
+
+  rememberedChoice(scope: ChatChoiceScope, model: ChatModelRef) {
+    return this.#choices.rememberedChoice(scope, model);
+  }
+
+  rememberVariant(scope: ChatChoiceScope, model: ChatModelRef, variant: ChatVariantChoice): void {
+    this.#choices.rememberVariant(scope, model, variant);
+    this.#bumpMemoryEpoch(scope, model);
+  }
+
+  #bumpMemoryEpoch(scope: ChatChoiceScope, model: ChatModelRef): void {
     const key = `${modelScopeKey(scope)}\n${modelKey(model)}`;
     this.#memoryEpochs.set(key, (this.#memoryEpochs.get(key) ?? 0) + 1);
+  }
+
+  #armPendingMemory(
+    scope: ChatChoiceScope,
+    sessionId: string,
+    selection: ChatModelSelection,
+  ): void {
+    this.#pendingMemory.set(sessionId, {
+      scope,
+      selection,
+      epoch: this.#memoryEpoch(scope, selection.model),
+    });
   }
 
   #memoryEpoch(scope: ChatChoiceScope, model: ChatModelRef): number {
@@ -290,27 +325,35 @@ export class ChatService {
     selection: ChatModelSelection,
     explicit: boolean,
   ): void {
-    if (!explicit || selection.level === null || driver.prepareSelection !== undefined) return;
-    this.#pendingMemory.set(control.sessionId, {
-      scope: control.scope,
-      selection,
-      epoch: this.#memoryEpoch(control.scope, selection.model),
-    });
+    if (!explicit) return;
+    // Codex remembers the explicit preference immediately, even if the agent later refuses it.
+    // That is a preference, not proof of application.
+    if (control.scope.kind === "codex" && selection.level !== null) {
+      this.rememberLevel(control.scope, selection.model, selection.level);
+      return;
+    }
+    if (selection.level === null && selection.variant === undefined) return;
+    // A driver that only validates against a catalog has no native confirmation to wait for.
+    if (driver.prepareSelection !== undefined && control.scope.kind !== "opencode") return;
+    this.#armPendingMemory(control.scope, control.sessionId, selection);
   }
 
   #confirmMemory(control: TurnControl, selection: ChatModelSelection): void {
     const pending = this.#pendingMemory.get(control.sessionId);
     if (
       pending === undefined ||
-      pending.selection.level === null ||
-      selectionKey(pending.selection) !== selectionKey(selection)
+      selectionKey(pending.selection) !== selectionKey(selection) ||
+      (pending.selection.level === null && pending.selection.variant === undefined)
     )
       return;
     this.#pendingMemory.delete(control.sessionId);
     // Another client's confirmed choice landed while this one waited for the native answer; the
     // stale confirmation must not replace it.
     if (this.#memoryEpoch(pending.scope, selection.model) !== pending.epoch) return;
-    this.rememberLevel(pending.scope, selection.model, pending.selection.level);
+    if (pending.selection.variant !== undefined)
+      this.rememberVariant(pending.scope, selection.model, pending.selection.variant);
+    else if (pending.selection.level !== null)
+      this.rememberLevel(pending.scope, selection.model, pending.selection.level);
   }
 
   /**
@@ -408,6 +451,11 @@ export class ChatService {
         : { existingConversation: request.existingConversation }),
       prompt: request.prompt,
       sendInitialPrompt: (text) => this.#initialPrompt(sessionId, text),
+      onSelectionApplied: (selection) => {
+        const control = this.#turns.get(sessionId);
+        if (control !== undefined && control.driver === driver)
+          this.#confirmMemory(control, selection);
+      },
       onRecoveryOpportunity: () => {
         if (this.#drivers.get(sessionId) === driver) this.#scheduleRecovery(sessionId);
       },
@@ -699,9 +747,9 @@ export class ChatService {
           strict: false,
           forDispatch: true,
         });
-        // A skipped level is not a reason to deliver the words on the level the agent happens to
-        // have: the user asked for this one, and the state says it cannot be applied.
-        if (issue !== null) throw new ChatReasoningUnsupportedError(issue.level, mentionOf(issue));
+        // A skipped level or variant is not a reason to deliver the words on whatever the agent
+        // happens to have: the user asked for this one, and the state says it cannot be applied.
+        if (issue !== null) throw issueError(issue);
         if (
           this.#blocked(control, { ignoreSharedTerminal: control.selection === null }) ||
           driver.timeline.state.turn === "working"
@@ -762,7 +810,13 @@ export class ChatService {
    * explicit level, the level last chosen for this agent, profile and model is used when the
    * driver currently offers it; the memory survives even when it does not.
    */
-  async setModel(subject: ChatSubject, model: ChatModelRef, level?: string): Promise<void> {
+  async setModel(
+    subject: ChatSubject,
+    model: ChatModelRef,
+    level?: string,
+    variant?: ChatVariantChoice,
+    expectedMemory?: ChatRememberedChoice,
+  ): Promise<void> {
     await this.#mutate(subject, async (driver) => {
       const registration = subject.kind === "shell" ? undefined : this.#registry[subject.kind];
       if (registration === undefined || !registration.capabilities.modelSwitch)
@@ -777,16 +831,25 @@ export class ChatService {
       )
         throw new ChatModelUnsupportedError(model, `the ${subject.kind} agent does not offer it`);
       const control = this.#control(subject.sessionId, driver);
-      const remembered =
-        level === undefined ? this.#choices.rememberedLevel(control.scope, model) : null;
-      const selection: ChatModelSelection = { model, level: level ?? remembered };
-      if (level !== undefined && driver.prepareSelection !== undefined)
-        await driver.prepareSelection(selection, { forDispatch: false });
-      // An explicit level is remembered only after the live agent confirms it. A catalog check, a
-      // deferred choice, a refusal and a remembered level are not confirmation; the stored
-      // selection keeps the request either way, and `selectionIssue` says what is unconfirmed.
+      const memory = this.#choices.rememberedChoice(control.scope, model);
+      if (expectedMemory !== undefined && !sameRemembered(expectedMemory, memory))
+        throw new ChatChoiceChangedError();
+      const explicit = level !== undefined || variant !== undefined;
+      const selection: ChatModelSelection = {
+        model,
+        level: level ?? (variant === undefined ? memory.level : null),
+        ...(variant !== undefined
+          ? { variant }
+          : memory.variant !== null
+            ? { variant: memory.variant }
+            : {}),
+      };
+      // Codex remembers the explicit preference immediately, even if the value is refused below.
+      // pi, Claude and OpenCode arm a write that only a native confirmation accepts.
       this.cancelInitialSelection(subject.sessionId);
-      this.#pendingMemoryFor(control, driver, selection, level !== undefined);
+      this.#pendingMemoryFor(control, driver, selection, explicit);
+      if (explicit && driver.prepareSelection !== undefined)
+        await driver.prepareSelection(selection, { forDispatch: false });
       if (control.selection === null || selectionKey(control.selection) !== selectionKey(selection))
         control.selectionIssue = null;
       control.selection = selection;
@@ -797,13 +860,14 @@ export class ChatService {
       if (driver.state.turn === "working" || this.#blocked(control)) {
         // Nothing reaches the driver under a running turn; a level already known to be gone is
         // still refused now, rather than discovered only when the queue or a prompt is blocked.
-        if (level !== undefined && driver.prepareSelection === undefined)
-          this.#refuseLevelOffline(control, model, level);
+        if (explicit && driver.prepareSelection === undefined) {
+          if (level !== undefined) this.#refuseLevelOffline(control, model, level);
+          if (variant !== undefined) this.#refuseVariantOffline(control, model, variant);
+        }
         return;
       }
-      const issue = await this.#applySelection(control, selection, { strict: level !== undefined });
-      if (level !== undefined && issue !== null)
-        throw new ChatReasoningUnsupportedError(level, mentionOf(issue));
+      const issue = await this.#applySelection(control, selection, { strict: explicit });
+      if (explicit && issue !== null) throw issueError(issue);
     });
   }
 
@@ -835,10 +899,10 @@ export class ChatService {
         model: { provider: model.provider, id: model.id },
         level,
       };
-      if (driver.prepareSelection !== undefined)
-        await driver.prepareSelection(selection, { forDispatch: false });
       this.cancelInitialSelection(subject.sessionId);
       this.#pendingMemoryFor(control, driver, selection, true);
+      if (driver.prepareSelection !== undefined)
+        await driver.prepareSelection(selection, { forDispatch: false });
       if (control.selection === null || selectionKey(control.selection) !== selectionKey(selection))
         control.selectionIssue = null;
       control.selection = selection;
@@ -852,7 +916,7 @@ export class ChatService {
         return;
       }
       const issue = await this.#applySelection(control, selection, { strict: true });
-      if (issue !== null) throw new ChatReasoningUnsupportedError(level, mentionOf(issue));
+      if (issue !== null) throw issueError(issue);
     });
   }
 
@@ -1432,7 +1496,7 @@ export class ChatService {
         strict: false,
         forDispatch: true,
       });
-      if (issue !== null) throw new ChatReasoningUnsupportedError(issue.level, mentionOf(issue));
+      if (issue !== null) throw issueError(issue);
       if (this.#blocked(control) || control.driver.timeline.state.turn === "working")
         throw turnUnconfirmed();
       this.#dispatch(control, this.#createEntry(control, text, { id: initialId(sessionId) }));
@@ -1448,7 +1512,9 @@ export class ChatService {
   #restoreInitialLevel(control: TurnControl): void {
     if (
       control.resumed ||
-      (control.scope.kind !== "pi" && control.scope.kind !== "codex") ||
+      (control.scope.kind !== "pi" &&
+        control.scope.kind !== "claude" &&
+        control.scope.kind !== "codex") ||
       control.selection !== null
     )
       return;
@@ -1545,6 +1611,28 @@ export class ChatService {
     const record = (issue: ChatSelectionIssue | null) => {
       if (records) this.#setSelectionIssue(control, issue);
     };
+    // Codex has no confirmation to wait for and no safe invented level. If a remembered level is
+    // freshly gone, the user's model choice still runs on Codex's own default when the driver can
+    // establish it; the preference stays in memory and can return with a later catalog.
+    if (
+      records &&
+      control.scope.kind === "codex" &&
+      !options.strict &&
+      selection.level !== null &&
+      this.#choices.rememberedLevel(control.scope, selection.model) === selection.level &&
+      this.#levelOffer(driver, selection.model, selection.level) === "removed"
+    ) {
+      const fallback: ChatModelSelection = { ...selection, level: null };
+      control.selection = fallback;
+      this.#choices.setSelection(control.sessionId, fallback);
+      driver.timeline.put({
+        kind: "notice",
+        id: `chat:codex-level:${control.sessionId}`,
+        text: `The remembered thinking level "${selection.level}" is unavailable; Codex's default is used.`,
+      });
+      this.#publish(control);
+      return this.#applySelection(control, fallback, { ...options, strict: false });
+    }
     if (driver.prepareSelection !== undefined) {
       try {
         await driver.prepareSelection(selection, { forDispatch: options.forDispatch === true });
@@ -1556,10 +1644,33 @@ export class ChatService {
           record(issue);
           if (!options.strict) return issue;
         }
-        if (error instanceof ChatUnavailableError && selection.level !== null)
-          record({ level: selection.level, reason: "unconfirmed" });
+        if (
+          error instanceof ChatVariantUnsupportedError &&
+          selection.variant !== undefined &&
+          selection.variant.kind === "named"
+        ) {
+          const issue: ChatSelectionIssue = {
+            variant: selection.variant.name,
+            reason: "unavailable",
+          };
+          record(issue);
+          if (!options.strict) return issue;
+        }
+        if (error instanceof ChatUnavailableError) {
+          if (selection.level !== null) record({ level: selection.level, reason: "unconfirmed" });
+          else if (selection.variant?.kind === "named")
+            record({ variant: selection.variant.name, reason: "unconfirmed" });
+        }
         throw error;
       }
+    }
+    if (selection.variant !== undefined) {
+      const name = selection.variant.kind === "default" ? "Default" : selection.variant.name;
+      record({ variant: name, reason: "unavailable" });
+      throw new ChatVariantUnsupportedError(
+        name,
+        `the ${control.scope.kind} agent does not change variants in this build`,
+      );
     }
     const switched = !sameModelRef(driver.state.model, selection.model);
     const { level } = selection;
@@ -1661,17 +1772,30 @@ export class ChatService {
     throw new ChatReasoningUnsupportedError(level, mentionOf(issue));
   }
 
+  #refuseVariantOffline(
+    control: TurnControl,
+    model: ChatModelRef,
+    variant: ChatVariantChoice,
+  ): void {
+    const name = variant.kind === "default" ? "Default" : variant.name;
+    const entry = control.driver.state.models.find((candidate) => sameModelRef(candidate, model));
+    const offered = variant.kind === "default" || entry?.variants?.includes(variant.name) === true;
+    if (offered) return;
+    const issue: ChatSelectionIssue = {
+      variant: name,
+      reason: entry?.variants === undefined ? "unconfirmed" : "unavailable",
+    };
+    this.#setSelectionIssue(control, issue);
+    throw new ChatVariantUnsupportedError(name, mentionOf(issue));
+  }
+
   #enqueue(subject: ChatSubject, text: string): Promise<string> {
     return this.#mutate(subject, async (driver) => {
       const control = this.#control(subject.sessionId, driver);
       // The queue stores the choice the message is meant to run on. A level the live driver has
       // not confirmed is not that choice, so the message is refused instead of being queued with a
       // value that would have to be substituted later.
-      if (control.selectionIssue !== null)
-        throw new ChatReasoningUnsupportedError(
-          control.selectionIssue.level,
-          mentionOf(control.selectionIssue),
-        );
+      if (control.selectionIssue !== null) throw issueError(control.selectionIssue);
       const message: ChatQueuedMessage = {
         id: `queued:${newId()}`,
         text,
@@ -1842,16 +1966,31 @@ type LevelOffer = "offered" | "removed" | "unconfirmed";
 
 /** The user-facing explanation of a selection part the live driver has not confirmed. */
 function mentionOf(issue: ChatSelectionIssue): string {
+  if (issue.variant !== undefined)
+    return issue.reason === "unavailable"
+      ? `the model no longer offers the variant "${issue.variant}"`
+      : `the variant "${issue.variant}" has not been confirmed by the running model`;
   return issue.reason === "unavailable"
     ? `the model no longer offers the thinking level "${issue.level}"`
     : `the thinking level "${issue.level}" has not been confirmed by the running model`;
+}
+
+function issueError(issue: ChatSelectionIssue): Error {
+  if (issue.variant !== undefined)
+    return new ChatVariantUnsupportedError(issue.variant, mentionOf(issue));
+  return new ChatReasoningUnsupportedError(issue.level ?? "", mentionOf(issue));
+}
+
+function sameRemembered(left: ChatRememberedChoice, right: ChatRememberedChoice): boolean {
+  return left.level === right.level && variantKey(left.variant) === variantKey(right.variant);
 }
 
 /** The model and level reports whose change may make a skipped selection applicable again. */
 function offerSignatureOf(state: ChatSessionState): string {
   const models = state.models
     .map(
-      (model) => `${model.provider ?? ""}/${model.id}:${(model.reasoningLevels ?? []).join(",")}`,
+      (model) =>
+        `${model.provider ?? ""}/${model.id}:${(model.reasoningLevels ?? []).join(",")}:${(model.variants ?? []).join(",")}`,
     )
     .join("|");
   return [

@@ -3,6 +3,7 @@ import type {
   ChatModel,
   ChatModelRef,
   ChatModelSelection,
+  ChatVariantChoice,
 } from "@corral/protocol/chat";
 import type { ChatSendMode, AgentStatus } from "@corral/protocol/rpc";
 import {
@@ -11,6 +12,7 @@ import {
   ChatRefusalError,
   ChatRequestUnknownError,
   ChatUnavailableError,
+  ChatVariantUnsupportedError,
   messageOf,
 } from "./chat-errors.ts";
 import type {
@@ -76,14 +78,16 @@ const HISTORY_MAX_MESSAGES = 20_000;
  *   same ref for the first turn. Corral's selection is applied by the service immediately before a
  *   prompt, on the turn boundary, never to a running turn: OpenCode re-reads the session's model
  *   when a step starts, so a switch under a running turn could reach a later step of the same turn.
- *   `steer` never switches. A switch replaces the whole ref, so a variant the terminal chose would
- *   be lost by one sent for an equal model: the driver reads `GET /api/session/:id` first and only
- *   switches when `id` and `providerID` differ. A model switch carries no variant (the default is
- *   the only defensible choice), because Corral's `ChatModelRef` has none; a read that cannot name
- *   the session's model refuses the prompt instead, so the terminal's variant is never dropped
- *   unseen.
+ *   `steer` never switches. A switch replaces the whole ref, so an untouched variant the terminal
+ *   chose would be lost by one sent for an equal model: the driver reads `GET /api/session/:id`
+ *   first and switches only when the model or the explicitly chosen variant differs. A model-only
+ *   choice sends no variant (OpenCode's Default); an explicit variant is sent by name. A read that
+ *   cannot name the session's model refuses the prompt instead, so the terminal's variant is never
+ *   dropped unseen.
  * - `Model.Info.variants` are request overlays (headers and body settings), not thinking levels:
- *   they are not reported as `reasoningLevels`, and this driver has no level to set.
+ *   only their names are exposed, as `ChatModel.variants`, and the native `Default` is the absence
+ *   of an overlay. A named variant may change more than reasoning, so its contents never reach a
+ *   client and the picker forwards only a name or an explicit `Default`.
  *
  * Models: the driver offers the enabled entries of `GET /api/model` (the endpoint already lists
  * chat models) and refuses a model it cannot find there instead of switching to it.
@@ -105,7 +109,7 @@ export class OpenCodeDriver implements ChatDriver {
   #hydrated = false;
   #failureReason: string | undefined;
   /** The selection the service prepared for the next prompt; see `prepareSelection`. */
-  #prepared: ChatModelRef | null = null;
+  #prepared: ChatModelSelection | null = null;
   #lastDurableSequence = -1;
   readonly #turnBoundaries = new Map<
     string,
@@ -291,8 +295,20 @@ export class OpenCodeDriver implements ChatDriver {
         selection.level,
         "opencode models have no thinking levels in this build",
       );
-    await this.#offeredModel(selection.model);
-    if (options.forDispatch) this.#prepared = selection.model;
+    const model = await this.#offeredModel(selection.model);
+    if (selection.variant?.kind === "named") {
+      if (model.variants === undefined)
+        throw new ChatUnavailableError(
+          "opencode has not confirmed this model's variants",
+          "turn-unconfirmed",
+        );
+      if (!model.variants.includes(selection.variant.name))
+        throw new ChatVariantUnsupportedError(
+          selection.variant.name,
+          "opencode did not offer this variant",
+        );
+    }
+    if (options.forDispatch) this.#prepared = selection;
   }
 
   async setReasoning(level: string): Promise<void> {
@@ -319,9 +335,10 @@ export class OpenCodeDriver implements ChatDriver {
           id: current.id,
           name: existing !== null && sameModelRef(existing, current) ? existing.name : current.id,
         },
+        variant: current.variant ?? null,
       });
     } catch {
-      if (!this.#closed) this.timeline.setState({ model: null });
+      if (!this.#closed) this.timeline.setState({ model: null, variant: undefined });
     }
   }
 
@@ -345,12 +362,39 @@ export class OpenCodeDriver implements ChatDriver {
         selection.level,
         "opencode models have no thinking levels in this build",
       );
-    if (prepared !== null && !sameModelRef(prepared, selection.model))
+    if (
+      prepared !== null &&
+      (!sameModelRef(prepared.model, selection.model) ||
+        variantKeyOf(prepared.variant) !== variantKeyOf(selection.variant))
+    )
       throw new ChatRefusalError("opencode has not confirmed this turn's selection");
     const current = await this.#sessionModel();
     const model = await this.#offeredModel(selection.model);
-    if (!sameModelRef(current, selection.model)) await this.#switchModel(selection.model);
-    if (!this.#closed) this.timeline.setState({ model });
+    if (selection.variant?.kind === "named") {
+      if (model.variants === undefined)
+        throw new ChatUnavailableError(
+          "opencode has not confirmed this model's variants",
+          "turn-unconfirmed",
+        );
+      if (!model.variants.includes(selection.variant.name))
+        throw new ChatVariantUnsupportedError(
+          selection.variant.name,
+          "opencode did not offer this variant",
+        );
+    }
+    const switchNeeded =
+      !sameModelRef(current, selection.model) ||
+      (selection.variant !== undefined &&
+        variantKeyOf(selection.variant) !== variantKeyOf(current.variant));
+    if (switchNeeded) await this.#switchModel(selection.model, selection.variant);
+    if (!this.#closed) {
+      const variant = variantAfterSelection(current, selection);
+      this.timeline.setState({
+        model,
+        variant,
+      });
+      this.#request.onSelectionApplied?.(selection);
+    }
   }
 
   /**
@@ -358,7 +402,7 @@ export class OpenCodeDriver implements ChatDriver {
    * The ref is narrowed to what Corral compares; a variant is deliberately not carried, because the
    * decision is whether a switch is needed at all.
    */
-  async #sessionModel(): Promise<ChatModelRef> {
+  async #sessionModel(): Promise<SessionModel> {
     let body: unknown;
     try {
       body = await this.#json("GET", `/api/session/${encodeURIComponent(this.#session())}`);
@@ -398,14 +442,20 @@ export class OpenCodeDriver implements ChatDriver {
   }
 
   /** `POST …/model` with the ref shape OpenCode documents; `204` is the only success. */
-  async #switchModel(model: ChatModelRef): Promise<void> {
+  async #switchModel(model: ChatModelRef, variant: ChatVariantChoice | undefined): Promise<void> {
     if (model.provider === null)
       throw new ChatModelUnsupportedError(model, "opencode models need a provider");
     try {
       await this.#json(
         "POST",
         `/api/session/${encodeURIComponent(this.#session())}/model`,
-        { model: { id: model.id, providerID: model.provider } },
+        {
+          model: {
+            id: model.id,
+            providerID: model.provider,
+            ...(variant?.kind === "named" ? { variant: variant.name } : {}),
+          },
+        },
         204,
       );
     } catch (error) {
@@ -950,7 +1000,13 @@ function catalogOf(body: unknown): { models: ChatModel[]; windows: Map<string, n
     if (provider === undefined || id === undefined) continue;
     if (recordField(entry, "enabled") === false) continue;
     const name = stringField(entry, "name");
-    models.push({ provider, id, name: name === undefined || name === "" ? id : name });
+    const variants = variantNames(recordField(entry, "variants"));
+    models.push({
+      provider,
+      id,
+      name: name === undefined || name === "" ? id : name,
+      ...(variants === undefined ? {} : { variants }),
+    });
     const context = recordField(recordField(entry, "limit"), "context");
     if (typeof context !== "number" || !Number.isInteger(context) || context <= 0) continue;
     windows.set(`${provider}/${id}`, context);
@@ -962,19 +1018,53 @@ function sameModelRef(left: ChatModelRef, right: ChatModelRef): boolean {
   return left.provider === right.provider && left.id === right.id;
 }
 
+/** The native session's model, with the variant it currently has if OpenCode reports one. */
+type SessionModel = ChatModelRef & { variant?: string };
+
 /**
  * The model a `GET /api/session/:id` body reports, in the same keys a `Model.Ref` uses. The body is
  * `{data: {model}}` or the session itself; the model keys follow a catalog entry (`id`/`modelID`,
- * `providerID`/`provider`). A variant is ignored: it is the terminal's setting, not part of the
- * identity the switch decision compares.
+ * `providerID`/`provider`). An omitted variant is the native `Default`, a named one is the
+ * terminal's current overlay; both are part of what a chat attach must preserve.
  */
-function sessionModelOf(body: unknown): ChatModelRef | undefined {
+function sessionModelOf(body: unknown): SessionModel | undefined {
   const data = recordField(body, "data") ?? body;
   const model = recordField(data, "model");
   const provider = stringField(model, "providerID") ?? stringField(model, "provider");
   const id = stringField(model, "id") ?? stringField(model, "modelID");
   if (provider === undefined || id === undefined) return undefined;
-  return { provider, id };
+  const variant = stringField(model, "variant");
+  return { provider, id, ...(variant === undefined || variant === "" ? {} : { variant }) };
+}
+
+/** A comparable form for a variant, with the native Default as its own value. */
+function variantKeyOf(variant: ChatVariantChoice | string | undefined): string {
+  if (variant === undefined) return "";
+  if (typeof variant === "string") return variant;
+  return variant.kind === "named" ? variant.name : "\u0000default";
+}
+
+/**
+ * The variant the session has after a prompt's selection: an explicit choice is what was sent, a
+ * model-only choice starts at Default, and an omitted variant leaves the terminal's current one.
+ */
+function variantAfterSelection(
+  current: SessionModel,
+  selection: ChatModelSelection,
+): string | null {
+  if (selection.variant?.kind === "named") return selection.variant.name;
+  if (selection.variant?.kind === "default") return null;
+  if (sameModelRef(current, selection.model)) return current.variant ?? null;
+  return null;
+}
+
+/**
+ * The names of a model's variants, without their overlays. OpenCode reports them as an object keyed
+ * by name; a custom variant may change anything in the request, so nothing but the name is exposed.
+ */
+function variantNames(value: unknown): string[] | undefined {
+  if (!isRecord(value)) return undefined;
+  return Object.keys(value).filter((name) => name !== "");
 }
 
 function stringField(value: unknown, key: string): string | undefined {
@@ -1012,6 +1102,7 @@ export const openCodeChatDriver: ChatDriverRegistration = {
     approvals: true,
     modelSwitch: true,
     reasoningLevels: false,
+    variants: true,
     terminalView: "both-live",
   },
   args: openCodeChatArgs,

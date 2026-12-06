@@ -106,6 +106,12 @@ export const MIGRATIONS: readonly Migration[] = [
     if (!tableHasColumn(db, "chat_thinking_memory", "confirmed"))
       db.exec("ALTER TABLE chat_thinking_memory ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0");
   },
+  // OpenCode's remembered setting is a named variant or its explicit Default, not a thinking
+  // level. A row carries one or the other; the empty level marks a variant row.
+  (db) => {
+    if (!tableHasColumn(db, "chat_thinking_memory", "variant"))
+      db.exec("ALTER TABLE chat_thinking_memory ADD COLUMN variant TEXT");
+  },
 ];
 
 /** Whether `table` already has `column`; the guard a conditional schema step writes. */

@@ -17,6 +17,7 @@ import { ModelPreferencesStore } from "../models/model-preferences.ts";
 import { ModelCatalogService } from "../models/model-catalog.ts";
 import { ChatService } from "../chat/chat-service.ts";
 import type { ChatDriverRegistry, ChatTimeouts } from "../chat/chat-driver.ts";
+import type { ClaudeSdk } from "../chat/claude-driver.ts";
 import { SqliteChatChoices } from "../chat/sqlite-chat-choices.ts";
 import { ChangesService } from "../changes/changes-service.ts";
 import { PullRequestStore } from "../changes/pull-request-store.ts";
@@ -77,6 +78,8 @@ export function startServer(options: {
   pullRequestTimeoutMs?: number;
   /** Metadata process deadline; tests shorten it against isolated fake CLIs. */
   modelCatalogTimeoutMs?: number;
+  /** Test seam for Claude's SDK metadata probe; production uses the installed Agent SDK. */
+  claudeSdk?: ClaudeSdk;
   /** Test barrier for the reserved OpenCode terminal launch. */
   beforeOpenCodeTerminal?: (sessionId: string) => Promise<void>;
 }): Promise<RunningServer> {
@@ -157,6 +160,7 @@ export function startServer(options: {
     ...(options.modelCatalogTimeoutMs === undefined
       ? {}
       : { timeoutMs: options.modelCatalogTimeoutMs }),
+    ...(options.claudeSdk === undefined ? {} : { claudeSdk: options.claudeSdk }),
   });
   // Known once the server listens, which is before any session starts.
   let httpOrigin = "";
