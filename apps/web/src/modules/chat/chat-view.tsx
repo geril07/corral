@@ -1,6 +1,10 @@
 import type { ChatStore } from "@corral/client/chat-store";
 import { describeError } from "@corral/client/rpc-errors";
-import type { ChatAnswer, ChatQueueStatus } from "@corral/protocol/chat";
+import {
+  chatVariantMessageFailure,
+  type ChatAnswer,
+  type ChatQueueStatus,
+} from "@corral/protocol/chat";
 import type { AgentKind, ChatSendMode } from "@corral/protocol/rpc";
 import {
   useCallback,
@@ -46,6 +50,23 @@ import {
 
 /** How the composer turns its text into a `chat.send` while a turn runs. */
 export type ChatSend = (text: string, mode: ChatSendMode) => Promise<void>;
+
+const queueLabels: Record<ChatQueueStatus, string> = {
+  queued: "Queued",
+  sending: "Sending",
+  accepted: "Accepted",
+  undelivered: "Not sent",
+  uncertain: "Delivery unknown",
+  "uncertain-idle": "Delivery unknown",
+  "boundary-unknown": "Turn outcome unknown",
+  "boundary-unverified": "Turn outcome unknown",
+  "accepted-idle": "Turn outcome unknown",
+  completed: "Accepted",
+};
+
+function describeTurn(...parts: Array<string | undefined>): string {
+  return parts.filter((part): part is string => part !== undefined && part !== "").join(" · ");
+}
 
 export interface ChatViewProps {
   store: ChatStore;
@@ -288,14 +309,8 @@ export function ChatView({
   const runningLevel = levelText(runningLevelKey);
   const nextModel = chosenName ?? nextChoice?.model.id ?? "the selected model";
   const runningModel = applied?.name ?? applied?.id ?? "the running model";
-  const describeTurn = (...parts: Array<string | undefined>) =>
-    parts.filter((part): part is string => part !== undefined && part !== "").join(" · ");
-  const nextTurnDescription = modelDiffers
-    ? describeTurn(nextModel, levelDiffers || variantDiffers ? nextLevel : undefined)
-    : describeTurn(nextLevel) || nextModel;
-  const runningTurnDescription = modelDiffers
-    ? describeTurn(runningModel, levelDiffers || variantDiffers ? runningLevel : undefined)
-    : describeTurn(runningLevel) || runningModel;
+  const nextTurnDescription = describeTurn(nextModel, nextLevel);
+  const runningTurnDescription = describeTurn(runningModel, runningLevel);
   // A choice made through the picker replaces the action the bar promised; a bar that outlived the
   // running turn has nothing left to steer either. Typing and sending clear it above.
   const selectionSignature =
@@ -357,13 +372,38 @@ export function ChatView({
 
   // Every row still in the server's queue is shown with the selection it captured; a stream from
   // before the queue became the server's has only texts, which cannot be addressed for cancelling.
-  const queueEntries: Array<{ id: string | undefined; text: string; status: ChatQueueStatus }> =
+  const queueEntries: Array<{
+    id: string | undefined;
+    text: string;
+    status: ChatQueueStatus;
+    variant?: string | undefined;
+  }> =
     snapshot.state.queue === undefined
       ? snapshot.state.followUp.map((text) => ({ id: undefined, text, status: "queued" }))
-      : snapshot.state.queue.filter((entry) => entry.status !== "completed");
+      : snapshot.state.queue
+          .filter((entry) => entry.status !== "completed")
+          .map((entry) => ({
+            id: entry.id,
+            text: entry.text,
+            status: entry.status,
+            variant:
+              entry.selection?.variant?.kind === "named" ? entry.selection.variant.name : undefined,
+          }));
   const waitingForDelivery =
     snapshot.state.turn !== "working" &&
     queueEntries.some((entry) => entry.status === "sending" || entry.status === "accepted");
+  const queueActionAvailable =
+    followUp === true &&
+    selectionIssue === null &&
+    !queueEntries.some((entry) =>
+      [
+        "uncertain",
+        "uncertain-idle",
+        "boundary-unknown",
+        "boundary-unverified",
+        "accepted-idle",
+      ].includes(entry.status),
+    );
   const hints =
     snapshot.state.steering.length + queueEntries.length > 0 || waitingForDelivery ? (
       <div className="flex flex-col gap-0.5">
@@ -378,26 +418,47 @@ export function ChatView({
             Steering: {text}
           </p>
         ))}
-        {queueEntries.map((entry, index) => (
-          <div key={entry.id ?? `follow-${index}`} className="flex min-w-0 items-center gap-1">
-            <p className="m-0 min-w-0 flex-1 truncate text-xs text-muted-foreground">
-              Queued: {entry.text}
-            </p>
-            {onCancelQueued !== undefined && entry.id !== undefined && (
-              <IconButton
-                label="Cancel this queued message"
-                icon="close"
-                size="icon-micro"
-                disabled={entry.status !== "queued"}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={(event) => {
-                  keepKeyboardInComposer(event);
-                  void cancelQueued(entry.id!);
-                }}
-              />
-            )}
-          </div>
-        ))}
+        {queueEntries.map((entry, index) => {
+          const variantFailure =
+            entry.status === "undelivered" && entry.id !== undefined && entry.variant !== undefined
+              ? snapshot.items.find(
+                  (item) =>
+                    item.kind === "error" &&
+                    item.id === `chat:queue:${entry.id}` &&
+                    (item.text === chatVariantMessageFailure(entry.variant!, "unconfirmed") ||
+                      item.text === chatVariantMessageFailure(entry.variant!, "unavailable")),
+                )
+              : undefined;
+          return (
+            <div key={entry.id ?? `follow-${index}`} className="flex min-w-0 flex-col">
+              {variantFailure?.kind === "error" && (
+                <p role="status" className="m-0 text-xs text-muted-foreground">
+                  {variantFailure.text}
+                </p>
+              )}
+              <div className="flex min-w-0 items-start gap-1">
+                <p className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                  {queueLabels[entry.status]}: {entry.text}
+                </p>
+                <IconButton
+                  label="Cancel this queued message"
+                  icon="close"
+                  size="icon-micro"
+                  disabled={
+                    entry.status !== "queued" ||
+                    entry.id === undefined ||
+                    onCancelQueued === undefined
+                  }
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    keepKeyboardInComposer(event);
+                    void cancelQueued(entry.id!);
+                  }}
+                />
+              </div>
+            </div>
+          );
+        })}
       </div>
     ) : undefined;
 
@@ -485,8 +546,14 @@ export function ChatView({
                 className="flex flex-wrap items-center gap-2 rounded-md border border-border px-2 py-1.5 text-xs"
               >
                 <span className="min-w-0 text-muted-foreground">
-                  The next turn is set to {nextTurnDescription}; the running turn is on{" "}
-                  {runningTurnDescription}.
+                  {applied === null ? (
+                    "Running model unknown."
+                  ) : (
+                    <>
+                      The next turn is set to {nextTurnDescription}; the running turn is on{" "}
+                      {runningTurnDescription}.
+                    </>
+                  )}
                 </span>
                 {applied !== null && (
                   <Button
@@ -498,14 +565,16 @@ export function ChatView({
                     Steer on {runningTurnDescription}
                   </Button>
                 )}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => void send("follow-up")}
-                >
-                  Queue on {nextTurnDescription}
-                </Button>
+                {queueActionAvailable && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void send("follow-up")}
+                  >
+                    Queue on {nextTurnDescription}
+                  </Button>
+                )}
                 <span className="ml-auto">
                   <IconButton
                     label="Dismiss; keep the text"

@@ -14,7 +14,7 @@ import type {
 } from "@corral/protocol/chat";
 import { rmSync } from "node:fs";
 import { AgentKind, type ChatSendMode } from "@corral/protocol/rpc";
-import type { ChatAnswer } from "@corral/protocol/chat";
+import { chatVariantMessageFailure, type ChatAnswer } from "@corral/protocol/chat";
 import { modelKey, modelScopeKey } from "@corral/protocol/models";
 import { CHAT_DRIVER_REGISTRY } from "./chat-drivers.ts";
 import {
@@ -42,6 +42,7 @@ import {
   ChatReasoningUnsupportedError,
   ChatRefusalError,
   ChatUnavailableError,
+  ChatVariantUnconfirmedError,
   ChatVariantUnsupportedError,
   OpenCodeInterlockError,
   messageOf,
@@ -775,7 +776,9 @@ export class ChatService {
       if (mode !== "prompt") return driver.send(text, mode).id;
       // A prompt let through under a live shared terminal runs on the native model; capturing the
       // driver's current state would send it back as Corral's own override.
-      const nativeOnly = control.selection === null && this.#sharedTerminalAttached(control);
+      const nativeOnly =
+        control.selection === null &&
+        (control.scope.kind === "opencode" || this.#sharedTerminalAttached(control));
       const entry = this.#createEntry(control, text, nativeOnly ? { selection: null } : {});
       return this.#dispatch(control, entry);
     });
@@ -1242,6 +1245,8 @@ export class ChatService {
         entry.id,
         `the queued turn could not start: ${messageOf(error)}`,
       );
+      if (error instanceof ChatVariantUnconfirmedError)
+        this.#surfaceVariantFailure(control, entry.id, error.variant, "unconfirmed");
       return;
     }
     if (issue !== null) {
@@ -1250,6 +1255,8 @@ export class ChatService {
       this.#setQueueStatus(control, entry.id, "undelivered");
       this.#haltQueue(control, { surface: true, reason: mentionOf(issue) });
       this.#surfaceQueued(control, entry.id, mentionOf(issue));
+      if (issue.variant !== undefined)
+        this.#surfaceVariantFailure(control, entry.id, issue.variant, issue.reason);
       return;
     }
     if (this.#blocked(control) || driver.state.turn === "working") return;
@@ -1948,6 +1955,20 @@ export class ChatService {
   #surfaceQueued(control: TurnControl, id: string, reason?: string): void {
     const entry = control.queue.find((candidate) => candidate.id === id);
     if (entry !== undefined) this.#surfaceEntry(control, entry, reason);
+  }
+
+  #surfaceVariantFailure(
+    control: TurnControl,
+    id: string,
+    variant: string,
+    reason: "unconfirmed" | "unavailable",
+  ): void {
+    if (control.driver.timeline.closed) return;
+    control.driver.timeline.put({
+      kind: "error",
+      id: `chat:queue:${id}`,
+      text: chatVariantMessageFailure(variant, reason),
+    });
   }
 
   #surfaceEntry(control: TurnControl, entry: ChatQueuedMessage, reason?: string): void {

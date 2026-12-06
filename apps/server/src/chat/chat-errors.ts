@@ -19,6 +19,16 @@ export class OpenCodeInterlockError extends ChatUnavailableError {
   }
 }
 
+export class ChatVariantUnconfirmedError extends ChatUnavailableError {
+  readonly variant: string;
+
+  constructor(variant: string) {
+    super("opencode has not confirmed this model's variants", "turn-unconfirmed");
+    this.name = "ChatVariantUnconfirmedError";
+    this.variant = variant;
+  }
+}
+
 /** `chat.respond` named an item that is not a request still waiting for an answer. */
 export class ChatRequestUnknownError extends Error {
   readonly requestId: string;

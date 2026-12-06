@@ -75,6 +75,14 @@ export const ChatSelectionIssue = z.object({
 });
 export type ChatSelectionIssue = z.infer<typeof ChatSelectionIssue>;
 
+/** A message-specific variant refusal, shared by the server and composer. */
+export function chatVariantMessageFailure(
+  variant: string,
+  reason: ChatSelectionIssue["reason"],
+): string {
+  return `Variant ${variant} ${reason}. Message not sent.`;
+}
+
 /** The remembered choice for a model: at most one of a level or an OpenCode variant. */
 export const ChatRememberedChoice = z.object({
   level: z.string().nullable(),

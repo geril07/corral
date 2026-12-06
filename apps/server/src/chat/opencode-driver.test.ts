@@ -364,7 +364,7 @@ test("a prepared selection switches the model before its prompt, and the catalog
   }
 });
 
-test("an empty variant offer rejects a named choice without switching or sending", async () => {
+test("an empty partial variant offer leaves a named choice unconfirmed without sending", async () => {
   const test1 = await harness();
   try {
     await until(() => test1.timeline.state.models.length > 0, "the model catalog");
@@ -377,7 +377,7 @@ test("an empty variant offer rejects a named choice without switching or sending
         },
         { forDispatch: true },
       ),
-    ).rejects.toMatchObject({ name: "ChatVariantUnsupportedError" });
+    ).rejects.toMatchObject({ name: "ChatVariantUnconfirmedError" });
     expect(await modelSwitches()).toEqual([]);
     expect(await prompts()).toEqual([]);
   } finally {
@@ -400,7 +400,7 @@ test("a malformed live variant list stays unknown rather than rejecting a missin
         },
         { forDispatch: true },
       ),
-    ).rejects.toMatchObject({ name: "ChatUnavailableError" });
+    ).rejects.toMatchObject({ name: "ChatVariantUnconfirmedError" });
     expect(await modelSwitches()).toEqual([]);
     expect(await prompts()).toEqual([]);
   } finally {
@@ -418,7 +418,7 @@ test("a selection with no offered model never reaches the session and leaves no 
     });
     const failure = await receipt.outcome;
     expect(failure?.name).toBe("ChatRefusalError");
-    expect(failure?.message).toContain("did not offer this model");
+    expect(failure?.message).toContain("the selected model was not confirmed");
     await until(
       () =>
         items(test1.timeline).some(
@@ -595,7 +595,7 @@ test("a named variant the model does not offer is refused before the prompt", as
       variant: { kind: "named" as const, name: "not-offered" },
     };
     await expect(test1.driver.prepareSelection(selection, { forDispatch: true })).rejects.toThrow(
-      "opencode did not offer this variant",
+      "opencode has not confirmed this model's variants",
     );
     expect(await prompts()).toEqual([]);
   } finally {

@@ -13,7 +13,7 @@ import {
   ChatRefusalError,
   ChatRequestUnknownError,
   ChatUnavailableError,
-  ChatVariantUnsupportedError,
+  ChatVariantUnconfirmedError,
   messageOf,
 } from "./chat-errors.ts";
 import type {
@@ -283,8 +283,8 @@ export class OpenCodeDriver implements ChatDriver {
 
   /**
    * Validates a choice without touching the session, and holds it for the next prompt when the
-   * service says this is the dispatch. The catalog read is the refusal: a model OpenCode does not
-   * offer is reported here, before any text is put on the timeline.
+   * service says this is the dispatch. A snapshot can confirm an offer, but not its absence:
+   * OpenCode does not report when asynchronous plugin discovery has settled.
    */
   async prepareSelection(
     selection: ChatModelSelection,
@@ -296,18 +296,10 @@ export class OpenCodeDriver implements ChatDriver {
         selection.level,
         "opencode models have no thinking levels in this build",
       );
-    const model = await this.#offeredModel(selection.model);
+    const model = await this.#offeredModel(selection.model, selection.variant);
     if (selection.variant?.kind === "named") {
-      if (model.variants === undefined)
-        throw new ChatUnavailableError(
-          "opencode has not confirmed this model's variants",
-          "turn-unconfirmed",
-        );
-      if (!model.variants.includes(selection.variant.name))
-        throw new ChatVariantUnsupportedError(
-          selection.variant.name,
-          "opencode did not offer this variant",
-        );
+      if (!model.variants?.includes(selection.variant.name))
+        throw new ChatVariantUnconfirmedError(selection.variant.name);
     }
     if (options.forDispatch) this.#prepared = selection;
   }
@@ -370,18 +362,10 @@ export class OpenCodeDriver implements ChatDriver {
     )
       throw new ChatRefusalError("opencode has not confirmed this turn's selection");
     const current = await this.#sessionModel();
-    const model = await this.#offeredModel(selection.model);
+    const model = await this.#offeredModel(selection.model, selection.variant);
     if (selection.variant?.kind === "named") {
-      if (model.variants === undefined)
-        throw new ChatUnavailableError(
-          "opencode has not confirmed this model's variants",
-          "turn-unconfirmed",
-        );
-      if (!model.variants.includes(selection.variant.name))
-        throw new ChatVariantUnsupportedError(
-          selection.variant.name,
-          "opencode did not offer this variant",
-        );
+      if (!model.variants?.includes(selection.variant.name))
+        throw new ChatVariantUnconfirmedError(selection.variant.name);
     }
     const switchNeeded =
       !sameModelRef(current, selection.model) ||
@@ -422,14 +406,18 @@ export class OpenCodeDriver implements ChatDriver {
     return model;
   }
 
-  /** The catalog entry for a choice, or a refusal: this build only offers what OpenCode lists. */
-  async #offeredModel(model: ChatModelRef): Promise<ChatModel> {
+  /** A snapshot confirms a model's presence, never that a missing plugin model was removed. */
+  async #offeredModel(
+    model: ChatModelRef,
+    variant: ChatVariantChoice | undefined,
+  ): Promise<ChatModel> {
     if (model.provider === null)
       throw new ChatModelUnsupportedError(model, "opencode models need a provider");
     let models: ChatModel[];
     try {
       models = (await this.#catalog()).models;
     } catch (error) {
+      if (variant?.kind === "named") throw new ChatVariantUnconfirmedError(variant.name);
       throw new ChatUnavailableError(
         `opencode could not confirm its model list: ${messageOf(error)}`,
         "turn-unconfirmed",
@@ -437,8 +425,10 @@ export class OpenCodeDriver implements ChatDriver {
     }
     if (!this.#closed) this.timeline.setState({ models });
     const offered = models.find((entry) => sameModelRef(entry, model));
+    if (offered === undefined && variant?.kind === "named")
+      throw new ChatVariantUnconfirmedError(variant.name);
     if (offered === undefined)
-      throw new ChatModelUnsupportedError(model, "opencode did not offer this model");
+      throw new ChatUnavailableError("the selected model was not confirmed", "turn-unconfirmed");
     return offered;
   }
 

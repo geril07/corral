@@ -326,6 +326,64 @@ test("an OpenCode steer keeps the running model, while the queued turn starts on
   }
 });
 
+test("an OpenCode follow-up keeps its captured variant after a later choice", async () => {
+  const { api, session } = await openCodeTask("ask");
+  const waiting = await untilChat(
+    api,
+    session.id,
+    (view) => itemOf(view, "user-request")?.status === "pending",
+    "the first turn's permission request",
+  );
+  const model = { provider: "stub", id: "stub-model" };
+  await api.chat.setModel({
+    sessionId: session.id,
+    model,
+    variant: { kind: "named", name: "high" },
+  });
+  await api.chat.send({ sessionId: session.id, text: "queued variant", mode: "follow-up" });
+  const captured = await untilChat(
+    api,
+    session.id,
+    (view) => view.state.queue?.some((entry) => entry.text === "queued variant") === true,
+    "the captured variant",
+  );
+  expect(
+    captured.state.queue?.find((entry) => entry.text === "queued variant")?.selection,
+  ).toMatchObject({ model, variant: { kind: "named", name: "high" } });
+  await api.chat.setModel({
+    sessionId: session.id,
+    model,
+    variant: { kind: "named", name: "balanced" },
+  });
+  expect(await modelSwitches()).toEqual([]);
+  await api.chat.respond({
+    sessionId: session.id,
+    requestId: itemOf(waiting, "user-request")!.id,
+    value: "once",
+  });
+  const settled = await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.state.turn === "settled" &&
+      view.items.some((item) => item.kind === "user-message" && item.text === "queued variant"),
+    "the queued variant turn",
+  );
+  const entries = await openCodeJournal();
+  const switched = entries.findIndex(
+    (entry) =>
+      entry["action"] === "model-switch" &&
+      isRecord(entry["model"]) &&
+      entry["model"]["variant"] === "high",
+  );
+  const prompted = entries.findIndex(
+    (entry) => entry["action"] === "prompt" && entry["text"] === "queued variant",
+  );
+  expect(switched).toBeGreaterThanOrEqual(0);
+  expect(switched).toBeLessThan(prompted);
+  expect(settled.state.selection?.variant).toEqual({ kind: "named", name: "balanced" });
+});
+
 test("an OpenCode launch and later turn distinguish a named variant from explicit Default", async () => {
   const project = (await addProject(server)).project;
   const api = await server.rpc();
@@ -473,6 +531,109 @@ test("a native OpenCode launch sends its first prompt once without a live catalo
   ).toHaveLength(1);
   expect(await modelSwitches()).toEqual([]);
 }, 20_000);
+
+test("a later ordinary OpenCode send inherits native state without a live catalog", async () => {
+  const { api, session } = await openCodeTask("first native turn");
+  await untilChat(
+    api,
+    session.id,
+    (view) => view.state.turn === "settled" && (view.state.queue?.length ?? 0) === 0,
+    "the first native turn",
+  );
+  await fakeScenario("catalog-mode", "error");
+  await api.chat.send({ sessionId: session.id, text: "later native turn", mode: "prompt" });
+  const settled = await untilChat(
+    api,
+    session.id,
+    (view) =>
+      view.state.turn === "settled" &&
+      view.items.some((item) => item.kind === "user-message" && item.text === "later native turn"),
+    "the later native turn",
+  );
+  expect(settled.state.selection).toBeNull();
+  expect((await promptsOf()).filter((entry) => entry["text"] === "later native turn")).toEqual([
+    expect.objectContaining({
+      sessionID: session.agentSessionId,
+      modelOverride: null,
+      variantOverride: null,
+    }),
+  ]);
+  expect(await modelSwitches()).toEqual([]);
+}, 20_000);
+
+test.each(["empty", "single-variant"] as const)(
+  "a partial OpenCode %s snapshot leaves the remembered variant unconfirmed and unsent",
+  async (mode) => {
+    const model = { provider: "stub", id: "stub-model" };
+    const scope = { kind: "opencode" as const, profileId: null };
+    seedConfirmedVariant(server.dataDir, scope, model, { kind: "named", name: "high" });
+    await fakeScenario("catalog-mode", mode);
+    const project = (await addProject(server)).project;
+    const api = await server.rpc();
+    const task = await api.tasks.create({
+      projectId: project.id,
+      prompt: `partial ${mode}`,
+      agent: { kind: "opencode", view: "chat", expectedModel: model },
+      workspace: { type: "new-branch" },
+    });
+    const session = (await sessionsOf(api)).find((each) => each.id === task.primarySessionId)!;
+    const refused = await untilChat(
+      api,
+      session.id,
+      (view) =>
+        view.state.queue?.some(
+          (entry) => entry.text === `partial ${mode}` && entry.status === "undelivered",
+        ) === true,
+      "the unconfirmed variant prompt",
+    );
+    expect(refused.state.selectionIssue).toEqual({ variant: "high", reason: "unconfirmed" });
+    expect(
+      refused.state.queue?.find((entry) => entry.text === `partial ${mode}`)?.selection,
+    ).toMatchObject({ model, variant: { kind: "named", name: "high" } });
+    expect(
+      refused.items.some(
+        (item) =>
+          item.kind === "error" && item.text === "Variant high unconfirmed. Message not sent.",
+      ),
+    ).toBe(true);
+    expect(await api.models.thinking({ scope, model })).toEqual({
+      level: null,
+      variant: { kind: "named", name: "high" },
+    });
+    expect((await promptsOf()).filter((entry) => entry["text"] === `partial ${mode}`)).toEqual([]);
+    await fakeScenario("catalog-mode", "normal");
+    await api.sessions.stop({ id: session.id });
+    await api.sessions.restart({ id: session.id, size: SIZE });
+    await untilChat(
+      api,
+      session.id,
+      (view) =>
+        view.state.queue?.some(
+          (entry) => entry.text === `partial ${mode}` && entry.status === "undelivered",
+        ) === true && view.state.models.some((candidate) => candidate.variants?.includes("high")),
+      "the preserved initial prompt after recovery",
+    );
+    expect((await promptsOf()).filter((entry) => entry["text"] === `partial ${mode}`)).toEqual([]);
+    await api.chat.send({ sessionId: session.id, text: `new ${mode}`, mode: "prompt" });
+    await untilChat(
+      api,
+      session.id,
+      (view) =>
+        view.state.turn === "settled" &&
+        view.items.some((item) => item.kind === "user-message" && item.text === `new ${mode}`),
+      "a new prompt after a positive offer",
+    );
+    expect((await promptsOf()).filter((entry) => entry["text"] === `new ${mode}`)).toHaveLength(1);
+    expect((await modelSwitches()).at(-1)).toMatchObject({
+      model: { id: "stub-model", providerID: "stub", variant: "high" },
+    });
+    expect(await api.models.thinking({ scope, model })).toEqual({
+      level: null,
+      variant: { kind: "named", name: "high" },
+    });
+  },
+  20_000,
+);
 
 test.each(["expected", "explicit-variant", "remembered-variant"] as const)(
   "an OpenCode %s launch remains unsent when the live catalog is unavailable",
@@ -702,7 +863,7 @@ test("an unoffered pre-start model refuses the first prompt instead of sending i
         (item) =>
           item.kind === "error" &&
           item.text.includes("stream please") &&
-          item.text.includes("did not offer this model"),
+          item.text.includes("the selected model was not confirmed"),
       ),
     "the refused initial prompt",
   );
@@ -1257,7 +1418,7 @@ test("frontend exit during a lost model switch keeps the shared generation guard
   }
 });
 
-test("an unavailable OpenCode model refuses the next send instead of using the old model", async () => {
+test("an unconfirmed OpenCode model refuses the next send instead of using the old model", async () => {
   const { api, session } = await openCodeTask("stream please");
   await untilChat(
     api,
@@ -1267,10 +1428,10 @@ test("an unavailable OpenCode model refuses the next send instead of using the o
   );
   await expect(
     api.chat.setModel({ sessionId: session.id, model: { provider: "stub", id: "missing-model" } }),
-  ).rejects.toMatchObject({ code: "CHAT_MODEL_UNSUPPORTED" });
+  ).rejects.toMatchObject({ code: "CHAT_UNAVAILABLE" });
   await expect(
     api.chat.send({ sessionId: session.id, text: "draft stays here", mode: "prompt" }),
-  ).rejects.toMatchObject({ code: "CHAT_MODEL_UNSUPPORTED" });
+  ).rejects.toMatchObject({ code: "CHAT_UNAVAILABLE" });
   const view = await untilChat(api, session.id, () => true, "the refused selection");
   expect(view.state.selection).toEqual({
     model: { provider: "stub", id: "missing-model" },
@@ -1445,6 +1606,18 @@ test("a prompt-free OpenCode terminal task continues in chat and returns on a ne
   await client.waitForScreen("fake opencode accepted prompt from the terminal: 200");
   await expect.poll(async () => (await current())?.status?.state, { timeout: 10_000 }).toBe("idle");
   expect((await promptsOf()).map((entry) => entry["text"])).toEqual(["from the terminal"]);
+  await expect
+    .poll(
+      async () => {
+        const entries = await openCodeJournal();
+        const prompt = entries.findIndex(
+          (entry) => entry["action"] === "prompt" && entry["text"] === "from the terminal",
+        );
+        return prompt >= 0 && entries.slice(prompt + 1).some((entry) => entry["action"] === "idle");
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(true);
 
   const handed = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
   expect(handed).toMatchObject({
