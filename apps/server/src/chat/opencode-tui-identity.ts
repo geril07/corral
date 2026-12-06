@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { parse, type ParseError } from "jsonc-parser";
 
 /** A plugin directory OpenCode resolves through its package.json `exports["./tui"]`. */
 const PACKAGE = { name: "corral-tui-identity" };
@@ -16,9 +17,14 @@ const PLUGIN_SOURCE = new URL("./opencode-tui-identity-plugin/tui.js", import.me
  *
  * `OPENCODE_CLI_CONFIG_CONTENT` **replaces** the CLI config's `plugins` array (measured on 2.4.2):
  * sending only Corral's entry silently dropped a pre-existing plugin. The overlay therefore
- * re-emits every entry from the user's own CLI config, or from an inline value already in the
- * launch environment, and never writes the user's file. That the plugin loads is a property of the
- * real CLI; Corral's fake-agent tests only prove the environment it receives.
+ * re-emits the effective array: the inline array when it has one, else the file's array, including
+ * the legacy `tui.json` migration the native loader performs when `cli.json` is absent. It spreads
+ * the existing inline settings and never writes the user's file. Project-discovered plugins are a
+ * separate native mechanism and are not re-emitted.
+ *
+ * The native loader parses JSONC with trailing commas; this overlay uses the same parser, because
+ * a stricter JSON.parse would turn a valid config into an identity-unknown launch. If the
+ * effective array cannot be established, injection is disabled rather than risking a plugin loss.
  */
 export class OpenCodeTuiIdentity {
   readonly #pluginDir: string | undefined;
@@ -46,7 +52,7 @@ export class OpenCodeTuiIdentity {
    */
   launch(env: Record<string, string>): { env: Record<string, string> } | undefined {
     if (this.#pluginDir === undefined) return undefined;
-    const config = cliConfig(env);
+    const config = effectiveConfig(env);
     if (config === undefined) return undefined;
     const entry = { package: this.#pluginDir };
     if (config.plugins.some((plugin) => pluginEntry(plugin) === this.#pluginDir)) return undefined;
@@ -68,60 +74,96 @@ function installFile(directory: string, name: string, source: string): void {
   renameSync(staging, target);
 }
 
-/** The effective CLI config and its plugin entries, or undefined when either cannot be trusted. */
-function cliConfig(
-  env: Record<string, string>,
-): { content: Record<string, unknown>; plugins: unknown[] } | undefined {
+interface EffectiveConfig {
+  content: Record<string, unknown>;
+  plugins: unknown[];
+}
+
+/** The effective inline settings and plugin array under the native loader's precedence. */
+function effectiveConfig(env: Record<string, string>): EffectiveConfig | undefined {
   const inline = env["OPENCODE_CLI_CONFIG_CONTENT"];
-  if (inline !== undefined && inline !== "") {
-    const parsed = parseConfig(inline);
-    return parsed === undefined ? undefined : withPlugins(parsed);
+  const inlineConfig = inline === undefined || inline === "" ? undefined : parseConfig(inline);
+  if (inline !== undefined && inline !== "" && inlineConfig === undefined) return undefined;
+
+  if (inlineConfig !== undefined && inlineConfig["plugins"] !== undefined) {
+    const plugins = inlineConfig["plugins"];
+    return Array.isArray(plugins) ? { content: inlineConfig, plugins: [...plugins] } : undefined;
   }
-  const configDir =
+
+  const filePlugins = filePluginArray(env);
+  if (filePlugins === undefined) return undefined;
+  return inlineConfig === undefined
+    ? { content: {}, plugins: filePlugins }
+    : { content: inlineConfig, plugins: filePlugins };
+}
+
+/** The plugin array the native file loader would use, including its `tui.json` fallback. */
+function filePluginArray(env: Record<string, string>): unknown[] | undefined {
+  const directory =
     env["OPENCODE_CONFIG_DIR"] ??
     (env["XDG_CONFIG_HOME"] === undefined
       ? join(env["HOME"] ?? homedir(), ".config", "opencode")
       : join(env["XDG_CONFIG_HOME"], "opencode"));
-  const file = join(configDir, "cli.json");
-  if (!existsSync(file)) return { content: {}, plugins: [] };
-  let text: string;
+  const cli = join(directory, "cli.json");
+  if (existsSync(cli)) {
+    const config = readConfig(cli);
+    if (config === undefined) return undefined;
+    const plugins = config["plugins"];
+    return plugins === undefined ? [] : Array.isArray(plugins) ? [...plugins] : undefined;
+  }
+  const legacy = join(directory, "tui.json");
+  if (!existsSync(legacy)) return [];
+  const config = readConfig(legacy);
+  return config === undefined ? undefined : legacyPlugins(config);
+}
+
+function readConfig(path: string): Record<string, unknown> | undefined {
   try {
-    text = readFileSync(file, "utf8");
+    return parseConfig(readFileSync(path, "utf8"));
   } catch {
     return undefined;
   }
-  const parsed = parseConfig(text);
-  return parsed === undefined ? undefined : withPlugins(parsed);
+}
+
+function parseConfig(text: string): Record<string, unknown> | undefined {
+  const errors: ParseError[] = [];
+  const value: unknown = parse(text, errors, { allowTrailingComma: true });
+  return errors.length === 0 && isRecord(value) ? value : undefined;
 }
 
 /**
- * `cli.json` is JSONC, but a conservative parse is intentional: a comment this parser does not
- * understand makes identity unknown for that launch, while a wrong guess could erase a plugin.
+ * The native migration turns `tui.json`'s `plugin` specs and `plugin_enabled` map into the cli
+ * `plugins` array. Reproducing that here keeps a legacy config's plugins when `cli.json` is still
+ * absent; a shape this cannot read disables injection instead of guessing.
  */
-function parseConfig(text: string): Record<string, unknown> | undefined {
-  try {
-    const value: unknown = JSON.parse(text);
-    return isRecord(value) ? value : undefined;
-  } catch {
-    return undefined;
+function legacyPlugins(config: Record<string, unknown>): unknown[] | undefined {
+  const specs = config["plugin"];
+  const enabled = config["plugin_enabled"];
+  if (specs !== undefined && !Array.isArray(specs)) return undefined;
+  if (enabled !== undefined && !isRecord(enabled)) return undefined;
+  const plugins: unknown[] = [];
+  for (const spec of specs ?? []) {
+    if (typeof spec === "string") {
+      plugins.push(spec);
+      continue;
+    }
+    if (!Array.isArray(spec) || typeof spec[0] !== "string" || !isRecord(spec[1])) return undefined;
+    plugins.push({ package: spec[0], options: spec[1] });
   }
+  for (const [id, on] of Object.entries(enabled ?? {})) {
+    if (typeof on !== "boolean") return undefined;
+    plugins.push(on ? id : `-${id}`);
+  }
+  return plugins;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function withPlugins(
-  content: Record<string, unknown>,
-): { content: Record<string, unknown>; plugins: unknown[] } | undefined {
-  const plugins = content["plugins"];
-  if (plugins === undefined) return { content, plugins: [] };
-  return Array.isArray(plugins) ? { content, plugins: [...plugins] } : undefined;
-}
-
 function pluginEntry(value: unknown): string | undefined {
   if (typeof value === "string") return value.startsWith("-") ? undefined : value;
-  if (typeof value !== "object" || value === null) return undefined;
-  const target = Reflect.get(value, "package");
+  if (!isRecord(value)) return undefined;
+  const target = value["package"];
   return typeof target === "string" ? target : undefined;
 }

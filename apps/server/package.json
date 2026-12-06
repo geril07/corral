@@ -15,6 +15,7 @@
     "@orpc/server": "catalog:",
     "@xterm/addon-serialize": "catalog:",
     "@xterm/headless": "catalog:",
+    "jsonc-parser": "3.3.1",
     "node-pty": "catalog:",
     "smol-toml": "catalog:",
     "ws": "catalog:",

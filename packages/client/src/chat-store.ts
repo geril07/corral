@@ -18,8 +18,8 @@ import { Store, type ReadableStore } from "./store.ts";
 export interface ChatSource {
   /** The connection the store follows: it watches while connected and asks again when it returns. */
   readonly state: ReadableStore<ConnectionState>;
-  /** `chat.watch`; `after` is the last sequence the store applied. */
-  watch(input: ChatWatchInput): Promise<AsyncIterable<ChatStreamMessage>>;
+  /** `chat.watch`; `after` is the last sequence the store applied. The signal ends the stream. */
+  watch(input: ChatWatchInput, signal?: AbortSignal): Promise<AsyncIterable<ChatStreamMessage>>;
 }
 
 export interface ChatStore extends ReadableStore<ChatStoreSnapshot> {
@@ -49,6 +49,8 @@ export function createChatStore(source: ChatSource, sessionId: SessionId): ChatS
   const store = new Store<ChatStoreSnapshot>(initialChatSnapshot);
   /** The follow allowed to write; a reconnect or `close` replaces it and earlier ones go quiet. */
   let following: object | undefined;
+  /** The in-flight watch; dropping the token is not enough, the iterator must be cancelled too. */
+  let activeWatch: AbortController | undefined;
 
   async function follow(token: object): Promise<void> {
     try {
@@ -75,16 +77,24 @@ export function createChatStore(source: ChatSource, sessionId: SessionId): ChatS
     const { sequence } = store.getSnapshot();
     const input: ChatWatchInput =
       resyncing || sequence === null ? { sessionId } : { sessionId, after: sequence };
+    const controller = new AbortController();
+    activeWatch = controller;
     let gap = false;
     try {
-      const messages = await source.watch(input);
-      if (following !== token) return { type: "interrupted" };
+      const messages = await source.watch(input, controller.signal);
+      if (following !== token) {
+        controller.abort();
+        return { type: "interrupted" };
+      }
       // The call was accepted, so a failure from the previous attempt is no longer the situation.
       if (store.getSnapshot().failure !== null) {
         store.set({ ...store.getSnapshot(), failure: null });
       }
       for await (const message of messages) {
-        if (following !== token) return { type: "interrupted" };
+        if (following !== token) {
+          controller.abort();
+          return { type: "interrupted" };
+        }
         const applied = applyChatMessage(store.getSnapshot(), message);
         if (applied.type === "resync") {
           gap = true;
@@ -101,10 +111,18 @@ export function createChatStore(source: ChatSource, sessionId: SessionId): ChatS
       console.error("chat.watch failed", failure);
       store.set({ ...store.getSnapshot(), failure });
       return { type: "failed", failure };
+    } finally {
+      if (activeWatch === controller) activeWatch = undefined;
     }
     if (following !== token) return { type: "interrupted" };
     return gap ? { type: "hole" } : { type: "ended" };
   }
+
+  const stopFollowing = () => {
+    following = undefined;
+    activeWatch?.abort();
+    activeWatch = undefined;
+  };
 
   const sync = () => {
     const connected = source.state.getSnapshot().status === "connected";
@@ -112,7 +130,7 @@ export function createChatStore(source: ChatSource, sessionId: SessionId): ChatS
       following = {};
       void follow(following);
     } else if (!connected) {
-      following = undefined;
+      stopFollowing();
     }
   };
   const unsubscribe = source.state.subscribe(sync);
@@ -123,7 +141,7 @@ export function createChatStore(source: ChatSource, sessionId: SessionId): ChatS
     getSnapshot: store.getSnapshot,
     close: () => {
       unsubscribe();
-      following = undefined;
+      stopFollowing();
     },
   };
 }

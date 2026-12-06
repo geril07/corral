@@ -1,13 +1,11 @@
-/** One page of `GET /api/session/:id/message`, as the native API answers it. */
 export interface OpenCodeMessagePage {
   data: unknown[];
   cursor?: { next?: string | null };
 }
 
 export interface OpenCodeHistory {
-  /** Oldest first, across every page that was read. */
   messages: unknown[];
-  /** False when a page failed or the page cap was reached; the caller must say the transcript is incomplete. */
+  /** False when a page failed, a full page had no continuation, or the page cap was reached. */
   complete: boolean;
   /** Why the history is incomplete, safe to show. */
   failure?: string;
@@ -19,17 +17,31 @@ export interface OpenCodeHistoryOptions {
   maxPages?: number;
 }
 
+export const OPENCODE_HISTORY_PAGE_SIZE = 200;
+
 /**
- * Reads a session's whole transcript through the native cursor contract. `order=asc` returns the
- * oldest page first (measured against the source handler); `cursor.next` continues after the last
- * message of that page. One page is not the transcript: the old driver showed only the first 200
- * messages, which hid exactly the recent answers a chat view is opened for.
+ * The native message URL for one page. `order` is only legal on the first request: the source
+ * handler rejects `cursor` and `order` together with `InvalidCursorError`, and the cursor already
+ * carries the order and direction. A continuation therefore sends the cursor alone.
+ */
+export function openCodeMessagePath(sessionId: string, cursor: string | undefined): string {
+  const params = new URLSearchParams({ limit: String(OPENCODE_HISTORY_PAGE_SIZE) });
+  if (cursor === undefined) params.set("order", "asc");
+  else params.set("cursor", cursor);
+  return `/api/session/${encodeURIComponent(sessionId)}/message?${params.toString()}`;
+}
+
+/**
+ * Reads a session's whole transcript through the native cursor contract. The native page always
+ * carries `cursor.next` for a non-empty page, so it is not a "there is more" signal: the loop stops
+ * on a short or empty page. Treating a missing `next` as completion hid the recent answers of a
+ * transcript whose page filled exactly to the limit.
  */
 export async function readOpenCodeHistory(
   readPage: (cursor: string | undefined) => Promise<unknown>,
   options: OpenCodeHistoryOptions = {},
 ): Promise<OpenCodeHistory> {
-  const pageSize = options.pageSize ?? 200;
+  const pageSize = options.pageSize ?? OPENCODE_HISTORY_PAGE_SIZE;
   const maxPages = options.maxPages ?? 50;
   const messages: unknown[] = [];
   const seen = new Set<string>();
@@ -50,8 +62,14 @@ export async function readOpenCodeHistory(
     if (parsed === undefined)
       return { messages, complete: false, failure: "the native message page was not readable" };
     messages.push(...parsed.data);
+    if (parsed.data.length < pageSize) return { messages, complete: true };
     const next = parsed.cursor?.next;
-    if (next === undefined || next === null || next === "") return { messages, complete: true };
+    if (next === undefined || next === null || next === "")
+      return {
+        messages,
+        complete: false,
+        failure: "a full native message page had no continuation",
+      };
     if (seen.has(next))
       return { messages, complete: false, failure: "the native message cursor repeated" };
     seen.add(next);

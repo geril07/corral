@@ -110,7 +110,8 @@ export function createCorralClient(options: CorralClientOptions): CorralClient {
       createChatStore(
         {
           state: connection.state,
-          watch: (input) => connection.api.chat.watch(input),
+          watch: (input, signal) =>
+            connection.api.chat.watch(input, signal === undefined ? undefined : { signal }),
         },
         sessionId,
       ),
@@ -118,7 +119,8 @@ export function createCorralClient(options: CorralClientOptions): CorralClient {
       createChatStore(
         {
           state: connection.state,
-          watch: (input) => connection.api.terminalChat.watch(input),
+          watch: (input, signal) =>
+            connection.api.terminalChat.watch(input, signal === undefined ? undefined : { signal }),
         },
         sessionId,
       ),

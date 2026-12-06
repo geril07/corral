@@ -16,6 +16,7 @@ import {
   useSyncExternalStore,
   type Dispatch,
   type MouseEvent,
+  type ReactNode,
   type SetStateAction,
   type Ref,
 } from "react";
@@ -50,7 +51,7 @@ import {
 } from "./local-links.tsx";
 
 /** How the composer turns its text into a `chat.send` while a turn runs. */
-export type ChatSend = (text: string, mode: ChatSendMode) => Promise<void>;
+export type ChatSend = (text: string, mode: ChatSendMode, submitted: string) => Promise<void>;
 
 const queueLabels: Record<ChatQueueStatus, string> = {
   queued: "Queued",
@@ -109,6 +110,15 @@ export interface ChatViewProps {
   canAbort?: boolean | undefined;
   /** False while a terminal turn runs: a send is refused rather than turned into a steer. */
   sendWhileWorking?: boolean | undefined;
+  /** False while the view cannot establish a safe target; the composer keeps text but cannot send. */
+  canSend?: boolean | undefined;
+  /**
+   * False for the terminal-backed view: the send owner clears the original draft once per attempt,
+   * so ChatView must not also clear it, and never with a replacement draft typed afterwards.
+   */
+  clearOnSend?: boolean | undefined;
+  /** Delivery or fallback state the terminal-backed view owns, shown beside its composer. */
+  deliveryNotice?: ReactNode | undefined;
   /** Local links of the messages: resolved against the task's workspace by the workspace. */
   files: ChatFiles;
   /**
@@ -144,6 +154,9 @@ export function ChatView({
   modelControls = true,
   canAbort = true,
   sendWhileWorking = true,
+  canSend = true,
+  clearOnSend = true,
+  deliveryNotice,
   files,
   memory,
   autoFocus = true,
@@ -350,7 +363,7 @@ export function ChatView({
   };
 
   const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
-    if (!sendWhileWorking && working) return;
+    if (!canSend || (!sendWhileWorking && working)) return;
     const text = draft.trim();
     if (text === "" || sending) return;
     if (mode === "steer" && steerDiffers && options.bypassSteerCheck !== true) {
@@ -362,10 +375,12 @@ export function ChatView({
     setSending(true);
     setFailure(undefined);
     try {
-      await onSend(text, mode);
-      // Acceptance removes only the submitted draft: text inserted before, between or after it
-      // stays. Any other in-place edit keeps the whole draft instead of losing what was written.
-      setDraft((current) => draftLeftAfterSend(current, submitted) ?? current);
+      await onSend(text, mode, submitted);
+      if (clearOnSend) {
+        // Acceptance removes only the submitted draft: text inserted before, between or after it
+        // stays. Any other in-place edit keeps the whole draft instead of losing what was written.
+        setDraft((current) => draftLeftAfterSend(current, submitted) ?? current);
+      }
     } catch (error) {
       // A refused send keeps the text, so the user does not type it again.
       setFailure(describeError(error));
@@ -527,6 +542,7 @@ export function ChatView({
                 <AlertDescription>{snapshot.failure.message}</AlertDescription>
               </Alert>
             )}
+            {deliveryNotice}
             {failure !== undefined && (
               <p className="m-0 text-sm text-destructive" role="alert">
                 {failure}
@@ -651,7 +667,7 @@ export function ChatView({
                     // Shift+Enter stays a newline; the textarea's own default does that.
                     if (event.shiftKey) return;
                     event.preventDefault();
-                    if (working && !sendWhileWorking) return;
+                    if (!canSend || (working && !sendWhileWorking)) return;
                     if (!working) void send("prompt");
                     else if (followUpOffered && (event.metaKey || event.ctrlKey))
                       void send("follow-up");
@@ -672,11 +688,11 @@ export function ChatView({
                     snapshot.state.model !== null && (
                       <span
                         className="flex items-center gap-1.5 px-2 text-sm text-muted-foreground"
-                        title="Last known from the terminal"
-                        aria-label={`Model ${snapshot.state.model.name}`}
+                        aria-label={`Model ${snapshot.state.model.name}, confirmed by the agent`}
                       >
                         <AgentIcon kind={agent} size="chrome" />
                         <span className="max-w-48 truncate">{snapshot.state.model.name}</span>
+                        <span className="text-xs">agent-confirmed</span>
                       </span>
                     )
                   )}
@@ -706,10 +722,9 @@ export function ChatView({
                     snapshot.state.reasoning !== null && (
                       <span
                         className="px-2 text-sm text-muted-foreground"
-                        title="Last known from the terminal"
-                        aria-label={`Reasoning ${snapshot.state.reasoning}`}
+                        aria-label={`Reasoning ${snapshot.state.reasoning}, confirmed by the agent`}
                       >
-                        {snapshot.state.reasoning}
+                        {snapshot.state.reasoning} <span className="text-xs">agent-confirmed</span>
                       </span>
                     )
                   )}
@@ -737,8 +752,13 @@ export function ChatView({
                       <Button
                         type="submit"
                         size="icon-sm"
-                        aria-label={working ? "Steer" : "Send"}
-                        disabled={draft.trim() === "" || sending || (working && !sendWhileWorking)}
+                        aria-label={working && sendWhileWorking ? "Steer" : "Send"}
+                        disabled={
+                          !canSend ||
+                          draft.trim() === "" ||
+                          sending ||
+                          (working && !sendWhileWorking)
+                        }
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={keepKeyboardInComposer}
                       >

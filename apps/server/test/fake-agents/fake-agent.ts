@@ -139,6 +139,8 @@ if (logFile) {
       CORRAL_TASK_ID: process.env["CORRAL_TASK_ID"],
       CORRAL_STATUS_URL: process.env["CORRAL_STATUS_URL"],
       CORRAL_STATUS_TOKEN: process.env["CORRAL_STATUS_TOKEN"],
+      CORRAL_TUI_IDENTITY_URL: process.env["CORRAL_TUI_IDENTITY_URL"],
+      CORRAL_TUI_IDENTITY_TOKEN: process.env["CORRAL_TUI_IDENTITY_TOKEN"],
     },
     envSentinels: Object.fromEntries(
       loggedEnvNames.map((envName) => [envName, process.env[envName]]),
@@ -391,6 +393,9 @@ function startTuiFake(): void {
     identityTimer = undefined;
   };
   if (isOpenCodeTui) {
+    // The real 2.4 TUI runs in the alternate buffer; paint there so the guard tests see the same
+    // buffer type as the probe capture.
+    process.stdout.write("\x1b[?1049h");
     drawComposer();
     process.stdout.on("resize", () => drawComposer());
     startIdentity();
@@ -490,7 +495,9 @@ function startTuiFake(): void {
       if (transcriptMode === "lazy") writeTranscriptOnce();
       if (attachedSession !== undefined && line !== "") {
         lastEcho = `fake ${name} got: ${line}`;
-        sendPrompt(line);
+        // `drop` accepts the Enter but never reaches the fake server, so a guarded send can be
+        // pending forever and the client must not claim the agent admitted it.
+        if (line !== "drop") sendPrompt(line);
         drawComposer();
         continue;
       }

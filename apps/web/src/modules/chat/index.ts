@@ -8,4 +8,5 @@ export {
   type ChatTranscriptStore,
 } from "./chat-transcript.ts";
 export { useChatSession, useChatTurn, type ChatSessionHandle } from "./use-chat-session.ts";
+export { useTerminalChatSession, type TerminalSubmission } from "./use-terminal-chat.ts";
 export { type ChatFiles } from "./local-links.tsx";

@@ -600,7 +600,7 @@ test("a busy terminal keeps its chat action discoverable but refuses it until id
     await openSeededTask("Handoff");
     const tab = page.getByRole("tab", { name: /^opencode/ });
     const menu = page.getByRole("menu", { name: "Session actions for opencode" });
-    const action = menu.getByRole("menuitem", { name: "Switch to chat" });
+    const action = menu.getByRole("menuitem", { name: "Continue in a separate chat" });
     const working = "Wait for the agent to finish in the terminal.";
     const blocked = "Answer the agent in the terminal first.";
     await expect.element(tab).toHaveAccessibleName("opencode working");

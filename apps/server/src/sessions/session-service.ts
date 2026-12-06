@@ -14,6 +14,7 @@ import type {
 import { normalizeLabel } from "@corral/protocol/label";
 import { terminalToChatRefusal } from "@corral/protocol/session-view";
 import type { StatusReport } from "@corral/protocol/status-report";
+import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { AGENTS } from "../agents/agents.ts";
 import { codexRemoteArgs } from "../agents/codex.ts";
@@ -192,6 +193,8 @@ export class SessionService {
   >();
   /** Terminal chat watches wake when a route, terminal or launch changes, not on every status. */
   readonly #tuiIdentityChanges = new ChangeFeed();
+  /** Per-run salt: a binding is opaque and cannot be reconstructed from public session facts. */
+  readonly #terminalBindingSalt = randomBytes(32);
   // Starting, stopping and removing wait for processes; one at a time keeps a session's steps in order.
   readonly #queue = new SerialQueue();
   readonly #tools: Pick<AgentToolSessions, "begin" | "revoke" | "revokeAll"> | undefined;
@@ -898,6 +901,12 @@ export class SessionService {
       terminalId: live.terminalId,
       conversationId: route.sessionID,
       server: live.openCodeServer,
+      binding: terminalBinding(
+        this.#terminalBindingSalt,
+        live.terminalId,
+        route.sessionID,
+        live.openCodeServer.url,
+      ),
     };
   }
 
@@ -1818,6 +1827,24 @@ export function adoptDiscoveredAgentSessionId(
 /** Names one leg of a session's launch as a client of the shared server (acquire/release idempotent). */
 function openCodeOwner(leg: "chat" | "terminal", sessionId: string): string {
   return `${leg}:${sessionId}`;
+}
+
+/** Stable for one target during this server run; a different terminal, conversation or server differs. */
+function terminalBinding(
+  salt: Buffer,
+  terminalId: string,
+  conversationId: string,
+  serverUrl: string,
+): string {
+  return createHash("sha256")
+    .update(salt)
+    .update("\0")
+    .update(terminalId)
+    .update("\0")
+    .update(conversationId)
+    .update("\0")
+    .update(serverUrl)
+    .digest("base64url");
 }
 
 /** The same, for the per-session Codex app-server the two legs of one session share. */

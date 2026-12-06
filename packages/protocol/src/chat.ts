@@ -384,6 +384,23 @@ export const ChatSessionState = z.object({
    * item: a compaction replaces the reading instead of adding a row to the transcript.
    */
   context: ChatContextUsage.nullable(),
+  /**
+   * Opaque identity of the conversation this terminal-backed view is showing. A client echoes it
+   * to the send procedure so a navigation between the read and the write refuses instead of
+   * submitting to a different conversation. Absent for the structured chat.
+   */
+  terminalBinding: z.string().nullable().optional(),
+  /**
+   * The agent is waiting for input in another frontend (a terminal permission or form), or `null`
+   * when that state could not be read. This view cannot answer it, so it disables Send and points
+   * back to the terminal. Absent when the driver does not report the state.
+   */
+  externalInputRequired: z.boolean().nullable().optional(),
+  /**
+   * The transcript has not been rebuilt since the native stream dropped: the visible rows are the
+   * last good read, not a live view. Cleared by a successful rebuild.
+   */
+  transcriptStale: z.boolean().optional(),
 });
 export type ChatSessionState = z.infer<typeof ChatSessionState>;
 

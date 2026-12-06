@@ -42,7 +42,7 @@ test("prefix v returns a both-live session from a focused terminal to chat, and 
   // Open the terminal: both frontends are live, and the terminal takes the keyboard.
   await prefixThen("v");
   await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
-  await expect.poll(() => screenText()).toContain("fake opencode ready");
+  await expect.poll(() => screenText()).toContain("ctrl+p commands");
   const opened = await vi.waitFor(() => {
     const found = client.sessions.getSnapshot().sessions.find((each) => each.id === session.id);
     if (found?.terminalId == null) throw new Error("the terminal is not attached yet");
@@ -78,5 +78,5 @@ test("prefix v returns a both-live session from a focused terminal to chat, and 
     return found;
   });
   expect(reopened.terminalId).not.toBe(opened.terminalId);
-  await expect.poll(() => screenText()).toContain("fake opencode ready");
+  await expect.poll(() => screenText()).toContain("ctrl+p commands");
 });

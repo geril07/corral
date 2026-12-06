@@ -30,6 +30,12 @@ export interface OpenCodeProjectionOptions {
   now: () => number;
   /** How long a permission request waits for an answer before Corral stops waiting. */
   dialogTimeoutMs: number;
+  /**
+   * Whether an assistant message's model becomes the live session model. A reader that owns the
+   * current selection (terminal-backed chat) turns this off; otherwise an old turn's model would
+   * race the agent-confirmed current value during a rebuild.
+   */
+  publishHistoryModel?: boolean;
 }
 
 /** One event of `GET /api/event`, as the server sends it. */
@@ -70,6 +76,7 @@ export class OpenCodeProjection {
   readonly #timeline: ChatTimeline;
   readonly #now: () => number;
   readonly #dialogTimeoutMs: number;
+  readonly #publishHistoryModel: boolean;
   /** The text each streamed item currently ends with, to make a replayed delta idempotent. */
   readonly #texts = new Map<string, string>();
   readonly #requests = new Map<string, PendingRequest>();
@@ -84,6 +91,7 @@ export class OpenCodeProjection {
     this.#timeline = timeline;
     this.#now = options.now;
     this.#dialogTimeoutMs = options.dialogTimeoutMs;
+    this.#publishHistoryModel = options.publishHistoryModel !== false;
   }
 
   /**
@@ -374,7 +382,8 @@ export class OpenCodeProjection {
   #loadAssistant(messageId: string, message: Record<string, unknown>): void {
     const model = modelOf(message["model"]);
     if (model !== null) {
-      this.#timeline.setState({ model, variant: variantOf(message["model"]) ?? null });
+      if (this.#publishHistoryModel)
+        this.#timeline.setState({ model, variant: variantOf(message["model"]) ?? null });
       this.#messageModels.set(messageId, { provider: model.provider, id: model.id });
     }
     this.#recordUsage(message["tokens"], model ?? this.#timeline.state.model);

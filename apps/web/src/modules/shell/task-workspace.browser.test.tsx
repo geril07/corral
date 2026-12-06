@@ -239,14 +239,14 @@ test("a single running pi tab menu offers only switching views and renaming", as
 
   await sessionTab(/^pi/).click({ button: "right" });
   const menu = page.getByRole("menu", { name: "Session actions for pi" });
-  await expect.element(menu.getByRole("menuitem", { name: "Switch to terminal" })).toBeVisible();
+  await expect.element(menu.getByRole("menuitem", { name: "Terminal" })).toBeVisible();
   expect(
     menu
       .getByRole("menuitem")
       .elements()
       .map((item) => item.textContent?.trim()),
-  ).toEqual(["Switch to terminal", "Rename…"]);
-  await menu.getByRole("menuitem", { name: "Switch to terminal" }).click();
+  ).toEqual(["Terminal", "Rename…"]);
+  await menu.getByRole("menuitem", { name: "Terminal" }).click();
   // A working turn asks first; the same pointer path then confirms in the dialog.
   await expect
     .poll(
@@ -262,7 +262,7 @@ test("a single running pi tab menu offers only switching views and renaming", as
   expect(sessionTabs().getByRole("tab").elements()).toHaveLength(1);
 
   await sessionTab(/^pi/).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Switch to chat" }).click();
+  await page.getByRole("menuitem", { name: "Continue in a separate chat" }).click();
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
   expect(sessionTabs().getByRole("tab").elements()).toHaveLength(1);
 
@@ -290,7 +290,7 @@ test("a non-active chat asks before its view switches", async () => {
 
   const second = sessionTabs().getByRole("tab").elements()[2]!;
   await userEvent.click(second, { button: "right" });
-  await page.getByRole("menuitem", { name: "Switch to terminal" }).click();
+  await page.getByRole("menuitem", { name: "Terminal" }).click();
   await expect.element(page.getByRole("alertdialog")).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
