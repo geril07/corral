@@ -112,8 +112,6 @@ export interface ChatViewProps {
   modelControls?: boolean | undefined;
   /** False while the terminal chat cannot safely interrupt: the stop control is not offered. */
   canAbort?: boolean | undefined;
-  /** False while a terminal turn runs: a send is refused rather than turned into a steer. */
-  sendWhileWorking?: boolean | undefined;
   /** False while the view cannot establish a safe target; the composer keeps text but cannot send. */
   canSend?: boolean | undefined;
   /**
@@ -159,7 +157,6 @@ export function ChatView({
   onChangeReasoning,
   modelControls = true,
   canAbort = true,
-  sendWhileWorking = true,
   canSend = true,
   clearOnSend = true,
   deliveryNotice,
@@ -210,6 +207,10 @@ export function ChatView({
           ? snapshot.state.reasoning
           : null) ?? (variants ? "Variant" : "Thinking");
   const { observe: observeReasoning, clipped: clippedReasoning } = useTruncatedText(reasoning);
+  // The read-only footer shows only a value the agent confirmed; an absent variant is not `Default`.
+  const confirmedLevel = variants
+    ? snapshot.state.variant !== undefined
+    : snapshot.state.reasoning !== null;
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<string>();
   // The bar's labels come from the live state, so a selection change cannot leave a stale promise.
@@ -370,7 +371,7 @@ export function ChatView({
   };
 
   const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
-    if (!canSend || (!sendWhileWorking && working)) return;
+    if (!canSend) return;
     const text = draft.trim();
     if (text === "" || sending) return;
     if (mode === "steer" && steerDiffers && options.bypassSteerCheck !== true) {
@@ -675,7 +676,7 @@ export function ChatView({
                     // Shift+Enter stays a newline; the textarea's own default does that.
                     if (event.shiftKey) return;
                     event.preventDefault();
-                    if (!canSend || (working && !sendWhileWorking)) return;
+                    if (!canSend) return;
                     if (!working) void send("prompt");
                     else if (followUpOffered && (event.metaKey || event.ctrlKey))
                       void send("follow-up");
@@ -700,7 +701,6 @@ export function ChatView({
                       >
                         <AgentIcon kind={agent} size="chrome" />
                         <span className="max-w-48 truncate">{snapshot.state.model.name}</span>
-                        <span className="text-xs">agent-confirmed</span>
                       </span>
                     )
                   )}
@@ -727,12 +727,16 @@ export function ChatView({
                       </span>
                     </Button>
                   ) : (
-                    snapshot.state.reasoning !== null && (
+                    confirmedLevel && (
                       <span
                         className="px-2 text-sm text-muted-foreground"
-                        aria-label={`Reasoning ${snapshot.state.reasoning}, confirmed by the agent`}
+                        aria-label={
+                          variants
+                            ? `Variant ${reasoning}, confirmed by the agent`
+                            : `Reasoning ${reasoning}, confirmed by the agent`
+                        }
                       >
-                        {snapshot.state.reasoning} <span className="text-xs">agent-confirmed</span>
+                        {reasoning}
                       </span>
                     )
                   )}
@@ -760,13 +764,8 @@ export function ChatView({
                       <Button
                         type="submit"
                         size="icon-sm"
-                        aria-label={working && sendWhileWorking ? "Steer" : "Send"}
-                        disabled={
-                          !canSend ||
-                          draft.trim() === "" ||
-                          sending ||
-                          (working && !sendWhileWorking)
-                        }
+                        aria-label={working ? "Steer" : "Send"}
+                        disabled={!canSend || draft.trim() === "" || sending}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={keepKeyboardInComposer}
                       >

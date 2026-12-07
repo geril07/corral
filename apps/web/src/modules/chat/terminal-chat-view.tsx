@@ -89,11 +89,17 @@ export function TerminalChatView({
     (entry): entry is Extract<TerminalRecoveryEntry, { kind: "attempt" }> =>
       entry.kind === "attempt" && entry.sessionId === session.id,
   );
+  const bound = binding == null ? undefined : { binding, key: draftKey(session.id, binding) };
+  const boundDraft = bound === undefined ? "" : draft.get(bound.key);
   const hiddenRecovery = recoveryEntries.filter(
     (entry) =>
-      entry.sessionId === session.id && (entry.kind === "draft" || entry.binding !== binding),
+      entry.sessionId === session.id &&
+      (entry.kind === "draft"
+        ? // The composer already shows this binding's live draft; a recovered copy of the same
+          // text is not from another conversation.
+          entry.binding !== binding || entry.text !== boundDraft
+        : entry.binding !== binding),
   );
-  const bound = binding == null ? undefined : { binding, key: draftKey(session.id, binding) };
   const draftRef = useRef(draft);
   useLayoutEffect(() => {
     draftRef.current = draft;
@@ -115,6 +121,20 @@ export function TerminalChatView({
     for (const stale of retired) draftRef.current.forget(draftKey(session.id, stale));
     const key = bound?.key;
     const boundValue = bound?.binding;
+    if (key !== undefined && boundValue !== undefined) {
+      const current = draftRef.current.getCurrent(key);
+      // The live draft key still owns this binding's text; dropping the recovered duplicate keeps
+      // one saved copy per binding and leaves room in the retired-draft cap.
+      if (current !== "")
+        for (const entry of terminalRecovery.getSnapshot())
+          if (
+            entry.kind === "draft" &&
+            entry.sessionId === session.id &&
+            entry.binding === boundValue &&
+            entry.text === current
+          )
+            terminalRecovery.remove(entry.id);
+    }
     return () => {
       if (key === undefined || boundValue === undefined) return;
       const text = draftRef.current.getCurrent(key);
@@ -211,8 +231,8 @@ export function TerminalChatView({
       followUp={false}
       canChooseAgent={false}
       modelControls={false}
+      variants
       canAbort={false}
-      sendWhileWorking={false}
       canSend={canSend}
       clearOnSend={false}
       deliveryNotice={deliveryNotice}
@@ -271,7 +291,7 @@ function AttemptRow({ entry }: { entry: Extract<TerminalRecoveryEntry, { kind: "
             ? "Sending…"
             : entry.state === "refused"
               ? "Message not sent"
-              : "! Not confirmed"}
+              : "Not confirmed"}
         </span>
         <RecoveryDetails entry={entry} label="Details" />
       </div>
@@ -321,7 +341,7 @@ function discard(entry: TerminalRecoveryEntry) {
     return;
   }
   toast.add({
-    title: "Draft discarded",
+    title: entry.kind === "attempt" ? "Message discarded" : "Draft discarded",
     timeout: 0,
     actionProps: { children: "Undo", onClick: () => terminalRecovery.restore(entry) },
   });

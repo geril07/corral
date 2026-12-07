@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { createTerminalRecoveryStore } from "./terminal-chat-recovery.ts";
+import { createTerminalRecoveryStore, MAX_DRAFTS_PER_SESSION } from "./terminal-chat-recovery.ts";
 
 class MemoryStorage implements Storage {
   get length() {
@@ -122,17 +122,79 @@ test("a corrupt per-entry value cannot cause its valid legacy copy to be removed
   expect(storage.getItem("corral.terminal-chat-recovery.v2:a")).toBe("broken");
 });
 
-test("retaining new entries does not silently evict earlier text", () => {
+test("a binding's recovered draft is replaced instead of appended", () => {
   const storage = new MemoryStorage();
   const recovery = createTerminalRecoveryStore(storage);
-  for (let index = 0; index < 45; index += 1) {
-    recovery.addDraft("session", "A", `draft ${index}`);
-  }
+  recovery.addDraft("session", "A", "first words");
+  recovery.addDraft("session", "A", "second words");
+  expect(
+    recovery.getSnapshot().map((entry) => ({ binding: entry.binding, text: entry.text })),
+  ).toEqual([{ binding: "A", text: "second words" }]);
   expect(
     createTerminalRecoveryStore(storage)
       .getSnapshot()
       .map((entry) => entry.text),
-  ).toContain("draft 0");
+  ).toEqual(["second words"]);
+});
+
+test("retiring the same binding twice keeps one recovered copy of its latest text", () => {
+  const storage = new MemoryStorage();
+  const key = "corral.chat-draft.terminal:session:A";
+  const recovery = createTerminalRecoveryStore(storage);
+  storage.setItem(key, "first words");
+  recovery.retireDrafts("session", undefined, "corral.chat-draft.");
+  storage.setItem(key, "second words");
+  recovery.retireDrafts("session", undefined, "corral.chat-draft.");
+  expect(
+    recovery.getSnapshot().map((entry) => ({ binding: entry.binding, text: entry.text })),
+  ).toEqual([{ binding: "A", text: "second words" }]);
+});
+
+test("the draft cap refuses a new binding and leaves its live draft in place", () => {
+  const storage = new MemoryStorage();
+  const recovery = createTerminalRecoveryStore(storage);
+  for (let index = 0; index < MAX_DRAFTS_PER_SESSION; index += 1)
+    storage.setItem(`corral.chat-draft.terminal:session:B${index}`, `draft ${index}`);
+  const extra = "corral.chat-draft.terminal:session:extra";
+  storage.setItem(extra, "still saved");
+  expect(recovery.retireDrafts("session", undefined, "corral.chat-draft.")).toHaveLength(
+    MAX_DRAFTS_PER_SESSION,
+  );
+  expect(storage.getItem(extra)).toBe("still saved");
+  expect(
+    recovery
+      .getSnapshot()
+      .filter((entry) => entry.kind === "draft")
+      .map((entry) => entry.text),
+  ).toEqual(Array.from({ length: MAX_DRAFTS_PER_SESSION }, (_, index) => `draft ${index}`));
+  // Another session has its own budget.
+  recovery.addDraft("other", "A", "another session");
+  expect(
+    recovery
+      .getSnapshot()
+      .filter((entry) => entry.kind === "draft")
+      .map((entry) => entry.text),
+  ).toContain("another session");
+});
+
+test("drafts above the cap remain readable after a refused add", () => {
+  const storage = new MemoryStorage();
+  const legacy = Array.from({ length: MAX_DRAFTS_PER_SESSION + 2 }, (_, index) => ({
+    kind: "draft",
+    id: `legacy-${index}`,
+    sessionId: "session",
+    binding: `B${index}`,
+    text: `text ${index}`,
+    createdAt: index,
+  }));
+  storage.setItem("corral.terminal-chat-recovery.v1", JSON.stringify(legacy));
+  const recovery = createTerminalRecoveryStore(storage);
+  recovery.addDraft("session", "extra", "refused");
+  expect(
+    createTerminalRecoveryStore(storage)
+      .getSnapshot()
+      .map((entry) => entry.text),
+  ).toEqual(legacy.map((entry) => entry.text));
 });
 
 test("an interrupted attempt is uncertain after reopening", () => {

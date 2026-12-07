@@ -44,15 +44,15 @@ test("two same-origin pages share a pending recovery and clear the submitted dra
         expect(other.document.body.textContent).toContain("slow pending send"),
       );
       // A page that did not write the pending row cannot claim it: reopening shows it as unknown.
-      await vi.waitFor(() => expect(other.document.body.textContent).toContain("! Not confirmed"));
+      await vi.waitFor(() => expect(other.document.body.textContent).toContain("Not confirmed"));
       other.focus();
       const send = other.document.querySelector<HTMLButtonElement>('button[aria-label="Send"]');
       expect(send).not.toBeNull();
       expect(send?.disabled).toBe(true);
       expect(second.calls()).toBe(0);
       first.reject(new Error("lost reply"));
-      await expect.element(page.getByText("! Not confirmed")).toBeVisible();
-      await vi.waitFor(() => expect(other.document.body.textContent).toContain("! Not confirmed"));
+      await expect.element(page.getByText("Not confirmed", { exact: true })).toBeVisible();
+      await vi.waitFor(() => expect(other.document.body.textContent).toContain("Not confirmed"));
     } finally {
       second.close();
     }
@@ -99,9 +99,9 @@ test("a confirmed send clears the pending recovery in both pages", async () => {
         expect(other.document.body.textContent).not.toContain("confirmed send"),
       );
       await vi.waitFor(() =>
-        expect(other.document.body.textContent).not.toContain("! Not confirmed"),
+        expect(other.document.body.textContent).not.toContain("Not confirmed"),
       );
-      expect(page.getByText("! Not confirmed").elements()).toHaveLength(0);
+      expect(page.getByText("Not confirmed", { exact: true }).elements()).toHaveLength(0);
       expect(
         Object.keys(window.localStorage).filter((key) =>
           key.startsWith("corral.terminal-chat-recovery.v2:"),
@@ -247,7 +247,7 @@ test.each(["lost", "refused"])(
       );
       await expect
         .element(
-          page.getByText(outcome === "lost" ? "! Not confirmed" : "Message not sent", {
+          page.getByText(outcome === "lost" ? "Not confirmed" : "Message not sent", {
             exact: true,
           }),
         )
