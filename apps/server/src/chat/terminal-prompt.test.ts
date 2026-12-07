@@ -1,62 +1,109 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vite-plus/test";
 import { HeadlessTerminal, type TerminalScreen } from "../terminals/headless-terminal.ts";
-import { classifyTerminalPrompt, terminalChatTextRefusal } from "./terminal-prompt.ts";
+import {
+  classifyTerminalPrompt,
+  displayCells,
+  exactComposerText,
+  terminalChatTextRefusal,
+} from "./terminal-prompt.ts";
 
 function screen(lines: string[], cursor: { x: number; y: number }): TerminalScreen {
   return { cols: 80, rows: lines.length, lines, cursor, alternate: false };
 }
 
+/** Border from column 2 to column 20, with the input text starting at column 5. */
 const COMPOSER = [
   "fake opencode ready",
-  "Build · fake",
-  "┃",
-  "┃",
-  "╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
+  "  ┃",
+  "  ┃",
+  "  ┃",
+  "  ┃  Build · fake",
+  "  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
   " ctrl+p commands",
 ];
 
-/** The real TUI's last block row is metadata, directly above the border. */
-const WITH_METADATA = [
-  "fake opencode ready",
-  "┃",
-  "┃",
-  "┃  Build · Probe Fake",
-  "╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
-  " ctrl+p commands",
-];
-
-test("an empty OpenCode composer is the only screen a chat send may type into", () => {
-  expect(classifyTerminalPrompt(screen(COMPOSER, { x: 2, y: 2 }))).toEqual({
+test("an empty OpenCode composer carries the geometry its send may use", () => {
+  expect(classifyTerminalPrompt(screen(COMPOSER, { x: 5, y: 2 }))).toEqual({
     state: "empty",
     detail: "",
-  });
-  expect(classifyTerminalPrompt(screen(WITH_METADATA, { x: 2, y: 1 }))).toEqual({
-    state: "empty",
-    detail: "",
+    composer: { contentStart: 5, contentEnd: 19, cursorRow: 2 },
   });
 });
 
-test("a TUI draft is reported with its text and never treated as empty", () => {
+test("whitespace and an advanced cursor are never classified as empty", () => {
+  const whitespace = [...COMPOSER];
+  whitespace[2] = "  ┃   ";
+  expect(classifyTerminalPrompt(screen(whitespace, { x: 6, y: 2 }))).toMatchObject({
+    state: "draft",
+    detail: " ",
+  });
+  expect(classifyTerminalPrompt(screen(COMPOSER, { x: 6, y: 2 }))).toMatchObject({
+    state: "draft",
+  });
+});
+
+test("a TUI draft is reported without trimming its text", () => {
   const lines = [...COMPOSER];
-  lines[2] = "┃ keep this";
-  expect(classifyTerminalPrompt(screen(lines, { x: 10, y: 2 }))).toMatchObject({
+  lines[2] = "  ┃  keep this";
+  expect(classifyTerminalPrompt(screen(lines, { x: 14, y: 2 }))).toMatchObject({
     state: "draft",
     detail: "keep this",
   });
-  const chrome = [...WITH_METADATA];
-  chrome[1] = "┃ Build · test matrix";
-  expect(classifyTerminalPrompt(screen(chrome, { x: 8, y: 1 }))).toMatchObject({
+  const spaces = [...COMPOSER];
+  spaces[2] = "  ┃   padded ";
+  expect(classifyTerminalPrompt(screen(spaces, { x: 16, y: 2 }))).toMatchObject({
     state: "draft",
-    detail: "Build · test matrix",
+    detail: " padded ",
   });
 });
 
-test("the cursor on the metadata row or outside the composer is unknown", () => {
-  expect(classifyTerminalPrompt(screen(WITH_METADATA, { x: 8, y: 3 }))).toMatchObject({
+test("visible input to the right of the cursor is never empty or an exact echo", () => {
+  const lines = [...COMPOSER];
+  lines[2] = "  ┃  keep this";
+  const geometry = { contentStart: 5, contentEnd: 19, cursorRow: 2 };
+  for (const x of [5, 9]) {
+    const current = screen(lines, { x, y: 2 });
+    expect(classifyTerminalPrompt(current)).toMatchObject({
+      state: "draft",
+      detail: "keep this",
+    });
+    expect(exactComposerText(current, geometry, x === 5 ? "" : "keep")).toBe(false);
+  }
+});
+
+test("the cursor outside the input row or the composer is unknown", () => {
+  expect(classifyTerminalPrompt(screen(COMPOSER, { x: 8, y: 4 }))).toMatchObject({
     state: "unknown",
   });
   expect(classifyTerminalPrompt(screen(COMPOSER, { x: 2, y: 0 }))).toMatchObject({
+    state: "unknown",
+  });
+  expect(classifyTerminalPrompt(screen(COMPOSER, { x: 21, y: 2 }))).toMatchObject({
+    state: "unknown",
+  });
+});
+
+test("a composer without its metadata cannot prove an empty input", () => {
+  const lines = [...COMPOSER];
+  lines.splice(4, 1);
+  expect(classifyTerminalPrompt(screen(lines, { x: 5, y: 2 }))).toMatchObject({
+    state: "unknown",
+  });
+});
+
+test("only the exact text at the composer's cursor passes the echo check", () => {
+  const geometry = { contentStart: 5, contentEnd: 19, cursorRow: 2 };
+  const typed = [...COMPOSER];
+  typed[2] = "  ┃  hello";
+  expect(exactComposerText(screen(typed, { x: 10, y: 2 }), geometry, "hello")).toBe(true);
+  expect(exactComposerText(screen(typed, { x: 8, y: 2 }), geometry, "hello")).toBe(false);
+  expect(exactComposerText(screen(typed, { x: 10, y: 2 }), geometry, "hell")).toBe(false);
+  const wrapped = [...COMPOSER];
+  wrapped[2] = "  ┃  hello";
+  wrapped[3] = "  ┃";
+  wrapped.splice(4, 0, "  ┃  world");
+  expect(classifyTerminalPrompt(screen(wrapped, { x: 10, y: 2 }))).toMatchObject({
     state: "unknown",
   });
 });
@@ -89,7 +136,11 @@ test("a dialog, a reconnect banner, a detached border or an unreadable grid is u
 test("recorded 2.4.2 probe bytes classify through the alternate buffer", async () => {
   const empty = await screenOf("raw-guard-send.log");
   expect(empty.alternate).toBe(true);
-  expect(classifyTerminalPrompt(empty)).toEqual({ state: "empty", detail: "" });
+  expect(classifyTerminalPrompt(empty)).toEqual({
+    state: "empty",
+    detail: "",
+    composer: { contentStart: 5, contentEnd: 95, cursorRow: 39 },
+  });
 
   const draft = await screenOf("raw-guard-draft.log");
   expect(draft.alternate).toBe(true);
@@ -97,6 +148,12 @@ test("recorded 2.4.2 probe bytes classify through the alternate buffer", async (
     state: "draft",
     detail: "USER_DRAFT_1796551942",
   });
+});
+
+test("display width overestimates non-ASCII so a wrapped row cannot pass", () => {
+  expect(displayCells("plain")).toBe(5);
+  expect(displayCells("é")).toBe(2);
+  expect(displayCells("界")).toBe(2);
 });
 
 test("exit words, slash commands and every control character are refused before a byte", () => {

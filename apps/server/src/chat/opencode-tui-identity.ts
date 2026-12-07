@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
 
 /** A plugin directory OpenCode resolves through its package.json `exports["./tui"]`. */
@@ -50,9 +50,12 @@ export class OpenCodeTuiIdentity {
    * cannot be re-emitted without risking its plugin list. A missing identity signal is handled as
    * unknown by the chat view, which is safer than launching with part of the user's config lost.
    */
-  launch(env: Record<string, string>): { env: Record<string, string> } | undefined {
+  launch(
+    env: Record<string, string>,
+    cwd = process.cwd(),
+  ): { env: Record<string, string> } | undefined {
     if (this.#pluginDir === undefined) return undefined;
-    const config = effectiveConfig(env);
+    const config = effectiveConfig(env, cwd);
     if (config === undefined) return undefined;
     const entry = { package: this.#pluginDir };
     if (config.plugins.some((plugin) => pluginEntry(plugin) === this.#pluginDir)) return undefined;
@@ -80,17 +83,19 @@ interface EffectiveConfig {
 }
 
 /** The effective inline settings and plugin array under the native loader's precedence. */
-function effectiveConfig(env: Record<string, string>): EffectiveConfig | undefined {
+function effectiveConfig(env: Record<string, string>, cwd: string): EffectiveConfig | undefined {
   const inline = env["OPENCODE_CLI_CONFIG_CONTENT"];
   const inlineConfig = inline === undefined || inline === "" ? undefined : parseConfig(inline);
   if (inline !== undefined && inline !== "" && inlineConfig === undefined) return undefined;
 
   if (inlineConfig !== undefined && inlineConfig["plugins"] !== undefined) {
     const plugins = inlineConfig["plugins"];
-    return Array.isArray(plugins) ? { content: inlineConfig, plugins: [...plugins] } : undefined;
+    return Array.isArray(plugins) && validPlugins(plugins)
+      ? { content: inlineConfig, plugins: [...plugins] }
+      : undefined;
   }
 
-  const filePlugins = filePluginArray(env);
+  const filePlugins = filePluginArray(env, cwd);
   if (filePlugins === undefined) return undefined;
   return inlineConfig === undefined
     ? { content: {}, plugins: filePlugins }
@@ -98,23 +103,38 @@ function effectiveConfig(env: Record<string, string>): EffectiveConfig | undefin
 }
 
 /** The plugin array the native file loader would use, including its `tui.json` fallback. */
-function filePluginArray(env: Record<string, string>): unknown[] | undefined {
+function filePluginArray(env: Record<string, string>, cwd: string): unknown[] | undefined {
+  const configured = env["OPENCODE_CONFIG_DIR"];
   const directory =
-    env["OPENCODE_CONFIG_DIR"] ??
-    (env["XDG_CONFIG_HOME"] === undefined
-      ? join(env["HOME"] ?? homedir(), ".config", "opencode")
-      : join(env["XDG_CONFIG_HOME"], "opencode"));
+    configured === undefined
+      ? env["XDG_CONFIG_HOME"] === undefined
+        ? join(env["HOME"] ?? homedir(), ".config", "opencode")
+        : join(env["XDG_CONFIG_HOME"], "opencode")
+      : resolve(cwd, configured);
   const cli = join(directory, "cli.json");
   if (existsSync(cli)) {
     const config = readConfig(cli);
     if (config === undefined) return undefined;
     const plugins = config["plugins"];
-    return plugins === undefined ? [] : Array.isArray(plugins) ? [...plugins] : undefined;
+    if (plugins === undefined) return [];
+    return Array.isArray(plugins) && validPlugins(plugins) ? [...plugins] : undefined;
   }
   const legacy = join(directory, "tui.json");
   if (!existsSync(legacy)) return [];
   const config = readConfig(legacy);
   return config === undefined ? undefined : legacyPlugins(config);
+}
+
+/** The plugin shapes the native schema accepts: a package string or `{ package, options }`. */
+function validPlugins(plugins: readonly unknown[]): boolean {
+  return plugins.every(
+    (plugin) =>
+      typeof plugin === "string" ||
+      (typeof plugin === "object" &&
+        plugin !== null &&
+        !Array.isArray(plugin) &&
+        typeof (plugin as Record<string, unknown>)["package"] === "string"),
+  );
 }
 
 function readConfig(path: string): Record<string, unknown> | undefined {

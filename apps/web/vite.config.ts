@@ -19,6 +19,7 @@ export default defineConfig({
   // New primitive entry points must be prebundled to avoid a test reload splitting React.
   optimizeDeps: {
     include: [
+      "react-dom/client",
       "@base-ui/react/autocomplete",
       "@base-ui/react/toast",
       "@base-ui/react/checkbox",

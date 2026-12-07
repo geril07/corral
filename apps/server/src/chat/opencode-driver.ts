@@ -527,8 +527,9 @@ export class OpenCodeDriver implements ChatDriver {
         return "connected";
       }
       let parser = new ServerSentEvents();
+      const decoder = new TextDecoder();
       for await (const chunk of body) {
-        const events = parser.push(new TextDecoder().decode(chunk, { stream: true }));
+        const events = parser.push(decoder.decode(chunk, { stream: true }));
         for (const event of events) {
           if (!connected) {
             buffered.push(event);

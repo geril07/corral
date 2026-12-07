@@ -1,10 +1,17 @@
 import type { ChatNotice, ChatStreamMessage } from "@corral/protocol/chat";
+import { SerialQueue } from "../tasks/serial-queue.ts";
 import type { TerminalRegistry } from "../terminals/terminal-registry.ts";
 import type { TerminalScreen } from "../terminals/headless-terminal.ts";
 import type { OpenCodeServerAddress } from "./opencode-server.ts";
-import { openCodeAuthHeaders } from "./opencode-server.ts";
+import { readOpenCodePending } from "./opencode-pending.ts";
 import { OpenCodeTerminalReader } from "./opencode-terminal-reader.ts";
-import { classifyTerminalPrompt, terminalChatTextRefusal } from "./terminal-prompt.ts";
+import {
+  classifyTerminalPrompt,
+  displayCells,
+  exactComposerText,
+  terminalChatTextRefusal,
+  type TerminalComposerGeometry,
+} from "./terminal-prompt.ts";
 import { emptyChatState, ChatTimeline } from "./timeline.ts";
 
 /** What the terminal-backed chat needs from a session at one moment. */
@@ -54,6 +61,8 @@ export class TerminalChatService {
     sessionId: string,
     signal: AbortSignal | undefined,
   ) => AsyncGenerator<TerminalChatTarget | undefined>;
+  /** One guarded write at a time per live PTY: two chats must not interleave composer input. */
+  readonly #sends = new WeakMap<object, SerialQueue>();
 
   constructor(options: TerminalChatServiceOptions) {
     this.#terminals = options.terminals;
@@ -82,6 +91,7 @@ export class TerminalChatService {
         server: target.server,
         sessionId: target.conversationId,
         timeline: new ChatTimeline(0),
+        onInvalidated: () => stop.abort(),
       });
       const stop = new AbortController();
       const abort = () => stop.abort();
@@ -122,6 +132,39 @@ export class TerminalChatService {
     const terminal = this.#terminals.get(target.terminalId);
     if (terminal === undefined || terminal.info.exit !== null)
       throw new TerminalChatRefusalError("The terminal is no longer running; use the terminal.");
+    return this.#queueFor(terminal).run(() =>
+      this.#guardedSend(sessionId, text, binding, target, terminal),
+    );
+  }
+
+  #queueFor(terminal: object): SerialQueue {
+    const existing = this.#sends.get(terminal);
+    if (existing !== undefined) return existing;
+    const queue = new SerialQueue();
+    this.#sends.set(terminal, queue);
+    return queue;
+  }
+
+  async #guardedSend(
+    sessionId: string,
+    text: string,
+    binding: string,
+    expected: Extract<TerminalChatTarget, { kind: "available" }>,
+    terminal: NonNullable<ReturnType<TerminalRegistry["get"]>>,
+  ): Promise<void> {
+    if (terminal.info.exit !== null)
+      throw new TerminalChatRefusalError("The terminal is no longer running; use the terminal.");
+    // The pending-request read comes before the final screen read: anything that arrives while
+    // this await runs is still visible to the screen check that follows.
+    const pending = await this.#pendingInput(expected);
+    if (pending === null)
+      throw new TerminalChatRefusalError(
+        "The terminal's input state could not be confirmed; the message was not sent.",
+      );
+    if (pending)
+      throw new TerminalChatRefusalError(
+        "The terminal is waiting for input; the message was not sent. Continue in the terminal.",
+      );
     const screen = await terminal.screen();
     if (screen === null)
       throw new TerminalChatRefusalError(
@@ -136,14 +179,10 @@ export class TerminalChatService {
       throw new TerminalChatRefusalError(
         "The terminal screen is not a recognized OpenCode prompt; the message was not sent.",
       );
-    const pending = await this.#pendingInput(target);
-    if (pending === null)
+    const capacity = prompt.composer.contentEnd - prompt.composer.contentStart + 1;
+    if (displayCells(text) > capacity)
       throw new TerminalChatRefusalError(
-        "The terminal's input state could not be confirmed; the message was not sent.",
-      );
-    if (pending)
-      throw new TerminalChatRefusalError(
-        "The terminal is waiting for input; the message was not sent. Continue in the terminal.",
+        "The message is too long for the terminal composer's single line; it was not sent. Use the terminal.",
       );
     // Identity is read again immediately before the first byte. There is still a race between
     // this read, the plugin's next route report and the write; the probe measured route only by
@@ -157,10 +196,21 @@ export class TerminalChatService {
         { uncertain: true },
       );
     }
-    const typed = await this.#waitForTyped(terminal);
-    if (typed.state !== "draft" || typed.detail !== text)
+    if (!(await this.#waitForTyped(terminal, text, prompt.composer)))
       throw new TerminalChatRefusalError(
         "Corral did not press Enter. The text may already be in the terminal composer; the chat copy is kept.",
+        { uncertain: true },
+      );
+    const pendingAfter = await this.#pendingInput(expected);
+    if (pendingAfter !== false)
+      throw new TerminalChatRefusalError(
+        "The terminal's input state changed after typing. Corral did not press Enter; the text may be in the terminal composer and the chat copy is kept.",
+        { uncertain: true },
+      );
+    const finalScreen = await terminal.screen();
+    if (finalScreen === null || !exactComposerText(finalScreen, prompt.composer, text))
+      throw new TerminalChatRefusalError(
+        "The terminal input changed after typing. Corral did not press Enter; the text may be in the terminal composer and the chat copy is kept.",
         { uncertain: true },
       );
     // The echo wait is the longest window in which the TUI can navigate. Check once more before
@@ -203,33 +253,32 @@ export class TerminalChatService {
   async #pendingInput(
     target: Extract<TerminalChatTarget, { kind: "available" }>,
   ): Promise<boolean | null> {
-    const base = `/api/session/${encodeURIComponent(target.conversationId)}`;
-    const headers = { ...openCodeAuthHeaders(target.server), accept: "application/json" };
-    const signal = AbortSignal.timeout(2000);
     try {
-      const [permissions, forms] = await Promise.all([
-        fetch(`${target.server.url}${base}/permission`, { headers, signal }).then(readList),
-        fetch(`${target.server.url}${base}/form`, { headers, signal }).then(readList),
-      ]);
-      if (permissions === null || forms === null) return null;
-      return permissions.length > 0 || forms.length > 0;
+      return await readOpenCodePending(
+        target.server,
+        target.conversationId,
+        AbortSignal.timeout(2000),
+      );
     } catch {
       return null;
     }
   }
 
-  async #waitForTyped(terminal: {
-    screen(): Promise<TerminalScreen | null>;
-  }): Promise<ReturnType<typeof classifyTerminalPrompt>> {
+  async #waitForTyped(
+    terminal: {
+      screen(): Promise<TerminalScreen | null>;
+    },
+    text: string,
+    composer: TerminalComposerGeometry,
+  ): Promise<boolean> {
     const deadline = Date.now() + 1500;
-    let last = classifyTerminalPrompt((await terminal.screen()) ?? EMPTY_SCREEN);
-    while (last.state !== "draft" && Date.now() < deadline) {
+    while (Date.now() < deadline) {
+      const screen = await terminal.screen();
+      if (screen !== null && exactComposerText(screen, composer, text)) return true;
       // oxlint-disable-next-line no-await-in-loop -- observe the TUI echo settle before Enter
       await delay(20);
-      // oxlint-disable-next-line no-await-in-loop -- re-read the screen after the echo
-      last = classifyTerminalPrompt((await terminal.screen()) ?? EMPTY_SCREEN);
     }
-    return last;
+    return false;
   }
 
   async #waitForOtherTarget(
@@ -256,15 +305,6 @@ export class TerminalChatService {
     }
   }
 }
-
-/** An empty read stands in for a terminal that is gone; it classifies as unknown, never empty. */
-const EMPTY_SCREEN: TerminalScreen = {
-  cols: 0,
-  rows: 0,
-  lines: [],
-  cursor: { x: 0, y: 0 },
-  alternate: false,
-};
 
 function sameTarget(a: TerminalChatTarget | undefined, b: TerminalChatTarget): boolean {
   if (a === undefined || a.kind !== b.kind) return false;
@@ -305,21 +345,6 @@ function loadingSnapshot(): ChatStreamMessage {
       items: [item],
     },
   };
-}
-
-async function readList(response: Response): Promise<unknown[] | null> {
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    return null;
-  }
-  try {
-    const body: unknown = await response.json();
-    if (typeof body !== "object" || body === null) return null;
-    const data = Reflect.get(body, "data");
-    return Array.isArray(data) ? data : null;
-  } catch {
-    return null;
-  }
 }
 
 function delay(ms: number): Promise<void> {

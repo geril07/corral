@@ -33,6 +33,7 @@ interface SessionModel {
 
 interface StoredSession {
   id: string;
+  parentID?: string;
   title: string;
   directory: string;
   messages: SessionMessage[];
@@ -152,8 +153,18 @@ export function runFakeOpenCodeServer(options: {
         ? {}
         : { durable: { aggregateID: sessionID, seq: staleSequence ?? seq - 1, version: 1 } }),
     };
-    const chunk = `data: ${JSON.stringify(frame)}\n\n`;
-    for (const stream of streams) stream.write(chunk);
+    const chunk = Buffer.from(`data: ${JSON.stringify(frame)}\n\n`);
+    const split =
+      options.stateDir !== undefined && existsSync(join(options.stateDir, "split-events"));
+    for (const stream of streams) {
+      if (!split) {
+        stream.write(chunk);
+        continue;
+      }
+      // One byte per write splits every multibyte character at the transport boundary, which is
+      // the decoder case a per-chunk TextDecoder corrupts.
+      for (const byte of chunk) stream.write(Buffer.from([byte]));
+    }
   };
 
   const authorized = (request: IncomingMessage): boolean => {
@@ -394,6 +405,22 @@ export function runFakeOpenCodeServer(options: {
       // able to prove two clients (the driver's stream and the TUI) share one server.
       const tui = request.headers["x-fake-client"] === "tui";
       if (request.method === "GET" && url.pathname === "/api/event") {
+        const gate =
+          options.stateDir === undefined ? undefined : join(options.stateDir, "event-headers-gate");
+        if (gate !== undefined && existsSync(gate)) {
+          journal({ action: "event-headers-wait" });
+          let aborted = false;
+          request.once("aborted", () => {
+            aborted = true;
+            journal({ action: "event-headers-aborted" });
+          });
+          // oxlint-disable-next-line no-unmodified-loop-condition -- the close event changes aborted
+          while (!aborted && existsSync(gate)) {
+            // oxlint-disable-next-line no-await-in-loop -- the test holds the gate or closes the request
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          if (aborted) return;
+        }
         if (!eventsAvailable) {
           json(response, 503, {});
           return;
@@ -500,6 +527,7 @@ export function runFakeOpenCodeServer(options: {
         const model = modelOfBody(body["model"]) ?? DEFAULT_MODEL;
         const session: StoredSession = {
           id,
+          ...(typeof body["parentID"] === "string" ? { parentID: body["parentID"] } : {}),
           title: typeof body["title"] === "string" ? body["title"] : "",
           directory: location.directory ?? process.cwd(),
           messages: [],
@@ -522,10 +550,15 @@ export function runFakeOpenCodeServer(options: {
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/session") {
-        json(response, 200, {
-          data: [...sessions.values()].map(sessionInfo),
-          cursor: { previous: null, next: null },
-        });
+        const parentID = url.searchParams.get("parentID");
+        const data = [...sessions.values()]
+          .filter((each) => parentID === null || each.parentID === parentID)
+          .map(sessionInfo);
+        json(response, 200, { data, cursor: { previous: null, next: null } });
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/form") {
+        json(response, 200, { data: [] });
         return;
       }
       const session = sessionOf(url);
@@ -587,7 +620,11 @@ export function runFakeOpenCodeServer(options: {
         const gate = scenario("message-read-gate");
         if (gate !== undefined && existsSync(gate)) {
           journal({ action: "message-read-wait", sessionID: session.id });
+          const aborted = () => journal({ action: "message-read-aborted", sessionID: session.id });
+          request.once("aborted", aborted);
+          // oxlint-disable-next-line no-await-in-loop -- the test holds the file until it releases the read
           while (existsSync(gate)) await new Promise((resolve) => setTimeout(resolve, 10));
+          request.off("aborted", aborted);
         }
         const mode = messageMode();
         const requestedLimit = Number(url.searchParams.get("limit") ?? "50");
@@ -595,6 +632,13 @@ export function runFakeOpenCodeServer(options: {
           Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? requestedLimit : 50;
         const order = url.searchParams.get("order") === "asc" ? "asc" : "desc";
         const cursorParam = url.searchParams.get("cursor");
+        if (cursorParam !== null && url.searchParams.get("order") !== null) {
+          json(response, 400, {
+            _tag: "InvalidCursorError",
+            message: "Cursor cannot be combined with order",
+          });
+          return;
+        }
         const decoded = cursorParam === null ? undefined : decodeMessageCursor(cursorParam);
         journal({
           action: "message-list",
@@ -656,6 +700,14 @@ export function runFakeOpenCodeServer(options: {
         return;
       }
       if (request.method === "GET" && rest === "/permission") {
+        if (options.stateDir !== undefined) {
+          const gate = join(options.stateDir, "permission-read-gate");
+          if (existsSync(gate)) {
+            journal({ action: "permission-read-wait", sessionID: session.id });
+            // oxlint-disable-next-line no-await-in-loop -- the test holds the file until it releases the read
+            while (existsSync(gate)) await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        }
         json(response, 200, { data: session.permissions });
         return;
       }
@@ -724,6 +776,7 @@ export function runFakeOpenCodeServer(options: {
           }
           if (response.destroyed) return;
         }
+        const previous = session.model;
         session.model = model;
         save(session);
         if (mode === "lost" || (mode === "hold" && switchMode() === "lost")) {
@@ -735,6 +788,8 @@ export function runFakeOpenCodeServer(options: {
           messageID: `msg_fakeswitch${session.messages.length + 1}`,
           model,
         });
+        // The TUI's selection event: the terminal reader re-reads the serialized model on it.
+        emit("session.model.selected", { sessionID: session.id, model: session.model, previous });
         response.writeHead(204).end();
         return;
       }
@@ -880,6 +935,7 @@ function sessionInfo(session: StoredSession): Record<string, unknown> {
       ...(session.busy ? { busy: Date.now() } : { idle: Date.now() }),
     },
     title: session.title,
+    ...(session.parentID === undefined ? {} : { parentID: session.parentID }),
     location: { directory: session.directory },
     ...(session.outcome === null ? {} : { outcome: session.outcome }),
     model: { ...(session.model ?? DEFAULT_MODEL) },

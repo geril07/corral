@@ -747,6 +747,19 @@ export class SessionService {
       ...(observed === null ? { terminalActivityUnconfirmed: true } : {}),
     });
     if (reason !== undefined) throw new SessionViewBusyError(reason);
+    // Structured chat resumes the conversation Corral stored. The TUI can be showing another one
+    // after /resume, and retiring that PTY would hand chat to a conversation the user left.
+    if (stored.kind === "opencode") {
+      const target = this.terminalChatTarget(stored.id);
+      if (
+        stored.agentSessionId === null ||
+        target?.kind !== "available" ||
+        target.conversationId !== stored.agentSessionId
+      )
+        throw new SessionViewBusyError(
+          "The terminal is showing a different conversation, or its route is not confirmed. Continue in the terminal.",
+        );
+    }
   }
 
   stop(id: string): Promise<Session> {
@@ -1376,7 +1389,7 @@ export class SessionService {
         env["CORRAL_TUI_IDENTITY_URL"] = this.#tuiIdentityUrl(stored.id);
         env["CORRAL_TUI_IDENTITY_TOKEN"] = tuiIdentityToken;
         env["CORRAL_TUI_IDENTITY_INSTANCE"] = stored.id;
-        const identity = this.#openCodeTuiIdentity.launch(env);
+        const identity = this.#openCodeTuiIdentity.launch(env, stored.launchCwd);
         if (identity) Object.assign(env, identity.env);
       }
       if (stored.kind === "codex") {

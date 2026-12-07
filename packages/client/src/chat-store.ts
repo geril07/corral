@@ -79,6 +79,7 @@ export function createChatStore(source: ChatSource, sessionId: SessionId): ChatS
       resyncing || sequence === null ? { sessionId } : { sessionId, after: sequence };
     const controller = new AbortController();
     activeWatch = controller;
+    store.set({ ...store.getSnapshot(), live: false });
     let gap = false;
     try {
       const messages = await source.watch(input, controller.signal);
@@ -100,7 +101,7 @@ export function createChatStore(source: ChatSource, sessionId: SessionId): ChatS
           gap = true;
           break;
         }
-        store.set(applied.snapshot);
+        store.set({ ...applied.snapshot, live: true });
       }
     } catch (error) {
       if (following !== token) return { type: "interrupted" };
@@ -109,12 +110,13 @@ export function createChatStore(source: ChatSource, sessionId: SessionId): ChatS
       if (gap) return { type: "hole" };
       const failure = failureOf(error);
       console.error("chat.watch failed", failure);
-      store.set({ ...store.getSnapshot(), failure });
+      store.set({ ...store.getSnapshot(), failure, live: false });
       return { type: "failed", failure };
     } finally {
       if (activeWatch === controller) activeWatch = undefined;
     }
     if (following !== token) return { type: "interrupted" };
+    store.set({ ...store.getSnapshot(), live: false });
     return gap ? { type: "hole" } : { type: "ended" };
   }
 
@@ -122,6 +124,7 @@ export function createChatStore(source: ChatSource, sessionId: SessionId): ChatS
     following = undefined;
     activeWatch?.abort();
     activeWatch = undefined;
+    store.set({ ...store.getSnapshot(), live: false });
   };
 
   const sync = () => {

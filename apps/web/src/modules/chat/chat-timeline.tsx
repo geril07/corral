@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   type Ref,
+  type ReactNode,
 } from "react";
 import { chatRows, terminalAssistantIds, type ChatRow } from "./chat-rows.ts";
 import { TranscriptRow } from "./chat-items.tsx";
@@ -17,6 +18,8 @@ import type { ChatTranscriptStore } from "./chat-transcript.ts";
 
 export interface ChatTimelineProps {
   items: readonly ChatItem[];
+  /** Device-local rows are never part of the native transcript. */
+  localRows?: readonly ChatTimelineLocalRow[] | undefined;
   /** The last turn is live while the session works; every turn before it has settled. */
   turn: ChatTurnState;
   /** When the server saw the current turn enter `working`; `null` before the first turn. */
@@ -48,6 +51,13 @@ export interface ChatTimelineProps {
   scrollToEnd?: Ref<ChatTimelineScroll> | undefined;
 }
 
+export interface ChatTimelineLocalRow {
+  key: string;
+  content: ReactNode;
+}
+
+type TimelineRow = ChatRow | ({ kind: "local" } & ChatTimelineLocalRow);
+
 /** The way back to the newest row, for the control above the composer. */
 export interface ChatTimelineScroll {
   /**
@@ -74,6 +84,7 @@ function atEnd(node: HTMLElement): boolean {
  */
 export function ChatTimeline({
   items,
+  localRows,
   turn,
   turnStartedAt,
   turnEndedAt,
@@ -90,8 +101,11 @@ export function ChatTimeline({
   scrollToEnd,
 }: ChatTimelineProps) {
   const rows = useMemo(
-    () => chatRows({ items, turn, turnStartedAt, turnEndedAt }),
-    [items, turn, turnStartedAt, turnEndedAt],
+    (): TimelineRow[] => [
+      ...chatRows({ items, turn, turnStartedAt, turnEndedAt }),
+      ...(localRows ?? []).map((row): TimelineRow => ({ kind: "local", ...row })),
+    ],
+    [items, localRows, turn, turnStartedAt, turnEndedAt],
   );
   // The actions row belongs to each turn's answer; the projection's rows put it under the last
   // assistant message the same way (`hiddenKeys`).
@@ -380,22 +394,26 @@ export function ChatTimeline({
   }, [requestId, requestIndex]);
 
   const renderItem = useCallback(
-    ({ item }: { item: ChatRow }) => (
+    ({ item }: { item: TimelineRow }) => (
       // The list spans the pane for its scrollbar, so each row carries the session lane itself.
       <ContentLane className="mx-auto">
         {/* The row's identity in the DOM: a restore and a test can both name the row they mean. */}
         <div data-row-key={item.key}>
-          <TranscriptRow
-            row={item}
-            expanded={expanded}
-            onToggleFold={toggleFold}
-            onRespond={onRespond}
-            onAnswered={onAnswered}
-            onFailure={onFailure}
-            waiting={waiting}
-            focusedRequest={revealedRequest === requestId ? requestId : undefined}
-            actionsFor={actionsFor}
-          />
+          {item.kind === "local" ? (
+            item.content
+          ) : (
+            <TranscriptRow
+              row={item}
+              expanded={expanded}
+              onToggleFold={toggleFold}
+              onRespond={onRespond}
+              onAnswered={onAnswered}
+              onFailure={onFailure}
+              waiting={waiting}
+              focusedRequest={revealedRequest === requestId ? requestId : undefined}
+              actionsFor={actionsFor}
+            />
+          )}
         </div>
       </ContentLane>
     ),
@@ -430,7 +448,7 @@ export function ChatTimeline({
     <LegendList
       ref={list}
       data={rows}
-      keyExtractor={(row: ChatRow) => row.key}
+      keyExtractor={(row: TimelineRow) => row.key}
       // Folds and selected request change outside the list's row data.
       extraData={extraData}
       renderItem={renderItem}

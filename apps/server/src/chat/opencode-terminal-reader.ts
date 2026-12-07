@@ -1,6 +1,7 @@
 import type { ChatModel } from "@corral/protocol/chat";
 import type { ChatTimeline } from "./timeline.ts";
 import { openCodeMessagePath, readOpenCodeHistory } from "./opencode-history.ts";
+import { readOpenCodePending } from "./opencode-pending.ts";
 import { OpenCodeProjection } from "./opencode-projection.ts";
 import { openCodeAuthHeaders, type OpenCodeServerAddress } from "./opencode-server.ts";
 import { ServerSentEvents } from "./server-sent-events.ts";
@@ -29,25 +30,30 @@ export class OpenCodeTerminalReader {
   readonly #sessionId: string;
   readonly #projection: OpenCodeProjection;
   readonly #ready = Promise.withResolvers<void>();
+  readonly #abort = new AbortController();
   #body: ReadableStream<Uint8Array> | undefined;
   #closed = false;
   #hydrated = false;
   #connecting = false;
   #readyTimer: NodeJS.Timeout | undefined;
-  /** False until a permission/form listing was read in full; events alone cannot fill the gap. */
-  #requestsKnown = false;
-  readonly #permissions = new Set<string>();
-  readonly #forms = new Set<string>();
+  #pendingGeneration = 0;
+  #pendingReading = false;
+  #modelGeneration = 0;
+  #modelReading = false;
+  readonly #onInvalidated: (() => void) | undefined;
 
   constructor(options: {
     server: OpenCodeServerAddress;
     sessionId: string;
     timeline: ChatTimeline;
     dialogTimeoutMs?: number;
+    /** Ends the current watch when a rebuild would otherwise upsert over a native rollback. */
+    onInvalidated?: () => void;
   }) {
     this.#server = options.server;
     this.#sessionId = options.sessionId;
     this.timeline = options.timeline;
+    this.#onInvalidated = options.onInvalidated;
     // A request event is not projected: this view cannot answer it, and an item that looks
     // answerable would be a control that silently does nothing.
     this.#projection = new OpenCodeProjection(this.timeline, {
@@ -79,6 +85,7 @@ export class OpenCodeTerminalReader {
     if (this.#closed) return;
     this.#closed = true;
     clearTimeout(this.#readyTimer);
+    this.#abort.abort();
     if (!this.#hydrated) this.#ready.reject(new Error("the conversation read stopped"));
     void this.#body?.cancel().catch(() => undefined);
     this.timeline.close();
@@ -113,6 +120,8 @@ export class OpenCodeTerminalReader {
     const buffered: unknown[] = [];
     let connected = false;
     try {
+      // No abort signal on the stream: aborting a fetch with an open body destroys an undici
+      // response with an error nobody can observe. Cancelling the body stops the read instead.
       const response = await fetch(this.#url("/api/event"), {
         headers: {
           ...openCodeAuthHeaders(this.#server),
@@ -127,15 +136,26 @@ export class OpenCodeTerminalReader {
       const body = response.body;
       if (body === null) return "the opencode server sent no event stream";
       this.#body = body;
+      if (this.#closed) {
+        await body.cancel().catch(() => undefined);
+        return "connected";
+      }
       const parser = new ServerSentEvents();
+      const decoder = new TextDecoder();
       for await (const chunk of body) {
         if (this.#closed) return "connected";
-        const events = parser.push(new TextDecoder().decode(chunk, { stream: true }));
+        const events = parser.push(decoder.decode(chunk, { stream: true }));
         for (const event of events) {
           if (!connected) {
             buffered.push(event);
             if (typeOfEvent(event) === "server.connected") {
               connected = true;
+              if (this.#hydrated) {
+                // A reconnect would upsert the rebuilt history over rows a native revert deleted.
+                // End this watch instead; the client receives a fresh snapshot from a new reader.
+                this.#invalidate();
+                return "connected";
+              }
               // oxlint-disable-next-line no-await-in-loop -- hydrate once, before the buffered events
               const failure = await this.#hydrate();
               if (failure !== undefined) return failure;
@@ -160,8 +180,9 @@ export class OpenCodeTerminalReader {
     try {
       const info = await this.#json("GET", `/api/session/${encodeURIComponent(this.#sessionId)}`);
       this.#applySessionInfo(info);
-      const history = await readOpenCodeHistory((cursor) =>
-        this.#json("GET", openCodeMessagePath(this.#sessionId, cursor)),
+      const history = await readOpenCodeHistory(
+        (cursor) => this.#json("GET", openCodeMessagePath(this.#sessionId, cursor)),
+        { signal: this.#abort.signal },
       );
       if (!history.complete)
         throw new TerminalChatReaderError(
@@ -171,21 +192,8 @@ export class OpenCodeTerminalReader {
       // History carries the model each old turn used; the session info is the agent's current
       // selection and has to win, or a model switched in the TUI would be hidden by yesterday's turn.
       this.#applySessionInfo(info);
-      // A permission or form the terminal is blocked on makes a send unsafe, so the reader has to
-      // establish it with the transcript. A failed read is unknown, never "nothing pending".
-      try {
-        const [permissions, forms] = await Promise.all([
-          this.#json("GET", `/api/session/${encodeURIComponent(this.#sessionId)}/permission`),
-          this.#json("GET", `/api/session/${encodeURIComponent(this.#sessionId)}/form`),
-        ]);
-        this.#requestsKnown = this.#replacePending(permissions, forms);
-      } catch {
-        this.#requestsKnown = false;
-      }
-      this.timeline.setState({
-        transcriptStale: false,
-        externalInputRequired: this.#requestsKnown ? this.#pendingCount() > 0 : null,
-      });
+      await this.#refreshPending();
+      this.timeline.setState({ transcriptStale: false });
       this.#hydrated = true;
       clearTimeout(this.#readyTimer);
       this.#ready.resolve();
@@ -194,28 +202,6 @@ export class OpenCodeTerminalReader {
       if (this.#closed) return "closed";
       return error instanceof Error ? error.message : String(error);
     }
-  }
-
-  /** Replaces both sets only when both listings were lists; otherwise the old state stays unknown. */
-  #replacePending(permissions: unknown, forms: unknown): boolean {
-    const permissionList = arrayField(permissions);
-    const formList = arrayField(forms);
-    if (permissionList === undefined || formList === undefined) return false;
-    this.#permissions.clear();
-    this.#forms.clear();
-    for (const entry of permissionList) {
-      const id = stringField(entry, "id");
-      if (id !== undefined) this.#permissions.add(id);
-    }
-    for (const entry of formList) {
-      const id = stringField(entry, "id");
-      if (id !== undefined) this.#forms.add(id);
-    }
-    return true;
-  }
-
-  #pendingCount(): number {
-    return this.#permissions.size + this.#forms.size;
   }
 
   /** Records the last values the agent confirmed for this conversation, never a TUI-local choice. */
@@ -240,37 +226,86 @@ export class OpenCodeTerminalReader {
       stringField(data, "sessionID") ?? stringField(recordOf(data["form"]), "sessionID");
     if (sessionId !== this.#sessionId) return;
     if (type === "session.model.selected") {
-      const model = modelOf(data["model"]);
-      if (model !== null) this.timeline.setState({ model, reasoning: reasoningOf(data["model"]) });
+      // The event says a choice happened, not that it is still the latest one. A queued event can
+      // predate the REST snapshot, so re-read the serialized value instead of publishing the event.
+      this.#invalidateModel();
       return;
     }
     if (type.startsWith("permission.") || type.startsWith("form.")) {
-      this.#applyRequestEvent(type, data);
+      // Descendant and location-global requests block the same TUI, so any request event asks for
+      // a fresh family-wide read rather than mutating an exact-session list.
+      this.#invalidatePending();
+      return;
+    }
+    if (type.startsWith("session.revert.")) {
+      this.#invalidate();
       return;
     }
     this.#projection.applyEvent({ type, data, ...eventShape(event) }, { replay });
   }
 
-  #applyRequestEvent(type: string, data: Record<string, unknown>): void {
-    if (type === "permission.asked") {
-      const id = stringField(data, "id");
-      if (id !== undefined) this.#permissions.add(id);
-    } else if (type === "permission.replied") {
-      const id = stringField(data, "requestID");
-      if (id !== undefined) this.#permissions.delete(id);
-    } else if (type === "form.created") {
-      const id = stringField(recordOf(data["form"]), "id") ?? stringField(data, "id");
-      if (id !== undefined) this.#forms.add(id);
-    } else if (type === "form.replied" || type === "form.cancelled") {
-      const id =
-        stringField(recordOf(data["form"]), "id") ??
-        stringField(data, "id") ??
-        stringField(data, "formID");
-      if (id !== undefined) this.#forms.delete(id);
+  #invalidateModel(): void {
+    this.#modelGeneration += 1;
+    void this.#refreshModel();
+  }
+
+  async #refreshModel(): Promise<void> {
+    if (this.#modelReading || this.#closed) return;
+    this.#modelReading = true;
+    try {
+      while (!this.#closed) {
+        const generation = this.#modelGeneration;
+        // oxlint-disable-next-line no-await-in-loop -- a newer selection invalidates the previous read
+        const info = await this.#json("GET", `/api/session/${encodeURIComponent(this.#sessionId)}`);
+        if (this.#closed) return;
+        if (generation !== this.#modelGeneration) continue;
+        this.#applySessionInfo(info);
+        return;
+      }
+    } catch {
+      // The next selection event or reconnect retries; a stale model is not worth failing the read.
+    } finally {
+      this.#modelReading = false;
     }
-    this.timeline.setState({
-      externalInputRequired: this.#requestsKnown ? this.#pendingCount() > 0 : null,
-    });
+  }
+
+  #invalidatePending(): void {
+    this.#pendingGeneration += 1;
+    void this.#refreshPending();
+  }
+
+  async #refreshPending(): Promise<void> {
+    if (this.#pendingReading || this.#closed) return;
+    this.#pendingReading = true;
+    try {
+      while (!this.#closed) {
+        const generation = this.#pendingGeneration;
+        // oxlint-disable-next-line no-await-in-loop -- a newer request invalidates the previous read
+        const pending = await readOpenCodePending(
+          this.#server,
+          this.#sessionId,
+          AbortSignal.any([this.#abort.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+        );
+        if (this.#closed) return;
+        if (generation !== this.#pendingGeneration) continue;
+        this.timeline.setState({
+          externalInputRequired: pending === null ? null : pending,
+        });
+        return;
+      }
+    } catch {
+      if (!this.#closed) {
+        this.timeline.setState({ externalInputRequired: null });
+      }
+    } finally {
+      this.#pendingReading = false;
+    }
+  }
+
+  #invalidate(): void {
+    if (this.#closed) return;
+    if (this.#onInvalidated !== undefined) this.#onInvalidated();
+    else this.close();
   }
 
   #fail(reason: string): void {
@@ -295,7 +330,7 @@ export class OpenCodeTerminalReader {
         ...openCodeAuthHeaders(this.#server),
         accept: "application/json",
       },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.any([this.#abort.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
     });
     if (!response.ok) {
       const text = await response.text().catch(() => "");
@@ -365,11 +400,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function recordField(value: unknown, key: string): unknown {
   return recordOf(value)?.[key];
-}
-
-function arrayField(value: unknown): unknown[] | undefined {
-  const data = recordField(value, "data");
-  return Array.isArray(data) ? data : undefined;
 }
 
 function stringField(value: unknown, key: string): string | undefined {

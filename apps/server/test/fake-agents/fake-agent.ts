@@ -346,20 +346,20 @@ function startTuiFake(): void {
   let lastEcho = "";
 
   let currentDraft = "";
-  const drawComposer = (draft = currentDraft): void => {
+  const drawComposer = (draft = currentDraft, cursor = draft.length): void => {
     currentDraft = draft;
     const width = process.stdout.columns ?? 80;
     const lines = [
       lastEcho || `fake ${name} ready`,
-      "Build · fake",
-      `┃ ${draft}`,
+      `┃  ${draft}`,
       "┃",
-      `╹${"▀".repeat(Math.max(3, width - 2))}`,
+      "┃  Build · fake",
+      `╹${"▀".repeat(Math.max(3, width - 1))}`,
       " ctrl+p commands",
       "",
     ];
     process.stdout.write(`\x1b[2J\x1b[H${lines.join("\r\n")}`);
-    process.stdout.write(`\x1b[4A\r\x1b[${2 + draft.length}C`);
+    process.stdout.write(`\x1b[5A\r\x1b[${3 + cursor}C`);
   };
   const postIdentity = async (): Promise<void> => {
     const url = process.env["CORRAL_TUI_IDENTITY_URL"];
@@ -452,33 +452,48 @@ function startTuiFake(): void {
         void postFakeStatus(post[1]!);
         continue;
       }
-      if (line === "dialog") {
+      if (isOpenCodeTui && line === "dialog") {
         drawDialogScreen();
         continue;
       }
-      if (line === "new") {
+      if (isOpenCodeTui && line === "new") {
         route = { type: "home" };
         drawComposer();
         void postIdentity();
         continue;
       }
-      if (line === "stop-identity") {
+      if (isOpenCodeTui && line === "stop-identity") {
         stopIdentity();
         continue;
       }
-      if (line === "noecho") {
+      if (isOpenCodeTui && line === "noecho") {
         // Turn off the tty's echo on this process's own stdin. A guarded send can then type
         // without the screen changing, which is the unverifiable case the server must refuse.
         execFileSync("stty", ["-echo"], { stdio: ["inherit", "ignore", "ignore"] });
         drawComposer();
         continue;
       }
-      if (line.startsWith("draft ")) {
-        drawComposer(line.slice("draft ".length));
+      if (isOpenCodeTui && line.startsWith("draft ")) {
+        currentDraft = line.slice("draft ".length);
+        drawComposer();
+        continue;
+      }
+      const positionedDraft = /^draft-at (\d+) (.+)$/.exec(line);
+      if (isOpenCodeTui && positionedDraft?.[1] !== undefined && positionedDraft[2] !== undefined) {
+        currentDraft = positionedDraft[2];
+        drawComposer(currentDraft, Math.min(Number(positionedDraft[1]), currentDraft.length));
+        continue;
+      }
+      if (isOpenCodeTui && line === "" && currentDraft !== "") {
+        const submitted = currentDraft;
+        currentDraft = "";
+        lastEcho = `fake ${name} got: ${submitted}`;
+        sendPrompt(submitted);
+        drawComposer();
         continue;
       }
       const routeLine = /^(?:resume|route) (\S+)$/.exec(line);
-      if (routeLine?.[1] !== undefined) {
+      if (isOpenCodeTui && routeLine?.[1] !== undefined) {
         route = { type: "session", sessionID: routeLine[1] };
         drawComposer();
         void postIdentity();

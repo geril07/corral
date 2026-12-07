@@ -25,6 +25,8 @@ export interface ChatStoreSnapshot {
   items: readonly ChatItem[];
   /** Why the last watch stopped, so a frozen view can say so; cleared when a watch is accepted or a message applies. */
   failure: ChatFailure | null;
+  /** True only after a message from the current watch attempt arrived; a reconnecting view is not live. */
+  live: boolean;
 }
 
 /** The chat of a session before anything has arrived: idle, no items. */
@@ -46,6 +48,7 @@ export const initialChatSnapshot: ChatStoreSnapshot = {
   },
   items: [],
   failure: null,
+  live: false,
 };
 
 /** `applied` carries the next snapshot; `resync` means the stream was not contiguous. */
@@ -60,7 +63,10 @@ export function applyChatMessage(
   message: ChatStreamMessage,
 ): ChatApply {
   if (message.type === "snapshot") {
-    return { type: "applied", snapshot: { loaded: true, failure: null, ...message.snapshot } };
+    return {
+      type: "applied",
+      snapshot: { loaded: true, failure: null, live: current.live, ...message.snapshot },
+    };
   }
   if (!current.loaded || current.sequence === null || message.sequence !== current.sequence + 1) {
     return { type: "resync" };
@@ -73,6 +79,7 @@ export function applyChatMessage(
         snapshot: {
           loaded: true,
           failure: null,
+          live: current.live,
           sequence: message.sequence,
           state: applied.state,
           items: applied.items,
