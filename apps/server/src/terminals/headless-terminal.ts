@@ -42,6 +42,8 @@ export interface TerminalScreen {
   cursor: { x: number; y: number };
   /** A full-screen program (an alternate buffer) has the keyboard; its text is not a prompt. */
   alternate: boolean;
+  /** The program asked for `CSI ? 2004 h`: pasted text must be wrapped in `CSI 200 ~ … 201 ~`. */
+  bracketedPaste: boolean;
 }
 
 /** An `@xterm/headless` terminal that can describe itself as VT data for a client to replay. */
@@ -93,6 +95,7 @@ export class HeadlessTerminal {
       lines,
       cursor: { x: this.#terminal.buffer.active.cursorX, y: this.#terminal.buffer.active.cursorY },
       alternate: buffer.type === "alternate",
+      bracketedPaste: this.#terminal.modes.bracketedPasteMode,
     };
   }
 

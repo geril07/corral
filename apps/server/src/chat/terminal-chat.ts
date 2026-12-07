@@ -7,8 +7,9 @@ import { readOpenCodePending } from "./opencode-pending.ts";
 import { OpenCodeTerminalReader } from "./opencode-terminal-reader.ts";
 import {
   classifyTerminalPrompt,
-  displayCells,
-  exactComposerText,
+  composerHoldsText,
+  needsBracketedPaste,
+  normalizePasteText,
   terminalChatTextRefusal,
   type TerminalComposerGeometry,
 } from "./terminal-prompt.ts";
@@ -180,23 +181,29 @@ export class TerminalChatService {
         "The terminal screen is not a recognized OpenCode prompt; the message was not sent.",
       );
     const capacity = prompt.composer.contentEnd - prompt.composer.contentStart + 1;
-    if (displayCells(text) > capacity)
+    // A paste is the only way a newline, a tab or a wrapping row reaches the composer without
+    // being read as keys, so a TUI that did not ask for `?2004` cannot take one. The mode comes
+    // from the same screen as the geometry; a change after it is outside this bounded check.
+    const usePaste = screen.bracketedPaste;
+    if (!usePaste && needsBracketedPaste(text, capacity))
       throw new TerminalChatRefusalError(
-        "The message is too long for the terminal composer's single line; it was not sent. Use the terminal.",
+        "The terminal does not accept pasted input; the message was not sent and is still in chat. Use the terminal.",
       );
     // Identity is read again immediately before the first byte. There is still a race between
     // this read, the plugin's next route report and the write; the probe measured route only by
     // polling, so this is a bounded check, not an atomic guarantee of the target.
     this.#requireAvailable(sessionId, binding);
     try {
-      terminal.write(new TextEncoder().encode(text));
+      terminal.write(
+        new TextEncoder().encode(usePaste ? `\x1b[200~${normalizePasteText(text)}\x1b[201~` : text),
+      );
     } catch {
       throw new TerminalChatRefusalError(
         "The terminal no longer accepts input; the message may not have arrived and is still in chat.",
         { uncertain: true },
       );
     }
-    if (!(await this.#waitForTyped(terminal, text, prompt.composer)))
+    if (!(await this.#waitForTyped(terminal, text, prompt.composer, usePaste)))
       throw new TerminalChatRefusalError(
         "Corral did not press Enter. The text may already be in the terminal composer; the chat copy is kept.",
         { uncertain: true },
@@ -208,7 +215,10 @@ export class TerminalChatService {
         { uncertain: true },
       );
     const finalScreen = await terminal.screen();
-    if (finalScreen === null || !exactComposerText(finalScreen, prompt.composer, text))
+    if (
+      finalScreen === null ||
+      !composerHoldsText(finalScreen, prompt.composer, text, { paste: usePaste })
+    )
       throw new TerminalChatRefusalError(
         "The terminal input changed after typing. Corral did not press Enter; the text may be in the terminal composer and the chat copy is kept.",
         { uncertain: true },
@@ -270,11 +280,12 @@ export class TerminalChatService {
     },
     text: string,
     composer: TerminalComposerGeometry,
+    paste: boolean,
   ): Promise<boolean> {
     const deadline = Date.now() + 1500;
     while (Date.now() < deadline) {
       const screen = await terminal.screen();
-      if (screen !== null && exactComposerText(screen, composer, text)) return true;
+      if (screen !== null && composerHoldsText(screen, composer, text, { paste })) return true;
       // oxlint-disable-next-line no-await-in-loop -- observe the TUI echo settle before Enter
       await delay(20);
     }

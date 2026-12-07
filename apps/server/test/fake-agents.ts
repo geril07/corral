@@ -38,10 +38,13 @@ export interface Launch {
 export function useFakeAgents() {
   let root: string;
   let logFile: string;
+  let pasteLog: string;
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "corral-agents-"));
     logFile = join(root, "launches.jsonl");
+    pasteLog = join(root, "pastes.jsonl");
+    vi.stubEnv("FAKE_AGENT_PASTE_LOG", pasteLog);
     vi.stubEnv("PATH", `${FAKE_BIN}${delimiter}${process.env["PATH"] ?? ""}`);
     vi.stubEnv("CODEX_HOME", join(root, "codex"));
     vi.stubEnv("CLAUDE_CONFIG_DIR", join(root, "claude"));
@@ -94,6 +97,10 @@ export function useFakeAgents() {
     /** What the fake `opencode serve` journaled (sessions, prompts, permissions, clients). */
     get openCodeLog() {
       return join(root, "opencode-server.jsonl");
+    },
+    /** Every bracketed paste the fake OpenCode TUI received, in arrival order. */
+    get pasteLog() {
+      return pasteLog;
     },
     /** The fake OpenCode data directory: a restarted server reads the sessions it wrote. */
     get openCodeState() {

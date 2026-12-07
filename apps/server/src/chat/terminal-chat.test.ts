@@ -235,6 +235,17 @@ async function promptTexts(): Promise<string[]> {
     .map((entry) => String(entry["text"]));
 }
 
+/** Every bracketed paste the fake TUI received, in arrival order, exactly as it arrived. */
+async function pastes(): Promise<string[]> {
+  const text = await readFile(agents.pasteLog, "utf8").catch(() => "");
+  return text
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line): Record<string, unknown> => JSON.parse(line))
+    .filter((entry) => entry["action"] === "paste")
+    .map((entry) => String(entry["text"]));
+}
+
 test("the fake server enforces the native cursor-and-order contract", async () => {
   const { session } = await openCodeSession();
   const native = await fakeServer();
@@ -807,17 +818,128 @@ test("two chat sends to one PTY do not interleave their input", async () => {
   }
 });
 
-test("a message wider than the composer's one line is refused before any byte", async () => {
+test("a multiline prompt is pasted, verified and submitted as one turn", async () => {
+  const { api, session } = await openCodeSession();
+  const store = terminalChat(api, session.id);
+  try {
+    await identified(store);
+    const text = "line one\nline two\nline three";
+    await sendTerminal(api, store, session.id, text);
+    await untilStore(
+      store,
+      () => texts(store, "assistant-message").includes(`echo: ${text}`),
+      "the multiline answer through the running TUI",
+    );
+    expect(texts(store, "user-message")).toContain(text);
+    // The paste carries a `\r` per line break; the TUI receives one blob and submits it once.
+    expect(await pastes()).toEqual(["line one\rline two\rline three"]);
+    expect((await promptTexts()).filter((each) => each === text)).toHaveLength(1);
+  } finally {
+    store.close();
+  }
+});
+
+test("a long paragraph wraps inside the composer and is pasted in one write", async () => {
+  const { api, session } = await openCodeSession();
+  const store = terminalChat(api, session.id);
+  try {
+    await identified(store);
+    const text = `A paragraph long enough to wrap across the composer's rows: ${"word ".repeat(12).trim()}`;
+    await sendTerminal(api, store, session.id, text);
+    await untilStore(
+      store,
+      () => texts(store, "assistant-message").includes(`echo: ${text}`),
+      "the wrapped paragraph's answer",
+    );
+    expect(await pastes()).toEqual([text]);
+    expect((await promptTexts()).filter((each) => each === text)).toHaveLength(1);
+  } finally {
+    store.close();
+  }
+});
+
+test("tabs, long Cyrillic text and a trailing line break reach the TUI unchanged", async () => {
+  const { api, session } = await openCodeSession();
+  const store = terminalChat(api, session.id);
+  try {
+    await identified(store);
+    const cases = [
+      "column\tvalue",
+      "Привет, это длинное сообщение на русском языке, которое должно перенестись на несколько строк композера.",
+      "first line\nsecond line\n",
+    ];
+    for (const text of cases) {
+      // oxlint-disable-next-line no-await-in-loop -- each case is one serialized send and its answer
+      await sendTerminal(api, store, session.id, text);
+      // oxlint-disable-next-line no-await-in-loop -- observe each answer before the next case
+      await untilStore(
+        store,
+        () => texts(store, "assistant-message").includes(`echo: ${text}`),
+        `the answer to ${JSON.stringify(text)}`,
+      );
+    }
+    expect(texts(store, "user-message")).toEqual(cases);
+    expect((await promptTexts()).filter((each) => cases.includes(each))).toEqual(cases);
+  } finally {
+    store.close();
+  }
+});
+
+test("OpenCode's paste placeholder is accepted as the echo before the one Enter", async () => {
   const { api, session } = await openCodeSession();
   const store = terminalChat(api, session.id);
   const terminal = await server.attach(session.terminalId!);
-  const text = "word ".repeat(24).trim();
   try {
     await identified(store);
-    const refusal = await refusalText(sendTerminal(api, store, session.id, text));
-    expect(refusal).toMatch(/too long/);
-    expect(await promptTexts()).not.toContain(text);
-    expect(terminal.screen.join("\n")).not.toContain("word word word");
+    terminal.type("paste placeholder\n");
+    await terminal.waitForScreen("paste placeholder on");
+    const text = "alpha\nbeta\ngamma";
+    await sendTerminal(api, store, session.id, text);
+    await untilStore(
+      store,
+      () => texts(store, "assistant-message").includes(`echo: ${text}`),
+      "the placeholder paste's answer",
+    );
+    expect(await pastes()).toEqual(["alpha\rbeta\rgamma"]);
+    expect((await promptTexts()).filter((each) => each === text)).toHaveLength(1);
+  } finally {
+    terminal.close();
+    store.close();
+  }
+});
+
+test("a terminal without bracketed paste refuses a multiline message before any byte", async () => {
+  const { api, session } = await openCodeSession();
+  const store = terminalChat(api, session.id);
+  const terminal = await server.attach(session.terminalId!);
+  try {
+    await identified(store);
+    terminal.type("paste off\n");
+    await terminal.waitFor(
+      () => !terminal.terminal.modes.bracketedPasteMode,
+      "bracketed paste to be off",
+    );
+    const refused = ["line one\nline two", "column\tvalue", `wide ${"word ".repeat(20).trim()}`];
+    for (const text of refused) {
+      // oxlint-disable-next-line no-await-in-loop -- one refusal per shape is the assertion
+      const refusal = await refusalOf(sendTerminal(api, store, session.id, text));
+      expect(refusal).toMatchObject({ uncertain: false });
+      expect(refusal?.message).toMatch(/pasted input/);
+    }
+    // Nothing reached the PTY and nothing was submitted: no paste, no prompt, empty composer.
+    expect(await pastes()).toEqual([]);
+    expect(await promptTexts()).toEqual([]);
+    expect(terminal.screen.join("\n")).toContain("ctrl+p commands");
+    expect(terminal.screen.join("\n")).not.toContain("line one");
+
+    // A short single-line message still falls back to plain typing.
+    await sendTerminal(api, store, session.id, "short fallback");
+    await untilStore(
+      store,
+      () => texts(store, "assistant-message").includes("echo: short fallback"),
+      "the typed fallback",
+    );
+    expect(await pastes()).toEqual([]);
   } finally {
     terminal.close();
     store.close();
