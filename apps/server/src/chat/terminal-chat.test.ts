@@ -4,7 +4,7 @@ import { describeError, terminalChatRefusal } from "@corral/client/rpc-errors";
 import { Store } from "@corral/client/store";
 import type { ChatItem } from "@corral/protocol/chat";
 import type { Session } from "@corral/protocol/rpc";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
 import { useFakeAgents } from "../../test/fake-agents.ts";
@@ -89,11 +89,7 @@ async function openCodeSession(): Promise<{ api: Api; taskId: string; session: S
 async function identified(store: ChatStore): Promise<void> {
   await untilStore(
     store,
-    () =>
-      store.getSnapshot().loaded &&
-      !items(store).some(
-        (item) => item.kind === "notice" && item.id === "terminal-chat:unavailable",
-      ),
+    () => store.getSnapshot().loaded && store.getSnapshot().state.terminalBinding != null,
     "the terminal's conversation to be identified",
   );
 }
@@ -207,6 +203,26 @@ async function seedNativeRecords(
   );
   expect(response.status).toBe(204);
   await response.body?.cancel();
+}
+
+async function journal(action: string): Promise<Record<string, unknown>[]> {
+  const text = await readFile(agents.openCodeLog, "utf8").catch(() => "");
+  return text
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line): Record<string, unknown> => JSON.parse(line))
+    .filter((entry) => entry["action"] === action);
+}
+
+async function untilJournal(action: string, description: string): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    // oxlint-disable-next-line no-await-in-loop -- each read observes the latest journal
+    if ((await journal(action)).length > 0) return;
+    // oxlint-disable-next-line no-await-in-loop -- the journal is the observable barrier
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`timed out waiting for ${description}`);
 }
 
 async function promptTexts(): Promise<string[]> {
@@ -421,6 +437,40 @@ test("a TUI draft, a dialog and exit-like chat text are refused without touching
     expect(await refusalText(sendTerminal(api, store, session.id, "after exit"))).toMatch(
       /terminal is not running|no longer running/,
     );
+  } finally {
+    terminal.close();
+    store.close();
+  }
+});
+
+test("a draft with the cursor at its start or middle is untouched by a chat send", async () => {
+  const { api, session } = await openCodeSession();
+  const store = terminalChat(api, session.id);
+  const terminal = await server.attach(session.terminalId!);
+  try {
+    await identified(store);
+    for (const [cursor, draft] of [
+      [0, "native start draft"],
+      [7, "native middle draft"],
+    ] as const) {
+      terminal.type(`draft-at ${cursor} ${draft}\n`);
+      // oxlint-disable-next-line no-await-in-loop -- each screen is observed before its send
+      await terminal.waitForScreen(draft);
+      const before = terminal.screen.join("\n");
+      // oxlint-disable-next-line no-await-in-loop -- each refusal must precede native submission
+      const refusal = await refusalOf(sendTerminal(api, store, session.id, "chat must not type"));
+      expect(refusal).toMatchObject({ uncertain: false });
+      expect(refusal?.message).toMatch(/unsent input/);
+      expect(terminal.screen.join("\n")).toBe(before);
+      terminal.type("\n");
+      // oxlint-disable-next-line no-await-in-loop -- the native prompt is the preservation barrier
+      await untilStore(
+        store,
+        () => texts(store, "user-message").includes(draft),
+        "the intact native draft",
+      );
+    }
+    expect(await promptTexts()).toEqual(["native start draft", "native middle draft"]);
   } finally {
     terminal.close();
     store.close();
@@ -711,6 +761,184 @@ test("a send during a native event-stream disconnect is admitted once and rebuil
     ).toHaveLength(1);
     expect((await promptTexts()).filter((text) => text === "during disconnect")).toHaveLength(1);
   } finally {
+    store.close();
+  }
+});
+
+test("two chat sends to one PTY do not interleave their input", async () => {
+  const { api, session } = await openCodeSession();
+  const store = terminalChat(api, session.id);
+  try {
+    await identified(store);
+    await screenReady(session.terminalId!);
+    const first = "first concurrent send";
+    const second = "second concurrent send";
+    const results = await Promise.allSettled([
+      sendTerminal(api, store, session.id, first),
+      sendTerminal(api, store, session.id, second),
+    ]);
+    const admitted: string[] = [];
+    const retained = new Map([
+      [first, first],
+      [second, second],
+    ]);
+    const refusals = [];
+    for (const [index, result] of results.entries()) {
+      const text = [first, second][index]!;
+      if (result.status === "fulfilled") {
+        admitted.push(text);
+        retained.delete(text);
+      } else {
+        refusals.push(terminalChatRefusal(result.reason));
+      }
+    }
+    expect(refusals.every((refusal) => refusal !== undefined)).toBe(true);
+    expect(admitted.length).toBeGreaterThan(0);
+    expect([...admitted, ...retained.values()].toSorted()).toEqual([first, second].toSorted());
+    await untilStore(
+      store,
+      () => admitted.every((text) => texts(store, "user-message").includes(text)),
+      "each admitted concurrent message",
+    );
+    expect((await promptTexts()).toSorted()).toEqual(admitted.toSorted());
+    expect(texts(store, "user-message").toSorted()).toEqual(admitted.toSorted());
+  } finally {
+    store.close();
+  }
+});
+
+test("a message wider than the composer's one line is refused before any byte", async () => {
+  const { api, session } = await openCodeSession();
+  const store = terminalChat(api, session.id);
+  const terminal = await server.attach(session.terminalId!);
+  const text = "word ".repeat(24).trim();
+  try {
+    await identified(store);
+    const refusal = await refusalText(sendTerminal(api, store, session.id, text));
+    expect(refusal).toMatch(/too long/);
+    expect(await promptTexts()).not.toContain(text);
+    expect(terminal.screen.join("\n")).not.toContain("word word word");
+  } finally {
+    terminal.close();
+    store.close();
+  }
+});
+
+test("a native draft typed during the pending read is refused and its input survives", async () => {
+  const { api, session } = await openCodeSession();
+  const store = terminalChat(api, session.id);
+  const terminal = await server.attach(session.terminalId!);
+  const gate = join(agents.openCodeState, "permission-read-gate");
+  await mkdir(agents.openCodeState, { recursive: true });
+  try {
+    await identified(store);
+    await writeFile(gate, "");
+    const sending = sendTerminal(api, store, session.id, "chat during read").catch(
+      (error: unknown) => describeError(error),
+    );
+    await untilJournal("permission-read-wait", "the held pending read");
+    terminal.type("draft native draft\n");
+    await terminal.waitForScreen("native draft");
+    await rm(gate, { force: true });
+    expect(await sending).toMatch(/unsent input/);
+    expect(await promptTexts()).not.toContain("chat during read");
+    terminal.type("\n");
+    await untilJournal("prompt", "the native draft's prompt");
+    expect(await promptTexts()).toContain("native draft");
+  } finally {
+    await rm(gate, { force: true });
+    terminal.close();
+    store.close();
+  }
+});
+
+test("closing the chat cancels the native history request", async () => {
+  const { api, session } = await openCodeSession();
+  const gate = join(agents.openCodeState, "message-read-gate");
+  await mkdir(agents.openCodeState, { recursive: true });
+  await writeFile(gate, "");
+  const store = terminalChat(api, session.id);
+  try {
+    await untilJournal("message-read-wait", "the held native history read");
+    store.close();
+    await untilJournal("message-read-aborted", "the cancelled native history read");
+    expect(await journal("message-read-aborted")).toHaveLength(1);
+  } finally {
+    await rm(gate, { force: true });
+    store.close();
+  }
+});
+
+test("closing the chat cancels an event request before its headers arrive", async () => {
+  const { api, session } = await openCodeSession();
+  const gate = join(agents.openCodeState, "event-headers-gate");
+  await mkdir(agents.openCodeState, { recursive: true });
+  await writeFile(gate, "");
+  const store = terminalChat(api, session.id);
+  try {
+    await untilJournal("event-headers-wait", "the held event response headers");
+    store.close();
+    await untilJournal("event-headers-aborted", "the cancelled event request");
+    expect(await journal("event-headers-aborted")).toHaveLength(1);
+  } finally {
+    await rm(gate, { force: true });
+    store.close();
+  }
+});
+
+test("a multibyte character split across SSE chunks stays whole", async () => {
+  const { api, session } = await openCodeSession();
+  const split = join(agents.openCodeState, "split-events");
+  await mkdir(agents.openCodeState, { recursive: true });
+  await writeFile(split, "");
+  const store = terminalChat(api, session.id);
+  const terminal = await server.attach(session.terminalId!);
+  try {
+    await identified(store);
+    terminal.type("café\n");
+    await untilStore(
+      store,
+      () => texts(store, "assistant-message").includes("echo: café"),
+      "the split multibyte answer",
+    );
+    expect(texts(store, "assistant-message")).toContain("echo: café");
+  } finally {
+    await rm(split, { force: true });
+    terminal.close();
+    store.close();
+  }
+});
+
+test("a chat handoff refuses a TUI that resumed another conversation", async () => {
+  const { api, session } = await openCodeSession();
+  const store = terminalChat(api, session.id);
+  const terminal = await server.attach(session.terminalId!);
+  try {
+    await identified(store);
+    const native = await fakeServer();
+    const other = "ses_handoffother00000000000";
+    await createNativeSession(native, other);
+    await seedNativeMessages(native, other, ["from the other conversation"]);
+    terminal.type(`resume ${other}\n`);
+    await untilStore(
+      store,
+      () => texts(store, "user-message").includes("from the other conversation"),
+      "the resumed conversation",
+    );
+    await expect(
+      api.sessions.setView({ id: session.id, view: "chat", size: SIZE }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      data: { message: expect.stringContaining("different conversation") },
+    });
+    const current = (await sessionsOf(api)).find((candidate) => candidate.id === session.id);
+    expect(current).toMatchObject({
+      view: "terminal",
+      terminalId: session.terminalId,
+      state: "running",
+    });
+  } finally {
+    terminal.close();
     store.close();
   }
 });

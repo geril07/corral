@@ -112,6 +112,7 @@ function seededClient(
   const sessions = new Store<SessionsSnapshot>({ loaded: true, sessions: [] });
   const chatState = new Store<ChatStoreSnapshot>({
     loaded: true,
+    live: true,
     sequence: 0,
     state,
     items: [],
@@ -1220,6 +1221,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     const thinking = dialog.getByRole("group", { name: "Thinking levels" });
     chatState.set({
       loaded: true,
+      live: true,
       sequence: 1,
       items: [],
       failure: null,
@@ -1237,6 +1239,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
 
     chatState.set({
       loaded: true,
+      live: true,
       sequence: 2,
       items: [],
       failure: null,
@@ -1252,6 +1255,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
 
     chatState.set({
       loaded: true,
+      live: true,
       sequence: 3,
       items: [],
       failure: null,
@@ -1268,6 +1272,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
 
     chatState.set({
       loaded: true,
+      live: true,
       sequence: 4,
       items: [],
       failure: null,
@@ -1281,6 +1286,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
 
     chatState.set({
       loaded: true,
+      live: true,
       sequence: 5,
       items: [],
       failure: null,
@@ -1289,6 +1295,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     await expect.element(dialog).not.toMatchTextContent("Could not load the model list.");
     chatState.set({
       loaded: true,
+      live: true,
       sequence: 6,
       items: [],
       failure: null,
@@ -1298,6 +1305,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     await vi.waitFor(() => expect(refreshModels).toHaveBeenCalledTimes(2));
     chatState.set({
       loaded: true,
+      live: true,
       sequence: 7,
       items: [],
       failure: null,
@@ -1313,6 +1321,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
 
     chatState.set({
       loaded: true,
+      live: true,
       sequence: 8,
       items: [],
       failure: null,

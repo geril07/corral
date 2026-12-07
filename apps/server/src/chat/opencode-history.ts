@@ -15,6 +15,8 @@ export interface OpenCodeHistoryOptions {
   pageSize?: number;
   /** A bound on the native reads; reaching it is incomplete history, not a promise of all of it. */
   maxPages?: number;
+  /** Ends the walk between pages when the reader or pane is gone. */
+  signal?: AbortSignal;
 }
 
 export const OPENCODE_HISTORY_PAGE_SIZE = 200;
@@ -47,6 +49,8 @@ export async function readOpenCodeHistory(
   const seen = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < maxPages; page += 1) {
+    if (options.signal?.aborted)
+      return { messages, complete: false, failure: "the history read was stopped" };
     let body: unknown;
     try {
       // oxlint-disable-next-line no-await-in-loop -- each page depends on the previous cursor

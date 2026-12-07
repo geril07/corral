@@ -41,7 +41,11 @@ import { variantChoiceKey, variantChoiceLabel } from "../../common/chat-variants
 import { ChatContextMeter } from "./chat-context.tsx";
 import { ChatFocusContext } from "./chat-focus.ts";
 import { pendingRequest } from "./chat-rows.ts";
-import { ChatTimeline, type ChatTimelineScroll } from "./chat-timeline.tsx";
+import {
+  ChatTimeline,
+  type ChatTimelineLocalRow,
+  type ChatTimelineScroll,
+} from "./chat-timeline.tsx";
 import { insertQuote as quoteIntoDraft, type ChatTranscriptStore } from "./chat-transcript.ts";
 import {
   LocalLinkFailure,
@@ -119,6 +123,8 @@ export interface ChatViewProps {
   clearOnSend?: boolean | undefined;
   /** Delivery or fallback state the terminal-backed view owns, shown beside its composer. */
   deliveryNotice?: ReactNode | undefined;
+  /** Locally retained sends, separate from the native transcript. */
+  localRows?: readonly ChatTimelineLocalRow[] | undefined;
   /** Local links of the messages: resolved against the task's workspace by the workspace. */
   files: ChatFiles;
   /**
@@ -157,6 +163,7 @@ export function ChatView({
   canSend = true,
   clearOnSend = true,
   deliveryNotice,
+  localRows,
   files,
   memory,
   autoFocus = true,
@@ -233,7 +240,7 @@ export function ChatView({
   const stopping = working && draft.trim() === "";
   // T3's draft hero and OpenCode's new-session screen centre an empty transcript's composer; a
   // chat with history keeps it docked at the lane's end.
-  const empty = snapshot.items.length === 0;
+  const empty = snapshot.items.length === 0 && (localRows?.length ?? 0) === 0;
   // A driver that does not declare follow-ups gets steer from both Enter and the chord; the chord
   // reaches follow-up only for the drivers that do (`chat.capabilities`, protocol 10).
   const followUpOffered = followUp !== false;
@@ -512,6 +519,7 @@ export function ChatView({
           <ChatFocusContext.Provider value={focusAllowed}>
             <ChatTimeline
               items={snapshot.items}
+              localRows={localRows}
               turn={snapshot.state.turn}
               turnStartedAt={snapshot.state.turnStartedAt}
               turnEndedAt={snapshot.state.turnEndedAt}

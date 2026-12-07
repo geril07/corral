@@ -84,6 +84,7 @@ function seededClient(
   const sessions = new Store<SessionsSnapshot>({ loaded: true, sessions: [] });
   const chatState = new Store<ChatStoreSnapshot>({
     loaded: true,
+    live: true,
     sequence: 0,
     state: options.turn === "working" ? workingChat() : { ...workingChat(), turn: "idle" },
     items: [],

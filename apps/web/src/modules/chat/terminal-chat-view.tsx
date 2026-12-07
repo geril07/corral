@@ -2,22 +2,28 @@ import type { CorralClient } from "@corral/client/corral-client";
 import { initialChatSnapshot } from "@corral/client/chat-state";
 import type { Session } from "@corral/protocol/rpc";
 import {
-  useCallback,
   useEffect,
+  useLayoutEffect,
+  useRef,
   useSyncExternalStore,
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { Alert, AlertDescription } from "../../common/ui/index.ts";
+import {
+  Alert,
+  AlertDescription,
+  Button,
+  Popover,
+  PopoverButton,
+  PopoverContent,
+  PopoverDescription,
+  toast,
+} from "../../common/ui/index.ts";
 import { ChatView } from "./chat-view.tsx";
-import { draftLeftAfterSend } from "./chat-draft.ts";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 import type { ChatFiles } from "./local-links.tsx";
-import {
-  useTerminalChatSession,
-  type TerminalSubmission,
-  type TerminalSubmissionActions,
-} from "./use-terminal-chat.ts";
+import { terminalRecovery, type TerminalRecoveryEntry } from "./terminal-chat-recovery.ts";
+import { useTerminalChatSession, type TerminalSubmissionActions } from "./use-terminal-chat.ts";
 
 /**
  * The running TUI's conversation as chat. It has no model picker, abort, steer or request controls:
@@ -31,65 +37,124 @@ export function TerminalChatView({
   files,
   memory,
   autoFocus,
-  submissions,
   submissionActions,
 }: {
   client: CorralClient;
   session: Session;
-  draft: { get(key: string): string; change(key: string, update: SetStateAction<string>): void };
+  draft: {
+    storagePrefix: string;
+    storageNotice: string;
+    get(key: string): string;
+    getCurrent(key: string): string;
+    sync(key: string): string;
+    takeIfUnchanged(key: string, submitted: string): number | undefined;
+    restoreIfUnchanged(key: string, revision: number, submitted: string): boolean;
+    change(key: string, update: SetStateAction<string>): void;
+    forget(key: string): void;
+    flush(): void;
+  };
   files: ChatFiles;
   memory: ChatTranscriptStore;
   autoFocus: boolean;
-  submissions: readonly TerminalSubmission[];
   submissionActions: TerminalSubmissionActions;
 }) {
   const chat = useTerminalChatSession(client, session.id, true, {
     submissions: submissionActions,
-    onDraftCleared: (binding, submitted) => {
-      draft.change(
-        draftKey(session.id, binding),
-        (current) => draftLeftAfterSend(current, submitted) ?? current,
-      );
-    },
   });
   const snapshot = useSyncExternalStore(
     chat?.store.subscribe ?? NEVER_SUBSCRIBE,
     chat?.store.getSnapshot ?? (() => initialChatSnapshot),
   );
-  const binding = snapshot.state.terminalBinding;
-  const countText = useCallback(
-    (text: string) =>
-      snapshot.items.filter((item) => item.kind === "user-message" && item.text === text).length,
-    [snapshot.items],
+  const recoveryEntries = useSyncExternalStore(
+    terminalRecovery.subscribe,
+    terminalRecovery.getSnapshot,
   );
+  const recoveryStorageFailed = useSyncExternalStore(
+    terminalRecovery.subscribe,
+    terminalRecovery.storageFailed,
+  );
+  const mounted = useRef(false);
   useEffect(() => {
-    if (binding === null || binding === undefined) return;
-    for (const submission of submissions) {
-      if (submission.binding !== binding || countText(submission.text) <= submission.before)
-        continue;
-      // A transcript match is a display hint, not proof of delivery; it stops the warning without
-      // claiming the agent admitted the message. A manual resend may still duplicate.
-      submissionActions.remove(submission.id);
-    }
-  }, [binding, countText, submissionActions, submissions]);
-  const key = binding == null ? undefined : draftKey(session.id, binding);
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const binding = snapshot.state.terminalBinding;
+  const bindingEpoch = useRef(0);
+  useLayoutEffect(() => {
+    bindingEpoch.current += 1;
+  }, [binding]);
+  const attempts = recoveryEntries.filter(
+    (entry): entry is Extract<TerminalRecoveryEntry, { kind: "attempt" }> =>
+      entry.kind === "attempt" && entry.sessionId === session.id,
+  );
+  const hiddenRecovery = recoveryEntries.filter(
+    (entry) =>
+      entry.sessionId === session.id && (entry.kind === "draft" || entry.binding !== binding),
+  );
+  const bound = binding == null ? undefined : { binding, key: draftKey(session.id, binding) };
+  const draftRef = useRef(draft);
+  useLayoutEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+  useEffect(() => {
+    if (bound?.key !== undefined) draftRef.current.sync(bound.key);
+  }, [bound?.key]);
+  // The draft owner debounces writes and this view unmounts when the terminal is shown, so a
+  // binding can disappear while its text is only in memory. Capture it at the key change/unmount
+  // into recovery; the same binding's key stays for a normal return to the composer.
+  useEffect(() => {
+    if (!snapshot.loaded) return undefined;
+    draftRef.current.flush();
+    const retired = terminalRecovery.retireDrafts(
+      session.id,
+      bound?.binding,
+      draftRef.current.storagePrefix,
+    );
+    for (const stale of retired) draftRef.current.forget(draftKey(session.id, stale));
+    const key = bound?.key;
+    const boundValue = bound?.binding;
+    return () => {
+      if (key === undefined || boundValue === undefined) return;
+      const text = draftRef.current.getCurrent(key);
+      if (text !== "") terminalRecovery.addDraft(session.id, boundValue, text);
+    };
+  }, [bound?.binding, bound?.key, session.id, snapshot.loaded]);
 
-  if (chat === undefined || key === undefined) {
+  const recovery = <RecoveryList entries={hiddenRecovery} />;
+
+  if (chat === undefined || bound === undefined) {
     const message = snapshot.loaded
       ? (snapshot.items.find((item) => item.kind === "notice" || item.kind === "error")?.text ??
         "The terminal's conversation is not confirmed. Return to the terminal.")
       : "Loading the terminal's conversation…";
     return (
-      <section className="flex h-full items-center justify-center p-6" aria-label="Terminal chat">
-        <Alert>
-          <AlertDescription>{message}</AlertDescription>
-        </Alert>
+      <section className="flex h-full flex-col items-center justify-center gap-4 overflow-auto p-6">
+        <div className="w-full max-w-xl" aria-label="Terminal chat">
+          <Alert>
+            <AlertDescription>{message}</AlertDescription>
+          </Alert>
+          {recoveryStorageFailed && (
+            <Alert variant="destructive">
+              <AlertDescription>{draft.storageNotice}</AlertDescription>
+            </Alert>
+          )}
+          {recovery}
+        </div>
       </section>
     );
   }
 
   const notices: ReactNode[] = [];
-  if (snapshot.state.transcriptStale === true) {
+  if (recoveryStorageFailed) {
+    notices.push(
+      <Alert key="storage" variant="destructive">
+        <AlertDescription>{draft.storageNotice}</AlertDescription>
+      </Alert>,
+    );
+  }
+  if (snapshot.state.transcriptStale === true || !snapshot.live) {
     notices.push(
       <Alert key="stale">
         <AlertDescription>
@@ -115,27 +180,22 @@ export function TerminalChatView({
       </Alert>,
     );
   }
-  for (const submission of submissions) {
-    if (submission.binding !== binding) continue;
-    const description = (
-      <AlertDescription>
-        <span className="block whitespace-pre-wrap">{submission.text}</span>
-        {submission.note}
-      </AlertDescription>
+  const localRows = attempts
+    .filter((attempt) => attempt.binding === binding)
+    .map((attempt) => ({
+      key: `local:${attempt.id}`,
+      content: <AttemptRow entry={attempt} />,
+    }));
+  const deliveryNotice =
+    notices.length === 0 && hiddenRecovery.length === 0 ? undefined : (
+      <>
+        {notices}
+        {recovery}
+      </>
     );
-    notices.push(
-      submission.state === "uncertain" ? (
-        <Alert key={submission.id} variant="destructive">
-          {description}
-        </Alert>
-      ) : (
-        <Alert key={submission.id}>{description}</Alert>
-      ),
-    );
-  }
-  const deliveryNotice = notices.length === 0 ? undefined : <>{notices}</>;
   const canSend =
     binding != null &&
+    snapshot.live &&
     snapshot.state.externalInputRequired === false &&
     snapshot.state.transcriptStale !== true;
 
@@ -143,9 +203,9 @@ export function TerminalChatView({
     <ChatView
       store={chat.store}
       memory={memory}
-      draft={draft.get(key)}
+      draft={draft.get(bound.key)}
       autoFocus={autoFocus}
-      onDraftChange={(update) => draft.change(key, update)}
+      onDraftChange={(update) => draft.change(bound.key, update)}
       files={files}
       agent={session.kind === "shell" ? "opencode" : session.kind}
       followUp={false}
@@ -156,14 +216,126 @@ export function TerminalChatView({
       canSend={canSend}
       clearOnSend={false}
       deliveryNotice={deliveryNotice}
+      localRows={localRows}
       aborting={false}
-      onSend={chat.send}
+      onSend={async (text, mode, submitted) => {
+        let revision: number | undefined;
+        const epoch = bindingEpoch.current;
+        await chat.send(text, mode, submitted, bound.binding, {
+          take: () => {
+            revision = draftRef.current.takeIfUnchanged(bound.key, submitted);
+            return revision !== undefined;
+          },
+          restore: () =>
+            mounted.current &&
+            bindingEpoch.current === epoch &&
+            chat.store.getSnapshot().state.terminalBinding === bound.binding &&
+            revision !== undefined &&
+            draftRef.current.restoreIfUnchanged(bound.key, revision, submitted),
+        });
+      }}
       onAbort={async () => undefined}
       onRespond={async () => undefined}
       onChangeModel={() => undefined}
       onChangeReasoning={() => undefined}
     />
   );
+}
+
+function RecoveryList({ entries }: { entries: readonly TerminalRecoveryEntry[] }) {
+  if (entries.length === 0) return null;
+  return (
+    <section className="mt-3 grid gap-2" aria-label="Recovered terminal messages">
+      {entries.map((entry) => (
+        <div key={entry.id} className="flex items-center gap-2 text-sm text-muted-foreground">
+          <span>Saved text from another conversation</span>
+          <RecoveryDetails entry={entry} label="View" showText />
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function AttemptRow({ entry }: { entry: Extract<TerminalRecoveryEntry, { kind: "attempt" }> }) {
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <article
+        aria-label={entry.state === "refused" ? "Message not sent" : "Unconfirmed message"}
+        className="max-w-xl rounded-xl bg-layer-01 px-3 py-2 text-sm whitespace-pre-wrap"
+      >
+        {entry.text}
+      </article>
+      <div className="flex items-center gap-1 text-xs text-muted-foreground">
+        <span>
+          {entry.state === "pending"
+            ? "Sending…"
+            : entry.state === "refused"
+              ? "Message not sent"
+              : "! Not confirmed"}
+        </span>
+        <RecoveryDetails entry={entry} label="Details" />
+      </div>
+    </div>
+  );
+}
+
+function RecoveryDetails({
+  entry,
+  label,
+  showText = false,
+}: {
+  entry: TerminalRecoveryEntry;
+  label: string;
+  showText?: boolean;
+}) {
+  return (
+    <Popover>
+      <PopoverButton onClick={() => terminalRecovery.refresh()}>{label}</PopoverButton>
+      <PopoverContent side="top" align="end">
+        {showText && <p className="m-0 text-sm whitespace-pre-wrap">{entry.text}</p>}
+        {entry.kind === "attempt" && (
+          <div className="text-sm">
+            <PopoverDescription>
+              {entry.state === "refused"
+                ? entry.note
+                : "Not confirmed. Check the terminal before sending again."}
+            </PopoverDescription>
+          </div>
+        )}
+        <div className="mt-2 flex gap-2">
+          <Button type="button" size="sm" variant="outline" onClick={() => void copy(entry.id)}>
+            Copy
+          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => discard(entry)}>
+            Discard
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function discard(entry: TerminalRecoveryEntry) {
+  if (!terminalRecovery.remove(entry.id)) {
+    toast.add({ title: "Discard failed", type: "error", priority: "high" });
+    return;
+  }
+  toast.add({
+    title: "Draft discarded",
+    timeout: 0,
+    actionProps: { children: "Undo", onClick: () => terminalRecovery.restore(entry) },
+  });
+}
+
+async function copy(id: string): Promise<void> {
+  try {
+    terminalRecovery.refresh();
+    const entry = terminalRecovery.getSnapshot().find((item) => item.id === id);
+    if (entry === undefined) throw new Error("recovery copy unavailable");
+    await navigator.clipboard.writeText(entry.text);
+  } catch {
+    toast.add({ title: "Copy failed", type: "error", priority: "high" });
+  }
 }
 
 function draftKey(sessionId: string, binding: string): string {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
-import { DRAFT_WRITE_DELAY } from "./use-task-drafts.ts";
+import { DRAFT_STORAGE_NOTICE, DRAFT_WRITE_DELAY } from "./use-task-drafts.ts";
 
-const CHAT_DRAFT_PREFIX = "corral.chat-draft.";
+export const CHAT_DRAFT_PREFIX = "corral.chat-draft.";
 
 function readDraft(sessionId: string): { value: string; readable: boolean } {
   try {
@@ -20,8 +20,28 @@ export function useChatDrafts() {
   const draftsRef = useRef(drafts);
   const dirty = useRef(new Map<string, string>());
   const unreadable = useRef(new Set<string>());
+  const revisions = useRef(new Map<string, number>());
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [storageFailed, setStorageFailed] = useState(false);
+
+  const sync = useCallback((id: string) => {
+    if (dirty.current.has(id)) return draftsRef.current.get(id) ?? "";
+    const stored = readDraft(id);
+    if (!stored.readable) {
+      unreadable.current.add(id);
+      setStorageFailed(true);
+      return draftsRef.current.get(id) ?? "";
+    }
+    unreadable.current.delete(id);
+    if (draftsRef.current.get(id) !== stored.value) {
+      revisions.current.set(id, (revisions.current.get(id) ?? 0) + 1);
+      const values = new Map(draftsRef.current);
+      values.set(id, stored.value);
+      draftsRef.current = values;
+      setDrafts(values);
+    }
+    return stored.value;
+  }, []);
 
   const write = useCallback(() => {
     if (timer.current !== undefined) clearTimeout(timer.current);
@@ -43,8 +63,19 @@ export function useChatDrafts() {
     setStorageFailed(failed);
   }, []);
 
+  const forget = useCallback((id: string) => {
+    dirty.current.delete(id);
+    unreadable.current.delete(id);
+    if (!draftsRef.current.has(id)) return;
+    const values = new Map(draftsRef.current);
+    values.delete(id);
+    draftsRef.current = values;
+    setDrafts(values);
+  }, []);
+
   const change = useCallback(
     (id: string, update: SetStateAction<string>) => {
+      revisions.current.set(id, (revisions.current.get(id) ?? 0) + 1);
       let current = draftsRef.current.get(id);
       if (current === undefined) {
         const stored = readDraft(id);
@@ -70,16 +101,75 @@ export function useChatDrafts() {
     };
     window.addEventListener("beforeunload", flush);
     window.addEventListener("pagehide", flush);
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea !== window.localStorage) return;
+      if (event.key === null) {
+        for (const id of draftsRef.current.keys()) sync(id);
+      } else if (event.key.startsWith(CHAT_DRAFT_PREFIX)) {
+        sync(event.key.slice(CHAT_DRAFT_PREFIX.length));
+      }
+    };
+    const onFocus = () => {
+      for (const id of draftsRef.current.keys()) sync(id);
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", onFocus);
     return () => {
       window.removeEventListener("beforeunload", flush);
       window.removeEventListener("pagehide", flush);
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", onFocus);
       flush();
     };
-  }, [write]);
+  }, [sync, write]);
 
   return {
+    storagePrefix: CHAT_DRAFT_PREFIX,
+    storageNotice: DRAFT_STORAGE_NOTICE,
     get: (id: string) => drafts.get(id) ?? readDraft(id).value,
+    getCurrent: (id: string) => draftsRef.current.get(id) ?? readDraft(id).value,
+    sync,
+    revision: (id: string) => revisions.current.get(id) ?? 0,
+    takeIfUnchanged: (id: string, submitted: string): number | undefined => {
+      if (sync(id) !== submitted || unreadable.current.has(id)) return undefined;
+      try {
+        window.localStorage.removeItem(`${CHAT_DRAFT_PREFIX}${id}`);
+      } catch {
+        setStorageFailed(true);
+        return undefined;
+      }
+      dirty.current.delete(id);
+      const values = new Map(draftsRef.current);
+      values.set(id, "");
+      draftsRef.current = values;
+      setDrafts(values);
+      const revision = (revisions.current.get(id) ?? 0) + 1;
+      revisions.current.set(id, revision);
+      return revision;
+    },
+    restoreIfUnchanged: (id: string, revision: number, submitted: string): boolean => {
+      if (
+        sync(id) !== "" ||
+        (revisions.current.get(id) ?? 0) !== revision ||
+        unreadable.current.has(id)
+      )
+        return false;
+      try {
+        window.localStorage.setItem(`${CHAT_DRAFT_PREFIX}${id}`, submitted);
+      } catch {
+        setStorageFailed(true);
+        return false;
+      }
+      change(id, submitted);
+      dirty.current.delete(id);
+      return true;
+    },
+    clearIfUnchanged: (id: string, revision: number) => {
+      if ((revisions.current.get(id) ?? 0) === revision) change(id, "");
+    },
     change,
+    forget,
+    flush: write,
     storageFailed,
   };
 }

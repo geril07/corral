@@ -78,6 +78,7 @@ function streamingChatStore(items: readonly ChatItem[]): {
 } {
   const state = new Store<ChatStoreSnapshot>({
     loaded: true,
+    live: true,
     sequence: 0,
     state: IDLE_CHAT,
     items: [...items],

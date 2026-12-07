@@ -381,7 +381,14 @@ const FIXTURES: readonly Fixture[] = [
 
 /** A frozen store: the review host has no server, so nothing ever pushes a new snapshot. */
 function fixtureStore(state: ChatSessionState, items: readonly ChatItem[]): ChatStore {
-  const snapshot: ChatStoreSnapshot = { loaded: true, sequence: 1, state, items, failure: null };
+  const snapshot: ChatStoreSnapshot = {
+    loaded: true,
+    live: true,
+    sequence: 1,
+    state,
+    items,
+    failure: null,
+  };
   return {
     getSnapshot: () => snapshot,
     subscribe: () => () => undefined,

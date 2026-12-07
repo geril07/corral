@@ -40,11 +40,11 @@ import {
   chatTranscriptStore,
   reconcileTranscriptMemory,
   TerminalChatView,
+  terminalRecovery,
   useChatSession,
   useChatTurn,
   type ChatFiles,
   type ChatTranscriptStore,
-  type TerminalSubmission,
 } from "../chat/index.ts";
 import {
   ACTION_LABELS,
@@ -243,28 +243,23 @@ export function useTaskWorkspace({
   // A presentation choice, not `Session.view`: the terminal keeps running and `setView` never
   // sees this. Keyed by session id so switching tabs or opening Settings does not stop the TUI.
   const [terminalChats, setTerminalChats] = useState<ReadonlySet<string>>(() => new Set());
-  // Send attempts outlive the mounted composer: a pending or uncertain write stays recoverable
-  // across a presentation switch and a reconnect, bound to the conversation it was written to.
-  const [terminalSubmissions, setTerminalSubmissions] = useState<
-    ReadonlyMap<string, TerminalSubmission>
-  >(() => new Map());
+  // Send attempts outlive the mounted composer and a reload: the recovery store persists them
+  // beside drafts from a previous conversation binding.
   const terminalSubmissionActions = useMemo(
     () => ({
-      add: (submission: TerminalSubmission) =>
-        setTerminalSubmissions((current) => new Map(current).set(submission.id, submission)),
-      update: (id: string, patch: Partial<Pick<TerminalSubmission, "state" | "note">>) =>
-        setTerminalSubmissions((current) => {
-          const existing = current.get(id);
-          if (existing === undefined) return current;
-          return new Map(current).set(id, { ...existing, ...patch });
-        }),
-      remove: (id: string) =>
-        setTerminalSubmissions((current) => {
-          if (!current.has(id)) return current;
-          const next = new Map(current);
-          next.delete(id);
-          return next;
-        }),
+      add: (submission: {
+        id: string;
+        sessionId: string;
+        binding: string;
+        text: string;
+        state: "pending" | "uncertain" | "refused";
+        note: string;
+      }) => terminalRecovery.addAttempt(submission),
+      update: (
+        id: string,
+        patch: Partial<{ state: "pending" | "uncertain" | "refused"; note: string }>,
+      ) => terminalRecovery.updateAttempt(id, patch),
+      remove: (id: string) => terminalRecovery.remove(id),
     }),
     [],
   );
@@ -1182,9 +1177,6 @@ export function useTaskWorkspace({
           files={files}
           memory={memories.get(session.id) ?? chatTranscriptStore()}
           autoFocus={focusGroup === group && (group === "main" ? mainVisible : companionVisible)}
-          submissions={[...terminalSubmissions.values()].filter(
-            (submission) => submission.sessionId === session.id,
-          )}
           submissionActions={terminalSubmissionActions}
         />
       );

@@ -1,6 +1,7 @@
 export { ChatChoiceDialog, type ChatChoiceDialogProps } from "./chat-choice-dialog.tsx";
 export { ChatReview } from "./chat-review.tsx";
 export { TerminalChatView } from "./terminal-chat-view.tsx";
+export { terminalRecovery } from "./terminal-chat-recovery.ts";
 export { ChatView, type ChatSend, type ChatViewProps } from "./chat-view.tsx";
 export {
   chatTranscriptStore,

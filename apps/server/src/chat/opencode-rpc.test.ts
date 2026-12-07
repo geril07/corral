@@ -91,6 +91,26 @@ async function timelineOf(api: Api, sessionId: string): Promise<ChatSnapshot> {
   return first.value.snapshot;
 }
 
+/** Waits for the TUI's route report to bind terminal chat, which a chat handoff now requires. */
+async function untilTerminalChatBound(api: Api, sessionId: string): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const stream = await api.terminalChat.watch({ sessionId });
+    const iterator = stream[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    await iterator.return?.(undefined);
+    if (
+      first.done !== true &&
+      first.value.type === "snapshot" &&
+      (first.value.snapshot.state.terminalBinding ?? null) !== null
+    )
+      return;
+    // oxlint-disable-next-line no-await-in-loop -- wait for the plugin heartbeat, not a timer
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("the terminal never reported a bound conversation");
+}
+
 async function untilChat(
   api: Api,
   sessionId: string,
@@ -1891,6 +1911,7 @@ test("an unknown terminal model is not replaced by a stale chat choice on ordina
   const terminal = await api.sessions.setView({ id: session.id, view: "terminal", size: SIZE });
   const tui = await server.attach(terminal.terminalId!);
   await tui.waitForScreen("fake opencode ready");
+  await untilTerminalChatBound(api, session.id);
   await fakeScenario("session-read-mode", "no-model");
   await fakeScenario("catalog-mode", "error");
   await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
@@ -2287,6 +2308,7 @@ test("a chat view opened after the terminal never repeats the prompt of a sessio
   const terminal = await api.sessions.restart({ id: session.id, size: SIZE });
   expect(terminal).toMatchObject({ view: "terminal", terminalId: expect.any(String) });
   await expect.poll(async () => (await sessionNow(api, session.id))?.status?.state).toBe("idle");
+  await untilTerminalChatBound(api, session.id);
 
   const chat = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
   expect(chat).toMatchObject({ view: "chat", terminalId: null });
@@ -2347,6 +2369,7 @@ test("OpenCode keeps a blocked turn and its request when switching back to chat 
   await expect
     .poll(async () => (await sessionNow(api, session.id))?.status?.state, { timeout: 10_000 })
     .toBe("idle");
+  await untilTerminalChatBound(api, session.id);
   // The successful handoff retires the terminal it waited on; chat keeps the session.
   expect(await api.sessions.setView(chat)).toMatchObject({
     view: "chat",
