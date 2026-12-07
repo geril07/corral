@@ -65,6 +65,16 @@ test("a running OpenCode terminal opens as chat, sends, and returns to the same 
 
   await expect.element(page.getByText("echo: hello from chat")).toBeVisible();
   expect(await tuiLaunches(session.id)).toBe(launchesBefore);
+
+  // A multiline draft arrives as one bracketed paste: the newline is text, not a submit key, and
+  // the guard still verifies the composer before its single Enter.
+  await composer.fill("first line\nsecond line");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(
+    () => expect(page.getByText(/echo: first line/).elements().length).toBeGreaterThan(0),
+    { timeout: 8000 },
+  );
+  await expect.element(page.getByText(/first line/).first()).toBeVisible();
   // The RPC resolved only after the server's guarded write and Enter, so the timeline shows no
   // unconfirmed row and the recovery copy is gone rather than consuming an attempt slot.
   expect(page.getByText("! Not confirmed").elements()).toHaveLength(0);

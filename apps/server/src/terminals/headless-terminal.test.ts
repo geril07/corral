@@ -64,6 +64,17 @@ for (const [name, text] of Object.entries(streams)) {
   );
 }
 
+test("the screen reports whether the program asked for bracketed paste", async () => {
+  const terminal = new HeadlessTerminal(SIZE);
+  await new Promise<void>((resolve) => terminal.write("plain", resolve));
+  expect(terminal.screen().bracketedPaste).toBe(false);
+  await new Promise<void>((resolve) => terminal.write(`${ESC}[?2004h`, resolve));
+  expect(terminal.screen().bracketedPaste).toBe(true);
+  await new Promise<void>((resolve) => terminal.write(`${ESC}[?2004l`, resolve));
+  expect(terminal.screen().bracketedPaste).toBe(false);
+  terminal.dispose();
+});
+
 test("a snapshot of the alternate screen keeps the normal screen's scrollback behind it", async () => {
   const server = new HeadlessTerminal(SIZE);
   await new Promise<void>((resolve) =>

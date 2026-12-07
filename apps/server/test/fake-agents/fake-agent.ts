@@ -8,6 +8,11 @@
 //   `?` probe, waits for the terminal's reply, prints `fake <name> probe answered` and then the
 //   report `body`, as Claude Code and pi do; `post <json>` POSTs `json` to $CORRAL_STATUS_URL with
 //   $CORRAL_STATUS_TOKEN and prints `fake <name> posted <status>`, as the OpenCode plugin does;
+// - the fake opencode draws a composer the terminal-chat guard recognises, asks for bracketed
+//   paste (`ESC[?2004h`) and reads its keyboard in raw mode, so a guarded send's `ESC[200~ … ESC[201~`
+//   arrives as one paste, exactly as the real TUI receives it; `paste off|on` toggles the mode,
+//   `paste placeholder` answers a multiline paste with `[Pasted ~N lines]` as the real TUI can, and
+//   every paste is journaled to $FAKE_AGENT_PASTE_LOG for the test to read;
 // - the fake opencode also records what it was launched with: whether it runs `--standalone` and
 //   which plugin directory $OPENCODE_CONFIG_CONTENT names, with whether the plugin file is there;
 // - the fake claude models "no conversation yet" as the real one does: `--resume <id>` of an id
@@ -22,7 +27,6 @@
 //   A test asserts that file never appears: it is the boundary check that "one frontend at a time"
 //   holds, not just the aftermath of the launch journal.
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -122,6 +126,7 @@ function subcommandOf(args: readonly string[]): string | undefined {
 }
 
 const logFile = process.env["FAKE_AGENT_LOG"];
+const pasteLogFile = process.env["FAKE_AGENT_PASTE_LOG"];
 const loggedEnvNames = (process.env["FAKE_AGENT_LOG_ENV"] ?? "")
   .split(",")
   .map((variable) => variable.trim())
@@ -268,7 +273,7 @@ async function openCodeTuiInput(line: string): Promise<void> {
     response = await openCodeTuiRequest(`${session}/fake-${line}`, {});
   }
   await response.body?.cancel();
-  console.log(`fake opencode accepted ${line}: ${response.status}`);
+  logLine(`fake opencode accepted ${line}: ${response.status}`);
 }
 
 let rolloutWritten = false;
@@ -346,20 +351,33 @@ function startTuiFake(): void {
   let lastEcho = "";
 
   let currentDraft = "";
-  const drawComposer = (draft = currentDraft, cursor = draft.length): void => {
-    currentDraft = draft;
+  let swallowEcho = false;
+  let pasteAsPlaceholder = false;
+  let rawLine = "";
+  let pendingInput = "";
+  let pasting = false;
+  let pasteBuffer = "";
+  let submittedPaste: string | undefined;
+
+  const drawComposer = (draft = currentDraft, offset = draft.length): void => {
+    // `currentDraft` is the draft the fake holds; the echoed keys drawn while typing are not it,
+    // so a submission that redraws without an argument clears the composer's drawn text.
     const width = process.stdout.columns ?? 80;
+    const layout = layoutComposer(draft, Math.min(offset, draft.length), Math.max(4, width - 4));
     const lines = [
       lastEcho || `fake ${name} ready`,
-      `┃  ${draft}`,
-      "┃",
+      ...layout.rows.map((row) => (row === "" ? "┃" : `┃  ${row}`)),
       "┃  Build · fake",
       `╹${"▀".repeat(Math.max(3, width - 1))}`,
       " ctrl+p commands",
       "",
     ];
     process.stdout.write(`\x1b[2J\x1b[H${lines.join("\r\n")}`);
-    process.stdout.write(`\x1b[5A\r\x1b[${3 + cursor}C`);
+    // Rewriting the row up to the caret makes the terminal place the caret itself, so a wide
+    // character cannot leave the fake and xterm disagreeing about the cursor column.
+    const up = lines.length - 1 - (1 + layout.cursorRow);
+    if (up > 0) process.stdout.write(`\x1b[${up}A`);
+    process.stdout.write(`\r┃  ${layout.cursorPrefix}`);
   };
   const postIdentity = async (): Promise<void> => {
     const url = process.env["CORRAL_TUI_IDENTITY_URL"];
@@ -393,9 +411,9 @@ function startTuiFake(): void {
     identityTimer = undefined;
   };
   if (isOpenCodeTui) {
-    // The real 2.4 TUI runs in the alternate buffer; paint there so the guard tests see the same
-    // buffer type as the probe capture.
-    process.stdout.write("\x1b[?1049h");
+    // The real 2.4 TUI runs in the alternate buffer and asks for bracketed paste; paint there so
+    // the guard tests see the same buffer type and paste mode as the probe capture.
+    process.stdout.write("\x1b[?1049h\x1b[?2004h");
     drawComposer();
     process.stdout.on("resize", () => drawComposer());
     startIdentity();
@@ -412,12 +430,206 @@ function startTuiFake(): void {
       .catch(() => undefined);
   };
 
+  // A paste is the one input the fake receives as a blob rather than as keys, and the only thing
+  // this file journals outside a launch: a test can then assert what the guard actually wrote.
+  const insertPaste = (content: string): void => {
+    recordPaste(content);
+    const normalized = content.replace(/\r\n?/g, "\n");
+    if (pasteAsPlaceholder && normalized.includes("\n")) {
+      rawLine += `[Pasted ~${normalized.split("\n").length} lines]`;
+      submittedPaste = normalized;
+    } else {
+      rawLine += normalized;
+    }
+    if (!swallowEcho) drawComposer(rawLine);
+  };
+
+  const consumeKey = (key: string): void => {
+    if (key === "\r" || key === "\n") {
+      const submitted = submittedPaste ?? rawLine;
+      submittedPaste = undefined;
+      rawLine = "";
+      handleLine(submitted);
+      return;
+    }
+    if (key === "\u007f" || key === "\b") {
+      rawLine = rawLine.slice(0, -1);
+      if (!swallowEcho) drawComposer(rawLine);
+      return;
+    }
+    // Control+U clears the tty's line buffer in cooked mode; the fake owns that buffer now.
+    if (key === "\u0015") {
+      rawLine = "";
+      submittedPaste = undefined;
+      if (!swallowEcho) drawComposer(rawLine);
+      return;
+    }
+    rawLine += key;
+    if (!swallowEcho) drawComposer(rawLine);
+  };
+
+  /**
+   * Splits raw-mode input into keys and `ESC[200~ … ESC[201~` pastes. A chunk may end inside a
+   * marker, so only a suffix that is a proper prefix of one is held back for the next read.
+   */
+  const handleOpenCodeInput = (chunk: string): void => {
+    pendingInput += chunk;
+    for (;;) {
+      if (pasting) {
+        const end = pendingInput.indexOf(PASTE_END);
+        if (end < 0) {
+          const hold = partialMarkerLength(pendingInput, PASTE_END);
+          pasteBuffer += pendingInput.slice(0, pendingInput.length - hold);
+          pendingInput = pendingInput.slice(pendingInput.length - hold);
+          return;
+        }
+        pasteBuffer += pendingInput.slice(0, end);
+        pendingInput = pendingInput.slice(end + PASTE_END.length);
+        pasting = false;
+        const content = pasteBuffer;
+        pasteBuffer = "";
+        insertPaste(content);
+        continue;
+      }
+      if (pendingInput.startsWith(PASTE_START)) {
+        pendingInput = pendingInput.slice(PASTE_START.length);
+        pasting = true;
+        continue;
+      }
+      const start = pendingInput.indexOf(PASTE_START);
+      if (start < 0) {
+        const hold = partialMarkerLength(pendingInput, PASTE_START);
+        for (const key of pendingInput.slice(0, pendingInput.length - hold)) consumeKey(key);
+        pendingInput = pendingInput.slice(pendingInput.length - hold);
+        return;
+      }
+      for (const key of pendingInput.slice(0, start)) consumeKey(key);
+      pendingInput = pendingInput.slice(start);
+    }
+  };
+
+  const handleLine = (line: string): void => {
+    const exit = /^exit(?: (\d+))?$/.exec(line);
+    if (exit) process.exit(Number(exit[1] ?? 0));
+    const osc = /^osc (\S+)$/.exec(line);
+    if (osc) {
+      process.stdout.write(`\x1b]7501;${osc[1]}\x1b\\`);
+      return;
+    }
+    const probe = /^probe (\S+)$/.exec(line);
+    if (probe) {
+      // Raw mode, so the reply (which has no newline) reaches us unbuffered and unechoed.
+      process.stdin.setRawMode(true);
+      awaitingProbeReply = probe[1];
+      process.stdout.write("\x1b]7501;?\x1b\\");
+      return;
+    }
+    const post = /^post (.+)$/.exec(line);
+    if (post) {
+      void postFakeStatus(post[1]!);
+      return;
+    }
+    if (isOpenCodeTui && line === "dialog") {
+      drawDialogScreen();
+      return;
+    }
+    if (isOpenCodeTui && line === "new") {
+      route = { type: "home" };
+      drawComposer();
+      void postIdentity();
+      return;
+    }
+    if (isOpenCodeTui && line === "stop-identity") {
+      stopIdentity();
+      return;
+    }
+    if (isOpenCodeTui && line === "noecho") {
+      // Echo off, as `stty -echo` was: a guarded send can then type without the screen changing,
+      // which is the unverifiable case the server must refuse. Commands still run.
+      swallowEcho = true;
+      drawComposer();
+      return;
+    }
+    if (isOpenCodeTui && line === "paste off") {
+      process.stdout.write("\x1b[?2004l");
+      drawComposer();
+      return;
+    }
+    if (isOpenCodeTui && line === "paste on") {
+      process.stdout.write("\x1b[?2004h");
+      drawComposer();
+      return;
+    }
+    if (isOpenCodeTui && line === "paste placeholder") {
+      pasteAsPlaceholder = true;
+      lastEcho = "paste placeholder on";
+      drawComposer();
+      return;
+    }
+    if (isOpenCodeTui && line === "paste text") {
+      pasteAsPlaceholder = false;
+      lastEcho = "paste text on";
+      drawComposer();
+      return;
+    }
+    if (isOpenCodeTui && line.startsWith("draft ")) {
+      currentDraft = line.slice("draft ".length);
+      drawComposer();
+      return;
+    }
+    const positionedDraft = /^draft-at (\d+) (.+)$/.exec(line);
+    if (isOpenCodeTui && positionedDraft?.[1] !== undefined && positionedDraft[2] !== undefined) {
+      currentDraft = positionedDraft[2];
+      drawComposer(currentDraft, Math.min(Number(positionedDraft[1]), currentDraft.length));
+      return;
+    }
+    if (isOpenCodeTui && line === "" && currentDraft !== "") {
+      const submitted = currentDraft;
+      currentDraft = "";
+      lastEcho = `fake ${name} got: ${submitted.replace(/[\r\n]+/g, " ")}`;
+      sendPrompt(submitted);
+      drawComposer();
+      return;
+    }
+    const routeLine = /^(?:resume|route) (\S+)$/.exec(line);
+    if (isOpenCodeTui && routeLine?.[1] !== undefined) {
+      route = { type: "session", sessionID: routeLine[1] };
+      drawComposer();
+      void postIdentity();
+      return;
+    }
+    if (
+      openCodeTuiReady !== undefined &&
+      /^(prompt .+|model \S+\/\S+|allow|interrupt|(?:dis|re)connect-events)$/.test(line)
+    ) {
+      void openCodeTuiInput(line).catch(() => logLine(`fake opencode failed ${line}`));
+      return;
+    }
+    if (rolloutMode === "lazy") writeRolloutOnce();
+    if (transcriptMode === "lazy") writeTranscriptOnce();
+    if (attachedSession !== undefined && line !== "") {
+      lastEcho = `fake ${name} got: ${line.replace(/[\r\n]+/g, " ")}`;
+      // `drop` accepts the Enter but never reaches the fake server, so a guarded send can be
+      // pending forever and the client must not claim the agent admitted it.
+      if (line !== "drop") sendPrompt(line);
+      drawComposer();
+      return;
+    }
+    logLine(`fake ${name} got: ${line}`);
+  };
+
   // oxlint-disable-next-line no-control-regex -- the reply is an escape sequence
   const PROBE_REPLY = /\x1b\]7501;\?:states=[a-z,]+:kinds=[a-z,]+\x1b\\/;
   let awaitingProbeReply: string | undefined;
   let pending = "";
   process.stdin.setEncoding("utf8");
+  // The real TUI reads its keyboard raw: it draws its own echo and receives a paste as one blob.
+  if (isOpenCodeTui && process.stdin.isTTY) process.stdin.setRawMode(true);
   process.stdin.on("data", (chunk: string) => {
+    if (isOpenCodeTui) {
+      handleOpenCodeInput(chunk);
+      return;
+    }
     if (awaitingProbeReply !== undefined) {
       pending += chunk;
       if (!PROBE_REPLY.test(pending)) return;
@@ -432,93 +644,61 @@ function startTuiFake(): void {
     for (let newline = pending.indexOf("\n"); newline >= 0; newline = pending.indexOf("\n")) {
       const line = pending.slice(0, newline).replace(/\r$/, "");
       pending = pending.slice(newline + 1);
-      const exit = /^exit(?: (\d+))?$/.exec(line);
-      if (exit) process.exit(Number(exit[1] ?? 0));
-      const osc = /^osc (\S+)$/.exec(line);
-      if (osc) {
-        process.stdout.write(`\x1b]7501;${osc[1]}\x1b\\`);
-        continue;
-      }
-      const probe = /^probe (\S+)$/.exec(line);
-      if (probe) {
-        // Raw mode, so the reply (which has no newline) reaches us unbuffered and unechoed.
-        process.stdin.setRawMode(true);
-        awaitingProbeReply = probe[1];
-        process.stdout.write("\x1b]7501;?\x1b\\");
-        continue;
-      }
-      const post = /^post (.+)$/.exec(line);
-      if (post) {
-        void postFakeStatus(post[1]!);
-        continue;
-      }
-      if (isOpenCodeTui && line === "dialog") {
-        drawDialogScreen();
-        continue;
-      }
-      if (isOpenCodeTui && line === "new") {
-        route = { type: "home" };
-        drawComposer();
-        void postIdentity();
-        continue;
-      }
-      if (isOpenCodeTui && line === "stop-identity") {
-        stopIdentity();
-        continue;
-      }
-      if (isOpenCodeTui && line === "noecho") {
-        // Turn off the tty's echo on this process's own stdin. A guarded send can then type
-        // without the screen changing, which is the unverifiable case the server must refuse.
-        execFileSync("stty", ["-echo"], { stdio: ["inherit", "ignore", "ignore"] });
-        drawComposer();
-        continue;
-      }
-      if (isOpenCodeTui && line.startsWith("draft ")) {
-        currentDraft = line.slice("draft ".length);
-        drawComposer();
-        continue;
-      }
-      const positionedDraft = /^draft-at (\d+) (.+)$/.exec(line);
-      if (isOpenCodeTui && positionedDraft?.[1] !== undefined && positionedDraft[2] !== undefined) {
-        currentDraft = positionedDraft[2];
-        drawComposer(currentDraft, Math.min(Number(positionedDraft[1]), currentDraft.length));
-        continue;
-      }
-      if (isOpenCodeTui && line === "" && currentDraft !== "") {
-        const submitted = currentDraft;
-        currentDraft = "";
-        lastEcho = `fake ${name} got: ${submitted}`;
-        sendPrompt(submitted);
-        drawComposer();
-        continue;
-      }
-      const routeLine = /^(?:resume|route) (\S+)$/.exec(line);
-      if (isOpenCodeTui && routeLine?.[1] !== undefined) {
-        route = { type: "session", sessionID: routeLine[1] };
-        drawComposer();
-        void postIdentity();
-        continue;
-      }
-      if (
-        openCodeTuiReady !== undefined &&
-        /^(prompt .+|model \S+\/\S+|allow|interrupt|(?:dis|re)connect-events)$/.test(line)
-      ) {
-        void openCodeTuiInput(line).catch(() => console.log(`fake opencode failed ${line}`));
-        continue;
-      }
-      if (rolloutMode === "lazy") writeRolloutOnce();
-      if (transcriptMode === "lazy") writeTranscriptOnce();
-      if (attachedSession !== undefined && line !== "") {
-        lastEcho = `fake ${name} got: ${line}`;
-        // `drop` accepts the Enter but never reaches the fake server, so a guarded send can be
-        // pending forever and the client must not claim the agent admitted it.
-        if (line !== "drop") sendPrompt(line);
-        drawComposer();
-        continue;
-      }
-      console.log(`fake ${name} got: ${line}`);
+      handleLine(line);
     }
   });
+}
+
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+const TAB_CELLS = 4;
+
+/** The longest suffix of `input` that is a proper prefix of `marker`, held for the next chunk. */
+function partialMarkerLength(input: string, marker: string): number {
+  for (let length = Math.min(input.length, marker.length - 1); length > 0; length -= 1)
+    if (input.endsWith(marker.slice(0, length))) return length;
+  return 0;
+}
+
+function recordPaste(content: string): void {
+  if (pasteLogFile)
+    appendFileSync(pasteLogFile, `${JSON.stringify({ action: "paste", text: content })}\n`);
+}
+
+/**
+ * The draft as the TUI draws it: one visual row per logical line, wrapped at the input width.
+ * Widths follow the guard's display cells so a row never crosses the border; the caret is returned
+ * as the text before it on its row, so the terminal can place the caret without any width maths.
+ */
+function layoutComposer(
+  draft: string,
+  offset: number,
+  limit: number,
+): { rows: string[]; cursorRow: number; cursorPrefix: string } {
+  const rows: string[] = [];
+  let row = -1;
+  let column = 0;
+  let placed: { row: number; prefix: string } | undefined;
+  const nextRow = (): void => {
+    rows.push("");
+    row += 1;
+    column = 0;
+  };
+  nextRow();
+  let index = 0;
+  for (const [lineIndex, line] of draft.split(/\r\n|\r|\n/).entries()) {
+    if (lineIndex > 0) nextRow();
+    for (const character of line) {
+      const width = character === "\t" ? TAB_CELLS : character.codePointAt(0)! < 0x7f ? 1 : 2;
+      if (column + width > limit && column > 0) nextRow();
+      if (placed === undefined && index >= offset) placed = { row, prefix: rows[row]! };
+      rows[row] += character === "\t" ? " ".repeat(TAB_CELLS) : character;
+      column += width;
+      index += character.length;
+    }
+  }
+  placed ??= { row, prefix: rows[row]! };
+  return { rows, cursorRow: placed.row, cursorPrefix: placed.prefix };
 }
 
 function drawDialogScreen(): void {
@@ -534,7 +714,18 @@ async function postFakeStatus(json: string): Promise<void> {
     },
     body: json,
   });
-  console.log(`fake ${name} posted ${response.status}`);
+  logLine(`fake ${name} posted ${response.status}`);
+}
+
+/**
+ * One status line for the test to read on screen. The OpenCode fake reads its keyboard raw,
+ * which leaves the tty's output post-processing off: a bare newline would not return to column
+ * 0, so the line starts and ends with an explicit carriage return and the composer above it
+ * stays intact.
+ */
+function logLine(message: string): void {
+  if (name === "opencode") process.stdout.write(`\r\n${message}\r\n`);
+  else console.log(message);
 }
 
 /** The value after `name`, or undefined; pi's launch flags put it wherever the adapter chose. */
