@@ -685,7 +685,7 @@ test("an old historical turn's model is not published as the live selection", as
   try {
     await identified(store);
     expect(store.getSnapshot().state.model).toMatchObject({ id: "model-b" });
-    expect(store.getSnapshot().state.reasoning).toBe("max");
+    expect(store.getSnapshot().state.variant).toBe("max");
     expect(texts(store, "assistant-message")).toContain("old answer");
   } finally {
     store.close();
@@ -1065,14 +1065,14 @@ test("a chat handoff refuses a TUI that resumed another conversation", async () 
   }
 });
 
-test("the model and reasoning shown are the last confirmed values, and a new conversation inherits none", async () => {
+test("the model and variant shown are the last confirmed values, and a new conversation inherits none", async () => {
   const { api, session } = await openCodeSession();
   const store = terminalChat(api, session.id);
   const terminal = await server.attach(session.terminalId!);
   try {
     await identified(store);
     expect(store.getSnapshot().state.model).toMatchObject({ id: "stub-model" });
-    expect(store.getSnapshot().state.reasoning).toBeNull();
+    expect(store.getSnapshot().state.variant).toBeNull();
 
     const native = await fakeServer();
     await setNativeModel(native, session.agentSessionId!, {
@@ -1084,20 +1084,20 @@ test("the model and reasoning shown are the last confirmed values, and a new con
       store,
       () =>
         store.getSnapshot().state.model?.id === "model-a" &&
-        store.getSnapshot().state.reasoning === "high",
+        store.getSnapshot().state.variant === "high",
       "A/high confirmed by the agent",
     );
 
     // A TUI-local choice that was not submitted is not observable and must not be invented.
     await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(store.getSnapshot().state.reasoning).toBe("high");
+    expect(store.getSnapshot().state.variant).toBe("high");
 
     await setNativeModel(native, session.agentSessionId!, {
       id: "model-a",
       providerID: "provider-a",
       variant: "max",
     });
-    await untilStore(store, () => store.getSnapshot().state.reasoning === "max", "A/max");
+    await untilStore(store, () => store.getSnapshot().state.variant === "max", "A/max");
 
     await setNativeModel(native, session.agentSessionId!, {
       id: "model-b",
@@ -1108,11 +1108,11 @@ test("the model and reasoning shown are the last confirmed values, and a new con
       store,
       () =>
         store.getSnapshot().state.model?.id === "model-b" &&
-        store.getSnapshot().state.reasoning === "max",
+        store.getSnapshot().state.variant === "max",
       "B/max",
     );
 
-    // A model the agent reports without a variant does not inherit the previous model's level.
+    // A model the agent reports without a variant does not inherit the previous model's variant.
     await setNativeModel(native, session.agentSessionId!, {
       id: "model-c",
       providerID: "provider-c",
@@ -1122,9 +1122,9 @@ test("the model and reasoning shown are the last confirmed values, and a new con
       () => store.getSnapshot().state.model?.id === "model-c",
       "B/max to model-only C",
     );
-    expect(store.getSnapshot().state.reasoning).toBeNull();
+    expect(store.getSnapshot().state.variant).toBeNull();
 
-    // A newly identified conversation starts from its own confirmed values, never A's reasoning.
+    // A newly identified conversation starts from its own confirmed values, never A's variant.
     const other = "ses_othermodel000000000000000";
     await createNativeSession(native, other);
     terminal.type(`resume ${other}\n`);
@@ -1133,7 +1133,7 @@ test("the model and reasoning shown are the last confirmed values, and a new con
       () => store.getSnapshot().state.model?.id === "stub-model",
       "the new conversation's own model",
     );
-    expect(store.getSnapshot().state.reasoning).toBeNull();
+    expect(store.getSnapshot().state.variant).toBeNull();
     expect(texts(store, "user-message")).toEqual([]);
   } finally {
     terminal.close();

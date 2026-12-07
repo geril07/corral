@@ -2,6 +2,8 @@ const STORAGE_KEY = "corral.terminal-chat-recovery.v1";
 const ENTRY_PREFIX = "corral.terminal-chat-recovery.v2:";
 const DELETED = '{"deleted":true}';
 const MAX_ATTEMPTS = 50;
+/** Saved drafts are one per `(session, binding)`; this bounds how many bindings keep a copy. */
+export const MAX_DRAFTS_PER_SESSION = 10;
 export interface TerminalAttempt {
   id: string;
   sessionId: string;
@@ -98,6 +100,13 @@ export function createTerminalRecoveryStore(storage: Storage | undefined): Termi
       return false;
     }
   };
+  const draftFor = (sessionId: string, binding: string) =>
+    entries.find(
+      (entry) =>
+        entry.kind === "draft" && entry.sessionId === sessionId && entry.binding === binding,
+    );
+  const draftCount = (sessionId: string) =>
+    entries.filter((entry) => entry.kind === "draft" && entry.sessionId === sessionId).length;
   refresh();
   if (storage !== undefined && typeof window !== "undefined" && storage === window.localStorage) {
     window.addEventListener("storage", (event) => {
@@ -193,19 +202,14 @@ export function createTerminalRecoveryStore(storage: Storage | undefined): Termi
     addDraft: (sessionId, binding, text) => {
       if (text === "") return;
       refresh();
-      if (
-        entries.some(
-          (entry) =>
-            entry.kind === "draft" &&
-            entry.sessionId === sessionId &&
-            entry.binding === binding &&
-            entry.text === text,
-        )
-      )
-        return;
+      const existing = draftFor(sessionId, binding);
+      if (existing?.text === text) return;
+      // A binding keeps one saved copy, so an update replaces it instead of appending. A new
+      // binding beyond the cap is refused: no saved text is deleted to make room.
+      if (existing === undefined && draftCount(sessionId) >= MAX_DRAFTS_PER_SESSION) return;
       const entry: TerminalRecoveryEntry = {
         kind: "draft",
-        id: `draft:${crypto.randomUUID()}`,
+        id: existing?.id ?? `draft:${crypto.randomUUID()}`,
         sessionId,
         binding,
         text,
@@ -213,7 +217,7 @@ export function createTerminalRecoveryStore(storage: Storage | undefined): Termi
       };
       if (!save(entry)) {
         volatile.set(entry.id, entry);
-        entries = [...entries.filter((existing) => existing.id !== entry.id), entry];
+        entries = [...entries.filter((other) => other.id !== entry.id), entry];
         failed = true;
         notify();
       }
@@ -229,24 +233,22 @@ export function createTerminalRecoveryStore(storage: Storage | undefined): Termi
           const binding = key.slice(prefix.length);
           if (binding === keepBinding) continue;
           const text = storage.getItem(key) ?? "";
-          const exists = entries.some(
-            (entry) =>
-              entry.kind === "draft" &&
-              entry.sessionId === sessionId &&
-              entry.binding === binding &&
-              entry.text === text &&
-              readEntry(storage.getItem(entryKey(entry.id)))?.text === text,
-          );
-          if (text !== "" && !exists) {
-            const entry: TerminalRecoveryEntry = {
-              kind: "draft",
-              id: `draft:${crypto.randomUUID()}`,
-              sessionId,
-              binding,
-              text,
-              createdAt: Date.now(),
-            };
-            if (!save(entry)) continue;
+          if (text !== "") {
+            const existing = draftFor(sessionId, binding);
+            if (existing?.text !== text) {
+              // Refusing leaves the live draft key below in place, which is this binding's copy.
+              if (existing === undefined && draftCount(sessionId) >= MAX_DRAFTS_PER_SESSION)
+                continue;
+              const entry: TerminalRecoveryEntry = {
+                kind: "draft",
+                id: existing?.id ?? `draft:${crypto.randomUUID()}`,
+                sessionId,
+                binding,
+                text,
+                createdAt: Date.now(),
+              };
+              if (!save(entry)) continue;
+            }
           }
           if (storage.getItem(key) !== text) continue;
           storage.removeItem(key);

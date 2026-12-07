@@ -60,6 +60,8 @@ test("a running OpenCode terminal opens as chat, sends, and returns to the same 
   await expect.element(page.getByRole("region", { name: "active terminal" })).toBeVisible();
   await page.getByRole("button", { name: "Show terminal as chat", exact: true }).click();
   await expect.element(composer).toHaveValue("draft survives");
+  // The composer still owns this binding's draft, so it is not reported as another conversation's.
+  expect(page.getByText("Saved text from another conversation").elements()).toHaveLength(0);
   await composer.fill("hello from chat");
   await userEvent.keyboard("{Enter}");
 
@@ -77,7 +79,7 @@ test("a running OpenCode terminal opens as chat, sends, and returns to the same 
   await expect.element(page.getByText(/first line/).first()).toBeVisible();
   // The RPC resolved only after the server's guarded write and Enter, so the timeline shows no
   // unconfirmed row and the recovery copy is gone rather than consuming an attempt slot.
-  expect(page.getByText("! Not confirmed").elements()).toHaveLength(0);
+  expect(page.getByText("Not confirmed", { exact: true }).elements()).toHaveLength(0);
   expect(terminalRecovery.getSnapshot().filter((entry) => entry.kind === "attempt")).toEqual([]);
   expect(
     Object.keys(window.localStorage).filter(
@@ -118,7 +120,7 @@ test("a running OpenCode terminal opens as chat, sends, and returns to the same 
   await vi.waitFor(() =>
     expect(terminalRecovery.getSnapshot().filter((entry) => entry.kind === "attempt")).toEqual([]),
   );
-  expect(page.getByText("! Not confirmed").elements()).toHaveLength(0);
+  expect(page.getByText("Not confirmed", { exact: true }).elements()).toHaveLength(0);
   await expect.element(composer).toHaveValue("replacement after submit");
 
   // An unverifiable typed screen is a genuinely uncertain handoff: the text may already sit in the
@@ -142,7 +144,8 @@ test("a running OpenCode terminal opens as chat, sends, and returns to the same 
   await composer.fill("replacement after submit");
   // The guard's typed-screen wait is 1.5s, longer than the matcher default.
   await vi.waitFor(
-    () => expect(page.getByText("! Not confirmed").elements().length).toBeGreaterThan(0),
+    () =>
+      expect(page.getByText("Not confirmed", { exact: true }).elements().length).toBeGreaterThan(0),
     { timeout: 8000 },
   );
   await expect.element(composer).toHaveValue("replacement after submit");
@@ -152,7 +155,7 @@ test("a running OpenCode terminal opens as chat, sends, and returns to the same 
   echoInput.focus();
   await userEvent.keyboard("{Control>}u{/Control}");
   await page.getByRole("button", { name: "Show terminal as chat", exact: true }).click();
-  await expect.element(page.getByText("! Not confirmed").last()).toBeVisible();
+  await expect.element(page.getByText("Not confirmed", { exact: true }).last()).toBeVisible();
   await expect
     .element(page.getByRole("article", { name: "Unconfirmed message" }).getByText("uncertain send"))
     .toBeVisible();
@@ -195,6 +198,7 @@ test("a running OpenCode terminal opens as chat, sends, and returns to the same 
     await userEvent.keyboard("{Escape}");
   }
   expect(found).toBe(true);
+  await expect.element(page.getByText("Draft discarded")).toBeVisible();
 });
 
 test("a pending permission falls back to the terminal without answer controls", async () => {
@@ -233,7 +237,8 @@ test("a pending permission falls back to the terminal without answer controls", 
     { timeout: 8000 },
   );
   expect(page.getByRole("button", { name: "Allow once" }).elements()).toHaveLength(0);
-  await expect.element(page.getByRole("button", { name: "Send" })).toBeDisabled();
+  const submit = page.getByRole("button", { name: /^(?:Send|Steer)$/ });
+  await expect.element(submit).toBeDisabled();
 
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect.element(page.getByRole("region", { name: "active terminal" })).toBeVisible();
@@ -253,7 +258,7 @@ test("a pending permission falls back to the terminal without answer controls", 
     { timeout: 8000 },
   );
   await composer.fill("ready");
-  await expect.element(page.getByRole("button", { name: "Send" })).toBeEnabled();
+  await expect.element(page.getByRole("button", { name: /^(?:Send|Steer)$/ })).toBeEnabled();
 });
 
 test("repeated identical messages each send and leave no unconfirmed row", async () => {
@@ -292,7 +297,7 @@ test("repeated identical messages each send and leave no unconfirmed row", async
     );
   }
 
-  expect(page.getByText("! Not confirmed").elements()).toHaveLength(0);
+  expect(page.getByText("Not confirmed", { exact: true }).elements()).toHaveLength(0);
   expect(terminalRecovery.getSnapshot().filter((entry) => entry.kind === "attempt")).toEqual([]);
   expect(await tuiLaunches(session.id)).toBe(1);
 });

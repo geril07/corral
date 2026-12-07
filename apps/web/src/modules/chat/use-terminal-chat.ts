@@ -65,8 +65,6 @@ export function useTerminalChatSession(
         throw new Error("The terminal's conversation changed. The message was not sent.");
       if (!snapshot.live || snapshot.state.externalInputRequired !== false)
         throw new Error("The terminal's conversation is not confirmed. Use the terminal.");
-      if (snapshot.state.turn === "working")
-        throw new Error("The agent is working; wait or continue in the terminal.");
       const id = crypto.randomUUID();
       const reservation = options.submissions.add({
         id,

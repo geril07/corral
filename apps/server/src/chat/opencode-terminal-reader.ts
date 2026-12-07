@@ -22,7 +22,7 @@ export class TerminalChatReaderError extends Error {
  * Read-only projection of one native OpenCode conversation for the terminal-backed chat view.
  * Unlike `OpenCodeDriver` it never creates a session, prompts, aborts, answers or accepts a
  * permission: the running TUI stays the one writer. History is the native transcript, and the
- * model/reasoning shown is whatever the agent last confirmed for this conversation.
+ * model and variant shown are whatever the agent last confirmed for this conversation.
  */
 export class OpenCodeTerminalReader {
   readonly timeline: ChatTimeline;
@@ -210,7 +210,10 @@ export class OpenCodeTerminalReader {
     const data = recordField(info, "data") ?? info;
     const model = modelOf(recordField(data, "model"));
     if (model !== null)
-      this.timeline.setState({ model, reasoning: reasoningOf(recordField(data, "model")) });
+      this.timeline.setState({
+        model,
+        variant: variantOf(recordField(data, "model")) ?? null,
+      });
     // The transcript's last idle describes the turn that ended; a busy session is the turn that
     // is running now. Applied after history so that ending does not hide a live turn.
     if (busy(recordField(data, "time"))) this.timeline.setState({ turn: "working" });
@@ -351,9 +354,9 @@ export class OpenCodeTerminalReader {
   }
 }
 
-function reasoningOf(model: unknown): string | null {
-  const variant = stringField(recordOf(model), "variant");
-  return variant === undefined || variant === "default" ? null : variant;
+function variantOf(value: unknown): string | undefined {
+  const variant = stringField(recordOf(value), "variant");
+  return variant === undefined || variant === "" ? undefined : variant;
 }
 
 function busy(value: unknown): boolean {
