@@ -23,6 +23,15 @@ function field(data: unknown, key: string): unknown {
   return typeof data === "object" && data !== null ? Reflect.get(data, key) : undefined;
 }
 
+/**
+ * The auth refusal behind an error, if any. Kept separate from domain errors and from
+ * `procedureMissing`: a retry or another procedure cannot fix a missing scope or a revoked caller.
+ */
+export function authFailure(error: unknown): "UNAUTHORIZED" | "FORBIDDEN" | undefined {
+  const code = definedError(error)?.code;
+  return code === "UNAUTHORIZED" || code === "FORBIDDEN" ? code : undefined;
+}
+
 /** Why a chat call was refused, for a caller deciding whether a retry can help. */
 export function chatUnavailableReason(error: unknown): ChatUnavailableReason | undefined {
   const defined = definedError(error);

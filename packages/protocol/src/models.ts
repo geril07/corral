@@ -1,5 +1,6 @@
-import { eventIterator, oc } from "@orpc/contract";
+import { eventIterator } from "@orpc/contract";
 import { z } from "zod";
+import { authenticated } from "./auth.ts";
 import {
   ChatModel,
   ChatModelRef,
@@ -166,17 +167,17 @@ export const ModelCatalog = z.object({
 export type ModelCatalog = z.infer<typeof ModelCatalog>;
 
 export const modelsContract = {
-  watch: oc.output(eventIterator(z.array(ModelPreferences))),
-  save: oc
+  watch: authenticated.output(eventIterator(z.array(ModelPreferences))),
+  save: authenticated
     .input(ModelPreferences)
     .output(ModelPreferences)
     .errors({
       MODEL_PREFERENCES_CHANGED: { status: 409 },
       MODEL_PREFERENCES_CONFIG_INVALID: { status: 422 },
     }),
-  catalog: oc.input(ModelCatalogInput).output(ModelCatalog),
+  catalog: authenticated.input(ModelCatalogInput).output(ModelCatalog),
   /** The remembered level or variant a plain model click would use, before the click. */
-  thinking: oc
+  thinking: authenticated
     .input(z.object({ scope: ModelScope, model: ChatModelRef }))
     .output(ChatRememberedChoice),
 };

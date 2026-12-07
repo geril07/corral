@@ -25,6 +25,8 @@ export function useServer(
     modelCatalogTimeoutMs?: number;
     claudeSdk?: Parameters<typeof startServer>[0]["claudeSdk"];
     beforeOpenCodeTerminal?: (sessionId: string) => Promise<void>;
+    /** Synthetic principals for scope and revocation tests. */
+    admissionFactory?: Parameters<typeof startServer>[0]["admissionFactory"];
   } = {},
 ) {
   let server: RunningServer;
@@ -52,6 +54,9 @@ export function useServer(
       ...(fixture.beforeOpenCodeTerminal === undefined
         ? {}
         : { beforeOpenCodeTerminal: fixture.beforeOpenCodeTerminal }),
+      ...(fixture.admissionFactory === undefined
+        ? {}
+        : { admissionFactory: fixture.admissionFactory }),
     });
   const disconnectClients = () => {
     for (const stream of streams) stream.close();
@@ -119,10 +124,13 @@ export function useServer(
       const api = await rpc();
       return api.terminals.create({ size: DEFAULT_SIZE, ...program, ...input });
     },
-    async attach(id: string, options: { ack?: boolean; url?: string } = {}): Promise<StreamClient> {
+    async attach(
+      id: string,
+      options: { ack?: boolean; url?: string; capability?: string } = {},
+    ): Promise<StreamClient> {
       const client = await StreamClient.connect(server.url, id, {
         ...options,
-        capability: server.capability,
+        capability: options.capability ?? server.capability,
       });
       streams.push(client);
       return client;

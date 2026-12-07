@@ -1,5 +1,8 @@
-import { contract } from "@corral/protocol/rpc";
+import type { AuthScope } from "@corral/protocol/auth";
+import { PROTOCOL_VERSION } from "@corral/protocol/handshake";
+import { contract, type RpcProcedurePath } from "@corral/protocol/rpc";
 import { implement } from "@orpc/server";
+import type { AdmissionService } from "../auth/admission.ts";
 import type { ChatService } from "../chat/chat-service.ts";
 import type { TerminalChatService } from "../chat/terminal-chat.ts";
 import { TerminalChatRefusalError } from "../chat/terminal-chat.ts";
@@ -103,6 +106,9 @@ import {
 import type { ModelCatalogService } from "../models/model-catalog.ts";
 
 export interface RpcServices {
+  admission: AdmissionService;
+  serverId: string;
+  features: readonly string[];
   modelPreferences: ModelPreferencesStore;
   modelCatalog: ModelCatalogService;
   config: ConfigWatcher;
@@ -115,6 +121,71 @@ export interface RpcServices {
   terminals: TerminalRegistry;
   files: FilesService;
 }
+
+/**
+ * The scope each procedure needs. `satisfies Record<RpcProcedurePath, AuthScope>` makes a missing
+ * or misspelled path a compile error; the middleware still fails closed on an unmapped path so a
+ * runtime contract mismatch cannot become an allow.
+ */
+const RPC_REQUIRED_SCOPES = {
+  "models.watch": "read",
+  "models.save": "write",
+  "models.catalog": "read",
+  "models.thinking": "read",
+  "config.watch": "read",
+  "server.info": "read",
+  "projects.directories": "read",
+  "projects.add": "write",
+  "projects.remove": "write",
+  "projects.setPinned": "write",
+  "projects.branches": "read",
+  "projects.baseRefs": "read",
+  "projects.resolveIssue": "read",
+  "projects.watch": "read",
+  "tasks.create": "write",
+  "tasks.setState": "write",
+  "tasks.snooze": "write",
+  "tasks.unsnooze": "write",
+  "tasks.rename": "write",
+  "tasks.remove": "write",
+  "tasks.markSeen": "write",
+  "tasks.watch": "read",
+  "sessions.start": "write",
+  "sessions.restart": "write",
+  "sessions.stop": "write",
+  "sessions.remove": "write",
+  "sessions.setLabel": "write",
+  "sessions.setView": "write",
+  "sessions.watch": "read",
+  "chat.capabilities": "read",
+  "chat.watch": "read",
+  "chat.send": "write",
+  "chat.abort": "write",
+  "chat.respond": "write",
+  "chat.setModel": "write",
+  "chat.setReasoning": "write",
+  "chat.cancelQueued": "write",
+  "chat.refreshModels": "write",
+  "changes.watch": "read",
+  "changes.files": "read",
+  "changes.diff": "read",
+  "changes.finish": "read",
+  "changes.stage": "write",
+  "changes.commit": "write",
+  "changes.push": "write",
+  "changes.createPullRequest": "write",
+  "changes.pullRequest": "read",
+  "files.resolve": "read",
+  "files.read": "read",
+  "files.openEditor": "write",
+  "terminals.list": "read",
+  "terminals.create": "terminal:write",
+  "terminals.close": "terminal:write",
+  "terminals.setLabel": "write",
+  "terminals.watch": "read",
+  "terminalChat.watch": "read",
+  "terminalChat.send": "terminal:write",
+} satisfies Record<RpcProcedurePath, AuthScope>;
 
 /** Runs `run`; a domain error becomes the typed RPC error `translate` returns for it, anything else propagates. */
 async function translating<T>(
@@ -338,6 +409,9 @@ function localFileError(error: unknown, errors: FileHandlerErrors): Error | unde
 }
 
 export function createRpcRouter({
+  admission,
+  serverId,
+  features,
   modelPreferences,
   modelCatalog,
   config,
@@ -350,8 +424,31 @@ export function createRpcRouter({
   terminals,
   files,
 }: RpcServices) {
-  const os = implement(contract);
+  const os = implement(contract)
+    .$context<{ principalId: string }>()
+    .use(async ({ context, path, next, errors }) => {
+      const required = (RPC_REQUIRED_SCOPES as Record<string, AuthScope | undefined>)[
+        path.join(".")
+      ];
+      if (required === undefined) throw errors.FORBIDDEN();
+      const principal = admission.resolvePrincipal(context.principalId);
+      if (principal === null) throw errors.UNAUTHORIZED();
+      if (!admission.hasScope(principal, required)) throw errors.FORBIDDEN();
+      return next({ context: { ...context, principal } });
+    });
   return os.router({
+    server: {
+      info: os.server.info.handler(({ context }) => ({
+        serverId,
+        protocolVersion: PROTOCOL_VERSION,
+        features: [...features],
+        principal: {
+          id: context.principal.id,
+          kind: context.principal.kind,
+          scopes: [...context.principal.scopes],
+        },
+      })),
+    },
     models: {
       watch: os.models.watch.handler(({ signal }) => modelPreferences.watch(signal)),
       save: os.models.save.handler(({ input, errors }) =>

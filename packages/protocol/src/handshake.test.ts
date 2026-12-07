@@ -5,6 +5,7 @@ import {
   capabilityProtocols,
   checkProtocolVersion,
   isCapabilityToken,
+  parseOfferedCapability,
   PROTOCOL_VERSION,
   protocolUrl,
 } from "./handshake.ts";
@@ -17,8 +18,8 @@ describe("protocol version in the URL", () => {
   });
 
   test("the integrated contract has a version distinct from both branches", () => {
-    expect(PROTOCOL_VERSION).toBe(27);
-    for (const version of [22, 26])
+    expect(PROTOCOL_VERSION).toBe(28);
+    for (const version of [23, 26, 27])
       expect(checkProtocolVersion(new URL(`ws://h/rpc?protocol=${version}`))).toEqual({
         serverProtocolVersion: PROTOCOL_VERSION,
       });
@@ -48,6 +49,19 @@ describe("capability subprotocol", () => {
     expect(capabilityFromProtocols([])).toBeUndefined();
     expect(capabilityFromProtocols(["secret"])).toBeUndefined();
     expect(capabilityFromProtocols([CAPABILITY_SUBPROTOCOL])).toBeUndefined();
+  });
+
+  test("a marker without a token is still an offered capability, unlike a missing marker", () => {
+    expect(parseOfferedCapability([])).toEqual({ hasMarker: false, token: undefined });
+    expect(parseOfferedCapability(["secret"])).toEqual({ hasMarker: false, token: undefined });
+    expect(parseOfferedCapability([CAPABILITY_SUBPROTOCOL])).toEqual({
+      hasMarker: true,
+      token: undefined,
+    });
+    expect(parseOfferedCapability([CAPABILITY_SUBPROTOCOL, "secret"])).toEqual({
+      hasMarker: true,
+      token: "secret",
+    });
   });
 
   test("an empty capability is refused instead of opening an unauthenticated socket", () => {

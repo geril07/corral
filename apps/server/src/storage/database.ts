@@ -112,6 +112,10 @@ export const MIGRATIONS: readonly Migration[] = [
     if (!tableHasColumn(db, "chat_thinking_memory", "variant"))
       db.exec("ALTER TABLE chat_thinking_memory ADD COLUMN variant TEXT");
   },
+  `CREATE TABLE server_meta (
+     key TEXT PRIMARY KEY,
+     value TEXT NOT NULL
+   ) STRICT;`,
 ];
 
 /** Whether `table` already has `column`; the guard a conditional schema step writes. */

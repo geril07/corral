@@ -152,4 +152,8 @@ export async function startShell(window: Page, shellCount = 1) {
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyC");
   await expect(sessionTab(window, "shell")).toHaveCount(shellCount);
+  // The tab appears while xterm is still mounting. Typing before it has focused its input, or
+  // before the stream has delivered its first snapshot, would be dropped.
+  await expect(window.locator(".xterm-helper-textarea")).toBeFocused();
+  await expect.poll(() => screenText(window)).not.toBe("");
 }

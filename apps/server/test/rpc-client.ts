@@ -7,6 +7,8 @@ import type { createRpcRouter } from "../src/transport/rpc-router.ts";
 
 export interface RpcClient {
   readonly api: RouterClient<ReturnType<typeof createRpcRouter>>;
+  /** Resolves with how the socket ended; a revoked principal closes with 4002. */
+  readonly closed: Promise<{ code: number; reason: string }>;
   close(): void;
 }
 
@@ -15,6 +17,15 @@ export async function connectRpc(serverUrl: string, capability: string): Promise
     protocolUrl(serverUrl, RPC_PATH),
     capabilityProtocols(capability),
   );
+  const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+    websocket.addEventListener(
+      "close",
+      (event) => resolve({ code: event.code, reason: event.reason }),
+      {
+        once: true,
+      },
+    );
+  });
   await new Promise<void>((resolve, reject) => {
     websocket.addEventListener("open", () => resolve(), { once: true });
     websocket.addEventListener("error", () => reject(new Error("rpc socket failed to open")), {
@@ -24,6 +35,7 @@ export async function connectRpc(serverUrl: string, capability: string): Promise
   const link = new RPCLink({ websocket });
   return {
     api: createORPCClient<RouterClient<ReturnType<typeof createRpcRouter>>>(link),
+    closed,
     close: () => websocket.close(),
   };
 }

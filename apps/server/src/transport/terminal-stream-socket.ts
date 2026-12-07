@@ -1,16 +1,33 @@
+import { CAPABILITY_REFUSED_CLOSE_CODE } from "@corral/protocol/handshake";
 import {
   ClientTerminalMessage,
   TERMINAL_NOT_FOUND_CLOSE_CODE,
   type ServerTerminalMessage,
 } from "@corral/protocol/terminal-stream";
 import { WebSocket, type RawData } from "ws";
+import type { AdmissionService } from "../auth/admission.ts";
 import type { TerminalSession } from "../terminals/terminal-session.ts";
 
 const NORMAL_CLOSE = 1000;
 const POLICY_VIOLATION_CLOSE = 1008;
+const FORBIDDEN_REASON = "FORBIDDEN";
 
 /** Speaks the terminal stream protocol over `ws` for one attached client. */
-export function serveTerminalStream(ws: WebSocket, session: TerminalSession | undefined): void {
+export function serveTerminalStream(
+  ws: WebSocket,
+  session: TerminalSession | undefined,
+  principalId: string,
+  admission: AdmissionService,
+): void {
+  const principal = admission.resolvePrincipal(principalId);
+  if (principal === null) {
+    ws.close(CAPABILITY_REFUSED_CLOSE_CODE);
+    return;
+  }
+  if (!admission.hasScope(principal, "terminal:read")) {
+    ws.close(POLICY_VIOLATION_CLOSE, FORBIDDEN_REASON);
+    return;
+  }
   if (!session) {
     ws.close(TERMINAL_NOT_FOUND_CLOSE_CODE);
     return;
@@ -32,17 +49,30 @@ export function serveTerminalStream(ws: WebSocket, session: TerminalSession | un
     terminalClosed: () => ws.close(TERMINAL_NOT_FOUND_CLOSE_CODE),
   });
 
+  // Re-resolve on every frame: a live revocation must stop reads and writes, not only new sockets.
   ws.on("message", (data: RawData, isBinary: boolean) => {
+    const current = admission.resolvePrincipal(principalId);
+    if (current === null) {
+      ws.close(CAPABILITY_REFUSED_CLOSE_CODE);
+      return;
+    }
+    const canWrite = () => {
+      if (admission.hasScope(current, "terminal:write")) return true;
+      ws.close(POLICY_VIOLATION_CLOSE, FORBIDDEN_REASON);
+      return false;
+    };
     if (isBinary) {
-      attachment.input(toBytes(data));
+      if (canWrite()) attachment.input(toBytes(data));
       return;
     }
     const message = parseClientMessage(new TextDecoder().decode(toBytes(data)));
     if (!message) {
       ws.close(POLICY_VIOLATION_CLOSE, "invalid message");
     } else if (message.type === "resize") {
-      attachment.resize(message.size);
+      // Resize mutates the PTY every attached viewer sees, so it needs the write scope.
+      if (canWrite()) attachment.resize(message.size);
     } else {
+      // An ack is a reader's flow-control receipt; it needs only the read scope.
       attachment.ack(message.bytes);
     }
   });
