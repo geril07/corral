@@ -1,5 +1,6 @@
-import { eventIterator, oc } from "@orpc/contract";
+import { eventIterator } from "@orpc/contract";
 import { z } from "zod";
+import { authenticated, PrincipalInfo } from "./auth.ts";
 import {
   ChatAnswer,
   ChatDriverCapabilities,
@@ -896,12 +897,28 @@ const issueErrors = {
   },
 };
 
+/**
+ * What the server is and what the authenticated caller may do. `serverId` is a stable,
+ * non-secret identity; `features` names optional functionality (`<area>.<name>.v<N>`) that
+ * clients must ignore when unknown; `principal` is authority, never a feature signal.
+ */
+export const ServerInfo = z.object({
+  serverId: z.string().min(1),
+  protocolVersion: z.number().int().positive(),
+  features: z.array(z.string()),
+  principal: PrincipalInfo,
+});
+export type ServerInfo = z.infer<typeof ServerInfo>;
+
 export const contract = {
   models: modelsContract,
   config: configContract,
+  server: {
+    info: authenticated.output(ServerInfo),
+  },
   projects: {
     /** Prefix completions from the authenticated server filesystem, before registration. */
-    directories: oc
+    directories: authenticated
       .errors({ DIRECTORY_UNREADABLE: { data: z.object({ message: z.string() }) } })
       .input(z.object({ path: z.string().min(1).max(4096) }))
       .output(
@@ -915,7 +932,7 @@ export const contract = {
      * trims it, expands a leading `~` with the server's home, refuses a relative path and stores
      * git's absolute main working tree.
      */
-    add: oc
+    add: authenticated
       .errors({
         NOT_A_GIT_REPOSITORY: { data: z.object({ path: z.string() }) },
         PROJECT_EXISTS: { data: z.object({ id: ProjectId }) },
@@ -924,17 +941,17 @@ export const contract = {
       .input(z.object({ path: z.string().min(1) }))
       .output(Project),
     /** Forgets the project and its tasks. Refused while it has tasks with live terminals; worktrees and branches stay on disk. */
-    remove: oc
+    remove: authenticated
       .errors({ ...projectNotFound, HAS_LIVE_TERMINALS: {} })
       .input(z.object({ id: ProjectId }))
       .output(z.void()),
     /** Pins or unpins a project; the wire takes the decision, the entity exposes when it was pinned. */
-    setPinned: oc
+    setPinned: authenticated
       .errors({ ...projectNotFound })
       .input(z.object({ id: ProjectId, pinned: z.boolean() }))
       .output(Project),
     /** Local and remote-tracking branches (`origin/x`) a new worktree can check out without a local branch-name conflict, for the create-task form. */
-    branches: oc
+    branches: authenticated
       .errors({ ...projectNotFound, ...gitFailed })
       .input(z.object({ id: ProjectId }))
       .output(z.array(z.string())),
@@ -943,7 +960,7 @@ export const contract = {
      * plus the main worktree's checked-out branch. Unlike `branches`, this answers what is valid
      * as a base and what is checked out, not what a worktree can still check out.
      */
-    baseRefs: oc
+    baseRefs: authenticated
       .errors({ ...projectNotFound, ...gitFailed })
       .input(z.object({ id: ProjectId }))
       .output(ProjectBaseRefs),
@@ -952,15 +969,15 @@ export const contract = {
      * the CLI gets a validated issue URL and a read command, nothing else. The result is a
      * snapshot for `tasks.create`; a failure leaves the draft for hand editing or a plain task.
      */
-    resolveIssue: oc
+    resolveIssue: authenticated
       .errors({ ...projectNotFound, ...issueErrors })
       .input(ResolveIssueInput)
       .output(TaskSource),
     /** Yields all projects now and after every change. */
-    watch: oc.output(eventIterator(z.array(Project))),
+    watch: authenticated.output(eventIterator(z.array(Project))),
   },
   tasks: {
-    create: oc
+    create: authenticated
       .errors({ ...projectNotFound, ...gitFailed })
       .input(CreateTaskInput)
       .output(Task),
@@ -969,7 +986,7 @@ export const contract = {
      * its sessions keep running, and making it active again starts nothing. Setting the current
      * state is a no-op.
      */
-    setState: oc
+    setState: authenticated
       .errors(taskNotFound)
       .input(z.object({ id: TaskId, state: Task.shape.state }))
       .output(Task),
@@ -979,12 +996,12 @@ export const contract = {
      * agent is blocked on a permission or a question is refused, as is a time in the past, because
      * the wake rule would return it at once. Snoozing again replaces the time.
      */
-    snooze: oc
+    snooze: authenticated
       .errors({ ...taskNotFound, ...badRequest })
       .input(z.object({ id: TaskId, snoozedUntil: z.number().int() }))
       .output(Task),
     /** Ends a snooze now. A task that is not snoozed is returned unchanged. */
-    unsnooze: oc
+    unsnooze: authenticated
       .errors(taskNotFound)
       .input(z.object({ id: TaskId }))
       .output(Task),
@@ -992,7 +1009,7 @@ export const contract = {
      * Names the task for the user and records `titleSource = user`. Nothing else changes: the
      * branch keeps its name, the worktree its path, and the task its sessions.
      */
-    rename: oc
+    rename: authenticated
       .errors({ ...taskNotFound, ...badRequest })
       .input(z.object({ id: TaskId, title: z.string().trim().min(1) }))
       .output(Task),
@@ -1002,7 +1019,7 @@ export const contract = {
      * stays. A worktree with local changes, ignored files included, is kept and the call
      * fails with `WORKTREE_DIRTY`, unless `force` is set.
      */
-    remove: oc
+    remove: authenticated
       .errors({
         ...taskNotFound,
         ...gitFailed,
@@ -1021,12 +1038,12 @@ export const contract = {
      * Records that the user has seen the task's current agent update. The server stamps the time,
      * so every client derives the same "completed and unseen" state from the watched task.
      */
-    markSeen: oc
+    markSeen: authenticated
       .errors(taskNotFound)
       .input(z.object({ id: TaskId }))
       .output(Task),
     /** Yields all tasks of every project now and after every change. */
-    watch: oc.output(eventIterator(z.array(Task))),
+    watch: authenticated.output(eventIterator(z.array(Task))),
   },
   sessions: {
     /**
@@ -1042,7 +1059,7 @@ export const contract = {
      * `model` chooses a native model; it overrides the profile's model and needs no profile. A
      * model the agent kind cannot take is refused, never ignored. Choices are snapshotted.
      */
-    start: oc
+    start: authenticated
       .errors({
         ...taskNotFound,
         AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
@@ -1068,7 +1085,7 @@ export const contract = {
      * Starts a `stopped` (or `unresumable`, as a new conversation) session again in a new terminal.
      * A restart in a settled task makes the task active first.
      */
-    restart: oc
+    restart: authenticated
       .errors({
         ...sessionNotFound,
         ALREADY_RUNNING: {},
@@ -1078,12 +1095,12 @@ export const contract = {
       .input(z.object({ id: SessionId, size: TerminalSize }))
       .output(Session),
     /** Kills its process and closes its terminal; the session stays, `stopped`. */
-    stop: oc
+    stop: authenticated
       .errors(sessionNotFound)
       .input(z.object({ id: SessionId }))
       .output(Session),
     /** Stops it if running and forgets it. The agent's own history is left alone. */
-    remove: oc
+    remove: authenticated
       .errors(sessionNotFound)
       .input(z.object({ id: SessionId }))
       .output(z.void()),
@@ -1091,7 +1108,7 @@ export const contract = {
      * Names the session for the user, or with a blank label takes the name away again. Changes
      * nothing else: same session, same agent conversation, same running process.
      */
-    setLabel: oc
+    setLabel: authenticated
       .errors(sessionNotFound)
       .input(z.object({ id: SessionId, label: Label.nullable() }))
       .output(Session),
@@ -1105,7 +1122,7 @@ export const contract = {
      * view changes; a failed handoff start leaves it stopped with `launchError`. A settled task
      * follows the same rules as an active one.
      */
-    setView: oc
+    setView: authenticated
       .errors({
         ...sessionNotFound,
         ...badRequest,
@@ -1122,7 +1139,7 @@ export const contract = {
       )
       .output(Session),
     /** Yields all sessions now and after every change. */
-    watch: oc.output(eventIterator(z.array(Session))),
+    watch: authenticated.output(eventIterator(z.array(Session))),
   },
   chat: {
     /**
@@ -1132,7 +1149,7 @@ export const contract = {
      * them, and `terminalView` says whether a terminal can be open beside the chat or only instead
      * of it (architecture.md, **Terminal and chat**).
      */
-    capabilities: oc.output(z.object({ drivers: z.array(ChatDriverCapabilities) })),
+    capabilities: authenticated.output(z.object({ drivers: z.array(ChatDriverCapabilities) })),
     /**
      * Yields the chat of one session: a snapshot first, then sequenced events. With `after` it
      * yields what the client missed instead, or a fresh snapshot when those events are gone.
@@ -1142,7 +1159,7 @@ export const contract = {
      * last sequence and then reports the failure until the connection changes, not as an unbounded
      * reconnect.
      */
-    watch: oc
+    watch: authenticated
       .errors({ ...sessionNotFound, ...chatUnavailable })
       .input(ChatWatchInput)
       .output(eventIterator(ChatStreamMessage)),
@@ -1152,7 +1169,7 @@ export const contract = {
      * answer says so by leaving the row and returning `text: null`. An empty `text` is impossible,
      * so `null` is the only "not cancelled" answer.
      */
-    cancelQueued: oc
+    cancelQueued: authenticated
       .errors({ ...sessionNotFound, ...chatUnavailable })
       .input(ChatCancelQueuedInput)
       .output(ChatCancelQueuedOutput),
@@ -1166,7 +1183,7 @@ export const contract = {
      * timeline item yet. A prompt in a settled task makes the task active first; the session itself
      * keeps running, because settle never stopped it.
      */
-    send: oc
+    send: authenticated
       .errors({
         ...sessionNotFound,
         ...chatUnavailable,
@@ -1178,12 +1195,12 @@ export const contract = {
       .input(ChatSendInput)
       .output(ChatItemId),
     /** Stops the turn the agent is working on. The session stays usable. */
-    abort: oc
+    abort: authenticated
       .errors({ ...sessionNotFound, ...chatUnavailable })
       .input(z.object({ sessionId: SessionId }))
       .output(z.void()),
     /** Answers a user request the agent waits on; `null` dismisses it. */
-    respond: oc
+    respond: authenticated
       .errors({
         ...sessionNotFound,
         ...chatUnavailable,
@@ -1197,7 +1214,7 @@ export const contract = {
      * With no `level`, the level last explicitly chosen for this agent, profile and model is used
      * when the driver currently offers it.
      */
-    setModel: oc
+    setModel: authenticated
       .errors({
         ...sessionNotFound,
         ...chatUnavailable,
@@ -1210,12 +1227,12 @@ export const contract = {
       .input(ChatSetModelInput)
       .output(z.void()),
     /** Refreshes the live model catalog when the driver supports it. */
-    refreshModels: oc
+    refreshModels: authenticated
       .errors({ ...sessionNotFound, ...chatUnavailable })
       .input(z.object({ sessionId: SessionId }))
       .output(z.void()),
     /** Sets the session's reasoning level for later turns, on the selected model. */
-    setReasoning: oc
+    setReasoning: authenticated
       .errors({
         ...sessionNotFound,
         ...chatUnavailable,
@@ -1235,7 +1252,7 @@ export const contract = {
      * snapshot; `after` is accepted for the shared input shape but is not a cursor into a previous
      * attach.
      */
-    watch: oc
+    watch: authenticated
       .errors({ ...sessionNotFound })
       .input(ChatWatchInput)
       .output(eventIterator(ChatStreamMessage)),
@@ -1246,7 +1263,7 @@ export const contract = {
      * the conversation the client is showing, or the write is refused before any byte. A refusal
      * keeps the user's chat text recoverable and never clears or overwrites the TUI's own draft.
      */
-    send: oc
+    send: authenticated
       .errors({ ...sessionNotFound, ...terminalChatRefused })
       .input(TerminalChatSendInput)
       .output(z.void()),
@@ -1256,13 +1273,13 @@ export const contract = {
      * Yields every task's changed files now and after the server learns a workspace may have
      * changed (a chat driver's tool call). Read-only: nothing here stages, commits or checks out.
      */
-    watch: oc.output(eventIterator(z.array(TaskChanges))),
+    watch: authenticated.output(eventIterator(z.array(TaskChanges))),
     /**
      * Recomputes one task's read model now: the base is the merge base with the project's default
      * branch for a worktree task, `HEAD` for a task in the main working tree, plus untracked files;
      * a base branch that is gone falls back to `HEAD` and says so in `base.fallback`.
      */
-    files: oc
+    files: authenticated
       .errors(taskNotFound)
       .input(z.object({ id: TaskId }))
       .output(TaskChanges),
@@ -1270,7 +1287,7 @@ export const contract = {
      * One file's unified diff under the task's base, capped at 512 KiB and cut at a line boundary;
      * a binary file carries no text and its size instead.
      */
-    diff: oc
+    diff: authenticated
       .errors({
         ...taskNotFound,
         ...gitFailed,
@@ -1286,7 +1303,7 @@ export const contract = {
      * pull-request controls open with, so their confirmations name a remote and a branch the
      * server can check against the repository when the write arrives.
      */
-    finish: oc
+    finish: authenticated
       .errors({ ...taskNotFound, ...gitFailed })
       .input(z.object({ id: TaskId }))
       .output(ChangesFinish),
@@ -1295,7 +1312,7 @@ export const contract = {
      * caller-visible way into the index: nothing else in Corral writes it (`changes.*` reads never
      * do), and the answer is the new `finish` read so the controls move with it.
      */
-    stage: oc
+    stage: authenticated
       .errors({ ...taskNotFound, ...gitFailed, ...changesRefused, ...workspaceChanged })
       .input(
         z.object({
@@ -1316,7 +1333,7 @@ export const contract = {
      * replaced by an empty one: writing a commit message is the user's, and this slice ships no
      * generator (C6 decision d).
      */
-    commit: oc
+    commit: authenticated
       .errors({ ...taskNotFound, ...gitFailed, ...changesRefused, ...workspaceChanged })
       .input(
         z.object({
@@ -1339,7 +1356,7 @@ export const contract = {
      * and a remote whose URL is not the confirmed one is refused (`CHANGES_REMOTE_MISMATCH`), as is
      * a workspace that switched branches after the confirmation (`CHANGES_BRANCH_MISMATCH`).
      */
-    push: oc
+    push: authenticated
       .errors({ ...taskNotFound, ...gitFailed, ...changesRefused, ...workspaceChanged })
       .input(
         z.object({
@@ -1362,7 +1379,7 @@ export const contract = {
      * that the confirmed remote exists, still has the confirmed URL, and already has the branch: a
      * create never pushes (`gh` would, when the head branch is missing), so it is refused instead.
      */
-    createPullRequest: oc
+    createPullRequest: authenticated
       .errors({ ...taskNotFound, ...gitFailed, ...changesRefused, ...workspaceChanged })
       .input(
         z.object({
@@ -1383,7 +1400,7 @@ export const contract = {
      * current state (the client does that on focus and on its interval); a read that fails keeps
      * the link and answers `state: "unknown"` with the reason, never `closed`.
      */
-    pullRequest: oc
+    pullRequest: authenticated
       .errors({ ...taskNotFound, ...gitFailed })
       .input(z.object({ id: TaskId, refresh: z.boolean().optional() }))
       .output(PullRequest.nullable()),
@@ -1395,7 +1412,7 @@ export const contract = {
      * a lookup, not a fetch: a path outside the workspace and a path that does not exist are both
      * answers per entry, so a renderer can leave that text plain instead of showing a dead link.
      */
-    resolve: oc
+    resolve: authenticated
       .errors({ ...taskNotFound, ...sessionNotFound, ...workspaceChanged, ...badRequest })
       .input(
         z.object({
@@ -1410,7 +1427,7 @@ export const contract = {
      * and base64 in one reply: there is no range request and no second HTTP route, so the bytes
      * travel over the already-authenticated channel like every other call.
      */
-    read: oc
+    read: authenticated
       .errors({
         ...taskNotFound,
         ...sessionNotFound,
@@ -1427,7 +1444,7 @@ export const contract = {
      * refused with `EDITOR_UNSET` when nothing is configured — the desktop OS opener is not a
      * fallback for a source file.
      */
-    openEditor: oc
+    openEditor: authenticated
       .errors({
         ...taskNotFound,
         ...sessionNotFound,
@@ -1448,10 +1465,10 @@ export const contract = {
       .output(z.object({ terminalId: TerminalId })),
   },
   terminals: {
-    list: oc.output(z.array(TerminalInfo)),
-    create: oc.errors(badRequest).input(CreateTerminalInput).output(TerminalInfo),
+    list: authenticated.output(z.array(TerminalInfo)),
+    create: authenticated.errors(badRequest).input(CreateTerminalInput).output(TerminalInfo),
     /** Kills the process if it still runs and forgets the terminal. On a session's terminal this is `sessions.stop`. */
-    close: oc
+    close: authenticated
       .errors(terminalNotFound)
       .input(z.object({ id: TerminalId }))
       .output(z.void()),
@@ -1459,12 +1476,24 @@ export const contract = {
      * Names a loose terminal for the user, or with a blank label takes the name away again; the
      * process keeps running. A terminal in a task is named through `sessions.setLabel`.
      */
-    setLabel: oc
+    setLabel: authenticated
       .errors({ ...terminalNotFound, NOT_A_LOOSE_TERMINAL: {} })
       .input(z.object({ id: TerminalId, label: Label.nullable() }))
       .output(TerminalInfo),
     /** Yields the full list now and again after every change (create, exit, resize, close). */
-    watch: oc.output(eventIterator(z.array(TerminalInfo))),
+    watch: authenticated.output(eventIterator(z.array(TerminalInfo))),
   },
 };
 export type Contract = typeof contract;
+
+/**
+ * Every procedure path in the contract, dot-joined (`projects.watch`, `tasks.create`). A scope
+ * map keyed by this type cannot be missing an entry or carry an unknown one.
+ */
+export type RpcProcedurePath<T = Contract, Prefix extends string = ""> = {
+  [K in keyof T & string]: T[K] extends { "~orpc": unknown }
+    ? Prefix extends ""
+      ? K
+      : `${Prefix}.${K}`
+    : RpcProcedurePath<T[K], Prefix extends "" ? K : `${Prefix}.${K}`>;
+}[keyof T & string];

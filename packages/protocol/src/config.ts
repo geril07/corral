@@ -1,5 +1,6 @@
-import { eventIterator, oc } from "@orpc/contract";
+import { eventIterator } from "@orpc/contract";
 import { z } from "zod";
+import { authenticated } from "./auth.ts";
 
 /**
  * User configuration, read by the server from `$CORRAL_CONFIG_DIR/config.toml`, else
@@ -571,5 +572,5 @@ export type ConfigState = z.infer<typeof ConfigState>;
 
 export const configContract = {
   /** Yields the state now and again whenever the file changes on disk. */
-  watch: oc.output(eventIterator(ConfigState)),
+  watch: authenticated.output(eventIterator(ConfigState)),
 };

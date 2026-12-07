@@ -1,7 +1,8 @@
 import {
+  CAPABILITY_REFUSED_CLOSE_CODE,
   CAPABILITY_SUBPROTOCOL,
-  capabilityFromProtocols,
   checkProtocolVersion,
+  parseOfferedCapability,
   PROTOCOL_MISMATCH_CLOSE_CODE,
 } from "@corral/protocol/handshake";
 import { RPC_PATH } from "@corral/protocol/rpc";
@@ -13,6 +14,8 @@ import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
+import { createAdmissionService, type AdmissionService } from "../auth/admission.ts";
+import { PrincipalConnectionRegistry } from "../auth/principal-connection-registry.ts";
 import { ModelPreferencesStore } from "../models/model-preferences.ts";
 import { ModelCatalogService } from "../models/model-catalog.ts";
 import { ChatService } from "../chat/chat-service.ts";
@@ -43,12 +46,14 @@ import {
 } from "../chat/tui-identity-http.ts";
 import { handleStatusReport, statusReportSessionId } from "../status/status-report-http.ts";
 import { openDatabase } from "../storage/database.ts";
+import { readOrCreateServerId } from "../storage/server-meta.ts";
+import { SERVER_FEATURES } from "../server-info.ts";
 import { TaskService } from "../tasks/task-service.ts";
 import { SerialQueue } from "../tasks/serial-queue.ts";
 import type { TaskSettings } from "../tasks/task-settings.ts";
 import { TaskStore } from "../tasks/task-store.ts";
 import { TerminalRegistry } from "../terminals/terminal-registry.ts";
-import { capabilityMatches, newCapability } from "./capability.ts";
+import { newCapability } from "./capability.ts";
 import { createRpcRouter } from "./rpc-router.ts";
 import { serveTerminalStream } from "./terminal-stream-socket.ts";
 
@@ -89,6 +94,14 @@ export function startServer(options: {
   claudeSdk?: ClaudeSdk;
   /** Test barrier for the reserved OpenCode terminal launch. */
   beforeOpenCodeTerminal?: (sessionId: string) => Promise<void>;
+  /**
+   * Test seam: builds the run's admission service once the per-run capability exists. Production
+   * omits it; a suite uses it for synthetic principals and to hold the service for revocation.
+   */
+  admissionFactory?: (options: {
+    capability: string;
+    registry: PrincipalConnectionRegistry;
+  }) => AdmissionService;
 }): Promise<RunningServer> {
   const temporaryDataDir =
     options.dataDir === undefined ? mkdtempSync(join(tmpdir(), "corral-data-")) : undefined;
@@ -96,6 +109,11 @@ export function startServer(options: {
   const home = options.home ?? homedir();
   const capability = newCapability();
   const database = openDatabase(dataDir);
+  const serverId = readOrCreateServerId(database);
+  const registry = new PrincipalConnectionRegistry();
+  const admission =
+    options.admissionFactory?.({ capability, registry }) ??
+    createAdmissionService({ capability, registry });
   const terminals = new TerminalRegistry();
   const projectStore = new ProjectStore(database);
   const taskStore = new TaskStore(database);
@@ -230,6 +248,9 @@ export function startServer(options: {
   });
   const rpc = new RPCHandler(
     createRpcRouter({
+      admission,
+      serverId,
+      features: SERVER_FEATURES,
       config,
       projects,
       tasks,
@@ -278,10 +299,19 @@ export function startServer(options: {
   });
 
   http.on("upgrade", (request, socket, head) => {
-    const offered = subprotocolsOf(request.headers["sec-websocket-protocol"]);
-    if (!capabilityMatches(capability, capabilityFromProtocols(offered))) {
-      // Before routing, so a socket without the capability learns nothing about paths either.
+    const offered = parseOfferedCapability(
+      subprotocolsOf(request.headers["sec-websocket-protocol"]),
+    );
+    if (!offered.hasMarker) {
+      // Before routing, so a probe that never names the capability learns nothing about paths.
       socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    const principal = admission.admitCapability(offered.token ?? "");
+    if (principal === null) {
+      // A marker with a bad token upgrades only to close 4002: browsers cannot read an HTTP
+      // rejection of an upgrade, and routing before this check would leak a terminal-id oracle.
+      wss.handleUpgrade(request, socket, head, (ws) => ws.close(CAPABILITY_REFUSED_CLOSE_CODE));
       return;
     }
     const url = new URL(request.url ?? "/", "ws://localhost");
@@ -294,10 +324,19 @@ export function startServer(options: {
       const mismatch = checkProtocolVersion(url);
       if (mismatch) {
         ws.close(PROTOCOL_MISMATCH_CLOSE_CODE, JSON.stringify(mismatch));
-      } else if (route.kind === "rpc") {
-        void rpc.upgrade(ws, { context: {} });
+        return;
+      }
+      // Re-check before tracking: a revocation may land between admission and this callback.
+      if (admission.resolvePrincipal(principal.id) === null) {
+        ws.close(CAPABILITY_REFUSED_CLOSE_CODE);
+        return;
+      }
+      const untrack = registry.track(principal.id, ws);
+      ws.once("close", untrack);
+      if (route.kind === "rpc") {
+        void rpc.upgrade(ws, { context: { principalId: principal.id } });
       } else {
-        serveTerminalStream(ws, terminals.get(route.terminalId));
+        serveTerminalStream(ws, terminals.get(route.terminalId), principal.id, admission);
       }
     });
   });
@@ -328,7 +367,7 @@ export function startServer(options: {
       httpOrigin = `http://${loopbackHost(options.host)}:${address.port}`;
       sessions.restore();
       resolve({
-        url: `ws://${options.host}:${address.port}`,
+        url: `ws://${loopbackHost(options.host)}:${address.port}`,
         capability,
         close: () => (closing ??= shutDown()),
       });
@@ -336,8 +375,11 @@ export function startServer(options: {
   });
 }
 
-/** Where a process on this machine reaches a server bound to `host`. */
-function loopbackHost(host: string): string {
+/**
+ * The host a process on this machine dials for a server bound to `host`: a wildcard bind is not a
+ * destination, and an IPv6 literal needs brackets before it can sit beside a port in a URL.
+ */
+export function loopbackHost(host: string): string {
   if (host === "" || host === "0.0.0.0") return "127.0.0.1";
   if (host === "::") return "[::1]";
   return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;

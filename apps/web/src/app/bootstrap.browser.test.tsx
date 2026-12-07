@@ -1,5 +1,9 @@
 import { resolveServerTarget, type ServerTargetStorage } from "@corral/client/bootstrap";
-import { capabilityProtocols, protocolUrl } from "@corral/protocol/handshake";
+import {
+  CAPABILITY_REFUSED_CLOSE_CODE,
+  capabilityProtocols,
+  protocolUrl,
+} from "@corral/protocol/handshake";
 import { RPC_PATH } from "@corral/protocol/rpc";
 import type { ServerTarget } from "@corral/protocol/server-target";
 import { expect, test } from "vite-plus/test";
@@ -44,6 +48,24 @@ function opened(socket: WebSocket): Promise<"open" | "refused"> {
   });
 }
 
+/** A marker with a bad token upgrades first, so only the close code says it was refused. */
+function closeCode(socket: WebSocket): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.close();
+      reject(new Error("timed out waiting for the websocket to close"));
+    }, DEADLINE_MS);
+    socket.addEventListener(
+      "close",
+      (event) => {
+        clearTimeout(timer);
+        resolve(event.code);
+      },
+      { once: true },
+    );
+  });
+}
+
 test("a page from another origin cannot open a socket without the capability", async () => {
   const target = serverTarget();
   const url = protocolUrl(target.url, RPC_PATH);
@@ -52,7 +74,7 @@ test("a page from another origin cannot open a socket without the capability", a
   expect(await opened(without)).toBe("refused");
 
   const wrong = new WebSocket(url, capabilityProtocols("not-the-capability"));
-  expect(await opened(wrong)).toBe("refused");
+  expect(await closeCode(wrong)).toBe(CAPABILITY_REFUSED_CLOSE_CODE);
 
   const trusted = new WebSocket(url, capabilityProtocols(target.capability));
   expect(await opened(trusted)).toBe("open");

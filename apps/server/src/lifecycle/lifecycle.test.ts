@@ -1,4 +1,9 @@
-import { capabilityProtocols, PROTOCOL_VERSION, protocolUrl } from "@corral/protocol/handshake";
+import {
+  CAPABILITY_REFUSED_CLOSE_CODE,
+  capabilityProtocols,
+  PROTOCOL_VERSION,
+  protocolUrl,
+} from "@corral/protocol/handshake";
 import {
   endpointFilePath,
   ServerEndpoint,
@@ -214,11 +219,11 @@ describe("endpoint file", () => {
       protocolUrl(readEndpoint().url, "/rpc"),
       capabilityProtocols(oldCapability),
     );
-    const error = await within(
-      new Promise<string>((resolve) => socket.once("error", (event) => resolve(event.message))),
+    const code = await within(
+      new Promise<number>((resolve) => socket.once("close", (closeCode) => resolve(closeCode))),
       "the old capability to be refused",
     );
-    expect(error).toContain("401");
+    expect(code).toBe(CAPABILITY_REFUSED_CLOSE_CODE);
     expect(readEndpoint().capability).toBe(newCapability);
   });
 });

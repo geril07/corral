@@ -1,8 +1,13 @@
+import type { ConnectionState } from "@corral/client/connection-state";
+import { ReconnectingSocket } from "@corral/client/reconnecting-socket";
 import {
+  CAPABILITY_REFUSED_CLOSE_CODE,
+  CAPABILITY_SUBPROTOCOL,
   capabilityProtocols,
   PROTOCOL_MISMATCH_CLOSE_CODE,
   PROTOCOL_VERSION,
   ProtocolMismatchReason,
+  protocolUrl,
 } from "@corral/protocol/handshake";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -55,6 +60,37 @@ function handshake(
   });
 }
 
+/** Opens a socket and resolves with how it ended, so a post-upgrade refusal is observable. */
+function closeOf(
+  url: string,
+  protocols: string[],
+): Promise<{ opened: boolean; code?: number; reason?: string; protocol?: string; error?: string }> {
+  const socket = new WsWebSocket(url, protocols);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.terminate();
+      reject(new Error(`timed out waiting for ${url} to close`));
+    }, DEADLINE_MS);
+    let opened = false;
+    socket.once("open", () => {
+      opened = true;
+    });
+    socket.once("close", (code, reason) => {
+      clearTimeout(timer);
+      resolve({
+        opened,
+        code,
+        reason: reason.toString("utf8"),
+        protocol: socket.protocol,
+      });
+    });
+    socket.once("error", (error) => {
+      clearTimeout(timer);
+      resolve({ opened: false, error: error.message });
+    });
+  });
+}
+
 test("a socket without the capability is refused before any route is chosen", async () => {
   for (const path of ["/rpc", "/terminals/anything", "/not-a-route"]) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- paths are checked one at a time
@@ -63,12 +99,14 @@ test("a socket without the capability is refused before any route is chosen", as
     expect(missing.error).toContain("401");
 
     // oxlint-disable-next-line eslint/no-await-in-loop -- paths are checked one at a time
-    const wrong = await handshake(
+    const wrong = await closeOf(
       `${server.url}${path}?protocol=${PROTOCOL_VERSION}`,
       capabilityProtocols("not-the-capability"),
     );
-    expect(wrong.opened).toBe(false);
-    expect(wrong.error).toContain("401");
+    expect(wrong.opened).toBe(true);
+    expect(wrong.code).toBe(CAPABILITY_REFUSED_CLOSE_CODE);
+    // Only the marker is echoed, never the offered token.
+    expect(wrong.protocol).toBe(CAPABILITY_SUBPROTOCOL);
   }
 
   // With the capability, routing still distinguishes a real path from an unknown one.
@@ -78,6 +116,17 @@ test("a socket without the capability is refused before any route is chosen", as
   );
   expect(unknown.opened).toBe(false);
   expect(unknown.error).toContain("404");
+});
+
+test("a marker with a missing token upgrades only to close 4002 before any route", async () => {
+  const missingToken = await closeOf(
+    `${server.url}/terminal/does-not-exist?protocol=${PROTOCOL_VERSION}`,
+    [CAPABILITY_SUBPROTOCOL],
+  );
+
+  expect(missingToken.opened).toBe(true);
+  expect(missingToken.code).toBe(CAPABILITY_REFUSED_CLOSE_CODE);
+  expect(missingToken.protocol).toBe(CAPABILITY_SUBPROTOCOL);
 });
 
 test("a hostile page origin is not the gate: no capability is refused, a capability is accepted", async () => {
@@ -94,6 +143,32 @@ test("a hostile page origin is not the gate: no capability is refused, a capabil
     "http://hostile.example",
   );
   expect(withCapability).toEqual({ opened: true });
+});
+
+test("a stale capability against a real server becomes capability-refused", async () => {
+  let socket: ReconnectingSocket | undefined;
+  try {
+    const state = await new Promise<ConnectionState>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error("timed out waiting for capability-refused"));
+      }, DEADLINE_MS);
+      socket = new ReconnectingSocket({
+        url: protocolUrl(server.url, "/rpc"),
+        protocols: capabilityProtocols("stale-capability"),
+        backoff: { initialMs: 10, maxMs: 10 },
+        onState: (next) => {
+          if (next.status !== "capability-refused") return;
+          clearTimeout(timer);
+          resolve(next);
+        },
+        onOpen: () => undefined,
+        onClose: () => "retry",
+      });
+    });
+    expect(state).toMatchObject({ status: "capability-refused", attempt: 1 });
+  } finally {
+    socket?.close();
+  }
 });
 
 test("a trusted client keeps command, args and env, and both channels deliver output", async () => {
@@ -134,12 +209,10 @@ test("a missing or wrong capability cannot attach a terminal stream either", asy
     expect(missing.opened).toBe(false);
     expect(missing.error).toContain("401");
 
-    const wrong = await handshake(
-      `${server.url}${path}`,
-      capabilityProtocols("not-the-capability"),
-    );
-    expect(wrong.opened).toBe(false);
-    expect(wrong.error).toContain("401");
+    const wrong = await closeOf(`${server.url}${path}`, capabilityProtocols("not-the-capability"));
+    expect(wrong.opened).toBe(true);
+    expect(wrong.code).toBe(CAPABILITY_REFUSED_CLOSE_CODE);
+    expect(wrong.protocol).toBe(CAPABILITY_SUBPROTOCOL);
   } finally {
     rpc.close();
   }
@@ -147,13 +220,13 @@ test("a missing or wrong capability cannot attach a terminal stream either", asy
 
 test("the pre-fix attack cannot run a command or read its environment output", async () => {
   // This is the exact shape of the hostile-page attack: no capability, arbitrary command/env.
-  // It must fail at the upgrade, before terminals.create can run anything.
-  const rpc = await handshake(
+  // It must be refused before terminals.create can run anything.
+  const rpc = await closeOf(
     `${server.url}/rpc?protocol=${PROTOCOL_VERSION}`,
     capabilityProtocols("not-the-capability"),
   );
-  expect(rpc.opened).toBe(false);
-  expect(rpc.error).toContain("401");
+  expect(rpc.opened).toBe(true);
+  expect(rpc.code).toBe(CAPABILITY_REFUSED_CLOSE_CODE);
 });
 
 test("a client on another protocol version is told the server's version and disconnected", async () => {

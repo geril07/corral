@@ -1,6 +1,7 @@
 import { ORPCError } from "@orpc/client";
 import { expect, test } from "vite-plus/test";
 import {
+  authFailure,
   chatUnavailableReason,
   describeError,
   dirtyWorktreeFiles,
@@ -191,6 +192,14 @@ test("the Changes tab's write refusals say what was confirmed and what the serve
   expect(describeError(defined("CHANGES_RESPONSE_INVALID", { provider: "gitlab" }))).toBe(
     "The GitLab CLI returned something Corral could not read.",
   );
+});
+
+test("auth refusals are distinct from domain errors and from an unknown procedure", () => {
+  expect(authFailure(defined("UNAUTHORIZED", undefined))).toBe("UNAUTHORIZED");
+  expect(authFailure(defined("FORBIDDEN", undefined))).toBe("FORBIDDEN");
+  expect(authFailure(defined("TASK_NOT_FOUND", { id: "t1" }))).toBeUndefined();
+  expect(authFailure({ code: "NOT_FOUND", defined: false })).toBeUndefined();
+  expect(authFailure(new Error("FORBIDDEN"))).toBeUndefined();
 });
 
 test("an unknown procedure is the daemon's age, not a failed write", () => {

@@ -465,8 +465,15 @@ test("a draft with the cursor at its start or middle is untouched by a chat send
       [7, "native middle draft"],
     ] as const) {
       terminal.type(`draft-at ${cursor} ${draft}\n`);
+      // The PTY echoes the typed command before the fake TUI applies it, and that echo already
+      // carries the draft. Waiting only for the draft would capture the intermediate screen.
       // oxlint-disable-next-line no-await-in-loop -- each screen is observed before its send
-      await terminal.waitForScreen(draft);
+      await terminal.waitFor(
+        () =>
+          terminal.screen.some((line) => line.includes(draft)) &&
+          !terminal.screen.join("\n").includes("draft-at"),
+        `the positioned ${draft} composer`,
+      );
       const before = terminal.screen.join("\n");
       // oxlint-disable-next-line no-await-in-loop -- each refusal must precede native submission
       const refusal = await refusalOf(sendTerminal(api, store, session.id, "chat must not type"));

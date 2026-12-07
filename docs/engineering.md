@@ -39,10 +39,17 @@ applicable checks are selected by [AGENTS.md](../AGENTS.md#verification).
 - Never edit a shipped database migration. A step adding a column checks for it first: an
   unreleased development database can already have the target shape. See
   [`database.ts`](../apps/server/src/storage/database.ts).
-- Client and server exchange a protocol version and refuse mismatches. Bump it when an older
-  daemon would silently ignore a change; preserve a visible refusal rather than mutating through
-  an incompatible connection. The version is defined in
-  [`handshake.ts`](../packages/protocol/src/handshake.ts).
+- Keep the client–server axes separate. The wire version
+  ([`handshake.ts`](../packages/protocol/src/handshake.ts)) is exact equality and bumps only when
+  an older peer would misread a reply or fail to decode one. Optional build functionality travels
+  in `server.info.features` as `<area>.<name>.v<N>`: read tolerantly, gate optional writes on the
+  advertised capability, and never send a capability-gated request to a server that does not
+  advertise it. Auth scopes (`server.info.principal.scopes`) carry authority only; never infer
+  features from scopes or authority from feature flags.
+- Every RPC procedure needs an entry in `RPC_REQUIRED_SCOPES`
+  ([`rpc-router.ts`](../apps/server/src/transport/rpc-router.ts)). The map is keyed by the
+  contract's procedure paths, so a new procedure without a scope fails type checking, and an
+  unmapped path fails closed at runtime.
 
 ## Testing
 

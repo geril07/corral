@@ -190,13 +190,37 @@ cannot take over Corral's session, mode, resume or prompt controls. Unsupported 
 refused rather than silently dropped. See [`instance-args.ts`](../apps/server/src/agents/instance-args.ts) and
 [`private-launch.ts`](../apps/server/src/sessions/private-launch.ts).
 
+## Client–server boundary
+
+Three independent axes, never merged:
+
+- **Wire version.** `PROTOCOL_VERSION` answers whether two peers can decode each other. Tier 1
+  requires exact equality and closes a mismatch with `4001`; bump it only when an older peer would
+  misread a reply or fail to decode one.
+- **Functional capabilities.** `server.info.features` names optional build functionality as
+  `<area>.<name>.v<N>`. Clients ignore unknown strings. The rule is tolerant reads,
+  capability-gated writes: never send a new optional request field to a server that does not
+  advertise the capability.
+- **Auth scopes.** A `Principal` resolved by the admission service answers who the caller is and
+  what they may invoke. Scopes carry authority only: never infer feature support from them, and
+  never grant authority from a feature flag.
+
+Every RPC procedure and terminal frame re-resolves its principal, so revocation closes live
+sockets with `4002` and aborts their watches. Terminal reads and writes have separate scopes
+because a reader must not mutate the PTY that every attached viewer shares. The procedure-to-scope
+map in [`rpc-router.ts`](../apps/server/src/transport/rpc-router.ts) is keyed by the contract's
+paths, so a procedure without a scope fails type checking.
+
 ## Local trust boundary
 
 The server can execute commands, so a hostile web page reaching loopback must not become a client.
-The server generates a per-run capability and checks it before routing RPC or terminal sockets.
-The same OS user is trusted: this is not isolation from processes that can read that user's
-endpoint file. The [capability decision](decisions/0002-local-client-capability.md) records why
-`Origin` is not the gate.
+The server generates a per-run capability and admits it before routing RPC or terminal sockets. A
+request that does not name the capability marker is refused with HTTP `401` before routing. One
+that names it with a missing or wrong token completes the upgrade only to close `4002`: the client
+learns to stop retrying, and no route or terminal id is revealed. The same OS user is trusted: this
+is not isolation from processes that can read that user's endpoint file. The
+[capability decision](decisions/0002-local-client-capability.md) records why `Origin` is not the
+gate.
 
 Desktop delivers the endpoint through its preload bridge only to the trusted top frame and blocks
 unexpected navigation. Browser/dev bootstrap may take the capability from the URL **fragment**,
