@@ -1,6 +1,11 @@
 import type { ChatStore } from "@corral/client/chat-store";
 import type { CorralClient } from "@corral/client/corral-client";
-import type { ChatAnswer, ChatModelRef } from "@corral/protocol/chat";
+import type {
+  ChatAnswer,
+  ChatModelRef,
+  ChatRememberedChoice,
+  ChatVariantChoice,
+} from "@corral/protocol/chat";
 import type { ChatSendMode, Session } from "@corral/protocol/rpc";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
@@ -8,12 +13,19 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 export interface ChatSessionHandle {
   store: ChatStore;
   send: (text: string, mode: ChatSendMode) => Promise<void>;
+  /** Removes one not-yet-sent queue row and returns its text, or `null` if it had left the queue. */
+  cancelQueued: (id: string) => Promise<string | null>;
   /** True while this session's abort RPC is pending, from the button, prefix or palette. */
   aborting: boolean;
   abort: () => Promise<void>;
   respond: (requestId: string, value: ChatAnswer) => Promise<void>;
   /** Runs the session on another model from its `models` list. */
-  setModel: (model: ChatModelRef, level?: string) => Promise<void>;
+  setModel: (
+    model: ChatModelRef,
+    level?: string,
+    variant?: ChatVariantChoice,
+    expectedMemory?: ChatRememberedChoice,
+  ) => Promise<void>;
   /** Sets the reasoning level to one from `reasoningLevels`. */
   setReasoning: (level: string) => Promise<void>;
 }
@@ -44,6 +56,14 @@ export function useChatSession(
     },
     [client, sessionId],
   );
+  const cancelQueued = useCallback(
+    async (id: string) => {
+      if (sessionId === undefined) return null;
+      const { text } = await client.connection.api.chat.cancelQueued({ sessionId, id });
+      return text;
+    },
+    [client, sessionId],
+  );
   const abort = useCallback(async () => {
     if (sessionId === undefined || abortPending.current.has(sessionId)) return;
     abortPending.current.add(sessionId);
@@ -63,9 +83,20 @@ export function useChatSession(
     [client, sessionId],
   );
   const setModel = useCallback(
-    async (model: ChatModelRef, level?: string) => {
+    async (
+      model: ChatModelRef,
+      level?: string,
+      variant?: ChatVariantChoice,
+      expectedMemory?: ChatRememberedChoice,
+    ) => {
       if (sessionId === undefined) return;
-      await client.connection.api.chat.setModel({ sessionId, model, ...(level ? { level } : {}) });
+      await client.connection.api.chat.setModel({
+        sessionId,
+        model,
+        ...(level ? { level } : {}),
+        ...(variant === undefined ? {} : { variant }),
+        ...(expectedMemory === undefined ? {} : { expectedMemory }),
+      });
     },
     [client, sessionId],
   );
@@ -78,7 +109,7 @@ export function useChatSession(
   );
   return store === undefined || sessionId === undefined
     ? undefined
-    : { store, send, abort, aborting, respond, setModel, setReasoning };
+    : { store, send, cancelQueued, abort, aborting, respond, setModel, setReasoning };
 }
 
 const NEVER_SUBSCRIBE = () => () => {};

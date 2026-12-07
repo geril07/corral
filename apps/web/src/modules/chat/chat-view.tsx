@@ -1,6 +1,10 @@
 import type { ChatStore } from "@corral/client/chat-store";
 import { describeError } from "@corral/client/rpc-errors";
-import type { ChatAnswer } from "@corral/protocol/chat";
+import {
+  chatVariantMessageFailure,
+  type ChatAnswer,
+  type ChatQueueStatus,
+} from "@corral/protocol/chat";
 import type { AgentKind, ChatSendMode } from "@corral/protocol/rpc";
 import {
   useCallback,
@@ -24,12 +28,14 @@ import {
   ComposerToolbar,
   ContentLane,
   Icon,
+  IconButton,
   ModelPickerButton,
   SelectionAction,
   Textarea,
   useTruncatedText,
 } from "../../common/ui/index.ts";
 import { draftLeftAfterSend } from "./chat-draft.ts";
+import { variantChoiceKey, variantChoiceLabel } from "../../common/chat-variants.ts";
 import { ChatContextMeter } from "./chat-context.tsx";
 import { ChatFocusContext } from "./chat-focus.ts";
 import { pendingRequest } from "./chat-rows.ts";
@@ -45,6 +51,23 @@ import {
 /** How the composer turns its text into a `chat.send` while a turn runs. */
 export type ChatSend = (text: string, mode: ChatSendMode) => Promise<void>;
 
+const queueLabels: Record<ChatQueueStatus, string> = {
+  queued: "Queued",
+  sending: "Sending",
+  accepted: "Accepted",
+  undelivered: "Not sent",
+  uncertain: "Delivery unknown",
+  "uncertain-idle": "Delivery unknown",
+  "boundary-unknown": "Turn outcome unknown",
+  "boundary-unverified": "Turn outcome unknown",
+  "accepted-idle": "Turn outcome unknown",
+  completed: "Accepted",
+};
+
+function describeTurn(...parts: Array<string | undefined>): string {
+  return parts.filter((part): part is string => part !== undefined && part !== "").join(" · ");
+}
+
 export interface ChatViewProps {
   store: ChatStore;
   /** Workspace-owned per-session text survives replacing the chat with another view. */
@@ -57,10 +80,17 @@ export interface ChatViewProps {
    * when this build has no record for the agent, keeps today's offer instead of stripping it.
    */
   followUp: boolean | undefined;
+  /** This agent's model control is a named variant instead of a thinking level. */
+  variants?: boolean | undefined;
   canChooseAgent: boolean;
   modelPickerAnchor?: Ref<HTMLButtonElement> | undefined;
   reasoningPickerAnchor?: Ref<HTMLButtonElement> | undefined;
   onSend: ChatSend;
+  /**
+   * Removes one queued message that has not started, returning its text for the composer, or
+   * `null` when it had already left the queue. Absent only in harnesses that do not exercise it.
+   */
+  onCancelQueued?: ((id: string) => Promise<string | null>) | undefined;
   /** Shared by the button, prefix and palette; true while the abort RPC is pending. */
   aborting: boolean;
   onAbort: () => Promise<void>;
@@ -90,10 +120,12 @@ export function ChatView({
   onDraftChange: setDraft,
   agent,
   followUp,
+  variants = false,
   canChooseAgent,
   modelPickerAnchor,
   reasoningPickerAnchor,
   onSend,
+  onCancelQueued,
   aborting,
   onAbort,
   onRespond,
@@ -104,10 +136,53 @@ export function ChatView({
   autoFocus = true,
 }: ChatViewProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const reasoning = snapshot.state.reasoning ?? "Thinking";
+  // The composer is the next turn's choice; an answer and the running turn keep the model they
+  // actually ran on, so the two are never shown as one fact.
+  const nextChoice = snapshot.state.selection ?? null;
+  const chosen = nextChoice?.model ?? snapshot.state.model;
+  const applied = snapshot.state.model;
+  const sameModel =
+    chosen !== null &&
+    applied !== null &&
+    applied.id === chosen.id &&
+    applied.provider === chosen.provider;
+  const chosenName =
+    chosen === null
+      ? undefined
+      : sameModel
+        ? applied.name
+        : (snapshot.state.models.find(
+            (model) => model.id === chosen.id && model.provider === chosen.provider,
+          )?.name ?? chosen.id);
+  // A selected level the live driver has not confirmed is not what a send would use, so it is not
+  // shown as the composer's level either; only a report for the chosen model can stand in for it.
+  const selectionIssue = snapshot.state.selectionIssue ?? null;
+  const variant = (() => {
+    if (nextChoice?.variant !== undefined) return variantChoiceKey(nextChoice.variant);
+    // An untouched selection leaves the native variant alone; the confirmed native value is what
+    // the next turn still runs with.
+    if (nextChoice === null || sameModel) return variantChoiceKey(snapshot.state.variant);
+    return undefined;
+  })();
+  const reasoning =
+    (variants
+      ? variant === undefined
+        ? undefined
+        : variantChoiceLabel(variant)
+      : selectionIssue === null
+        ? nextChoice === null
+          ? snapshot.state.reasoning
+          : (nextChoice.level ?? (sameModel ? snapshot.state.reasoning : null))
+        : sameModel
+          ? snapshot.state.reasoning
+          : null) ?? (variants ? "Variant" : "Thinking");
   const { observe: observeReasoning, clipped: clippedReasoning } = useTruncatedText(reasoning);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<string>();
+  // The bar's labels come from the live state, so a selection change cannot leave a stale promise.
+  // It records the selection it was opened for; a different one hides it during render rather than
+  // synchronising state from an effect.
+  const [steerChoice, setSteerChoice] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => memory.read().expanded);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const focusAllowed = useRef(autoFocus);
@@ -199,9 +274,76 @@ export function ChatView({
     else composerRef.current?.blur();
   }, [requestId, focusComposer]);
 
-  const send = async (mode: ChatSendMode) => {
+  /**
+   * A steer writes into the turn that is running, so a different pending model or level cannot be
+   * applied by it. Offer the explicit safe actions instead of silently steering on the old choice.
+   */
+  const modelDiffers =
+    working &&
+    nextChoice !== null &&
+    (nextChoice.model.id !== applied?.id || nextChoice.model.provider !== applied?.provider);
+  const levelDiffers =
+    working &&
+    nextChoice !== null &&
+    !variants &&
+    nextChoice.level !== null &&
+    nextChoice.level !== snapshot.state.reasoning;
+  const variantDiffers =
+    working &&
+    nextChoice !== null &&
+    variants &&
+    nextChoice.variant !== undefined &&
+    variantChoiceKey(nextChoice.variant) !== variantChoiceKey(snapshot.state.variant);
+  const steerDiffers = modelDiffers || levelDiffers || variantDiffers;
+  const nextLevelKey = variants
+    ? nextChoice?.variant === undefined
+      ? undefined
+      : variantChoiceKey(nextChoice.variant)
+    : (nextChoice?.level ?? undefined);
+  const runningLevelKey = variants
+    ? variantChoiceKey(snapshot.state.variant)
+    : (snapshot.state.reasoning ?? undefined);
+  const levelText = (key: string | undefined) =>
+    key === undefined ? undefined : variants ? variantChoiceLabel(key) : key;
+  const nextLevel = levelText(nextLevelKey);
+  const runningLevel = levelText(runningLevelKey);
+  const nextModel = chosenName ?? nextChoice?.model.id ?? "the selected model";
+  const runningModel = applied?.name ?? applied?.id ?? "the running model";
+  const nextTurnDescription = describeTurn(nextModel, nextLevel);
+  const runningTurnDescription = describeTurn(runningModel, runningLevel);
+  // A choice made through the picker replaces the action the bar promised; a bar that outlived the
+  // running turn has nothing left to steer either. Typing and sending clear it above.
+  const selectionSignature =
+    nextChoice === null
+      ? ""
+      : `${nextChoice.model.provider ?? ""}/${nextChoice.model.id}/${nextChoice.level ?? ""}/${variantChoiceKey(nextChoice.variant) ?? ""}`;
+  const steerChoiceOpen = working && steerChoice === selectionSignature;
+
+  /**
+   * A cancelled row's text returns only to an empty composer; writing over a draft would lose the
+   * user's newer words, so an occupied one keeps them and the cancelled text is discarded.
+   */
+  const cancelQueued = async (id: string) => {
+    if (onCancelQueued === undefined) return;
+    setFailure(undefined);
+    try {
+      const text = await onCancelQueued(id);
+      if (text === null) return;
+      setDraft((current) => (current === "" ? text : current));
+      focusComposer();
+    } catch (error) {
+      setFailure(describeError(error));
+    }
+  };
+
+  const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
     const text = draft.trim();
     if (text === "" || sending) return;
+    if (mode === "steer" && steerDiffers && options.bypassSteerCheck !== true) {
+      setSteerChoice(selectionSignature);
+      return;
+    }
+    setSteerChoice(null);
     const submitted = draft;
     setSending(true);
     setFailure(undefined);
@@ -228,22 +370,105 @@ export function ChatView({
     }
   };
 
+  // Every row still in the server's queue is shown with the selection it captured; a stream from
+  // before the queue became the server's has only texts, which cannot be addressed for cancelling.
+  const queueEntries: Array<{
+    id: string | undefined;
+    text: string;
+    status: ChatQueueStatus;
+    variant?: string | undefined;
+  }> =
+    snapshot.state.queue === undefined
+      ? snapshot.state.followUp.map((text) => ({ id: undefined, text, status: "queued" }))
+      : snapshot.state.queue
+          .filter((entry) => entry.status !== "completed")
+          .map((entry) => ({
+            id: entry.id,
+            text: entry.text,
+            status: entry.status,
+            variant:
+              entry.selection?.variant?.kind === "named" ? entry.selection.variant.name : undefined,
+          }));
+  const waitingForDelivery =
+    snapshot.state.turn !== "working" &&
+    queueEntries.some((entry) => entry.status === "sending" || entry.status === "accepted");
+  const queueActionAvailable =
+    followUp === true &&
+    selectionIssue === null &&
+    !queueEntries.some((entry) =>
+      [
+        "uncertain",
+        "uncertain-idle",
+        "boundary-unknown",
+        "boundary-unverified",
+        "accepted-idle",
+      ].includes(entry.status),
+    );
   const hints =
-    snapshot.state.steering.length + snapshot.state.followUp.length > 0 ? (
-      <div className="flex flex-col gap-0.5">
-        {/* A repeated queued message is legal, so its position is the identity here. */}
+    snapshot.state.steering.length + queueEntries.length > 0 || waitingForDelivery ? (
+      <div
+        role="region"
+        aria-label={[
+          ...new Set([
+            ...(snapshot.state.steering.length > 0 ? ["Steering"] : []),
+            ...queueEntries.map((entry) => queueLabels[entry.status]),
+          ]),
+        ].join(", ")}
+        tabIndex={0}
+        className="chat-message-hints flex flex-col gap-0.5 focus-visible:outline focus-visible:outline-ring"
+      >
+        {waitingForDelivery && (
+          <p role="status" className="m-0 text-xs text-muted-foreground">
+            Waiting for the previous message and turn to be confirmed. Later turns are paused.
+          </p>
+        )}
         {snapshot.state.steering.map((text, index) => (
           // oxlint-disable-next-line react/no-array-index-key -- duplicates are allowed
           <p key={`steer-${index}`} className="m-0 truncate text-xs text-muted-foreground">
             Steering: {text}
           </p>
         ))}
-        {snapshot.state.followUp.map((text, index) => (
-          // oxlint-disable-next-line react/no-array-index-key -- duplicates are allowed
-          <p key={`follow-${index}`} className="m-0 truncate text-xs text-muted-foreground">
-            Queued: {text}
-          </p>
-        ))}
+        {queueEntries.map((entry, index) => {
+          const canCancel =
+            entry.status === "queued" && entry.id !== undefined && onCancelQueued !== undefined;
+          const variantFailure =
+            entry.status === "undelivered" && entry.id !== undefined && entry.variant !== undefined
+              ? snapshot.items.find(
+                  (item) =>
+                    item.kind === "error" &&
+                    item.id === `chat:queue:${entry.id}` &&
+                    (item.text === chatVariantMessageFailure(entry.variant!, "unconfirmed") ||
+                      item.text === chatVariantMessageFailure(entry.variant!, "unavailable")),
+                )
+              : undefined;
+          return (
+            <div key={entry.id ?? `follow-${index}`} className="flex min-w-0 flex-col">
+              {variantFailure?.kind === "error" && (
+                <p role="status" className="m-0 text-xs text-muted-foreground">
+                  {variantFailure.text}
+                </p>
+              )}
+              <div className="flex min-w-0 items-start gap-1">
+                <p className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                  {queueLabels[entry.status]}: {entry.text}
+                </p>
+                <IconButton
+                  label="Cancel this queued message"
+                  tooltip={canCancel ? undefined : queueLabels[entry.status]}
+                  icon="close"
+                  size="icon-micro"
+                  disabled={!canCancel}
+                  focusableWhenDisabled
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    keepKeyboardInComposer(event);
+                    void cancelQueued(entry.id!);
+                  }}
+                />
+              </div>
+            </div>
+          );
+        })}
       </div>
     ) : undefined;
 
@@ -324,6 +549,56 @@ export function ChatView({
               </div>
             )}
             {hints}
+            {steerChoiceOpen && (
+              <div
+                role="group"
+                aria-label="Steer choice"
+                className="flex flex-wrap items-center gap-2 rounded-md border border-border px-2 py-1.5 text-xs"
+              >
+                <span className="min-w-0 text-muted-foreground">
+                  {applied === null ? (
+                    "Running model unknown."
+                  ) : (
+                    <>
+                      The next turn is set to {nextTurnDescription}; the running turn is on{" "}
+                      {runningTurnDescription}.
+                    </>
+                  )}
+                </span>
+                {applied !== null && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void send("steer", { bypassSteerCheck: true })}
+                  >
+                    Steer on {runningTurnDescription}
+                  </Button>
+                )}
+                {queueActionAvailable && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void send("follow-up")}
+                  >
+                    Queue on {nextTurnDescription}
+                  </Button>
+                )}
+                <span className="ml-auto">
+                  <IconButton
+                    label="Dismiss; keep the text"
+                    icon="close"
+                    size="icon-micro"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={(event) => {
+                      keepKeyboardInComposer(event);
+                      setSteerChoice(null);
+                    }}
+                  />
+                </span>
+              </div>
+            )}
             <form
               aria-label="Chat message"
               className="flex flex-col gap-1.5"
@@ -342,7 +617,10 @@ export function ChatView({
                   rows={2}
                   spellCheck={false}
                   value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
+                  onChange={(event) => {
+                    setSteerChoice(null);
+                    setDraft(event.target.value);
+                  }}
                   onCompositionStart={guard.start}
                   onCompositionEnd={guard.end}
                   onKeyDown={(event) => {
@@ -369,8 +647,8 @@ export function ChatView({
                   <ModelPickerButton
                     ref={modelPickerAnchor}
                     kind={agent}
-                    label={snapshot.state.model?.name ?? "Choose model"}
-                    aria-label={`Model ${snapshot.state.model?.name ?? "none"}`}
+                    label={chosenName ?? "Choose model"}
+                    aria-label={`Model ${chosenName ?? "none"}`}
                     disabled={!canChooseAgent && snapshot.state.models.length === 0}
                     onClick={onChangeModel}
                   />
@@ -379,9 +657,11 @@ export function ChatView({
                     variant="ghost"
                     size="sm"
                     aria-label={
-                      snapshot.state.reasoning === null
-                        ? reasoning
-                        : `Reasoning ${snapshot.state.reasoning}`
+                      variants
+                        ? `Variant ${reasoning}`
+                        : reasoning === "Thinking"
+                          ? reasoning
+                          : `Reasoning ${reasoning}`
                     }
                     onClick={onChangeReasoning}
                   >

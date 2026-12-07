@@ -224,16 +224,21 @@ test("the live picker follows model-specific thinking and refuses another agent"
   await page.getByRole("button", { name: "Model Stub One" }).click();
   const models = page.getByRole("dialog", { name: "Chat model" });
   await models.getByRole("option", { name: /Stub Two/ }).click();
-  await expect.element(models).toBeVisible();
-  await expect.element(models.getByRole("button", { name: "max", exact: true })).toBeVisible();
-  await expect
-    .element(models.getByRole("button", { name: "low", exact: true }))
-    .not.toBeInTheDocument();
-  await models.getByRole("button", { name: "max", exact: true }).click();
-  await expect.element(models).toBeVisible();
-  await expect.element(models.getByRole("button", { name: "max", exact: true })).toHaveFocus();
-  await userEvent.keyboard("{Escape}");
+  // Selecting a model closes the picker; the level control is the separate step.
   await expect.element(models).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Model Stub Two" })).toBeVisible();
+  await page.getByRole("button", { name: /^Reasoning/ }).click();
+  const levels = page.getByRole("dialog", { name: "Reasoning level" });
+  await expect.element(levels).toBeVisible();
+  await expect.element(levels.getByRole("button", { name: "max", exact: true })).toBeVisible();
+  await expect
+    .element(levels.getByRole("button", { name: "low", exact: true }))
+    .not.toBeInTheDocument();
+  await levels.getByRole("button", { name: "max", exact: true }).click();
+  await expect.element(levels).toBeVisible();
+  await expect.element(levels.getByRole("button", { name: "max", exact: true })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(levels).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Reasoning max" })).toBeVisible();
   await expect.element(message).toHaveValue("Keep the original chat draft");
   await expect.element(message).toHaveFocus();

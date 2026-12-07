@@ -12,6 +12,23 @@ export class ChatUnavailableError extends Error {
   }
 }
 
+export class OpenCodeInterlockError extends ChatUnavailableError {
+  constructor(message: string) {
+    super(message, "turn-unconfirmed");
+    this.name = "OpenCodeInterlockError";
+  }
+}
+
+export class ChatVariantUnconfirmedError extends ChatUnavailableError {
+  readonly variant: string;
+
+  constructor(variant: string) {
+    super("opencode has not confirmed this model's variants", "turn-unconfirmed");
+    this.name = "ChatVariantUnconfirmedError";
+    this.variant = variant;
+  }
+}
+
 /** `chat.respond` named an item that is not a request still waiting for an answer. */
 export class ChatRequestUnknownError extends Error {
   readonly requestId: string;
@@ -45,6 +62,25 @@ export class ChatReasoningUnsupportedError extends Error {
   }
 }
 
+/** A thinking or variant choice is not offered by the selected model. */
+export class ChatVariantUnsupportedError extends Error {
+  readonly variant: string;
+
+  constructor(variant: string, detail: string) {
+    super(detail);
+    this.name = "ChatVariantUnsupportedError";
+    this.variant = variant;
+  }
+}
+
+/** The remembered choice changed between the picker's preview and the click. */
+export class ChatChoiceChangedError extends Error {
+  constructor(message = "The remembered choice changed. Review the model and choose again.") {
+    super(message);
+    this.name = "ChatChoiceChangedError";
+  }
+}
+
 /** A model switch succeeded, but its requested reasoning level did not. */
 export class ChatModelLevelError extends Error {
   readonly model: ChatModelRef;
@@ -66,8 +102,20 @@ export class ChatLaunchError extends Error {
   }
 }
 
-/** pi answered a command with `success:false`, or the command never got an answer. */
-export class PiCommandError extends Error {
+/**
+ * A message certainly did not enter the agent's conversation: the agent's protocol refused it, or
+ * the driver never handed it over. Anything less certain stays a plain error, because the attempt
+ * may already have reached the agent.
+ */
+export class ChatRefusalError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ChatRefusalError";
+  }
+}
+
+/** pi answered a command with `success:false`: it certainly did not take that command. */
+export class PiCommandError extends ChatRefusalError {
   readonly command: string;
 
   constructor(command: string, detail: string) {

@@ -342,6 +342,28 @@ test("a failed model load has its own sentence and Retry, not loading, empty or 
   expect(page.getByText("No models found.").elements()).toHaveLength(0);
 });
 
+test("a retry beside the live catalog failure reloads models, not another status", async () => {
+  const onRetryStatus = vi.fn<() => void>();
+  const onRetryModels = vi.fn<() => void>();
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={[{ key: "a", name: "Alpha" }]}
+      onModel={() => {}}
+      modelStatus="Could not load the model list."
+      onRetryStatus={onRetryStatus}
+      onRetryModels={onRetryModels}
+      onClose={() => {}}
+    />,
+  );
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  expect(onRetryModels).toHaveBeenCalledTimes(1);
+  expect(onRetryStatus).not.toHaveBeenCalled();
+});
+
 test("moving diagonally towards levels does not preview the adjacent model", async () => {
   await render(
     <ModelPicker

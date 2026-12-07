@@ -1,7 +1,6 @@
 import type {
   ChatDiff,
   ChatRequestOption,
-  ChatSessionState,
   ChatToolStatus,
   ChatTurnState,
   ChatUserRequest,
@@ -129,16 +128,46 @@ export class CodexProjection {
     return this.#requests.get(itemId);
   }
 
-  /** Replaces the timeline's session state; `models` is the one model the thread reports. */
+  /**
+   * Publishes the thread's own model without replacing the discovered catalog. A catalog read can
+   * land before or after this one; the model's levels are used only when that catalog lists it, so
+   * a level from the previous model cannot survive the switch. An unreadable model clears them too.
+   */
   sessionState(model: { id: string; provider: string | null } | null): void {
-    const state: Partial<ChatSessionState> =
+    const state = this.#timeline.state;
+    const known =
       model === null
+        ? undefined
+        : state.models.find(
+            (candidate) => candidate.id === model.id && candidate.provider === model.provider,
+          );
+    const discovering = state.modelsStatus === "loading" || state.reasoningStatus === "loading";
+    const status =
+      discovering || state.modelsStatus === undefined
         ? {}
         : {
-            model: { provider: model.provider, id: model.id, name: model.id },
-            models: [{ provider: model.provider, id: model.id, name: model.id }],
+            reasoningStatus:
+              known === undefined || state.modelsStatus === "error"
+                ? ("error" as const)
+                : ("ready" as const),
           };
-    this.#timeline.setState({ ...state, turn: this.#turn });
+    // A frontend before any catalog answer still needs one selectable row for its confirmed model;
+    // a catalog answer, even an empty one, is never replaced with that row.
+    const fallbackModels =
+      state.models.length === 0 && model !== null && state.modelsStatus !== "ready"
+        ? [{ provider: model.provider, id: model.id, name: model.id }]
+        : undefined;
+    this.#timeline.setState({
+      ...(model === null
+        ? { model: null, reasoning: null }
+        : {
+            model: known ?? { provider: model.provider, id: model.id, name: model.id },
+          }),
+      ...(fallbackModels === undefined ? {} : { models: fallbackModels }),
+      reasoningLevels: known?.reasoningLevels ?? [],
+      ...status,
+      turn: this.#turn,
+    });
   }
 
   setTurn(turn: ChatTurnState): void {
@@ -384,6 +413,9 @@ export class CodexProjection {
   }
 
   #turnCompleted(turn: Record<string, unknown> | undefined): CodexAction[] {
+    const id = stringOf(turn?.["id"]);
+    if (id !== undefined && this.#activeTurnId !== undefined && id !== this.#activeTurnId)
+      return [];
     const status = stringOf(turn?.["status"]);
     const message = stringOf(recordOf(turn?.["error"])?.["message"]);
     this.#activeTurnId = undefined;

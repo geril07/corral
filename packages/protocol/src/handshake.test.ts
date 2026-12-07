@@ -16,10 +16,12 @@ describe("protocol version in the URL", () => {
     expect(checkProtocolVersion(url)).toBeNull();
   });
 
-  test("rejects a version 19 peer that could switch away from a busy terminal", () => {
-    expect(checkProtocolVersion(new URL("ws://h/rpc?protocol=19"))).toEqual({
-      serverProtocolVersion: PROTOCOL_VERSION,
-    });
+  test("the integrated contract has a version distinct from both branches", () => {
+    expect(PROTOCOL_VERSION).toBe(26);
+    for (const version of [22, 25])
+      expect(checkProtocolVersion(new URL(`ws://h/rpc?protocol=${version}`))).toEqual({
+        serverProtocolVersion: 26,
+      });
   });
 
   test("another or missing version is rejected with the server's version", () => {

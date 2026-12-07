@@ -47,14 +47,82 @@ model-and-reasoning choice may partly succeed: its streamed state is marked pend
 commands finish, and a reasoning refusal does not undo an accepted model change. Abort and answers
 to agent requests do not wait behind that queue, because they may be needed to unblock the agent.
 
+A chat's model and reasoning choice belongs to the session, not to a client: the server keeps it in
+the database and applies it at a turn boundary, so a running turn keeps the model it started on and
+only a later turn changes. A follow-up message is Corral's queue, not the agent's own: it is stored
+with the choice in effect when it was queued and starts as a distinct turn after a settled one.
+Initial, ordinary and queued prompts are recorded before dispatch. A later turn and model application
+need a delivery receipt and a reliable boundary; either may arrive first. A boundary correlated to
+the prompt also proves delivery if the receipt was lost. pi checks idle state after `agent_settled`,
+invalidating the check for new activity and waiting for compaction, retries and steer acknowledgements.
+Codex matches `turn/completed` to the `turn/start` response's turn ID; Claude matches the input UUID
+on its result. OpenCode matches inbox delivery to the prompt ID, then waits for a later durable
+execution outcome; shutdown interruption is not an outcome because the native execution may resume.
+Missing or ambiguous evidence pauses later turns rather than treating a stale event as proof. A refusal
+is distinct from a transport failure, which may have delivered the prompt. The
+server never retries an uncertain prompt automatically. A crash or frontend exit leaves in-flight
+text visible, distinguishing unknown delivery from accepted delivery with an unknown boundary.
+Stopping a frontend is not proof that a shared native server stopped its turn. On pi's exclusive
+handoff, the previous writer is stopped before a replacement opens the session. The replacement may
+unblock later turns only after a generation-checked native idle probe; this neither attributes the
+old prompt to a history item nor proves its outcome or reverses side effects. Its text and delivery
+uncertainty stay visible, and formerly queued messages are not restarted. A busy or unanswered probe,
+and shared native servers without a correlated recovery boundary, remain blocked. Claude Code 2.1.330 echoed prompt UUIDs in
+two isolated turns with a local model stub; a version or turn without an echo remains unconfirmed.
+This is at-most-once dispatch from Corral, not exactly-once execution.
+A thinking level is remembered per agent, profile and model. For pi, Claude and OpenCode it is the
+last explicitly chosen value the live agent confirmed: pi's read-back, Claude's accepted set
+command, or OpenCode's accepted model/variant write. A catalog answer, a refusal, a remembered or
+fallback value, an automatically reused selection, and a confirmation for another choice never
+replace it. Codex has no exact read-back for an effort, so its last explicit choice is stored as the
+user's preference immediately, even when it is later refused; that preference is not evidence of
+what ran. Rows written before that provenance existed stay as data but are not applied, so the queue
+and task records survive without an unconfirmed value becoming a choice. A level or variant the live
+driver no longer offers stays remembered without being applied or replaced, and a failed, partial or
+stale discovery is not evidence that it was removed. While the live report does not offer it, the
+session state says so and the server refuses to start a turn on that selection rather than
+delivering it on another value. For an unavailable remembered Codex level, the model-only turn uses
+Codex's own default where the driver can establish it safely; memory is kept. The choice is separate
+from the launch snapshot on purpose: the snapshot records how the conversation was opened, while
+these rows record what its next turn should run. pi resumes without the snapshot's model flags;
+otherwise the original launch choice can override the conversation's subsequent choice. A selection
+without an explicit or remembered level sends no thinking command; it does not claim that a native
+default is known or that an existing level was reset. Pi 1.5.2 and 1.6.0 reset to the configured
+native level when `set_model` runs, but the reported level rather than an assumed cross-version reset
+remains the evidence for the running model.
+Before starting a chat, an explicit level or variant is carried in the launch selection. pi, Claude
+and Codex apply it through the live driver before the first prompt; a remembered level is restored
+only when the new frontend reports that it is offered. OpenCode carries the choice on the
+conversation and applies it immediately before the prompt. A session row and its selection precede
+frontend startup so a fast initial prompt cannot outrun their durable records.
+OpenCode's named variants are request overlays, not thinking levels: the contract exposes only their
+names and the native `Default` (no overlay), never their headers or bodies. An explicit `Default` is
+distinct from an untouched variant and from an unknown one. Because startup model snapshots can
+precede asynchronous plugin loading, two equal snapshots are reported as partial rather than as
+proof that a model disappeared.
+
+Codex 0.166.0's `turn/start` model and effort overrides affect subsequent turns as well. In an
+isolated local-provider probe, an omitted effort inherited the previous turn's explicit effort even
+after changing models. The app-server also forwarded both `off` and an arbitrary effort that its
+catalog did not offer; a successful turn start is therefore not validation of an effort. Codex
+validates a captured choice against its live model list before dispatch and sends it on that turn,
+without applying a later choice to a running turn or steer. Omission does not claim a reset to the
+catalog default. A model-only turn is refused when its inherited effort is unknown or not offered;
+the user can choose an offered effort. A configured launch with no selection stays native.
+
 Native agent behavior determines whether views can attach to one live agent server or must hand
 off serially. A handoff-only driver must stop the previous writer before starting the next; pi,
 for example, does not lock its session file. Switching such a busy session can lose in-flight
 state. For a both-live driver, two frontends may instead be clients of the same agent server.
 Switching such a session from an idle terminal to chat waits for chat's own readiness before the
 terminal leg is closed, so a failed attach leaves the terminal as it was; the terminal view then
-starts a fresh client on the same conversation. Use the driver's declared capabilities rather than
-applying one rule to every agent.
+starts a fresh client on the same conversation. That attach also reads the native session's current
+model, because the terminal may have changed it while chat was not shown. The native model wins over
+the choice saved before the terminal; the saved next-turn choice is dropped from live and durable
+state, while queued rows keep the selection each captured. If the native model cannot be read, the
+session reports no model and later sends inherit the native session without a model or effort
+override. An explicit choice made after the handoff applies normally. Use the driver's declared
+capabilities rather than applying one rule to every agent.
 
 OpenCode shares one server among sessions of a Corral run. The first client starts it with that
 launch's command, working directory and environment; subsequent clients join it. Sessions use
@@ -63,6 +131,15 @@ configuration on the shared server have not been established. Changing profile o
 handling must account for this shared process. Codex instead uses a server per session. See
 [`opencode-server.ts`](../apps/server/src/chat/opencode-server.ts) and
 [`chat-driver.ts`](../apps/server/src/chat/chat-driver.ts).
+
+An OpenCode terminal launch and chat prompt dispatch reserve the session against each other until
+the terminal is live or the dispatch's receipt has answered (accepted, refused or unknown). Unknown
+prompt delivery remains a durable refusal to open the terminal, including without a chat frontend.
+An ambiguous model-switch response is different: the prompt was not sent, but a late native write
+may still change the session. An unexpected 2xx answer to the 204-only switch is that case, not a
+refusal. Both terminal launch and later chat dispatch are refused for that native server generation.
+The shared server's exit, not frontend exit or a later read, ends that model-write uncertainty. The
+204 completion boundary is based on the OpenCode 2.2.5 source, not a cross-version promise.
 
 ## Workspace data
 
@@ -102,10 +179,15 @@ ambient credentials. Resolved secrets must not enter public descriptors, RPC res
 diagnostics.
 
 Discovery may start native agents and load their plugins or extensions; a metadata-only probe is
-not a sandbox and must not mutate a working session. Profile arguments are argv, not a shell
-command. Launch and discovery apply the same agent-specific policy so extra arguments cannot take
-over Corral's session, mode, resume or prompt controls. Unsupported arguments are refused rather
-than silently dropped. See [`instance-args.ts`](../apps/server/src/agents/instance-args.ts) and
+not a sandbox and must not mutate a working session. Claude has no model-list command, so discovery
+starts a separate SDK query with a never-yielding prompt, `persistSession: false`, no MCP and hooks
+disabled, and reads `supportedModels()`. It sends no prompt and resumes no conversation, but native
+settings, credentials and plugin loading can still have effects. The last successful list is cached
+on disk per launch context and shown as stale after a failed refresh; there is no bundled fallback.
+A failed discovery does not block an otherwise valid configured launch. Profile arguments are argv,
+not a shell command. Launch and discovery apply the same agent-specific policy so extra arguments
+cannot take over Corral's session, mode, resume or prompt controls. Unsupported arguments are
+refused rather than silently dropped. See [`instance-args.ts`](../apps/server/src/agents/instance-args.ts) and
 [`private-launch.ts`](../apps/server/src/sessions/private-launch.ts).
 
 ## Local trust boundary

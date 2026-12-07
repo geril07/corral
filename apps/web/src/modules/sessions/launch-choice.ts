@@ -7,7 +7,7 @@ import {
   type ResolvedTaskSettings,
   type TaskView,
 } from "@corral/protocol/config";
-import type { ChatModel, ChatModelRef } from "@corral/protocol/chat";
+import type { ChatModel, ChatModelRef, ChatVariantChoice } from "@corral/protocol/chat";
 import { modelKey, modelScopeKey, type ModelScope } from "@corral/protocol/models";
 import { AGENTS } from "@corral/client/session-state";
 import { agentDisabled, profileChanged, profileMissing } from "@corral/client/launch-messages";
@@ -18,6 +18,17 @@ export interface AgentLaunchChoice {
   profileId?: string;
   expectedProfileRevision?: string;
   model?: string;
+  expectedModel?: ChatModelRef | undefined;
+  thinking?: LaunchThinking | undefined;
+  view?: TaskView;
+}
+
+/** A level (pi/Claude/Codex) or a named variant/Default (OpenCode) chosen before launch. */
+export interface LaunchThinking {
+  model: ChatModelRef;
+  level?: string | undefined;
+  variant?: ChatVariantChoice | undefined;
+  remembered?: boolean | undefined;
 }
 
 /** A user selection pins its profile; live config updates cannot silently substitute a launch. */
@@ -26,6 +37,8 @@ export interface LaunchSelection {
   profile: Pick<LaunchProfile, "id" | "name" | "revision" | "model" | "provider"> | null;
   /** Raw input, including an unfinished/invalid native ID. Only submit trims and validates it. */
   model: string;
+  expectedModel?: ChatModelRef | undefined;
+  thinking?: LaunchThinking | undefined;
 }
 
 export function supportsModel(kind: AgentKind): boolean {
@@ -137,6 +150,14 @@ export function launchModel(selection: LaunchSelection): string | undefined {
   return model === "" ? undefined : model;
 }
 
+/**
+ * The model a launch button names. pi and Codex carry it on the launch flag; OpenCode carries it
+ * on the chat conversation, so its catalog choice is the only name there is.
+ */
+export function launchModelLabel(selection: LaunchSelection, chat: boolean): string | undefined {
+  return launchModel(selection) ?? (chat ? selection.expectedModel?.id : undefined);
+}
+
 export function launchChoice(selection: LaunchSelection): AgentLaunchChoice {
   const model = supportsModel(selection.kind) ? modelOverride(selection.model) : undefined;
   return {
@@ -145,6 +166,8 @@ export function launchChoice(selection: LaunchSelection): AgentLaunchChoice {
       ? { profileId: selection.profile.id, expectedProfileRevision: selection.profile.revision }
       : {}),
     ...(model ? { model } : {}),
+    ...(selection.expectedModel === undefined ? {} : { expectedModel: selection.expectedModel }),
+    ...(selection.thinking === undefined ? {} : { thinking: selection.thinking }),
   };
 }
 

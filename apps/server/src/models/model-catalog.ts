@@ -1,10 +1,12 @@
 import { agentCommand } from "@corral/protocol/config";
+import { ModelCatalog as CatalogSchema } from "@corral/protocol/models";
 import type { ModelCatalog, ModelCatalogInput } from "@corral/protocol/models";
 import { modelKey, modelScopeKey } from "@corral/protocol/models";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import type { ClaudeSdk } from "../chat/claude-driver.ts";
 import { instanceArgsProblem } from "../agents/instance-args.ts";
 import type { ConfigWatcher } from "../config/config-watcher.ts";
 import type { ProjectStore } from "../projects/project-store.ts";
@@ -12,8 +14,18 @@ import type { TaskStore } from "../tasks/task-store.ts";
 import { releasePreviousWriter } from "../chat/writer-claim.ts";
 import { readNativeCatalog, type CatalogLaunch } from "./native-catalog.ts";
 
-const TTL_MS = 30_000;
+/** A list this recent is used without another native start; a manual refresh bypasses it. */
+const TTL_MS = 5 * 60_000;
+/** Claude initialization can take longer than a lightweight pi or OpenCode metadata run. */
+const DEFAULT_TIMEOUT_MS: Readonly<Record<string, number>> = {
+  claude: 25_000,
+  codex: 15_000,
+  pi: 8_000,
+  opencode: 8_000,
+};
 const EMPTY: ModelCatalog = { models: [], status: "error", fetchedAt: null, message: null };
+
+type CachedCatalog = { catalog: ModelCatalog; checkedAt: number };
 
 /** Lazily requested, profile/cwd/environment-scoped inventory. Preferences never trim this cache. */
 export class ModelCatalogService {
@@ -21,8 +33,10 @@ export class ModelCatalogService {
   readonly #projects: ProjectStore;
   readonly #tasks: TaskStore;
   readonly #dir: string;
-  readonly #timeoutMs: number;
-  readonly #cache = new Map<string, { catalog: ModelCatalog; checkedAt: number }>();
+  readonly #cacheDir: string;
+  readonly #timeoutMs: number | undefined;
+  readonly #claudeSdk: ClaudeSdk | undefined;
+  readonly #cache = new Map<string, CachedCatalog>();
   readonly #inflight = new Map<string, Promise<ModelCatalog>>();
   readonly #active = new Set<() => Promise<void>>();
   readonly #queue: (() => void)[] = [];
@@ -35,12 +49,17 @@ export class ModelCatalogService {
     tasks: TaskStore;
     dataDir: string;
     timeoutMs?: number;
+    claudeSdk?: ClaudeSdk;
   }) {
     this.#config = options.config;
     this.#projects = options.projects;
     this.#tasks = options.tasks;
     this.#dir = join(options.dataDir, "model-catalog");
-    this.#timeoutMs = options.timeoutMs ?? 8_000;
+    // Last successful lists live beside, not inside, the writer-record directory.
+    this.#cacheDir = join(options.dataDir, "model-catalog-cache");
+    mkdirSync(this.#cacheDir, { recursive: true });
+    this.#timeoutMs = options.timeoutMs;
+    this.#claudeSdk = options.claudeSdk;
     // A crashed server may leave native extension helpers. Records fence every later probe too.
     const paths = existsSync(this.#dir) ? readdirSync(this.#dir, { recursive: true }) : [];
     this.#recovery = Promise.all(
@@ -70,7 +89,12 @@ export class ModelCatalogService {
       return { ...EMPTY, message: "This agent is disabled in the config file." };
     if (profile?.enabled === false)
       return { ...EMPTY, message: "This instance is disabled in the config file." };
-    if (input.scope.kind !== "pi" && input.scope.kind !== "opencode")
+    if (
+      input.scope.kind !== "pi" &&
+      input.scope.kind !== "opencode" &&
+      input.scope.kind !== "codex" &&
+      input.scope.kind !== "claude"
+    )
       return {
         ...EMPTY,
         status: "unsupported",
@@ -126,7 +150,14 @@ export class ModelCatalogService {
       )
       .digest("hex");
     const cached = this.#cache.get(key);
-    if (!input.refresh && cached && Date.now() - cached.checkedAt < TTL_MS) return cached.catalog;
+    // A failure is not a result to serve for five minutes: the next open may try again.
+    if (
+      !input.refresh &&
+      cached &&
+      cached.catalog.status !== "error" &&
+      Date.now() - cached.checkedAt < TTL_MS
+    )
+      return cached.catalog;
     const pending = this.#inflight.get(key);
     if (pending) return pending;
     const launch: CatalogLaunch = {
@@ -138,7 +169,7 @@ export class ModelCatalogService {
       model: profile?.model ?? null,
       provider: profile?.provider ?? null,
       recordDir: join(this.#dir, key),
-      timeoutMs: this.#timeoutMs,
+      timeoutMs: this.#timeoutMs ?? DEFAULT_TIMEOUT_MS[input.scope.kind] ?? 8_000,
       sensitiveValues,
     };
     const previous = cached?.catalog.fetchedAt != null ? cached.catalog : undefined;
@@ -166,7 +197,7 @@ export class ModelCatalogService {
       if (this.#closed) throw new Error("shutting down");
       this.#running++;
       acquired = true;
-      const result = await readNativeCatalog(launch, this.#active);
+      const result = await readNativeCatalog(launch, this.#active, this.#claudeSdk);
       const secrets = launch.sensitiveValues.toSorted((a, b) => b.length - a.length);
       const safeModels = result.models
         .filter(
@@ -189,6 +220,16 @@ export class ModelCatalogService {
             !model.reasoningLevels.some((level) => secrets.some((secret) => level.includes(secret)))
           )
             safe.reasoningLevels = model.reasoningLevels;
+          if (
+            model.defaultReasoningEffort !== undefined &&
+            !secrets.some((secret) => model.defaultReasoningEffort!.includes(secret))
+          )
+            safe.defaultReasoningEffort = model.defaultReasoningEffort;
+          if (
+            model.variants !== undefined &&
+            !model.variants.some((variant) => secrets.some((secret) => variant.includes(secret)))
+          )
+            safe.variants = model.variants;
           return safe;
         });
       const models = [...new Map(safeModels.map((m) => [modelKey(m), m])).values()];
@@ -205,10 +246,12 @@ export class ModelCatalogService {
           ? "Incomplete startup snapshot. Refresh to look for more models."
           : null,
       };
+      this.#writeDisk(key, catalog);
     } catch {
-      catalog = cached
+      const previous = cached ?? this.#readDisk(key);
+      catalog = previous
         ? {
-            ...cached,
+            ...previous,
             status: "stale",
             message:
               "Refresh failed; showing the previous catalog. Check the executable, credentials and extensions, then retry.",
@@ -229,6 +272,35 @@ export class ModelCatalogService {
     while (this.#cache.size > 64) this.#cache.delete(this.#cache.keys().next().value!);
     return catalog;
   }
+
+  #diskPath(key: string): string {
+    return join(this.#cacheDir, `${key}.json`);
+  }
+
+  #readDisk(key: string): ModelCatalog | undefined {
+    try {
+      const text = readFileSync(this.#diskPath(key), "utf8");
+      const parsed = CatalogSchema.safeParse(JSON.parse(text));
+      if (!parsed.success) return undefined;
+      return { ...parsed.data, status: "stale" };
+    } catch {
+      return undefined;
+    }
+  }
+
+  #writeDisk(key: string, catalog: ModelCatalog): void {
+    try {
+      // Only model ids, names and capability lists: the same sanitized catalog RPC returns.
+      writeFileSync(
+        this.#diskPath(key),
+        JSON.stringify({ ...catalog, status: "ready", message: null }),
+        { mode: 0o600 },
+      );
+    } catch {
+      // A cache that cannot be written must not turn a successful discovery into a failure.
+    }
+  }
+
   async close(): Promise<void> {
     this.#closed = true;
     for (const release of this.#queue.splice(0)) release();

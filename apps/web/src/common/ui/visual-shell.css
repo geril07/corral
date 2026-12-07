@@ -2897,6 +2897,16 @@
   margin-left: auto;
 }
 
+/* A candidate's remembered level is a preview, not a confirmed choice: no check, no pressed
+   state, and the marker is the only thing that distinguishes it. */
+.model-picker-level-remembered {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--visual-text-muted);
+  font-size: 0.6875rem;
+  line-height: 1rem;
+}
+
 /* Loading and waiting keep the column's geometry with inert skeleton rows. */
 .model-picker-level-skeletons {
   display: flex;

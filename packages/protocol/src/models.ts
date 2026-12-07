@@ -1,6 +1,12 @@
 import { eventIterator, oc } from "@orpc/contract";
 import { z } from "zod";
-import { ChatModel, ChatModelRef, type ChatModelRef as ModelRef } from "./chat.ts";
+import {
+  ChatModel,
+  ChatModelRef,
+  ChatRememberedChoice,
+  ChatVariantChoice,
+  type ChatModelRef as ModelRef,
+} from "./chat.ts";
 import { AgentKind } from "./config.ts";
 
 export const ModelScope = z.object({
@@ -147,6 +153,15 @@ export const ModelCatalog = z.object({
   status: z.enum(["ready", "partial", "stale", "error", "unsupported"]),
   fetchedAt: z.number().nullable(),
   message: z.string().nullable(),
+  rememberedThinking: z
+    .array(
+      z.object({
+        model: ChatModelRef,
+        level: z.string().min(1).optional(),
+        variant: ChatVariantChoice.optional(),
+      }),
+    )
+    .optional(),
 });
 export type ModelCatalog = z.infer<typeof ModelCatalog>;
 
@@ -160,4 +175,8 @@ export const modelsContract = {
       MODEL_PREFERENCES_CONFIG_INVALID: { status: 422 },
     }),
   catalog: oc.input(ModelCatalogInput).output(ModelCatalog),
+  /** The remembered level or variant a plain model click would use, before the click. */
+  thinking: oc
+    .input(z.object({ scope: ModelScope, model: ChatModelRef }))
+    .output(ChatRememberedChoice),
 };

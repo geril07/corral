@@ -34,7 +34,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claudeTranscriptExists, writeClaudeTranscript } from "../claude-transcripts.ts";
 import { writeRollout } from "../rollouts.ts";
-import { startFakeCodexServer } from "./fake-codex-server.ts";
+import { isRecord } from "../json.ts";
+import { FAKE_CODEX_MODELS, startFakeCodexServer } from "./fake-codex-server.ts";
 import { runFakeOpenCodeServer } from "./fake-opencode-server.ts";
 import { startFakePiRpc } from "./fake-pi-rpc.ts";
 
@@ -150,7 +151,43 @@ if (logFile) {
 // leg speak (C3). It stays in this process until it is killed; the journal keeps its threads.
 if (name === "codex" && subcommandOf(argv) === "app-server") {
   const listen = argumentValue(argv, "--listen");
-  if (listen === undefined || !listen.startsWith("unix://")) {
+  if (listen === undefined) {
+    const { createInterface } = await import("node:readline");
+    const input = createInterface({ input: process.stdin });
+    input.on("line", (line) => {
+      const frame: unknown = JSON.parse(line);
+      if (!isRecord(frame) || typeof frame["id"] !== "number") return;
+      if (
+        frame["method"] === "model/list" &&
+        process.env["CODEX_HOME"] !== undefined &&
+        existsSync(join(process.env["CODEX_HOME"], "catalog-error"))
+      ) {
+        process.stdout.write(JSON.stringify({ id: frame["id"], error: {} }) + "\n");
+        return;
+      }
+      const result =
+        frame["method"] === "initialize"
+          ? {}
+          : frame["method"] === "config/read"
+            ? {
+                config: {
+                  model_provider:
+                    process.env["FAKE_CODEX_DEFAULT_PROVIDER"] === "1" ? null : "stub",
+                },
+              }
+            : frame["method"] === "model/list"
+              ? { data: FAKE_CODEX_MODELS, nextCursor: null }
+              : undefined;
+      process.stdout.write(
+        JSON.stringify(
+          result === undefined ? { id: frame["id"], error: {} } : { id: frame["id"], result },
+        ) + "\n",
+      );
+    });
+    await new Promise<void>((resolve) => input.once("close", resolve));
+    process.exit(0);
+  }
+  if (!listen.startsWith("unix://")) {
     console.error("fake codex: app-server needs --listen unix://PATH");
     process.exit(2);
   }
@@ -208,10 +245,15 @@ const openCodeTuiReady =
 async function openCodeTuiInput(line: string): Promise<void> {
   await openCodeTuiReady;
   const prompt = /^prompt (.+)$/.exec(line)?.[1];
+  const model = /^model (\S+)\/(\S+)$/.exec(line);
   const session = `/${attachedSession}`;
   let response: Response;
   if (prompt !== undefined) {
     response = await openCodeTuiRequest(`${session}/prompt`, { text: prompt });
+  } else if (model !== null) {
+    response = await openCodeTuiRequest(`${session}/model`, {
+      model: { id: model[2]!, providerID: model[1]! },
+    });
   } else if (line === "allow") {
     response = await openCodeTuiRequest(`${session}/permission/per_1/reply`, { decision: "once" });
   } else if (line === "interrupt") {
@@ -331,7 +373,7 @@ function startTuiFake(): void {
       }
       if (
         openCodeTuiReady !== undefined &&
-        /^(prompt .+|allow|interrupt|(?:dis|re)connect-events)$/.test(line)
+        /^(prompt .+|model \S+\/\S+|allow|interrupt|(?:dis|re)connect-events)$/.test(line)
       ) {
         void openCodeTuiInput(line).catch(() => console.log(`fake opencode failed ${line}`));
         continue;

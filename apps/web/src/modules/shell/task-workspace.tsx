@@ -209,7 +209,9 @@ export function useTaskWorkspace({
     kind: AgentKind;
     followUp: boolean;
     modelSwitch: boolean;
+    modelRefresh?: boolean | undefined;
     reasoningLevels: boolean;
+    variants?: boolean | undefined;
     terminalView: string;
   }[];
   capabilitiesReady: boolean;
@@ -1118,11 +1120,13 @@ export function useTaskWorkspace({
           files={files}
           agent={session.kind}
           followUp={driver?.followUp}
+          variants={driver?.variants ?? false}
           modelPickerAnchor={group === "main" ? mainModelAnchor : companionModelAnchor}
           reasoningPickerAnchor={group === "main" ? mainReasoningAnchor : companionReasoningAnchor}
           canChooseAgent={Object.values(config.agents).some((agent) => agent.enabled.value)}
           aborting={chat.aborting}
           onSend={chat.send}
+          onCancelQueued={chat.cancelQueued}
           onAbort={chat.abort}
           onRespond={chat.respond}
           onChangeModel={() => openModelPicker(session)}
@@ -1258,6 +1262,7 @@ export function useTaskWorkspace({
                 profiles={profiles}
                 agents={config.agents}
                 levelsSupported={driver?.reasoningLevels ?? false}
+                variantsSupported={driver?.variants ?? false}
                 modelSwitchSupported={driver?.modelSwitch ?? false}
                 chatCapabilitiesUnknown={driver === undefined && !capabilitiesReady}
                 chatCapabilitiesFailed={capabilitiesFailed}
@@ -1273,6 +1278,12 @@ export function useTaskWorkspace({
                 }
                 onSetModel={chat.setModel}
                 onSetReasoning={chat.setReasoning}
+                onRefreshModels={
+                  drivers.find((driver) => driver.kind === dialog.session.kind)?.modelRefresh
+                    ? () =>
+                        client.connection.api.chat.refreshModels({ sessionId: dialog.session.id })
+                    : undefined
+                }
                 onClose={() => setDialog(undefined)}
               />
             );

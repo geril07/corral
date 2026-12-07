@@ -2,11 +2,14 @@ import { contract } from "@corral/protocol/rpc";
 import { implement } from "@orpc/server";
 import type { ChatService } from "../chat/chat-service.ts";
 import {
+  ChatChoiceChangedError,
   ChatModelUnsupportedError,
   ChatModelLevelError,
   ChatReasoningUnsupportedError,
   ChatRequestUnknownError,
   ChatUnavailableError,
+  ChatVariantUnsupportedError,
+  OpenCodeInterlockError,
 } from "../chat/chat-errors.ts";
 import type { ChangesService } from "../changes/changes-service.ts";
 import {
@@ -231,6 +234,8 @@ function launchError(
   // named sentence as its message; no wire code of its own.
   if (error instanceof WorkspaceMissingError)
     return errors.LAUNCH_FAILED({ data: { kind: error.kind, message: error.message } });
+  if (error instanceof OpenCodeInterlockError)
+    return errors.LAUNCH_FAILED({ data: { kind: "opencode", message: error.message } });
   if (error instanceof LaunchSpawnError)
     return errors.LAUNCH_FAILED({ data: { kind: error.kind, message: error.summary } });
   return undefined;
@@ -245,16 +250,21 @@ function chatError(
   error: unknown,
   errors: {
     CHAT_UNAVAILABLE?: (options: {
-      data: { message: string; reason: "no-driver" | "not-started" | "exited" };
+      data: {
+        message: string;
+        reason: "no-driver" | "not-started" | "exited" | "turn-unconfirmed";
+      };
     }) => Error;
     CHAT_REQUEST_UNKNOWN?: (options: { data: { requestId: string } }) => Error;
     CHAT_MODEL_UNSUPPORTED?: (options: {
       data: { model: { provider: string | null; id: string } };
     }) => Error;
     CHAT_REASONING_UNSUPPORTED?: (options: { data: { level: string } }) => Error;
+    CHAT_VARIANT_UNSUPPORTED?: (options: { data: { variant: string } }) => Error;
     CHAT_MODEL_LEVEL_PARTIAL?: (options: {
       data: { model: { provider: string | null; id: string }; level: string };
     }) => Error;
+    CHAT_CHOICE_CHANGED?: () => Error;
   },
 ): Error | undefined {
   if (error instanceof ChatUnavailableError)
@@ -265,6 +275,9 @@ function chatError(
     return errors.CHAT_MODEL_UNSUPPORTED?.({ data: { model: error.model } });
   if (error instanceof ChatReasoningUnsupportedError)
     return errors.CHAT_REASONING_UNSUPPORTED?.({ data: { level: error.level } });
+  if (error instanceof ChatVariantUnsupportedError)
+    return errors.CHAT_VARIANT_UNSUPPORTED?.({ data: { variant: error.variant } });
+  if (error instanceof ChatChoiceChangedError) return errors.CHAT_CHOICE_CHANGED?.();
   if (error instanceof ChatModelLevelError)
     return errors.CHAT_MODEL_LEVEL_PARTIAL?.({ data: { model: error.model, level: error.level } });
   return undefined;
@@ -348,7 +361,26 @@ export function createRpcRouter({
                 : undefined,
         ),
       ),
-      catalog: os.models.catalog.handler(({ input }) => modelCatalog.catalog(input)),
+      catalog: os.models.catalog.handler(async ({ input }) => {
+        const catalog = await modelCatalog.catalog(input);
+        return {
+          ...catalog,
+          rememberedThinking: catalog.models.flatMap((model) => {
+            const remembered = chat.rememberedChoice(input.scope, model);
+            if (remembered.level === null && remembered.variant === null) return [];
+            return [
+              {
+                model: { provider: model.provider, id: model.id },
+                ...(remembered.level === null ? {} : { level: remembered.level }),
+                ...(remembered.variant === null ? {} : { variant: remembered.variant }),
+              },
+            ];
+          }),
+        };
+      }),
+      thinking: os.models.thinking.handler(({ input }) =>
+        chat.rememberedChoice(input.scope, input.model),
+      ),
     },
     config: {
       watch: os.config.watch.handler(({ signal }) => config.watch(signal)),
@@ -566,6 +598,8 @@ export function createRpcRouter({
               profileId: input.profileId,
               expectedProfileRevision: input.expectedProfileRevision,
               model: input.model,
+              expectedModel: input.expectedModel,
+              thinking: input.thinking,
               view: input.view,
             }),
           (error) => {
@@ -665,6 +699,19 @@ export function createRpcRouter({
               : chatError(error, errors),
         ),
       ),
+      cancelQueued: os.chat.cancelQueued.handler(({ input, errors }) =>
+        translating(
+          async () => {
+            const subject = sessions.chatSubject(input.sessionId);
+            if (!subject) throw new SessionNotFoundError(input.sessionId);
+            return chat.cancelQueued(subject, input.id);
+          },
+          (error) =>
+            error instanceof SessionNotFoundError
+              ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
+              : chatError(error, errors),
+        ),
+      ),
       abort: os.chat.abort.handler(({ input, errors }) =>
         translating(
           async () => {
@@ -696,7 +743,26 @@ export function createRpcRouter({
           async () => {
             const subject = sessions.chatSubject(input.sessionId);
             if (!subject) throw new SessionNotFoundError(input.sessionId);
-            await chat.setModel(subject, input.model, input.level);
+            await chat.setModel(
+              subject,
+              input.model,
+              input.level,
+              input.variant,
+              input.expectedMemory,
+            );
+          },
+          (error) =>
+            error instanceof SessionNotFoundError
+              ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
+              : chatError(error, errors),
+        ),
+      ),
+      refreshModels: os.chat.refreshModels.handler(({ input, errors }) =>
+        translating(
+          async () => {
+            const subject = sessions.chatSubject(input.sessionId);
+            if (!subject) throw new SessionNotFoundError(input.sessionId);
+            await chat.refreshModels(subject);
           },
           (error) =>
             error instanceof SessionNotFoundError

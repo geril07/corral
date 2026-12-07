@@ -1,7 +1,13 @@
 import type { AgentSettings, LaunchProfile } from "@corral/protocol/config";
-import type { RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ModelContext } from "@corral/protocol/models";
 import { modelKey } from "@corral/protocol/models";
+import {
+  variantChoiceKey,
+  variantChoiceLabel,
+  variantChoiceOf,
+  variantPickerKeys,
+} from "../../common/chat-variants.ts";
 import { useModelMenu } from "../settings/index.ts";
 import {
   Button,
@@ -95,6 +101,8 @@ export function AgentLaunchPicker({
   busy,
   blocked,
   footer,
+  thinkingEnabled = false,
+  focus = "search",
 }: {
   title: string;
   context?: ModelContext | undefined;
@@ -113,7 +121,17 @@ export function AgentLaunchPicker({
   blocked?: boolean | undefined;
   /** The new-launch view choice; a picker footer never carries status or management actions. */
   footer?: React.ReactNode;
+  thinkingEnabled?: boolean;
+  focus?: "search" | "thinking";
 }) {
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const options = launchOptions(profiles, agents);
   const key = launchKey(selection);
   const instances = launchPickerInstances(options);
@@ -124,14 +142,78 @@ export function AgentLaunchPicker({
   });
   // The configured default names this instance; another instance has no configured model of its
   // own, so its baseline is the native default.
+  const catalogUsable = menu.catalog?.status === "ready" || menu.catalog?.status === "partial";
   const configured =
     defaultSelection !== undefined && launchKey(defaultSelection) === key
       ? defaultSelection
       : undefined;
   const configuredRow =
     configured === undefined ? undefined : launchCatalogRow(configured, menu.all);
-  const currentRow = launchCatalogRow(selection, menu.all);
-  const current = launchCurrentModelRow(selection, menu.all, menu.models.map(modelKey), blocked);
+  // OpenCode has no model launch flag: a model chosen for its chat is carried on the session and
+  // applied before the first prompt, so the picker offers catalog rows and remembers the ref
+  // instead of a flag value.
+  const chatCarriesModel = thinkingEnabled && selection.kind === "opencode";
+  const expectedRef = chatCarriesModel ? selection.expectedModel : undefined;
+  const modelSelectable = (model: (typeof menu.all)[number]): boolean =>
+    chatCarriesModel ? model.provider !== null : catalogLaunchModel(selection, model) !== undefined;
+  const currentRow =
+    expectedRef === undefined
+      ? chatCarriesModel
+        ? undefined
+        : launchCatalogRow(selection, menu.all)
+      : menu.all.find(
+          (model) => model.provider === expectedRef.provider && model.id === expectedRef.id,
+        );
+  const supportsThinking =
+    selection.kind === "pi" || selection.kind === "claude" || selection.kind === "codex";
+  const supportsVariants = selection.kind === "opencode";
+  const choiceValues = (
+    model: { reasoningLevels?: string[] | undefined; variants?: string[] | undefined } | undefined,
+  ) =>
+    supportsVariants
+      ? variantPickerKeys(model?.variants)
+      : supportsThinking
+        ? (model?.reasoningLevels ?? [])
+        : [];
+  const rememberedFor = (model: { provider: string | null; id: string } | undefined) =>
+    thinkingEnabled && catalogUsable && model !== undefined
+      ? menu.catalog?.rememberedThinking?.find((entry) => modelKey(entry.model) === modelKey(model))
+      : undefined;
+  const currentMemory = rememberedFor(currentRow);
+  const currentVariantMemory =
+    currentMemory?.variant === undefined ? undefined : variantChoiceKey(currentMemory.variant);
+  const highlighted =
+    highlight === null ? undefined : menu.models.find((model) => modelKey(model) === highlight);
+  const highlightMemory = rememberedFor(highlighted);
+  const launchPreview = (() => {
+    if (
+      !thinkingEnabled ||
+      highlighted === undefined ||
+      highlighted === currentRow ||
+      !catalogUsable ||
+      highlightMemory === undefined
+    )
+      return null;
+    const offered = choiceValues(highlighted);
+    const level = supportsVariants
+      ? variantChoiceKey(highlightMemory.variant)
+      : (highlightMemory.level ?? undefined);
+    return level !== undefined && offered.includes(level) ? { key: highlight!, level } : null;
+  })();
+  const current = chatCarriesModel
+    ? expectedRef !== undefined &&
+      !menu.models.some(
+        (model) => model.provider === expectedRef.provider && model.id === expectedRef.id,
+      )
+      ? {
+          key: CURRENT_ROW_KEY,
+          name: expectedRef.id,
+          current: true,
+          disabled: blocked,
+          detail: "Current · hidden by filter",
+        }
+      : undefined
+    : launchCurrentModelRow(selection, menu.all, menu.models.map(modelKey), blocked);
   const models: PickerModel[] = [
     // The synthetic row already names a configured default in its detail; one mark per row.
     ...(current ? [current] : []),
@@ -139,14 +221,14 @@ export function AgentLaunchPicker({
       key: modelKey(model),
       name: model.name,
       provider: model.provider ?? undefined,
-      detail:
-        catalogLaunchModel(selection, model) === undefined
-          ? "Not selectable by this launch adapter/provider"
-          : model.id,
-      disabled: blocked || catalogLaunchModel(selection, model) === undefined,
+      detail: modelSelectable(model) ? model.id : "Not selectable by this launch adapter/provider",
+      // A failed refresh keeps the last known rows visible, but they are not fresh validation of
+      // a choice; the configured/current row and an explicit Retry remain the safe paths.
+      disabled: blocked || !modelSelectable(model) || menu.catalog?.status === "stale",
       favorite: menu.favorite(model),
       current: currentRow === undefined ? false : modelKey(currentRow) === modelKey(model),
       default: configuredRow !== undefined && modelKey(configuredRow) === modelKey(model),
+      levels: thinkingEnabled ? choiceValues(model) : undefined,
     })),
   ];
   // Another instance means another runtime and model space: the previous model text is not
@@ -154,12 +236,19 @@ export function AgentLaunchPicker({
   // Re-picking the instance already shown changes nothing, so its configured model stays.
   const select = (option: LaunchSelection) =>
     onChange(
-      launchKey(option) === key ? { ...option, model: selection.model } : { ...option, model: "" },
+      launchKey(option) === key
+        ? {
+            ...option,
+            model: selection.model,
+            thinking: selection.thinking,
+            expectedModel: selection.expectedModel,
+          }
+        : { ...option, model: "" },
       "instance",
     );
   return (
     <ModelPicker
-      focus="search"
+      focus={focus}
       title={title}
       anchor={anchor}
       restoreFocus={restoreFocus}
@@ -176,17 +265,122 @@ export function AgentLaunchPicker({
           return;
         }
         const reported = menu.models.find((m) => modelKey(m) === model);
-        const value = reported ? catalogLaunchModel(selection, reported) : undefined;
-        const target = value ? { ...selection, model: value } : selection;
-        onChange(target, "model");
-        onCommit(target);
+        if (reported === undefined) return;
+        if (chatCarriesModel) {
+          if (reported.provider === null) return;
+          const offered = variantPickerKeys(reported.variants);
+          const memory = rememberedFor(reported);
+          const previewed =
+            launchPreview?.key === modelKey(reported)
+              ? variantChoiceOf(launchPreview.level)
+              : undefined;
+          const variant =
+            previewed ??
+            (memory?.variant !== undefined && offered.includes(variantChoiceKey(memory.variant)!)
+              ? memory.variant
+              : undefined);
+          const rememberedVariant =
+            variant === undefined
+              ? undefined
+              : {
+                  model: { provider: reported.provider, id: reported.id },
+                  variant,
+                  remembered: true,
+                };
+          const target = {
+            ...selection,
+            model: "",
+            expectedModel: { provider: reported.provider, id: reported.id },
+            thinking: rememberedVariant,
+          };
+          onChange(target, "model");
+          onCommit(target);
+          return;
+        }
+        const value = catalogLaunchModel(selection, reported);
+        if (value === undefined) return;
+        const commit = (level: string | null) => {
+          if (!mounted.current) return;
+          const remembered =
+            level !== null && reported.reasoningLevels?.includes(level)
+              ? { model: { provider: reported.provider, id: reported.id }, level, remembered: true }
+              : undefined;
+          const target = {
+            ...selection,
+            model: value,
+            expectedModel:
+              selection.kind === "pi" ||
+              selection.kind === "claude" ||
+              (selection.kind === "codex" && thinkingEnabled)
+                ? { provider: reported.provider, id: reported.id }
+                : undefined,
+            thinking: remembered,
+          };
+          onChange(target, "model");
+          onCommit(target);
+        };
+        if (!thinkingEnabled || !supportsThinking || !catalogUsable) {
+          commit(null);
+          return;
+        }
+        // The click uses exactly the value this picker loaded and could have previewed; a fresh
+        // read here could apply another client's change the user never saw.
+        commit(
+          launchPreview?.key === modelKey(reported)
+            ? launchPreview.level
+            : (rememberedFor(reported)?.level ?? null),
+        );
       }}
+      previewLevel={launchPreview}
+      onHighlightModel={setHighlight}
+      levels={
+        thinkingEnabled && (supportsThinking || supportsVariants) && catalogUsable
+          ? choiceValues(currentRow)
+          : undefined
+      }
+      levelTitle={supportsVariants ? "Variant" : "Thinking"}
+      levelLabel={supportsVariants ? variantChoiceLabel : undefined}
+      level={
+        selection.thinking?.variant !== undefined
+          ? variantChoiceKey(selection.thinking.variant)
+          : (selection.thinking?.level ??
+            (supportsVariants ? currentVariantMemory : currentMemory?.level))
+      }
+      onLevel={
+        thinkingEnabled &&
+        (supportsThinking || supportsVariants) &&
+        catalogUsable &&
+        currentRow !== undefined &&
+        choiceValues(currentRow).length > 0
+          ? (level) => {
+              // The draft carries the explicit choice into the actual launch; writing the shared
+              // preference here would make a picker click outlive the draft that never started.
+              const model = { provider: currentRow.provider, id: currentRow.id };
+              const target = {
+                ...selection,
+                thinking: supportsVariants
+                  ? { model, variant: variantChoiceOf(level) }
+                  : { model, level },
+              };
+              onChange(target, "model");
+              onCommit(target);
+            }
+          : undefined
+      }
       error={error}
       busy={busy}
       loading={menu.pickerLoading}
       modelStatus={menu.pickerStatus}
       onRetryStatus={menu.pickerRetry}
-      reasoningStatus="Reasoning cannot be selected before launch."
+      reasoningStatus={
+        !thinkingEnabled
+          ? "Thinking or a variant cannot be selected before launch for this agent."
+          : !catalogUsable
+            ? supportsVariants
+              ? "Variants have not been confirmed."
+              : "Reasoning levels have not been confirmed."
+            : undefined
+      }
       footer={footer}
       onInstanceEnter={() => onCommit(selection)}
       onQuickChoice={(index) => {

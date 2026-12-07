@@ -70,8 +70,15 @@ import { z } from "zod";
  * would still reserve their chords and reject remapping a remaining command to one of them.
  * Version 22 carries the session's launch directory and binds file operations to their source and
  * Git writes to the task workspace the client saw. An older daemon would ignore that scope.
+ * Version 26 adds a chat's per-turn model, thinking and OpenCode variant selection, the
+ * server-owned queue with the choice each message captured, pre-launch model confirmation and
+ * memory, each model's native catalog default and live model catalog status with explicit refresh.
+ * A version 22 daemon
+ * would apply a choice to the running turn and keep the queue client-side, so neither side may
+ * treat the other's answer as its own. The model-choice branch used interim numbers 23–25 whose
+ * contracts differ from this one; both are refused.
  */
-export const PROTOCOL_VERSION = 22;
+export const PROTOCOL_VERSION = 26;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in
