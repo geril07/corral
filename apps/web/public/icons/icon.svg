@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Corral">
+  <rect width="512" height="512" rx="112" fill="#161616" />
+  <path
+    d="M136 176l72 80-72 80"
+    fill="none"
+    stroke="#7698fd"
+    stroke-width="36"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path d="M248 336h128" fill="none" stroke="#fafafa" stroke-width="36" stroke-linecap="round" />
+</svg>

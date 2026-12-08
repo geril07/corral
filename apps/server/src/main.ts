@@ -9,6 +9,7 @@ import {
 } from "@corral/protocol/server-endpoint";
 import { publishEndpoint, type PublishedEndpoint } from "./lifecycle/endpoint.ts";
 import { acquireLock } from "./lifecycle/lock.ts";
+import { parsePublicUrl } from "./transport/public-url.ts";
 import { startServer, type RunningServer } from "./transport/server.ts";
 
 const LOCK_CHECK_INTERVAL_MS = 2000;
@@ -17,8 +18,21 @@ const { values } = parseArgs({
   options: {
     host: { type: "string", default: "127.0.0.1" },
     port: { type: "string", default: "0" },
+    "public-url": { type: "string" },
+    "web-dir": { type: "string" },
   },
 });
+
+const publicUrl = values["public-url"] ?? process.env["CORRAL_PUBLIC_URL"];
+const webDir = values["web-dir"] ?? process.env["CORRAL_WEB_DIR"];
+if (publicUrl !== undefined) {
+  try {
+    parsePublicUrl(publicUrl);
+  } catch (error) {
+    console.error(`corral-server: ${messageOf(error)}`);
+    process.exit(1);
+  }
+}
 
 const stateDir = resolveStateDir(process.env, homedir());
 try {
@@ -57,6 +71,8 @@ server = await startServer({
   host: values.host,
   port: Number(values.port),
   dataDir: resolveDataDir(process.env, homedir()),
+  ...(publicUrl === undefined ? {} : { publicUrl }),
+  ...(webDir === undefined ? {} : { webDir }),
 });
 
 // Two starters that both proved a dead lock dead can replace each other's file; the one whose
