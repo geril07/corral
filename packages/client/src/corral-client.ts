@@ -1,6 +1,7 @@
 import { createModelPreferencesStore } from "./model-preferences-store.ts";
 import type { SessionId } from "@corral/protocol/rpc";
 import type { ServerTarget } from "@corral/protocol/server-target";
+import type { ClientServerTarget } from "./auth-client.ts";
 import {
   createChatCapabilitiesStore,
   type ChatCapabilitiesStore,
@@ -21,7 +22,7 @@ import {
 } from "./terminal-stream.ts";
 
 export interface CorralClientOptions {
-  server: ServerTarget;
+  server: ClientServerTarget;
   /** Re-read before each reconnect, so a restarted server's new capability is picked up. */
   refreshServer?: (() => Promise<ServerTarget | undefined>) | undefined;
   backoff?: Backoff;
@@ -30,7 +31,7 @@ export interface CorralClientOptions {
 
 export interface CorralClient {
   /** The endpoint this client was created with, for the surface that names it. */
-  readonly server: ServerTarget;
+  readonly server: ClientServerTarget;
   readonly connection: RpcConnection;
   readonly config: ConfigStore;
   readonly modelPreferences: ReturnType<typeof createModelPreferencesStore>;
@@ -53,6 +54,8 @@ export interface CorralClient {
    * reads. The one recovery entry point: a refused socket is separate from the RPC socket.
    */
   recover(): void;
+  /** Tear down live/stalled RPC and terminal sockets and reconnect them immediately. */
+  forceReconnect(): void;
   /** Follows one session's chat until the caller closes the returned store. */
   openChat(sessionId: SessionId): ChatStore;
   /** Follows the conversation shown by a running OpenCode terminal, read-only and identity-bound. */
@@ -105,6 +108,10 @@ export function createCorralClient(options: CorralClientOptions): CorralClient {
     recover: () => {
       connection.retry();
       for (const stream of streams) stream.retry();
+    },
+    forceReconnect: () => {
+      connection.forceReconnect();
+      for (const stream of streams) stream.forceReconnect();
     },
     openChat: (sessionId) =>
       createChatStore(

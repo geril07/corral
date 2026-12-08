@@ -2,10 +2,18 @@ import {
   CAPABILITY_REFUSED_CLOSE_CODE,
   PROTOCOL_MISMATCH_CLOSE_CODE,
   PROTOCOL_VERSION,
+  WS_CLOSE_REASON_REVOKED,
+  WS_CLOSE_REASON_TICKET_INVALID,
 } from "@corral/protocol/handshake";
 import { expect, test, vi } from "vite-plus/test";
+import { PairingRequiredError } from "./auth-client.ts";
 import type { ConnectionState } from "./connection-state.ts";
-import { reconnectDelayMs, ReconnectingSocket, type CreateSocket } from "./reconnecting-socket.ts";
+import {
+  reconnectDelayMs,
+  ReconnectingSocket,
+  type CreateSocket,
+  type ReconnectingSocketOptions,
+} from "./reconnecting-socket.ts";
 
 test("retry delays double from the initial one and stop growing at the cap", () => {
   const backoff = { initialMs: 250, maxMs: 2000 };
@@ -34,7 +42,7 @@ class FakeSocket extends EventTarget {
   }
 }
 
-function harness() {
+function harness(overrides: Partial<ReconnectingSocketOptions> = {}) {
   const sockets: FakeSocket[] = [];
   const states: ConnectionState[] = [];
   const createSocket: CreateSocket = () => {
@@ -51,6 +59,7 @@ function harness() {
     onState: (state) => states.push(state),
     onOpen: () => undefined,
     onClose: () => "retry",
+    ...overrides,
   });
   return { socket, sockets, states };
 }
@@ -150,4 +159,142 @@ test("retry now opens a new attempt after a refused capability instead of waitin
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("policy violation (1008) stops retrying and transitions to forbidden", () => {
+  vi.useFakeTimers();
+  try {
+    const onClose = vi.fn<() => "retry">(() => "retry");
+    const { socket, sockets, states } = harness({ onClose });
+    sockets[0]?.open();
+    sockets[0]?.fail(1008, "forbidden");
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(states.at(-1)).toEqual({ status: "forbidden" });
+
+    vi.advanceTimersByTime(10_000);
+    expect(sockets).toHaveLength(1);
+    socket.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("ticket mode 4002 revoked stops retrying and transitions to pairing-required", () => {
+  vi.useFakeTimers();
+  try {
+    const onClose = vi.fn<() => "retry">(() => "retry");
+    const { socket, sockets, states } = harness({ authMode: "ticket", onClose });
+    sockets[0]?.open();
+    sockets[0]?.fail(CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_REVOKED);
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(states.at(-1)).toEqual({ status: "pairing-required" });
+
+    vi.advanceTimersByTime(10_000);
+    expect(sockets).toHaveLength(1);
+    socket.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("ticket mode 4002 ticket-invalid retries once immediately, then transitions to pairing-required", async () => {
+  vi.useFakeTimers();
+  try {
+    let ticketIndex = 0;
+    const refreshEndpoint = vi.fn<NonNullable<ReconnectingSocketOptions["refreshEndpoint"]>>(
+      async () => {
+        ticketIndex += 1;
+        return {
+          url: "ws://127.0.0.1:4100/rpc?protocol=29",
+          protocols: ["corral.ticket", `ticket-${ticketIndex}`],
+        };
+      },
+    );
+    const { socket, sockets, states } = harness({
+      authMode: "ticket",
+      refreshEndpoint,
+    });
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+
+    // Real servers complete the WS upgrade (`open`) before closing `4002 "ticket-invalid"`.
+    // First ticket-invalid triggers one bounded immediate refresh retry.
+    sockets[0]?.open();
+    sockets[0]?.fail(CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_TICKET_INVALID);
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    expect(refreshEndpoint).toHaveBeenCalledTimes(2);
+
+    // A second consecutive ticket-invalid stops retrying and transitions to pairing-required.
+    sockets[1]?.open();
+    sockets[1]?.fail(CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_TICKET_INVALID);
+    expect(states.at(-1)).toEqual({ status: "pairing-required" });
+
+    vi.advanceTimersByTime(10_000);
+    expect(sockets).toHaveLength(2);
+    socket.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("PairingRequiredError from refreshEndpoint transitions directly to pairing-required without retrying", async () => {
+  vi.useFakeTimers();
+  try {
+    const refreshEndpoint = vi.fn<NonNullable<ReconnectingSocketOptions["refreshEndpoint"]>>(
+      async () => {
+        throw new PairingRequiredError();
+      },
+    );
+    const { socket, sockets, states } = harness({
+      authMode: "ticket",
+      refreshEndpoint,
+    });
+    await vi.waitFor(() => expect(states.at(-1)).toEqual({ status: "pairing-required" }));
+
+    vi.advanceTimersByTime(10_000);
+    expect(refreshEndpoint).toHaveBeenCalledTimes(1);
+    expect(sockets).toHaveLength(0);
+    socket.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("refreshEndpoint returning pairing-required transitions directly without retrying", async () => {
+  vi.useFakeTimers();
+  try {
+    const refreshEndpoint = vi.fn<NonNullable<ReconnectingSocketOptions["refreshEndpoint"]>>(
+      async () => ({ kind: "pairing-required" }),
+    );
+    const { socket, sockets, states } = harness({
+      authMode: "ticket",
+      refreshEndpoint,
+    });
+    await vi.waitFor(() => expect(states.at(-1)).toEqual({ status: "pairing-required" }));
+
+    vi.advanceTimersByTime(10_000);
+    expect(refreshEndpoint).toHaveBeenCalledTimes(1);
+    expect(sockets).toHaveLength(0);
+    socket.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("forceReconnect tears down an open socket and opens a fresh one immediately", () => {
+  const onClose = vi.fn<() => "retry">(() => "retry");
+  const { socket, sockets, states } = harness({ onClose });
+  sockets[0]?.open();
+  expect(states.at(-1)).toEqual({ status: "connected" });
+
+  socket.forceReconnect();
+  expect(sockets[0]?.readyState).toBe(3);
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(sockets).toHaveLength(2);
+  expect(states.at(-1)).toMatchObject({ status: "connecting", attempt: 2 });
+
+  sockets[1]?.open();
+  expect(states.at(-1)).toEqual({ status: "connected" });
+  socket.close();
 });
