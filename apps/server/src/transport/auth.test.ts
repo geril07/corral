@@ -76,7 +76,7 @@ test("server.info reports the server identity and the owner principal", async ()
   const info = await api.server.info();
 
   expect(info.protocolVersion).toBe(29);
-  expect(info.features).toEqual(["devices.pairing.v1"]);
+  expect(info.features).toEqual(["devices.pairing.v1", "devices.access.v1", "devices.rename.v1"]);
   expect(info.serverId).toMatch(/^[A-Za-z0-9_-]{20,}$/);
   expect(info.principal).toEqual({
     id: "local-bootstrap",

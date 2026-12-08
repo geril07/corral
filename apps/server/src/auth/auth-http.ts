@@ -31,7 +31,11 @@ export interface PairRateLimitOptions {
 
 export interface AuthHttpOptions {
   readonly serverId: string;
-  readonly publicUrl?: URL | undefined;
+  /**
+   * The HTTPS origins the server publishes right now. Read per request so a domain saved or removed
+   * from the device list takes effect without a restart.
+   */
+  readonly publicUrls?: () => readonly URL[];
   readonly clientPort: () => number | undefined;
   readonly admission: AdmissionService;
   readonly devices: PairedDeviceStore;
@@ -42,7 +46,12 @@ export interface AuthHttpOptions {
 }
 
 type CookieMode =
-  | { readonly kind: "public-https"; readonly name: "__Host-corral_session"; readonly secure: true }
+  | {
+      readonly kind: "public-https";
+      readonly name: string;
+      readonly secure: true;
+      readonly origin: string;
+    }
   | { readonly kind: "http"; readonly name: string; readonly secure: false };
 
 /**
@@ -85,7 +94,7 @@ async function handleAuthRoute(
   options: AuthHttpOptions,
   rateLimiter: SlidingWindowRateLimiter,
 ): Promise<void> {
-  const mode = resolveCookieMode(request, options.publicUrl, options.clientPort());
+  const mode = resolveCookieMode(request, options.publicUrls?.() ?? [], options.clientPort());
 
   if (pathname === "/auth/session") {
     if (request.method !== "GET") {
@@ -114,10 +123,7 @@ async function handleAuthRoute(
   if (pathname === "/auth/pair") {
     // Reject cross-origin and non-JSON probes before charging the rate limiter, so a hostile
     // webpage on another origin cannot exhaust a shared loopback/tunnel pairing window.
-    if (
-      request.headers.origin !== undefined &&
-      !isAllowedOrigin(request, mode, options.publicUrl)
-    ) {
+    if (request.headers.origin !== undefined && !isAllowedOrigin(request, mode)) {
       sendJson(response, 403, { error: "forbidden_origin" });
       return;
     }
@@ -153,7 +159,7 @@ async function handleAuthRoute(
     return;
   }
 
-  if (!isAllowedOrigin(request, mode, options.publicUrl)) {
+  if (!isAllowedOrigin(request, mode)) {
     sendJson(response, 403, { error: "forbidden_origin" });
     return;
   }
@@ -204,28 +210,42 @@ function requestPathname(target: string | undefined): string | undefined {
 }
 
 /**
- * Mode depends solely on `publicUrl` and `Host`: `X-Forwarded-*` headers are never trusted, so a
- * loopback or LAN peer cannot spoof HTTPS mode or cross-mode cookies. Normalizes default HTTPS
- * port (`:443`) and IPv6 host formatting via `URL`.
+ * Mode depends solely on the published HTTPS origins and `Host`: `X-Forwarded-*` headers are never
+ * trusted, so a loopback or LAN peer cannot spoof HTTPS mode or cross-mode cookies. Normalizes the
+ * default HTTPS port (`:443`) and IPv6 host formatting via `URL`.
  */
 function resolveCookieMode(
   request: IncomingMessage,
-  publicUrl: URL | undefined,
+  publicUrls: readonly URL[],
   clientPort: number | undefined,
 ): CookieMode {
   const normalizedHttpsHost = normalizeHost(request.headers.host, "https");
-  if (
-    publicUrl !== undefined &&
-    normalizedHttpsHost !== undefined &&
-    normalizedHttpsHost === publicUrl.host.toLowerCase()
-  ) {
-    return { kind: "public-https", name: "__Host-corral_session", secure: true };
+  if (normalizedHttpsHost !== undefined) {
+    for (const url of publicUrls) {
+      if (url.host.toLowerCase() === normalizedHttpsHost) {
+        return {
+          kind: "public-https",
+          // A browser shares one cookie jar per host across ports, so two HTTPS deployments on
+          // non-default ports would overwrite each other's `__Host-corral_session`. The port in
+          // the name keeps those sessions apart.
+          name: httpsCookieName(url),
+          secure: true,
+          origin: url.origin,
+        };
+      }
+    }
   }
   return {
     kind: "http",
     name: `corral_session_${clientPort ?? 0}`,
     secure: false,
   };
+}
+
+function httpsCookieName(url: URL): string {
+  // `URL.port` is empty for the scheme's default (443), so `https://host` and `https://host:443`
+  // keep the shared name while a non-default port gets its own.
+  return url.port === "" ? "__Host-corral_session" : `__Host-corral_session_${url.port}`;
 }
 
 function normalizeHost(host: string | undefined, scheme: "http" | "https"): string | undefined {
@@ -248,11 +268,7 @@ function normalizeHost(host: string | undefined, scheme: "http" | "https"): stri
   return parsed.host.toLowerCase();
 }
 
-function isAllowedOrigin(
-  request: IncomingMessage,
-  mode: CookieMode,
-  publicUrl: URL | undefined,
-): boolean {
+function isAllowedOrigin(request: IncomingMessage, mode: CookieMode): boolean {
   const rawOrigin = request.headers.origin;
   if (rawOrigin === undefined) return false;
   let parsedOrigin: URL;
@@ -263,10 +279,7 @@ function isAllowedOrigin(
   }
   if (parsedOrigin.origin === "null") return false;
   if (mode.kind === "public-https") {
-    return (
-      publicUrl !== undefined &&
-      parsedOrigin.origin.toLowerCase() === publicUrl.origin.toLowerCase()
-    );
+    return parsedOrigin.origin.toLowerCase() === mode.origin.toLowerCase();
   }
   const normalizedHttpHost = normalizeHost(request.headers.host, "http");
   if (normalizedHttpHost === undefined) return false;

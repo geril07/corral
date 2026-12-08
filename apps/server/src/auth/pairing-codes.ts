@@ -1,5 +1,7 @@
+import type { PublicDomainInfo } from "@corral/protocol/rpc";
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
-import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
+import type { NetworkInterfaceInfo } from "node:os";
+import { listReachableEndpoints } from "./network-endpoints.ts";
 
 /** Crockford's alphabet: no I, L, O or U, so a typed code has no look-alike letter. */
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -105,7 +107,7 @@ function digestOf(code: string): Buffer {
 
 export interface BuildPairingUrlOptions {
   readonly code: string;
-  readonly publicUrl?: URL | undefined;
+  readonly domains?: readonly PublicDomainInfo[] | undefined;
   readonly host: string;
   readonly port: number;
   readonly networkInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>;
@@ -113,42 +115,22 @@ export interface BuildPairingUrlOptions {
 
 /**
  * The link a phone or another browser opens: the code rides in the hash so it never reaches an
- * HTTP server, proxy access log or Referer. A loopback-only server with no `publicUrl` has no
- * address a second device could dial, so it answers `null` instead of publishing a dead link.
+ * HTTP server, proxy access log or Referer. The primary origin is the first configured HTTPS domain,
+ * else the first reachable detected endpoint; a loopback-only server has nothing a second device
+ * could dial, so it answers `null` instead of publishing a dead link.
  */
 export function buildPairingUrl({
   code,
-  publicUrl,
+  domains = [],
   host,
   port,
-  networkInterfaces: readNetworkInterfaces = networkInterfaces,
+  networkInterfaces,
 }: BuildPairingUrlOptions): string | null {
-  let origin: string | null = null;
-  if (publicUrl !== undefined) {
-    origin = publicUrl.origin;
-  } else if (host === "0.0.0.0") {
-    const address = firstLanAddress(readNetworkInterfaces());
-    if (address === undefined) return null;
-    origin = `http://${address}:${port}`;
-  } else if (!LOOPBACK_HOSTS.has(host.toLowerCase())) {
-    origin = `http://${bracketedHost(host)}:${port}`;
-  }
-  if (origin === null) return null;
-  return `${origin}/#/pair?code=${code}`;
-}
-
-const LOOPBACK_HOSTS = new Set(["", "127.0.0.1", "::1", "::", "localhost"]);
-
-function firstLanAddress(interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>): string | undefined {
-  for (const entries of Object.values(interfaces)) {
-    for (const entry of entries ?? []) {
-      if (!entry.internal && entry.family === "IPv4") return entry.address;
-    }
-  }
-  return undefined;
-}
-
-/** An IPv6 literal needs brackets before it can sit beside a port in a URL. */
-function bracketedHost(host: string): string {
-  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  const [primary] = listReachableEndpoints({
+    host,
+    port,
+    domains,
+    ...(networkInterfaces === undefined ? {} : { networkInterfaces }),
+  });
+  return primary === undefined ? null : `${primary.origin}/#/pair?code=${code}`;
 }

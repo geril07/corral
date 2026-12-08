@@ -1,10 +1,14 @@
 import { CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_REVOKED } from "@corral/protocol/handshake";
-import { expect, test } from "vite-plus/test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test, vi } from "vite-plus/test";
 import { connectRpc } from "../../test/rpc-client.ts";
 import { useServer, within } from "../../test/server-fixture.ts";
 import { createAdmissionService, type AdmissionService } from "../auth/admission.ts";
 import type { PairedDeviceStore } from "../auth/paired-devices.ts";
 import type { WsTicketStore } from "../auth/ws-tickets.ts";
+import { startServer } from "./server.ts";
 
 let devices!: PairedDeviceStore;
 let tickets!: WsTicketStore;
@@ -108,4 +112,117 @@ test("devices.revoke refuses an unknown, already-revoked or bootstrap id", async
   expect(await api.devices.revoke({ id: tablet.id })).toEqual({ revoked: false });
   expect(await api.devices.revoke({ id: "local-bootstrap" })).toEqual({ revoked: false });
   expect(await api.devices.revoke({ id: "missing" })).toEqual({ revoked: false });
+});
+
+test("devices.rename names the device and reports it as current for its own socket", async () => {
+  const phoneClient = await connectRpc(server.url, phone.secret);
+  try {
+    const renamed = await phoneClient.api.devices.rename({
+      id: phone.id,
+      name: "  Field phone  ",
+    });
+
+    expect(renamed.device).toMatchObject({
+      id: phone.id,
+      name: "Field phone",
+      current: true,
+    });
+    expect((await phoneClient.api.devices.list()).devices[0]).toMatchObject({
+      id: phone.id,
+      name: "Field phone",
+    });
+  } finally {
+    phoneClient.close();
+  }
+});
+
+test("devices.rename refuses a missing or revoked device with NOT_FOUND", async () => {
+  const api = await server.rpc();
+
+  await expect(api.devices.rename({ id: "missing", name: "x" })).rejects.toMatchObject({
+    code: "NOT_FOUND",
+  });
+  await api.devices.revoke({ id: tablet.id });
+  await expect(api.devices.rename({ id: tablet.id, name: "x" })).rejects.toMatchObject({
+    code: "NOT_FOUND",
+  });
+});
+
+test("devices.access reports the loopback listener and no reachable endpoint", async () => {
+  const api = await server.rpc();
+
+  expect(await api.devices.access()).toEqual({
+    listenHost: "127.0.0.1",
+    listenPort: Number(new URL(server.url).port),
+    loopbackOnly: true,
+    domains: [],
+    endpoints: [],
+  });
+});
+
+test("devices.addDomain saves a bare HTTPS host and devices.removeDomain forgets it", async () => {
+  const api = await server.rpc();
+
+  const added = await api.devices.addDomain({ domain: " Corral.Example.Test " });
+  expect(added.domains).toEqual([
+    { origin: "https://corral.example.test", source: "saved", createdAt: expect.any(Number) },
+  ]);
+  expect(added.endpoints).toEqual([
+    {
+      origin: "https://corral.example.test",
+      kind: "https-domain",
+      label: "corral.example.test",
+      source: "saved",
+    },
+  ]);
+  expect(await api.devices.access()).toEqual(added);
+
+  await expect(api.devices.addDomain({ domain: "corral.example.test" })).rejects.toMatchObject({
+    code: "CONFLICT",
+  });
+  await expect(
+    api.devices.addDomain({ domain: "http://corral.example.test" }),
+  ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+  const removed = await api.devices.removeDomain({ origin: "https://CORRAL.example.test" });
+  expect(removed).toEqual({
+    listenHost: "127.0.0.1",
+    listenPort: Number(new URL(server.url).port),
+    loopbackOnly: true,
+    domains: [],
+    endpoints: [],
+  });
+  await expect(
+    api.devices.removeDomain({ origin: "https://corral.example.test" }),
+  ).rejects.toMatchObject({ code: "NOT_FOUND" });
+});
+
+test("devices.removeDomain refuses the CLI-configured origin", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corral-devices-cli-"));
+  vi.stubEnv("CORRAL_CONFIG_DIR", join(dir, "config"));
+  const cliServer = await startServer({
+    host: "127.0.0.1",
+    port: 0,
+    dataDir: join(dir, "data"),
+    publicUrl: "https://cli.example.test",
+  });
+  const client = await connectRpc(cliServer.url, cliServer.capability);
+  try {
+    expect((await client.api.devices.access()).domains).toEqual([
+      { origin: "https://cli.example.test", source: "cli", createdAt: null },
+    ]);
+    await expect(
+      client.api.devices.addDomain({ domain: "https://cli.example.test" }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(
+      client.api.devices.removeDomain({ origin: "cli.example.test" }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      client.api.devices.removeDomain({ origin: "https://other.example.test" }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  } finally {
+    client.close();
+    await cliServer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

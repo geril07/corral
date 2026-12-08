@@ -29,6 +29,8 @@ export function useServer(
     admissionFactory?: Parameters<typeof startServer>[0]["admissionFactory"];
     /** The bind address; a test that watches launch URLs passes `0.0.0.0`. */
     host?: string;
+    /** The CLI-configured HTTPS origin, as `--public-url` supplies it. */
+    publicUrl?: string;
   } = {},
 ) {
   let server: RunningServer;
@@ -59,6 +61,7 @@ export function useServer(
       ...(fixture.admissionFactory === undefined
         ? {}
         : { admissionFactory: fixture.admissionFactory }),
+      ...(fixture.publicUrl === undefined ? {} : { publicUrl: fixture.publicUrl }),
     });
   const disconnectClients = () => {
     for (const stream of streams) stream.close();

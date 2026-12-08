@@ -931,6 +931,50 @@ export const PairingCodeInfo = z.object({
 });
 export type PairingCodeInfo = z.infer<typeof PairingCodeInfo>;
 
+/** The user's name for a paired device. */
+export const DeviceName = z.string().trim().min(1).max(64);
+export type DeviceName = z.infer<typeof DeviceName>;
+
+/** Where an HTTPS origin came from: the server's `--public-url`, or the device list's saved set. */
+export const PublicDomainSource = z.enum(["cli", "saved"]);
+export type PublicDomainSource = z.infer<typeof PublicDomainSource>;
+
+/** One HTTPS origin the server publishes; `createdAt` is `null` for the CLI-configured one. */
+export const PublicDomainInfo = z.object({
+  origin: z.string(),
+  source: PublicDomainSource,
+  createdAt: z.number().int().nullable(),
+});
+export type PublicDomainInfo = z.infer<typeof PublicDomainInfo>;
+
+export const ServerEndpointKind = z.enum(["https-domain", "lan", "tailscale"]);
+export type ServerEndpointKind = z.infer<typeof ServerEndpointKind>;
+
+export const ServerEndpointSource = z.enum(["cli", "saved", "detected"]);
+export type ServerEndpointSource = z.infer<typeof ServerEndpointSource>;
+
+/**
+ * One origin another device can dial: an HTTPS domain, or a detected LAN/Tailscale address on the
+ * HTTP listener. `label` names the interface or host; `source` says whether a person configured it.
+ */
+export const ServerEndpointInfo = z.object({
+  origin: z.string(),
+  kind: ServerEndpointKind,
+  label: z.string(),
+  source: ServerEndpointSource,
+});
+export type ServerEndpointInfo = z.infer<typeof ServerEndpointInfo>;
+
+/** What the server listens on and every origin it believes a remote device can reach. */
+export const ServerAccessInfo = z.object({
+  listenHost: z.string(),
+  listenPort: z.number().int().nonnegative(),
+  loopbackOnly: z.boolean(),
+  domains: z.array(PublicDomainInfo),
+  endpoints: z.array(ServerEndpointInfo),
+});
+export type ServerAccessInfo = z.infer<typeof ServerAccessInfo>;
+
 export const contract = {
   models: modelsContract,
   config: configContract,
@@ -1501,6 +1545,35 @@ export const contract = {
     revoke: authenticated
       .input(z.object({ id: z.string().min(1) }))
       .output(z.object({ revoked: z.boolean() })),
+    /** Names a paired device. An unknown or revoked id is refused with `NOT_FOUND`. */
+    rename: authenticated
+      .errors({
+        NOT_FOUND: { data: z.object({ id: z.string(), message: z.string().optional() }) },
+      })
+      .input(z.object({ id: z.string().min(1), name: DeviceName }))
+      .output(z.object({ device: PairedDeviceInfo })),
+    /** What the server listens on and every origin a remote device can reach right now. */
+    access: authenticated.input(z.void()).output(ServerAccessInfo),
+    /**
+     * Saves an HTTPS origin from the device list. A bare host gets `https://`; a scheme other than
+     * HTTPS, a path, query, credentials or wildcard host is refused. The origin the CLI configured
+     * and an already-saved origin are duplicates; the store keeps at most 32 saved origins.
+     */
+    addDomain: authenticated
+      .errors({ ...badRequest, CONFLICT: { data: z.object({ message: z.string() }) } })
+      .input(z.object({ domain: z.string().trim().min(1).max(300) }))
+      .output(ServerAccessInfo),
+    /**
+     * Removes a saved HTTPS origin. The CLI-configured origin is not removable here (`BAD_REQUEST`)
+     * and an origin the store does not hold is `NOT_FOUND`.
+     */
+    removeDomain: authenticated
+      .errors({
+        ...badRequest,
+        NOT_FOUND: { data: z.object({ origin: z.string(), message: z.string().optional() }) },
+      })
+      .input(z.object({ origin: z.string().trim().min(1).max(300) }))
+      .output(ServerAccessInfo),
   },
   terminals: {
     list: authenticated.output(z.array(TerminalInfo)),

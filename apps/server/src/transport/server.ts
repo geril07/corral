@@ -9,7 +9,7 @@ import {
   WS_CLOSE_REASON_REVOKED,
   WS_CLOSE_REASON_TICKET_INVALID,
 } from "@corral/protocol/handshake";
-import { RPC_PATH } from "@corral/protocol/rpc";
+import { RPC_PATH, type ServerAccessInfo } from "@corral/protocol/rpc";
 import { configFilePath, resolveConfigDir } from "@corral/protocol/server-endpoint";
 import { statusReportPath } from "@corral/protocol/status-report";
 import { RPCHandler } from "@orpc/server/ws";
@@ -24,9 +24,11 @@ import {
   type AdmissionService,
 } from "../auth/admission.ts";
 import { createAuthHttpHandler, type PairRateLimitOptions } from "../auth/auth-http.ts";
+import { isLoopbackOnlyHost, listReachableEndpoints } from "../auth/network-endpoints.ts";
 import { PairedDeviceStore } from "../auth/paired-devices.ts";
 import { buildPairingUrl, PairingCodeStore } from "../auth/pairing-codes.ts";
 import { PrincipalConnectionRegistry } from "../auth/principal-connection-registry.ts";
+import { PublicDomainStore } from "../auth/public-domains.ts";
 import { WsTicketStore, type WsTicketTarget } from "../auth/ws-tickets.ts";
 import { ModelPreferencesStore } from "../models/model-preferences.ts";
 import { ModelCatalogService } from "../models/model-catalog.ts";
@@ -147,6 +149,7 @@ export function startServer(options: {
   const serverId = readOrCreateServerId(database);
   const registry = new PrincipalConnectionRegistry();
   const devices = new PairedDeviceStore(database);
+  const publicDomains = new PublicDomainStore(database);
   const pairingCodes = new PairingCodeStore();
   const tickets = new WsTicketStore();
   const admission =
@@ -157,7 +160,23 @@ export function startServer(options: {
   const pairingUrlFor = (code: string): string | null =>
     clientPort === undefined
       ? null
-      : buildPairingUrl({ code, publicUrl, host: options.host, port: clientPort });
+      : buildPairingUrl({
+          code,
+          domains: publicDomains.listAll(publicUrl),
+          host: options.host,
+          port: clientPort,
+        });
+  const serverAccess = (): ServerAccessInfo => {
+    const port = clientPort ?? 0;
+    const domains = publicDomains.listAll(publicUrl);
+    return {
+      listenHost: options.host,
+      listenPort: port,
+      loopbackOnly: isLoopbackOnlyHost(options.host),
+      domains,
+      endpoints: listReachableEndpoints({ host: options.host, port, domains }),
+    };
+  };
   const terminals = new TerminalRegistry();
   const projectStore = new ProjectStore(database);
   const taskStore = new TaskStore(database);
@@ -298,6 +317,9 @@ export function startServer(options: {
       devices,
       pairingCodes,
       pairingUrlFor,
+      publicDomains,
+      cliPublicUrl: publicUrl,
+      serverAccess,
       config,
       projects,
       tasks,
@@ -313,7 +335,7 @@ export function startServer(options: {
   );
   const handleAuthHttp = createAuthHttpHandler({
     serverId,
-    publicUrl,
+    publicUrls: () => publicDomains.allUrls(publicUrl),
     clientPort: () => clientPort,
     admission,
     devices,

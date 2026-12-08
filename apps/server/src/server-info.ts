@@ -2,4 +2,8 @@
  * Optional server functionality this build implements, named `<area>.<name>.v<N>`. Clients ignore
  * unknown strings and never send a capability-gated request before the server advertises it.
  */
-export const SERVER_FEATURES: readonly string[] = ["devices.pairing.v1"];
+export const SERVER_FEATURES: readonly string[] = [
+  "devices.pairing.v1",
+  "devices.access.v1",
+  "devices.rename.v1",
+];

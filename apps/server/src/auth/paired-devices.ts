@@ -86,6 +86,13 @@ export class PairedDeviceStore {
     this.#db.prepare("UPDATE paired_devices SET last_used_at = ? WHERE id = ?").run(at, id);
   }
 
+  rename(id: string, name: string): PairedDeviceRecord | null {
+    const result = this.#db
+      .prepare("UPDATE paired_devices SET name = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(name, id);
+    return result.changes === 0 ? null : this.findActiveById(id);
+  }
+
   revoke(id: string, at: number = this.#now()): boolean {
     const result = this.#db
       .prepare("UPDATE paired_devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
