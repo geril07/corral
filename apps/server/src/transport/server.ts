@@ -1,9 +1,13 @@
+import type { Principal } from "@corral/protocol/auth";
 import {
   CAPABILITY_REFUSED_CLOSE_CODE,
   CAPABILITY_SUBPROTOCOL,
   checkProtocolVersion,
-  parseOfferedCapability,
+  parseOfferedCredential,
   PROTOCOL_MISMATCH_CLOSE_CODE,
+  TICKET_SUBPROTOCOL,
+  WS_CLOSE_REASON_REVOKED,
+  WS_CLOSE_REASON_TICKET_INVALID,
 } from "@corral/protocol/handshake";
 import { RPC_PATH } from "@corral/protocol/rpc";
 import { configFilePath, resolveConfigDir } from "@corral/protocol/server-endpoint";
@@ -19,10 +23,11 @@ import {
   type AdmissionFactoryOptions,
   type AdmissionService,
 } from "../auth/admission.ts";
+import { createAuthHttpHandler, type PairRateLimitOptions } from "../auth/auth-http.ts";
 import { PairedDeviceStore } from "../auth/paired-devices.ts";
 import { buildPairingUrl, PairingCodeStore } from "../auth/pairing-codes.ts";
 import { PrincipalConnectionRegistry } from "../auth/principal-connection-registry.ts";
-import { WsTicketStore } from "../auth/ws-tickets.ts";
+import { WsTicketStore, type WsTicketTarget } from "../auth/ws-tickets.ts";
 import { ModelPreferencesStore } from "../models/model-preferences.ts";
 import { ModelCatalogService } from "../models/model-catalog.ts";
 import { ChatService } from "../chat/chat-service.ts";
@@ -119,6 +124,8 @@ export function startServer(options: {
   claudeSdk?: ClaudeSdk;
   /** Test barrier for the reserved OpenCode terminal launch. */
   beforeOpenCodeTerminal?: (sessionId: string) => Promise<void>;
+  /** Test seam for `POST /auth/pair` rate limiting; production uses 10 attempts per 5 minutes. */
+  pairRateLimit?: PairRateLimitOptions;
   /**
    * Test seam: builds the run's admission service once the per-run capability exists. Production
    * omits it; a suite uses it for synthetic principals and to hold the service for revocation.
@@ -304,15 +311,31 @@ export function startServer(options: {
       modelCatalog,
     }),
   );
+  const handleAuthHttp = createAuthHttpHandler({
+    serverId,
+    publicUrl,
+    clientPort: () => clientPort,
+    admission,
+    devices,
+    pairingCodes,
+    tickets,
+    pairRateLimit: options.pairRateLimit,
+  });
   // The client listener is the only address a browser, tunnel or LAN peer can reach: it serves the
-  // static app and the capability-gated WebSockets, never the agent callbacks.
+  // auth routes, the static app, and the authenticated WebSockets, never the agent callbacks.
   const clientHttp = createServer((request, response) => {
+    if (handleAuthHttp(request, response)) return;
     serveStaticWeb(request, response, webDir);
   });
   // The agent listener is loopback-only and unadvertised; agent processes learn its origin through
   // their launch environment, and nothing else is routed here.
   const agentHttp = createServer((request, response) => {
-    const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+    const parsedUrl = parseRequestUrl(request.url, "http://localhost");
+    if (parsedUrl === null) {
+      response.writeHead(400).end();
+      return;
+    }
+    const pathname = parsedUrl.pathname;
     if (pathname === MCP_PATH) {
       handleMcpRequest(request, response, sessionTools).catch(() => {
         if (!response.headersSent) response.writeHead(500);
@@ -340,9 +363,12 @@ export function startServer(options: {
   });
   const wss = new WebSocketServer({
     noServer: true,
-    // Negotiate only the marker, so the token is not echoed in the handshake response.
-    handleProtocols: (protocols) =>
-      protocols.has(CAPABILITY_SUBPROTOCOL) ? CAPABILITY_SUBPROTOCOL : false,
+    // Negotiate only the marker, so the capability or ticket token is never echoed in the response.
+    handleProtocols: (protocols) => {
+      if (protocols.has(CAPABILITY_SUBPROTOCOL)) return CAPABILITY_SUBPROTOCOL;
+      if (protocols.has(TICKET_SUBPROTOCOL)) return TICKET_SUBPROTOCOL;
+      return false;
+    },
   });
 
   // A half-open socket (a sleeping laptop, a dead tunnel) otherwise occupies its principal and
@@ -363,28 +389,14 @@ export function startServer(options: {
   }, wsPingIntervalMs);
   heartbeat.unref();
 
-  clientHttp.on("upgrade", (request, socket, head) => {
-    const offered = parseOfferedCapability(
-      subprotocolsOf(request.headers["sec-websocket-protocol"]),
-    );
-    if (!offered.hasMarker) {
-      // Before routing, so a probe that never names the capability learns nothing about paths.
-      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-      return;
-    }
-    const principal = admission.admitCapability(offered.token ?? "");
-    if (principal === null) {
-      // A marker with a bad token upgrades only to close 4002: browsers cannot read an HTTP
-      // rejection of an upgrade, and routing before this check would leak a terminal-id oracle.
-      wss.handleUpgrade(request, socket, head, (ws) => ws.close(CAPABILITY_REFUSED_CLOSE_CODE));
-      return;
-    }
-    const url = new URL(request.url ?? "/", "ws://localhost");
-    const route = routeOf(url.pathname);
-    if (!route) {
-      socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
-      return;
-    }
+  function completeUpgrade(
+    request: Parameters<WebSocketServer["handleUpgrade"]>[0],
+    socket: Parameters<WebSocketServer["handleUpgrade"]>[1],
+    head: Parameters<WebSocketServer["handleUpgrade"]>[2],
+    url: URL,
+    route: Route,
+    principal: Principal,
+  ): void {
     wss.handleUpgrade(request, socket, head, (ws) => {
       const mismatch = checkProtocolVersion(url);
       if (mismatch) {
@@ -393,7 +405,7 @@ export function startServer(options: {
       }
       // Re-check before tracking: a revocation may land between admission and this callback.
       if (admission.resolvePrincipal(principal.id) === null) {
-        ws.close(CAPABILITY_REFUSED_CLOSE_CODE);
+        ws.close(CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_REVOKED);
         return;
       }
       const state = { alive: true };
@@ -420,6 +432,64 @@ export function startServer(options: {
       const untrack = registry.track(principal.id, ws, detach);
       ws.once("close", untrack);
     });
+  }
+
+  clientHttp.on("upgrade", (request, socket, head) => {
+    const offered = parseOfferedCredential(
+      subprotocolsOf(request.headers["sec-websocket-protocol"]),
+    );
+    if (!offered.hasMarker) {
+      // Before routing, so a probe that never names a credential learns nothing about paths.
+      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    if (offered.kind === "capability") {
+      const principal = admission.admitCapability(offered.token ?? "");
+      if (principal === null) {
+        // A marker with a bad token upgrades only to close 4002: browsers cannot read an HTTP
+        // rejection of an upgrade, and routing before this check would leak a terminal-id oracle.
+        wss.handleUpgrade(request, socket, head, (ws) => ws.close(CAPABILITY_REFUSED_CLOSE_CODE));
+        return;
+      }
+      const url = parseRequestUrl(request.url, "ws://localhost");
+      if (url === null) {
+        socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        return;
+      }
+      const route = routeOf(url.pathname);
+      if (!route) {
+        socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
+        return;
+      }
+      completeUpgrade(request, socket, head, url, route, principal);
+      return;
+    }
+
+    const url = parseRequestUrl(request.url, "ws://localhost");
+    if (url === null) {
+      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    const route = routeOf(url.pathname);
+    // Any non-route path can never match a valid ticket target; close 4002 without touching the
+    // ticket store so unauthenticated probes cannot distinguish route shapes and real tickets are
+    // never burned.
+    if (!offered.token || !route) {
+      wss.handleUpgrade(request, socket, head, (ws) =>
+        ws.close(CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_TICKET_INVALID),
+      );
+      return;
+    }
+    const expectedTarget: WsTicketTarget =
+      route.kind === "rpc" ? "rpc" : `terminal:${route.terminalId}`;
+    const principal = admission.admitWsTicket(offered.token, expectedTarget);
+    if (principal === null) {
+      wss.handleUpgrade(request, socket, head, (ws) =>
+        ws.close(CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_TICKET_INVALID),
+      );
+      return;
+    }
+    completeUpgrade(request, socket, head, url, route, principal);
   });
 
   let closing: Promise<void> | undefined;
@@ -503,6 +573,14 @@ export function loopbackHost(host: string): string {
   if (host === "" || host === "0.0.0.0") return "127.0.0.1";
   if (host === "::") return "[::1]";
   return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+}
+
+function parseRequestUrl(raw: string | undefined, base: string): URL | null {
+  try {
+    return new URL(raw ?? "/", base);
+  } catch {
+    return null;
+  }
 }
 
 type Route = { kind: "rpc" } | { kind: "terminal-stream"; terminalId: string };
