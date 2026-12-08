@@ -1,16 +1,26 @@
 import {
+  checkAuthSession,
+  redeemPairingCode,
+  type TicketServerTarget,
+} from "@corral/client/auth-client";
+import {
   resolveServerTarget,
   SERVER_TARGET_STORAGE_KEY,
   serverTargetFailure,
 } from "@corral/client/bootstrap";
-import { createCorralClient } from "@corral/client/corral-client";
+import { createCorralClient, type CorralClient } from "@corral/client/corral-client";
+import { installMobileWakeup } from "@corral/client/mobile-wakeup";
+import { resolveServerUrl } from "@corral/client/server-url";
 import type { ServerTarget } from "@corral/protocol/server-target";
 import type { DesktopBridge } from "@corral/protocol/desktop-bridge";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 // oxlint-disable-next-line import/no-unassigned-import -- the Tailwind entry and design tokens
 import "./global.css";
+import { formatPairingError, PairingScreen } from "../modules/connection/pairing-screen.tsx";
 import { putCapabilityInHash, StartupNotice } from "../modules/connection/startup-notice.tsx";
 import { App } from "./app.tsx";
+import { selectBootstrapMode, takePairingCodeFromHash } from "./remote-bootstrap.ts";
 
 declare global {
   interface Window {
@@ -34,21 +44,104 @@ const storage = {
     window.sessionStorage.setItem(SERVER_TARGET_STORAGE_KEY, JSON.stringify(target)),
 };
 
+function applyHash(hash: string): void {
+  window.history.replaceState(
+    null,
+    "",
+    `${window.location.pathname}${window.location.search}${hash}`,
+  );
+}
+
 function readTarget(): Promise<ServerTarget> {
   return resolveServerTarget({
     location: window.location,
     bridge: window.corral,
     storage,
-    applyHash: (hash) =>
-      window.history.replaceState(
-        null,
-        "",
-        `${window.location.pathname}${window.location.search}${hash}`,
-      ),
+    applyHash,
   });
 }
 
-async function start() {
+function createRemoteClient(): CorralClient {
+  const server: TicketServerTarget = {
+    url: resolveServerUrl(window.location),
+    auth: { kind: "ticket", httpOrigin: window.location.origin },
+  };
+  return createCorralClient({ server });
+}
+
+function RemoteApp({
+  initialClient,
+  initialError,
+}: {
+  initialClient?: CorralClient | undefined;
+  initialError?: string | undefined;
+}) {
+  const [client, setClient] = useState<CorralClient | undefined>(initialClient);
+
+  useEffect(() => {
+    if (client === undefined) return undefined;
+    // Do not dispose on `pagehide`: mobile bfcache fires `pagehide` before `pageshow`,
+    // and `installMobileWakeup` listens to `pageshow` to recover the socket on return.
+    return installMobileWakeup({
+      client,
+      target: window,
+      document,
+    });
+  }, [client]);
+
+  if (client !== undefined) {
+    return <App client={client} />;
+  }
+
+  return (
+    <PairingScreen
+      httpOrigin={window.location.origin}
+      initialError={initialError}
+      onPaired={() => {
+        window.sessionStorage.removeItem(SERVER_TARGET_STORAGE_KEY);
+        setClient(createRemoteClient());
+      }}
+    />
+  );
+}
+
+async function startRemote(): Promise<void> {
+  const origin = window.location.origin;
+  const fromHash = takePairingCodeFromHash(window.location.hash);
+  if (fromHash.code !== undefined) {
+    // Strip the one-use code from the visible URL and history before redeeming it.
+    applyHash(fromHash.hash);
+    try {
+      await redeemPairingCode(origin, { code: fromHash.code });
+      window.sessionStorage.removeItem(SERVER_TARGET_STORAGE_KEY);
+      createRoot(root).render(<RemoteApp initialClient={createRemoteClient()} />);
+    } catch (error) {
+      createRoot(root).render(<RemoteApp initialError={formatPairingError(error)} />);
+    }
+    return;
+  }
+
+  const session = await checkAuthSession(origin);
+  if (session.authenticated) {
+    createRoot(root).render(<RemoteApp initialClient={createRemoteClient()} />);
+  } else {
+    createRoot(root).render(<RemoteApp />);
+  }
+}
+
+async function start(): Promise<void> {
+  const mode = selectBootstrapMode({
+    hasBridge: window.corral !== undefined,
+    search: window.location.search,
+    hash: window.location.hash,
+    hasStoredTarget: window.sessionStorage.getItem(SERVER_TARGET_STORAGE_KEY) !== null,
+  });
+
+  if (mode === "remote") {
+    await startRemote();
+    return;
+  }
+
   const server = await readTarget();
   const client = createCorralClient({
     server,

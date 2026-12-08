@@ -45,6 +45,7 @@ export { MediaPreview, type MediaSource } from "./media-preview.tsx";
 export { Textarea } from "./textarea.tsx";
 export { ComposerSurface, ComposerToolbar } from "./composer.tsx";
 export { ProgressRing, type ProgressRingTone } from "./progress-ring.tsx";
+export { QrCode } from "./qr-code.tsx";
 export {
   Popover,
   PopoverButton,

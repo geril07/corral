@@ -194,6 +194,12 @@ const AUTHORED_ITEMS: readonly SettingsSearchItem[] = [
     aliases: ["leader", "prefix"],
   },
   {
+    id: "settings-devices-pair",
+    title: "Paired devices",
+    section: "devices",
+    aliases: ["pair", "qr", "remote", "revoke", "sign out"],
+  },
+  {
     id: "settings-profiles-list",
     title: "Launch profiles",
     section: "profiles",

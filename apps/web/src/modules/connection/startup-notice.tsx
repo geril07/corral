@@ -1,3 +1,4 @@
+import { isTicketServerTarget } from "@corral/client/auth-client";
 import { CAPABILITY_HASH_PARAM, type ServerTargetFailure } from "@corral/client/bootstrap";
 import type { ConnectionState } from "@corral/client/connection-state";
 import { isCapabilityToken, PROTOCOL_VERSION } from "@corral/protocol/handshake";
@@ -29,7 +30,9 @@ export type NoticeProblem =
       serverUrl?: string | undefined;
     }
   | { kind: "invalid-capability"; detail?: string | undefined; serverUrl?: string | undefined }
-  | { kind: "protocol-mismatch"; serverProtocolVersion: number | undefined };
+  | { kind: "protocol-mismatch"; serverProtocolVersion: number | undefined }
+  | { kind: "pairing-required"; serverUrl?: string | undefined }
+  | { kind: "forbidden"; serverUrl?: string | undefined };
 
 export type NoticeHost = "browser" | "desktop";
 
@@ -184,7 +187,12 @@ function bootContent(failure: ServerTargetFailure | undefined, message: string):
   }
 }
 
-function describeProblem(problem: NoticeProblem, host: NoticeHost, now: number): NoticeContent {
+function describeProblem(
+  problem: NoticeProblem,
+  host: NoticeHost,
+  now: number,
+  ticketAuth = false,
+): NoticeContent {
   switch (problem.kind) {
     case "boot":
       return bootContent(problem.failure, problem.message);
@@ -193,7 +201,7 @@ function describeProblem(problem: NoticeProblem, host: NoticeHost, now: number):
         heading: "Connecting to the server",
         cause: `Corral is opening a connection to ${problem.serverUrl ?? "the server"}.`,
         status: `Attempt ${problem.attempt} · ${formatElapsed(now, problem.startedAt)}`,
-        field: host === "browser",
+        field: host === "browser" && !ticketAuth,
       };
     case "unreachable":
       return {
@@ -201,10 +209,10 @@ function describeProblem(problem: NoticeProblem, host: NoticeHost, now: number):
         cause: `Corral could not open a connection to ${problem.serverUrl ?? "the server"}.`,
         status: `Attempt ${problem.attempt} · ${formatElapsed(now, problem.startedAt)}`,
         hint:
-          host === "browser"
+          host === "browser" && !ticketAuth
             ? "If the server restarted, paste the capability it published in endpoint.json, or retry."
             : undefined,
-        field: host === "browser",
+        field: host === "browser" && !ticketAuth,
       };
     case "capability-refused":
       return {
@@ -241,6 +249,18 @@ function describeProblem(problem: NoticeProblem, host: NoticeHost, now: number):
           host === "desktop"
             ? "Stop that server and start the app again. It was left running, so its sessions are untouched."
             : undefined,
+        field: false,
+      };
+    case "pairing-required":
+      return {
+        heading: "Pairing required",
+        cause: "This device is not paired with the server.",
+        field: false,
+      };
+    case "forbidden":
+      return {
+        heading: "Access forbidden",
+        cause: "The server refused this connection.",
         field: false,
       };
     default:
@@ -352,6 +372,12 @@ const RECOVERY_PROBLEM = (connection: ConnectionState, serverUrl: string): Notic
   if (connection.status === "invalid-capability") {
     return { kind: "invalid-capability", detail: connection.detail, serverUrl };
   }
+  if (connection.status === "pairing-required") {
+    return { kind: "pairing-required", serverUrl };
+  }
+  if (connection.status === "forbidden") {
+    return { kind: "forbidden", serverUrl };
+  }
   return {
     kind: "unreachable",
     attempt: "attempt" in connection ? connection.attempt : 0,
@@ -376,9 +402,15 @@ export function ConnectionRecoveryDialog({
     if (connection.status === "connected") onClose();
   }, [connection.status, onClose]);
   const host: NoticeHost = isDesktopHost() ? "desktop" : "browser";
+  const ticketAuth = isTicketServerTarget(client.server);
   const problem = RECOVERY_PROBLEM(connection, client.server.url);
-  const content = describeProblem(problem, host, now);
-  const retry = host === "desktop" || problem.kind === "unreachable";
+  const content = describeProblem(problem, host, now, ticketAuth);
+  const terminal = problem.kind === "forbidden" || problem.kind === "pairing-required";
+  const retry =
+    !terminal &&
+    (host === "desktop" ||
+      problem.kind === "unreachable" ||
+      (ticketAuth && problem.kind === "connecting"));
   return (
     <TaskDialog
       title={content.heading}
