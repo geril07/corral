@@ -1,7 +1,9 @@
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
-import { defineConfig } from "vite-plus";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { defineConfig, type ProxyOptions } from "vite-plus";
 import { playwright } from "vite-plus/test/browser-playwright";
 import { createGitRepo, createGitRepoWithRemote } from "./test/git-repos.ts";
 import { runGitIn } from "./test/run-git.ts";
@@ -13,9 +15,78 @@ import { writeRepoFile } from "./test/repo-files.ts";
 import { agentLaunches, serverEnv } from "./test/server-agents.ts";
 import { WeightedShardSequencer } from "./test/weighted-shard-sequencer.ts";
 
+const DEV_PROXY_PATHS = ["/auth", "/rpc", "/terminals"] as const;
+
+/** `ws(s)` endpoint URLs become `http(s)` origins because the proxy dials HTTP. */
+function normalizeTarget(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw.length === 0) return undefined;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  const protocol =
+    url.protocol === "ws:" ? "http:" : url.protocol === "wss:" ? "https:" : url.protocol;
+  if (protocol !== "http:" && protocol !== "https:") return undefined;
+  url.protocol = protocol;
+  return url.origin;
+}
+
+function readEndpointTarget(stateDir: string): string | undefined {
+  try {
+    const value: unknown = JSON.parse(readFileSync(join(stateDir, "endpoint.json"), "utf8"));
+    if (typeof value !== "object" || value === null || !("url" in value)) return undefined;
+    return typeof value.url === "string" ? normalizeTarget(value.url) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+interface DynamicProxyOptions extends Omit<ProxyOptions, "target"> {
+  /** Read per request; undefined until the server has published its endpoint. */
+  readonly target: string | undefined;
+}
+
+/**
+ * `pnpm dev` starts the server and Vite together, and the server's watch restart publishes a new
+ * random port, so the endpoint is read per proxied request instead of once while loading config.
+ */
+function devProxy(): Record<string, ProxyOptions> | undefined {
+  const configuredTarget = normalizeTarget(process.env["CORRAL_PROXY_TARGET"]);
+  if (process.env["CORRAL_PROXY_TARGET"] !== undefined && configuredTarget === undefined) {
+    throw new Error("CORRAL_PROXY_TARGET must be an http(s) or ws(s) URL");
+  }
+  const stateDir = process.env["CORRAL_STATE_DIR"];
+  if (configuredTarget === undefined && stateDir === undefined) return undefined;
+  const resolveTarget =
+    configuredTarget === undefined ? () => readEndpointTarget(stateDir!) : () => configuredTarget;
+
+  const entries = DEV_PROXY_PATHS.map((path) => {
+    const options: DynamicProxyOptions = {
+      get target(): string | undefined {
+        return resolveTarget();
+      },
+      // Keeping the browser's Host lets the server's same-origin check accept proxied /auth
+      // calls; changeOrigin would rewrite it to the server's random port.
+      changeOrigin: false,
+      ...(path === "/auth" ? {} : { ws: true }),
+    };
+    return [path, options] as const;
+  });
+  // exactOptionalPropertyTypes cannot express a target getter that yields undefined until the
+  // endpoint appears; http-proxy treats that like an absent target and reports the request as
+  // failed.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see the getter comment above
+  return Object.fromEntries(entries) as Record<string, ProxyOptions>;
+}
+
+const proxy = devProxy();
+
 export default defineConfig({
   // Relative asset paths so Electron can load the build from a file:// URL.
   base: "./",
+  ...(proxy === undefined ? {} : { server: { proxy } }),
   // New primitive entry points must be prebundled to avoid a test reload splitting React.
   optimizeDeps: {
     include: [
