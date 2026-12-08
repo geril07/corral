@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 
@@ -128,16 +128,35 @@ export const DATABASE_FILE = "corral.db";
 
 /** Opens `<dataDir>/corral.db`, creating the directory and bringing the schema up to date. */
 export function openDatabase(dataDir: string): DatabaseSync {
-  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  // `mode` on mkdir is filtered by the umask and ignored for an existing directory; the fixed mode
+  // is what keeps a later file private even when the directory was created world-readable.
+  chmodSync(dataDir, 0o700);
   const db = new DatabaseSync(join(dataDir, DATABASE_FILE));
   try {
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
     migrate(db, MIGRATIONS);
-    return db;
   } catch (error) {
     db.close();
     throw error;
   }
+  // The database carries tasks, prompts and private launch data. SQLite creates the main and WAL
+  // files with the umask, so set the owner-only mode after they exist; a file SQLite did not
+  // create (no `-shm` yet) is simply absent.
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const file = join(dataDir, DATABASE_FILE + suffix);
+    try {
+      chmodSync(file, 0o600);
+    } catch (error) {
+      if (!isErrno(error, "ENOENT")) throw error;
+    }
+  }
+  return db;
+}
+
+/** Whether `error` is the named filesystem errno, without asserting its shape. */
+function isErrno(error: unknown, code: string): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === code;
 }
 
 export function migrate(db: DatabaseSync, migrations: readonly Migration[]): void {

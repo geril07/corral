@@ -29,7 +29,7 @@ interface Answer {
 }
 
 function mcpUrl(): string {
-  return `${server.url.replace(/^ws/, "http")}/mcp`;
+  return `${server.agentUrl}/mcp`;
 }
 
 function callTool(

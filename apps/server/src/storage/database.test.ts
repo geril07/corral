@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -6,7 +7,7 @@ import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import type { Task } from "@corral/protocol/rpc";
 import { SessionStore } from "../sessions/session-store.ts";
 import { TaskStore } from "../tasks/task-store.ts";
-import { MIGRATIONS, migrate, openDatabase, schemaVersion } from "./database.ts";
+import { DATABASE_FILE, MIGRATIONS, migrate, openDatabase, schemaVersion } from "./database.ts";
 
 let dataDir: string;
 beforeEach(async () => {
@@ -26,6 +27,14 @@ test("a new database gets every migration and survives being opened again with i
   expect(second.prepare("SELECT id FROM projects").all()).toEqual([{ id: "p" }]);
   expect(schemaVersion(second)).toBe(MIGRATIONS.length);
   second.close();
+});
+
+test("the data directory and database are owner-only", () => {
+  const directory = join(dataDir, "private");
+  const db = openDatabase(directory);
+  expect(statSync(directory).mode & 0o777).toBe(0o700);
+  expect(statSync(join(directory, DATABASE_FILE)).mode & 0o777).toBe(0o600);
+  db.close();
 });
 
 test("a session row from before launch directories keeps its task's workspace as its own", () => {

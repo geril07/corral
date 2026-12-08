@@ -10,7 +10,7 @@ import { configFilePath, resolveConfigDir } from "@corral/protocol/server-endpoi
 import { statusReportPath } from "@corral/protocol/status-report";
 import { RPCHandler } from "@orpc/server/ws";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -54,11 +54,20 @@ import type { TaskSettings } from "../tasks/task-settings.ts";
 import { TaskStore } from "../tasks/task-store.ts";
 import { TerminalRegistry } from "../terminals/terminal-registry.ts";
 import { newCapability } from "./capability.ts";
+import { parsePublicUrl } from "./public-url.ts";
 import { createRpcRouter } from "./rpc-router.ts";
+import { DEFAULT_WEB_DIR, serveStaticWeb } from "./static-web.ts";
 import { serveTerminalStream } from "./terminal-stream-socket.ts";
+
+const DEFAULT_WS_PING_INTERVAL_MS = 25_000;
 
 export interface RunningServer {
   readonly url: string;
+  /**
+   * The loopback-only origin of the agent listener. Agent processes receive URLs on this origin,
+   * so a client listener bound to a LAN or tunnel address is never their destination.
+   */
+  readonly agentUrl: string;
   /** Per-run secret every client must present; clients get it from the endpoint file. */
   readonly capability: string;
   close(): Promise<void>;
@@ -72,6 +81,15 @@ export function startServer(options: {
   host: string;
   port: number;
   dataDir?: string;
+  /**
+   * The HTTPS origin a remote client will dial. Validated here so a malformed endpoint fails
+   * before the server listens; the pairing flow that publishes it is a later slice.
+   */
+  publicUrl?: string;
+  /** The built web client to serve; defaults to `apps/web/dist` beside this package. */
+  webDir?: string;
+  /** Server-initiated WebSocket liveness probe; tests shorten it. */
+  wsPingIntervalMs?: number;
   /** Task settings; A0 supplies the config-backed ones, tests may pass their own. */
   settings?: TaskSettings;
   /** The home directory `~` names; production uses the user's, tests pass their own. */
@@ -103,6 +121,12 @@ export function startServer(options: {
     registry: PrincipalConnectionRegistry;
   }) => AdmissionService;
 }): Promise<RunningServer> {
+  if (options.publicUrl !== undefined) parsePublicUrl(options.publicUrl);
+  const webDir = options.webDir ?? DEFAULT_WEB_DIR;
+  const wsPingIntervalMs = options.wsPingIntervalMs ?? DEFAULT_WS_PING_INTERVAL_MS;
+  if (!Number.isFinite(wsPingIntervalMs) || wsPingIntervalMs <= 0) {
+    throw new Error(`wsPingIntervalMs must be a positive number, got ${wsPingIntervalMs}`);
+  }
   const temporaryDataDir =
     options.dataDir === undefined ? mkdtempSync(join(tmpdir(), "corral-data-")) : undefined;
   const dataDir = options.dataDir ?? temporaryDataDir!;
@@ -187,8 +211,8 @@ export function startServer(options: {
       : { timeoutMs: options.modelCatalogTimeoutMs }),
     ...(options.claudeSdk === undefined ? {} : { claudeSdk: options.claudeSdk }),
   });
-  // Known once the server listens, which is before any session starts.
-  let httpOrigin = "";
+  // Known once the agent listener is bound, which is before any session starts.
+  let agentOrigin = "";
   let taskService: TaskService | undefined;
   const sessionTools = new AgentToolSessions({
     // Defined below, like `tasks` in the session service; a call arrives only after startup.
@@ -200,7 +224,7 @@ export function startServer(options: {
     },
     dataDir,
     home,
-    mcpUrl: () => (httpOrigin === "" ? "" : `${httpOrigin}${MCP_PATH}`),
+    mcpUrl: () => (agentOrigin === "" ? "" : `${agentOrigin}${MCP_PATH}`),
   });
   const sessions = new SessionService({
     store: sessionStore,
@@ -210,8 +234,8 @@ export function startServer(options: {
     ...(options.beforeOpenCodeTerminal === undefined
       ? {}
       : { beforeOpenCodeTerminal: options.beforeOpenCodeTerminal }),
-    statusUrl: (sessionId) => `${httpOrigin}${statusReportPath(sessionId)}`,
-    tuiIdentityUrl: (sessionId) => `${httpOrigin}${tuiIdentityPath(sessionId)}`,
+    statusUrl: (sessionId) => `${agentOrigin}${statusReportPath(sessionId)}`,
+    tuiIdentityUrl: (sessionId) => `${agentOrigin}${tuiIdentityPath(sessionId)}`,
     openCode: OpenCodeIntegration.install(dataDir),
     openCodeTuiIdentity: OpenCodeTuiIdentity.install(dataDir),
     openCodeServers,
@@ -264,7 +288,14 @@ export function startServer(options: {
       modelCatalog,
     }),
   );
-  const http = createServer((request, response) => {
+  // The client listener is the only address a browser, tunnel or LAN peer can reach: it serves the
+  // static app and the capability-gated WebSockets, never the agent callbacks.
+  const clientHttp = createServer((request, response) => {
+    serveStaticWeb(request, response, webDir);
+  });
+  // The agent listener is loopback-only and unadvertised; agent processes learn its origin through
+  // their launch environment, and nothing else is routed here.
+  const agentHttp = createServer((request, response) => {
     const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
     if (pathname === MCP_PATH) {
       handleMcpRequest(request, response, sessionTools).catch(() => {
@@ -298,7 +329,25 @@ export function startServer(options: {
       protocols.has(CAPABILITY_SUBPROTOCOL) ? CAPABILITY_SUBPROTOCOL : false,
   });
 
-  http.on("upgrade", (request, socket, head) => {
+  // A half-open socket (a sleeping laptop, a dead tunnel) otherwise occupies its principal and
+  // terminal attachment forever. A client that answers the protocol ping keeps the socket; one
+  // that misses a full interval is terminated on the next tick.
+  const liveness = new WeakMap<WebSocket, { alive: boolean }>();
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      const state = liveness.get(ws);
+      if (state === undefined) continue;
+      if (!state.alive) {
+        ws.terminate();
+        continue;
+      }
+      state.alive = false;
+      if (ws.readyState === ws.OPEN) ws.ping();
+    }
+  }, wsPingIntervalMs);
+  heartbeat.unref();
+
+  clientHttp.on("upgrade", (request, socket, head) => {
     const offered = parseOfferedCapability(
       subprotocolsOf(request.headers["sec-websocket-protocol"]),
     );
@@ -331,6 +380,11 @@ export function startServer(options: {
         ws.close(CAPABILITY_REFUSED_CLOSE_CODE);
         return;
       }
+      const state = { alive: true };
+      liveness.set(ws, state);
+      ws.on("pong", () => {
+        state.alive = true;
+      });
       if (route.kind === "rpc") {
         const untrack = registry.track(principal.id, ws);
         ws.once("close", untrack);
@@ -354,36 +408,74 @@ export function startServer(options: {
 
   let closing: Promise<void> | undefined;
   async function shutDown() {
+    clearInterval(heartbeat);
     config.close();
     modelPreferences.close();
     terminateAll(wss.clients);
-    http.closeAllConnections();
+    clientHttp.closeAllConnections();
+    agentHttp.closeAllConnections();
     await modelCatalog.close();
     await sessions.shutDown();
-    await Promise.all([terminals.closeAll(), new Promise((done) => http.close(done))]);
+    await Promise.all([terminals.closeAll(), closeListener(clientHttp), closeListener(agentHttp)]);
     database.close();
     if (temporaryDataDir) rmSync(temporaryDataDir, { recursive: true, force: true });
   }
 
   return new Promise((resolve, reject) => {
-    http.once("error", (error) => {
+    let settled = false;
+    let listening = 0;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(heartbeat);
+      config.close();
       modelPreferences.close();
+      terminateAll(wss.clients);
+      clientHttp.closeAllConnections();
+      agentHttp.closeAllConnections();
+      void closeListener(clientHttp);
+      void closeListener(agentHttp);
       database.close();
+      if (temporaryDataDir) rmSync(temporaryDataDir, { recursive: true, force: true });
       reject(error);
-    });
-    http.listen(options.port, options.host, () => {
-      const address = http.address();
-      if (address === null || typeof address === "string")
-        throw new Error(`unexpected address ${address}`);
-      httpOrigin = `http://${loopbackHost(options.host)}:${address.port}`;
+    };
+    const start = () => {
+      if (settled) return;
+      listening += 1;
+      if (listening < 2) return;
+      const clientPort = portOf(clientHttp);
+      const agentPort = portOf(agentHttp);
+      if (clientPort === undefined || agentPort === undefined) {
+        fail(new Error("one of the HTTP listeners reported no bound port"));
+        return;
+      }
+      settled = true;
+      agentOrigin = `http://127.0.0.1:${agentPort}`;
       sessions.restore();
       resolve({
-        url: `ws://${loopbackHost(options.host)}:${address.port}`,
+        url: `ws://${loopbackHost(options.host)}:${clientPort}`,
+        agentUrl: agentOrigin,
         capability,
         close: () => (closing ??= shutDown()),
       });
-    });
+    };
+    clientHttp.once("error", fail);
+    agentHttp.once("error", fail);
+    agentHttp.listen(0, "127.0.0.1", start);
+    clientHttp.listen(options.port, options.host, start);
   });
+}
+
+function portOf(server: Server): number | undefined {
+  const address = server.address();
+  return address === null || typeof address === "string" ? undefined : address.port;
+}
+
+function closeListener(server: Server): Promise<void> {
+  // `close` also aborts a listen still waiting for its callback; it reports
+  // ERR_SERVER_NOT_RUNNING to the callback instead of throwing, which is exactly the cleanup
+  // wanted after the other listener failed to bind.
+  return new Promise((done) => server.close(() => done()));
 }
 
 /**

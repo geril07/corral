@@ -183,7 +183,7 @@ test("the HTTP channel takes a report from the agent's launch and nothing else",
   const { api, session, watcher, launch } = await startAgent("opencode");
   const agent = (await launch())!;
   const url = new URL(agent.env.CORRAL_STATUS_URL!);
-  expect(url.origin).toBe(`http://${new URL(server.url.replace("ws:", "http:")).host}`);
+  expect(url.origin).toBe(server.agentUrl);
   expect(url.pathname).toBe(`/sessions/${session.id}/status`);
 
   await watcher.until((status) => status?.state === "idle", "the native status snapshot");

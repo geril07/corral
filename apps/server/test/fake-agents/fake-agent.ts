@@ -142,6 +142,7 @@ if (logFile) {
     env: {
       CORRAL_SESSION_ID: process.env["CORRAL_SESSION_ID"],
       CORRAL_TASK_ID: process.env["CORRAL_TASK_ID"],
+      CORRAL_MCP_URL: process.env["CORRAL_MCP_URL"],
       CORRAL_STATUS_URL: process.env["CORRAL_STATUS_URL"],
       CORRAL_STATUS_TOKEN: process.env["CORRAL_STATUS_TOKEN"],
       CORRAL_TUI_IDENTITY_URL: process.env["CORRAL_TUI_IDENTITY_URL"],
