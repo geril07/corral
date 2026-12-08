@@ -197,7 +197,13 @@ const AUTHORED_ITEMS: readonly SettingsSearchItem[] = [
     id: "settings-devices-pair",
     title: "Paired devices",
     section: "devices",
-    aliases: ["pair", "qr", "remote", "revoke", "sign out"],
+    aliases: ["pair", "qr", "remote", "revoke", "sign out", "rename", "device name"],
+  },
+  {
+    id: "settings-devices-listen",
+    title: "Server access",
+    section: "devices",
+    aliases: ["domain", "https", "access", "lan", "tailscale", "listening", "public url"],
   },
   {
     id: "settings-profiles-list",

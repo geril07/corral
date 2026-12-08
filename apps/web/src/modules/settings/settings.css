@@ -299,6 +299,42 @@
   gap: 8px;
 }
 
+/* A device list's inline domain entry: the field takes the row, the action keeps its width. */
+.settings-domain-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: 8px;
+}
+
+.settings-domain-add > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-domain-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-domain-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-domain-row > code {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  color: var(--visual-text-muted);
+}
+
 /* The module owns the select's box; the trigger stretches to it. */
 .settings-select {
   display: grid;
