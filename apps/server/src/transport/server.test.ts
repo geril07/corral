@@ -120,7 +120,7 @@ test("a socket without the capability is refused before any route is chosen", as
 
 test("a marker with a missing token upgrades only to close 4002 before any route", async () => {
   const missingToken = await closeOf(
-    `${server.url}/terminal/does-not-exist?protocol=${PROTOCOL_VERSION}`,
+    `${server.url}/terminals/does-not-exist?protocol=${PROTOCOL_VERSION}`,
     [CAPABILITY_SUBPROTOCOL],
   );
 

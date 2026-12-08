@@ -12,25 +12,28 @@ const NORMAL_CLOSE = 1000;
 const POLICY_VIOLATION_CLOSE = 1008;
 const FORBIDDEN_REASON = "FORBIDDEN";
 
-/** Speaks the terminal stream protocol over `ws` for one attached client. */
+/**
+ * Speaks the terminal stream protocol over `ws` for one attached client. Returns the teardown, so a
+ * revocation can detach the attachment before the close handshake completes.
+ */
 export function serveTerminalStream(
   ws: WebSocket,
   session: TerminalSession | undefined,
   principalId: string,
   admission: AdmissionService,
-): void {
+): () => void {
   const principal = admission.resolvePrincipal(principalId);
   if (principal === null) {
     ws.close(CAPABILITY_REFUSED_CLOSE_CODE);
-    return;
+    return () => undefined;
   }
   if (!admission.hasScope(principal, "terminal:read")) {
     ws.close(POLICY_VIOLATION_CLOSE, FORBIDDEN_REASON);
-    return;
+    return () => undefined;
   }
   if (!session) {
     ws.close(TERMINAL_NOT_FOUND_CLOSE_CODE);
-    return;
+    return () => undefined;
   }
 
   const sendMessage = (message: ServerTerminalMessage) => {
@@ -61,22 +64,35 @@ export function serveTerminalStream(
       ws.close(POLICY_VIOLATION_CLOSE, FORBIDDEN_REASON);
       return false;
     };
+    const canRead = () => {
+      if (admission.hasScope(current, "terminal:read")) return true;
+      ws.close(POLICY_VIOLATION_CLOSE, FORBIDDEN_REASON);
+      return false;
+    };
     if (isBinary) {
       if (canWrite()) attachment.input(toBytes(data));
       return;
     }
     const message = parseClientMessage(new TextDecoder().decode(toBytes(data)));
-    if (!message) {
+    if (message === undefined) {
       ws.close(POLICY_VIOLATION_CLOSE, "invalid message");
     } else if (message.type === "resize") {
       // Resize mutates the PTY every attached viewer sees, so it needs the write scope.
       if (canWrite()) attachment.resize(message.size);
-    } else {
+    } else if (message.type === "ack") {
       // An ack is a reader's flow-control receipt; it needs only the read scope.
-      attachment.ack(message.bytes);
+      if (canRead()) attachment.ack(message.bytes);
     }
   });
-  ws.on("close", () => attachment.detach());
+
+  let detached = false;
+  const detach = () => {
+    if (detached) return;
+    detached = true;
+    attachment.detach();
+  };
+  ws.on("close", detach);
+  return detach;
 }
 
 function parseClientMessage(text: string): ClientTerminalMessage | undefined {

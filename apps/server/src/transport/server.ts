@@ -331,13 +331,24 @@ export function startServer(options: {
         ws.close(CAPABILITY_REFUSED_CLOSE_CODE);
         return;
       }
-      const untrack = registry.track(principal.id, ws);
-      ws.once("close", untrack);
       if (route.kind === "rpc") {
+        const untrack = registry.track(principal.id, ws);
+        ws.once("close", untrack);
+        // `RPCHandler` exposes no abort hook; its peer aborts in-flight requests when the Close
+        // frame lands, which is prompt enough for a cooperative client.
         void rpc.upgrade(ws, { context: { principalId: principal.id } });
-      } else {
-        serveTerminalStream(ws, terminals.get(route.terminalId), principal.id, admission);
+        return;
       }
+      const detach = serveTerminalStream(
+        ws,
+        terminals.get(route.terminalId),
+        principal.id,
+        admission,
+      );
+      // The stream's teardown is also its revocation hook: a stalled peer that ignores the Close
+      // frame must not keep the attachment for `ws`'s close timeout.
+      const untrack = registry.track(principal.id, ws, detach);
+      ws.once("close", untrack);
     });
   });
 
