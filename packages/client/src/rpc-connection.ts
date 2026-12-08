@@ -1,15 +1,16 @@
-import { capabilityProtocols, protocolUrl } from "@corral/protocol/handshake";
+import { capabilityProtocols, protocolUrl, ticketProtocols } from "@corral/protocol/handshake";
 import type { ServerTarget } from "@corral/protocol/server-target";
 import { RPC_PATH, type Contract } from "@corral/protocol/rpc";
 import { createORPCClient, type ClientContext } from "@orpc/client";
 import { RPCLink } from "@orpc/client/websocket";
 import type { ContractRouterClient } from "@orpc/contract";
+import { isTicketServerTarget, requestWsTicket, type ClientServerTarget } from "./auth-client.ts";
 import type { ConnectionState } from "./connection-state.ts";
 import { ReconnectingSocket, type Backoff, type CreateSocket } from "./reconnecting-socket.ts";
 import { Store, type ReadableStore } from "./store.ts";
 
 export interface RpcConnectionOptions {
-  server: ServerTarget;
+  server: ClientServerTarget;
   /** Re-read before each attempt; a restarted server has a new capability. */
   refreshServer?: (() => Promise<ServerTarget | undefined>) | undefined;
   backoff?: Backoff;
@@ -22,6 +23,8 @@ export interface RpcConnection {
   readonly api: ContractRouterClient<Contract>;
   /** Retry now, e.g. after the user supplies a new capability. */
   retry(): void;
+  /** Tear down any live/stalled socket and reconnect immediately. */
+  forceReconnect(): void;
   close(): void;
 }
 
@@ -35,33 +38,63 @@ export function connectRpc(options: RpcConnectionOptions): RpcConnection {
   let link: RPCLink<ClientContext> | undefined;
 
   const refreshServer = options.refreshServer;
-  const socket = new ReconnectingSocket({
-    url: protocolUrl(options.server.url, RPC_PATH),
-    protocols: capabilityProtocols(options.server.capability),
-    ...(refreshServer === undefined
-      ? {}
-      : {
+  const server = options.server;
+  const socket = new ReconnectingSocket(
+    isTicketServerTarget(server)
+      ? {
+          url: protocolUrl(server.url, RPC_PATH),
+          protocols: [],
+          authMode: "ticket",
           refreshEndpoint: async () => {
-            const target = await refreshServer();
-            return target === undefined
-              ? undefined
-              : {
-                  url: protocolUrl(target.url, RPC_PATH),
-                  protocols: capabilityProtocols(target.capability),
-                };
+            const { ticket } = await requestWsTicket(
+              server.auth.httpOrigin,
+              { target: "rpc" },
+              server.auth.fetch,
+            );
+            return {
+              url: protocolUrl(server.url, RPC_PATH),
+              protocols: ticketProtocols(ticket),
+            };
           },
-        }),
-    backoff: options.backoff,
-    createSocket: options.createSocket,
-    onState: (next) => state.set(next),
-    onOpen: (opened) => {
-      link = new RPCLink({ websocket: opened });
-    },
-    onClose: () => {
-      link = undefined;
-      return "retry";
-    },
-  });
+          backoff: options.backoff,
+          createSocket: options.createSocket,
+          onState: (next) => state.set(next),
+          onOpen: (opened) => {
+            link = new RPCLink({ websocket: opened });
+          },
+          onClose: () => {
+            link = undefined;
+            return "retry";
+          },
+        }
+      : {
+          url: protocolUrl(server.url, RPC_PATH),
+          protocols: capabilityProtocols(server.capability),
+          ...(refreshServer === undefined
+            ? {}
+            : {
+                refreshEndpoint: async () => {
+                  const target = await refreshServer();
+                  return target === undefined
+                    ? undefined
+                    : {
+                        url: protocolUrl(target.url, RPC_PATH),
+                        protocols: capabilityProtocols(target.capability),
+                      };
+                },
+              }),
+          backoff: options.backoff,
+          createSocket: options.createSocket,
+          onState: (next) => state.set(next),
+          onOpen: (opened) => {
+            link = new RPCLink({ websocket: opened });
+          },
+          onClose: () => {
+            link = undefined;
+            return "retry";
+          },
+        },
+  );
 
   const api = createORPCClient<ContractRouterClient<Contract>>({
     call: (path, input, callOptions) => {
@@ -70,5 +103,11 @@ export function connectRpc(options: RpcConnectionOptions): RpcConnection {
     },
   });
 
-  return { state, api, retry: () => socket.retry(), close: () => socket.close() };
+  return {
+    state,
+    api,
+    retry: () => socket.retry(),
+    forceReconnect: () => socket.forceReconnect(),
+    close: () => socket.close(),
+  };
 }

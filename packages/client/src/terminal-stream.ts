@@ -1,4 +1,4 @@
-import { capabilityProtocols, protocolUrl } from "@corral/protocol/handshake";
+import { capabilityProtocols, protocolUrl, ticketProtocols } from "@corral/protocol/handshake";
 import type { ServerTarget } from "@corral/protocol/server-target";
 import type { TerminalExit, TerminalSize } from "@corral/protocol/rpc";
 import {
@@ -7,6 +7,7 @@ import {
   terminalStreamPath,
   type ClientTerminalMessage,
 } from "@corral/protocol/terminal-stream";
+import { isTicketServerTarget, requestWsTicket, type ClientServerTarget } from "./auth-client.ts";
 import type { ConnectionState } from "./connection-state.ts";
 import { ReconnectingSocket, type Backoff, type CreateSocket } from "./reconnecting-socket.ts";
 import { Store, type ReadableStore } from "./store.ts";
@@ -27,7 +28,7 @@ export type TerminalStreamState =
   | { status: "not-found" };
 
 export interface TerminalStreamOptions {
-  server: ServerTarget;
+  server: ClientServerTarget;
   /** Re-read before each attempt; a restarted server has a new capability. */
   refreshServer?: (() => Promise<ServerTarget | undefined>) | undefined;
   terminalId: string;
@@ -78,33 +79,58 @@ export class TerminalStream {
     this.#options = options;
     this.#surface = options.surface;
     const refreshServer = options.refreshServer;
-    this.#connection = new ReconnectingSocket({
-      url: protocolUrl(options.server.url, terminalStreamPath(options.terminalId)),
-      protocols: capabilityProtocols(options.server.capability),
-      ...(refreshServer === undefined
-        ? {}
-        : {
-            refreshEndpoint: async () => {
-              const target = await refreshServer();
-              return target === undefined
-                ? undefined
-                : {
-                    url: protocolUrl(target.url, terminalStreamPath(options.terminalId)),
-                    protocols: capabilityProtocols(target.capability),
-                  };
-            },
-          }),
+    const server = options.server;
+    const streamPath = terminalStreamPath(options.terminalId);
+    const shared = {
       backoff: options.backoff,
       createSocket: options.createSocket,
-      onState: (state) => this.#state.set(state),
-      onOpen: (socket) => {
+      onState: (state: ConnectionState) => this.#state.set(state),
+      onOpen: (socket: WebSocket) => {
         this.#open = socket;
         for (const data of this.#earlyInput ?? []) socket.send(data);
         this.#earlyInput = undefined;
         socket.addEventListener("message", (event) => this.#onMessage(socket, event));
       },
-      onClose: (event) => this.#onClose(event),
-    });
+      onClose: (event: CloseEvent) => this.#onClose(event),
+    };
+    this.#connection = new ReconnectingSocket(
+      isTicketServerTarget(server)
+        ? {
+            ...shared,
+            url: protocolUrl(server.url, streamPath),
+            protocols: [],
+            authMode: "ticket",
+            refreshEndpoint: async () => {
+              const { ticket } = await requestWsTicket(
+                server.auth.httpOrigin,
+                { target: "terminal", terminalId: options.terminalId },
+                server.auth.fetch,
+              );
+              return {
+                url: protocolUrl(server.url, streamPath),
+                protocols: ticketProtocols(ticket),
+              };
+            },
+          }
+        : {
+            ...shared,
+            url: protocolUrl(server.url, streamPath),
+            protocols: capabilityProtocols(server.capability),
+            ...(refreshServer === undefined
+              ? {}
+              : {
+                  refreshEndpoint: async () => {
+                    const target = await refreshServer();
+                    return target === undefined
+                      ? undefined
+                      : {
+                          url: protocolUrl(target.url, streamPath),
+                          protocols: capabilityProtocols(target.capability),
+                        };
+                  },
+                }),
+          },
+    );
   }
 
   get state(): ReadableStore<TerminalStreamState> {
@@ -127,6 +153,11 @@ export class TerminalStream {
   /** Retry now with the current target, e.g. after the user supplied a new capability. */
   retry(): void {
     this.#connection.retry();
+  }
+
+  /** Tear down any live/stalled socket and reconnect immediately. */
+  forceReconnect(): void {
+    this.#connection.forceReconnect();
   }
 
   close(): void {
