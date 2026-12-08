@@ -42,6 +42,54 @@ test("submits a pairing code and invokes onPaired on success", async () => {
   );
 });
 
+test("sends the optional device name only when it is not blank", async () => {
+  const namedFetch = vi.fn<typeof fetch>(async () =>
+    jsonResponse({ deviceId: "dev-1", serverId: "srv-1" }),
+  );
+  const named = await render(
+    <PairingScreen
+      httpOrigin="https://corral.example"
+      fetchImpl={namedFetch}
+      onPaired={vi.fn<() => void>()}
+    />,
+  );
+
+  await userEvent.type(page.getByLabelText("Pairing code"), "ABCD-1234-EFGH");
+  await page.getByLabelText("Device name").fill("  Work iPhone  ");
+  await userEvent.click(page.getByRole("button", { name: "Connect" }));
+
+  await expect.poll(() => namedFetch.mock.calls.length).toBe(1);
+  expect(namedFetch).toHaveBeenCalledWith(
+    "https://corral.example/auth/pair",
+    expect.objectContaining({
+      body: JSON.stringify({ code: "ABCD-1234-EFGH", deviceName: "Work iPhone" }),
+    }),
+  );
+  await named.unmount();
+
+  const blankFetch = vi.fn<typeof fetch>(async () =>
+    jsonResponse({ deviceId: "dev-2", serverId: "srv-1" }),
+  );
+  await render(
+    <PairingScreen
+      httpOrigin="https://corral.example"
+      fetchImpl={blankFetch}
+      onPaired={vi.fn<() => void>()}
+    />,
+  );
+
+  await userEvent.type(page.getByLabelText("Pairing code"), "WXYZ-1111-2222");
+  await page.getByLabelText("Device name").fill("   ");
+  await expect.element(page.getByRole("button", { name: "Connect" })).toBeEnabled();
+  await userEvent.click(page.getByRole("button", { name: "Connect" }));
+
+  await expect.poll(() => blankFetch.mock.calls.length).toBe(1);
+  expect(blankFetch).toHaveBeenCalledWith(
+    "https://corral.example/auth/pair",
+    expect.objectContaining({ body: JSON.stringify({ code: "WXYZ-1111-2222" }) }),
+  );
+});
+
 test("shows invalid/expired and rate-limit errors from PairingError", async () => {
   let attempt = 0;
   const fetchImpl = vi.fn<typeof fetch>(async () => {

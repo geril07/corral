@@ -34,17 +34,23 @@ export function PairingScreen({
   onPaired,
 }: PairingScreenProps) {
   const [code, setCode] = useState("");
+  const [deviceName, setDeviceName] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | undefined>(initialError);
 
   const trimmed = code.trim();
+  const trimmedName = deviceName.trim();
 
   async function submit() {
     if (trimmed === "" || submitting) return;
     setSubmitting(true);
     setError(undefined);
     try {
-      await redeemPairingCode(httpOrigin, { code: trimmed }, fetchImpl);
+      await redeemPairingCode(
+        httpOrigin,
+        { code: trimmed, ...(trimmedName.length > 0 ? { deviceName: trimmedName } : {}) },
+        fetchImpl,
+      );
       onPaired();
     } catch (caught) {
       setError(formatPairingError(caught));
@@ -81,6 +87,16 @@ export function PairingScreen({
               autoCapitalize="characters"
               spellCheck={false}
               autoFocus
+              disabled={submitting}
+            />
+          </FormField>
+          <FormField label="Device name">
+            <Input
+              value={deviceName}
+              onChange={(event) => setDeviceName(event.target.value)}
+              placeholder="Optional (e.g. Work iPhone)"
+              maxLength={64}
+              autoComplete="off"
               disabled={submitting}
             />
           </FormField>
