@@ -40,7 +40,7 @@ async function tokenOf(launch: Launch): Promise<string> {
 }
 
 function attach(token: string, path: string): Promise<unknown> {
-  return fetch(`${server.url.replace(/^ws/, "http")}/mcp`, {
+  return fetch(`${server.agentUrl}/mcp`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${token}`,

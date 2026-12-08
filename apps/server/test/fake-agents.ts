@@ -17,6 +17,7 @@ export interface Launch {
   env: {
     CORRAL_SESSION_ID?: string;
     CORRAL_TASK_ID?: string;
+    CORRAL_MCP_URL?: string;
     CORRAL_STATUS_URL?: string;
     CORRAL_STATUS_TOKEN?: string;
     CORRAL_TUI_IDENTITY_URL?: string;

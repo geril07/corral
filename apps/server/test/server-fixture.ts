@@ -27,6 +27,8 @@ export function useServer(
     beforeOpenCodeTerminal?: (sessionId: string) => Promise<void>;
     /** Synthetic principals for scope and revocation tests. */
     admissionFactory?: Parameters<typeof startServer>[0]["admissionFactory"];
+    /** The bind address; a test that watches launch URLs passes `0.0.0.0`. */
+    host?: string;
   } = {},
 ) {
   let server: RunningServer;
@@ -39,7 +41,7 @@ export function useServer(
   const scratchDir = () => join(root, "scratch");
   const start = () =>
     startServer({
-      host: "127.0.0.1",
+      host: fixture.host ?? "127.0.0.1",
       port: 0,
       dataDir: dataDir(),
       home,
@@ -90,6 +92,9 @@ export function useServer(
   return {
     get url() {
       return server.url;
+    },
+    get agentUrl() {
+      return server.agentUrl;
     },
     get capability() {
       return server.capability;
