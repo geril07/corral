@@ -48,6 +48,12 @@ const server = useServer({
         if (revoked.has(token)) return null;
         return principals.get(token) ?? bootstrap.admitCapability(token);
       },
+      admitDeviceSecret() {
+        return null;
+      },
+      admitWsTicket() {
+        return null;
+      },
       resolvePrincipal(id) {
         if (revoked.has(id)) return null;
         return principals.get(id) ?? bootstrap.resolvePrincipal(id);
@@ -69,8 +75,8 @@ test("server.info reports the server identity and the owner principal", async ()
   const api = await server.rpc();
   const info = await api.server.info();
 
-  expect(info.protocolVersion).toBe(28);
-  expect(info.features).toEqual([]);
+  expect(info.protocolVersion).toBe(29);
+  expect(info.features).toEqual(["devices.pairing.v1"]);
   expect(info.serverId).toMatch(/^[A-Za-z0-9_-]{20,}$/);
   expect(info.principal).toEqual({
     id: "local-bootstrap",

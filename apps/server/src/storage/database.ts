@@ -116,6 +116,16 @@ export const MIGRATIONS: readonly Migration[] = [
      key TEXT PRIMARY KEY,
      value TEXT NOT NULL
    ) STRICT;`,
+  // A paired device's secret is stored only as a digest; `scopes` is a JSON array of AuthScope.
+  `CREATE TABLE paired_devices (
+     id TEXT PRIMARY KEY,
+     name TEXT NOT NULL,
+     secret_hash TEXT NOT NULL UNIQUE,
+     scopes TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     last_used_at INTEGER,
+     revoked_at INTEGER
+   ) STRICT;`,
 ];
 
 /** Whether `table` already has `column`; the guard a conditional schema step writes. */
