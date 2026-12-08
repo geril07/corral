@@ -1,10 +1,24 @@
 import type { AuthScope } from "@corral/protocol/auth";
 import { PROTOCOL_VERSION } from "@corral/protocol/handshake";
-import { contract, type RpcProcedurePath } from "@corral/protocol/rpc";
+import {
+  contract,
+  type PairedDeviceInfo,
+  type RpcProcedurePath,
+  type ServerAccessInfo,
+} from "@corral/protocol/rpc";
 import { implement } from "@orpc/server";
 import type { AdmissionService } from "../auth/admission.ts";
-import type { PairedDeviceStore } from "../auth/paired-devices.ts";
+import type { PairedDeviceRecord, PairedDeviceStore } from "../auth/paired-devices.ts";
 import type { PairingCodeStore } from "../auth/pairing-codes.ts";
+import {
+  CliPublicDomainError,
+  DuplicatePublicDomainError,
+  InvalidPublicDomainError,
+  normalizePublicDomain,
+  PublicDomainLimitError,
+  PublicDomainNotFoundError,
+  type PublicDomainStore,
+} from "../auth/public-domains.ts";
 import type { ChatService } from "../chat/chat-service.ts";
 import type { TerminalChatService } from "../chat/terminal-chat.ts";
 import { TerminalChatRefusalError } from "../chat/terminal-chat.ts";
@@ -115,6 +129,11 @@ export interface RpcServices {
   pairingCodes: PairingCodeStore;
   /** The link a pairing code opens, or `null` when no reachable origin exists. */
   pairingUrlFor: (code: string) => string | null;
+  /** Saved HTTPS domains; the CLI's `--public-url` is passed separately and never stored here. */
+  publicDomains: PublicDomainStore;
+  cliPublicUrl: URL | undefined;
+  /** The server's live listener and reachable origins, read per call. */
+  serverAccess: () => ServerAccessInfo;
   modelPreferences: ModelPreferencesStore;
   modelCatalog: ModelCatalogService;
   config: ConfigWatcher;
@@ -194,6 +213,10 @@ const RPC_REQUIRED_SCOPES = {
   "devices.list": "read",
   "devices.createPairingCode": "write",
   "devices.revoke": "write",
+  "devices.rename": "write",
+  "devices.access": "read",
+  "devices.addDomain": "write",
+  "devices.removeDomain": "write",
 } satisfies Record<RpcProcedurePath, AuthScope>;
 
 /** Runs `run`; a domain error becomes the typed RPC error `translate` returns for it, anything else propagates. */
@@ -206,6 +229,16 @@ async function translating<T>(
   } catch (error) {
     throw translate(error) ?? error;
   }
+}
+
+function pairedDeviceInfo(device: PairedDeviceRecord, currentId: string): PairedDeviceInfo {
+  return {
+    id: device.id,
+    name: device.name,
+    createdAt: device.createdAt,
+    lastUsedAt: device.lastUsedAt,
+    current: device.id === currentId,
+  };
 }
 
 /**
@@ -424,6 +457,9 @@ export function createRpcRouter({
   devices,
   pairingCodes,
   pairingUrlFor,
+  publicDomains,
+  cliPublicUrl,
+  serverAccess,
   modelPreferences,
   modelCatalog,
   config,
@@ -463,13 +499,9 @@ export function createRpcRouter({
     },
     devices: {
       list: os.devices.list.handler(({ context }) => ({
-        devices: devices.listActive().map((device) => ({
-          id: device.id,
-          name: device.name,
-          createdAt: device.createdAt,
-          lastUsedAt: device.lastUsedAt,
-          current: device.id === context.principal.id,
-        })),
+        devices: devices
+          .listActive()
+          .map((device) => pairedDeviceInfo(device, context.principal.id)),
       })),
       createPairingCode: os.devices.createPairingCode.handler(() => {
         const { code, expiresAt } = pairingCodes.create();
@@ -481,6 +513,56 @@ export function createRpcRouter({
         admission.revokePrincipal(input.id);
         return { revoked: true };
       }),
+      rename: os.devices.rename.handler(({ input, context, errors }) => {
+        const renamed = devices.rename(input.id, input.name);
+        if (renamed === null)
+          throw errors.NOT_FOUND({
+            data: { id: input.id, message: "This device no longer exists." },
+          });
+        return { device: pairedDeviceInfo(renamed, context.principal.id) };
+      }),
+      access: os.devices.access.handler(() => serverAccess()),
+      // `addDomain`/`removeDomain` rely on Tier 2's `OWNER_SCOPES` trust boundary: publishing a
+      // reachable origin is the same owner authority as shell and terminal access. Revisit this if
+      // restricted device roles (scopes narrower than owner) are ever introduced.
+      addDomain: os.devices.addDomain.handler(({ input, errors }) =>
+        translating(
+          () => {
+            publicDomains.add(input.domain, cliPublicUrl);
+            return serverAccess();
+          },
+          (error) => {
+            if (error instanceof InvalidPublicDomainError)
+              return errors.BAD_REQUEST({ data: { message: error.message } });
+            if (error instanceof DuplicatePublicDomainError)
+              return errors.CONFLICT({ data: { message: error.message } });
+            if (error instanceof PublicDomainLimitError)
+              return errors.BAD_REQUEST({ data: { message: error.message } });
+            return undefined;
+          },
+        ),
+      ),
+      removeDomain: os.devices.removeDomain.handler(({ input, errors }) =>
+        translating(
+          () => {
+            const origin = normalizePublicDomain(input.origin).origin;
+            if (publicDomains.remove(origin)) return serverAccess();
+            if (cliPublicUrl !== undefined && origin === cliPublicUrl.origin) {
+              throw new CliPublicDomainError(origin);
+            }
+            throw new PublicDomainNotFoundError(origin);
+          },
+          (error) => {
+            if (error instanceof InvalidPublicDomainError || error instanceof CliPublicDomainError)
+              return errors.BAD_REQUEST({ data: { message: error.message } });
+            if (error instanceof PublicDomainNotFoundError)
+              return errors.NOT_FOUND({
+                data: { origin: error.origin, message: "This domain is not configured." },
+              });
+            return undefined;
+          },
+        ),
+      ),
     },
     models: {
       watch: os.models.watch.handler(({ signal }) => modelPreferences.watch(signal)),

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { publishEndpoint } from "./lifecycle/endpoint.ts";
-import { runPairCli } from "./pair.ts";
+import { formatPairingOutput, pairingAccessSupported, runPairCli } from "./pair.ts";
 import { encodeQrMatrix, renderTerminalQr, type QrMatrix } from "./pair-qr.ts";
 import { startServer, type RunningServer } from "./transport/server.ts";
 
@@ -125,6 +125,90 @@ test("reads CORRAL_STATE_DIR when --state-dir is absent", { timeout: 30_000 }, a
     expect(result.code).toBe(0);
     expect(result.stdout).toMatch(/^Pairing code: /m);
   });
+});
+
+test("the primary link is followed by every other reachable endpoint", () => {
+  const now = Date.now();
+  const output = formatPairingOutput(
+    {
+      code: "ABCD-EFGH-JKLM",
+      url: "https://corral.example.test/#/pair?code=ABCD-EFGH-JKLM",
+      expiresAt: now + 5 * 60_000,
+    },
+    {
+      listenHost: "0.0.0.0",
+      listenPort: 4000,
+      loopbackOnly: false,
+      domains: [{ origin: "https://corral.example.test", source: "cli", createdAt: null }],
+      endpoints: [
+        {
+          origin: "https://corral.example.test",
+          kind: "https-domain",
+          label: "corral.example.test",
+          source: "cli",
+        },
+        {
+          origin: "http://192.168.1.20:4000",
+          kind: "lan",
+          label: "192.168.1.20 (eth0)",
+          source: "detected",
+        },
+        {
+          origin: "http://100.100.1.2:4000",
+          kind: "tailscale",
+          label: "100.100.1.2 (tailscale0)",
+          source: "detected",
+        },
+      ],
+    },
+    now,
+  );
+
+  expect(output).toContain("Alternate:    http://192.168.1.20:4000/#/pair?code=ABCD-EFGH-JKLM");
+  expect(output).toContain("Alternate:    http://100.100.1.2:4000/#/pair?code=ABCD-EFGH-JKLM");
+  expect(output).not.toContain("Alternate:    https://corral.example.test");
+});
+
+test("a server without the access capability still prints the code, URL and QR", () => {
+  const now = Date.now();
+  const output = formatPairingOutput(
+    {
+      code: "ABCD-EFGH-JKLM",
+      url: "https://corral.example.test/#/pair?code=ABCD-EFGH-JKLM",
+      expiresAt: now + 5 * 60_000,
+    },
+    undefined,
+    now,
+  );
+
+  expect(pairingAccessSupported(["devices.pairing.v1"])).toBe(false);
+  expect(pairingAccessSupported(["devices.pairing.v1", "devices.access.v1"])).toBe(true);
+  expect(output).toContain("Pairing code: ABCD-EFGH-JKLM");
+  expect(output).toContain("Pairing URL:  https://corral.example.test/#/pair?code=ABCD-EFGH-JKLM");
+  expect(output).not.toContain("Alternate:");
+  expect(output).toMatch(/[█▀▄]/);
+});
+
+test("an empty endpoint list adds no alternates and keeps the primary link", () => {
+  const now = Date.now();
+  const output = formatPairingOutput(
+    {
+      code: "ABCD-EFGH-JKLM",
+      url: "https://corral.example.test/#/pair?code=ABCD-EFGH-JKLM",
+      expiresAt: now + 5 * 60_000,
+    },
+    {
+      listenHost: "127.0.0.1",
+      listenPort: 4000,
+      loopbackOnly: true,
+      domains: [],
+      endpoints: [],
+    },
+    now,
+  );
+
+  expect(output).toContain("Pairing URL:  https://corral.example.test/#/pair?code=ABCD-EFGH-JKLM");
+  expect(output).not.toContain("Alternate:");
 });
 
 test("a missing endpoint file fails with a readable error", async () => {

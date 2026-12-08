@@ -106,8 +106,11 @@ export function describeError(error: unknown): string {
         return "This project no longer exists.";
       case "TASK_NOT_FOUND":
         return "This task no longer exists.";
-      case "NOT_FOUND":
-        return "This terminal no longer exists.";
+      case "NOT_FOUND": {
+        // Device and domain lookups carry their own sentence; a terminal's `NOT_FOUND` does not.
+        const message = field(data, "message");
+        return typeof message === "string" ? message : "This terminal no longer exists.";
+      }
       case "SESSION_NOT_FOUND":
         return "This session no longer exists.";
       case "CHAT_UNAVAILABLE":
@@ -149,6 +152,7 @@ export function describeError(error: unknown): string {
       case "HAS_LIVE_TERMINALS":
         return "The project has tasks with running terminals. Close them first.";
       case "BAD_REQUEST":
+      case "CONFLICT":
         return String(field(data, "message"));
       case "TERMINAL_CHAT_REFUSED":
         return String(field(data, "message"));

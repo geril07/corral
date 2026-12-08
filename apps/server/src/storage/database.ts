@@ -126,6 +126,12 @@ export const MIGRATIONS: readonly Migration[] = [
      last_used_at INTEGER,
      revoked_at INTEGER
    ) STRICT;`,
+  // Saved HTTPS origins are operator data, not configuration: they survive a restart and are
+  // managed from the device list.
+  `CREATE TABLE IF NOT EXISTS public_domains (
+     origin TEXT PRIMARY KEY,
+     created_at INTEGER NOT NULL
+   ) STRICT;`,
 ];
 
 /** Whether `table` already has `column`; the guard a conditional schema step writes. */

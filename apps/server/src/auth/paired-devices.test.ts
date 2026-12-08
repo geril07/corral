@@ -101,3 +101,27 @@ test("revoke is idempotent and keeps the first revocation time", () => {
   expect(row?.["revokedAt"]).toBe(100);
   db.close();
 });
+
+test("rename updates an active device and leaves its other fields alone", () => {
+  const { db, devices } = store();
+  const created = devices.create("phone").device;
+  devices.touchLastUsed(created.id, 250);
+
+  expect(devices.rename(created.id, "Field phone")).toEqual({
+    ...created,
+    name: "Field phone",
+    lastUsedAt: 250,
+  });
+  expect(devices.findActiveById(created.id)?.name).toBe("Field phone");
+  db.close();
+});
+
+test("rename refuses a missing or revoked device", () => {
+  const { db, devices } = store();
+  const created = devices.create("phone").device;
+  devices.revoke(created.id, 100);
+
+  expect(devices.rename(created.id, "Field phone")).toBeNull();
+  expect(devices.rename("missing", "Field phone")).toBeNull();
+  db.close();
+});

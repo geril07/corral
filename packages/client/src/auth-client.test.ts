@@ -45,6 +45,29 @@ test("checkAuthSession returns authenticated and unauthenticated results", async
   });
 });
 
+test("redeemPairingCode sends a trimmed device name only when one is given", async () => {
+  const bodies: unknown[] = [];
+  const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+    const body = init?.body;
+    bodies.push(JSON.parse(typeof body === "string" ? body : "{}"));
+    return jsonResponse({ deviceId: "dev-1", serverId: "srv-1" });
+  });
+
+  await redeemPairingCode(
+    "http://127.0.0.1:4100",
+    { code: "CODE", deviceName: "  Phone  " },
+    fetchImpl,
+  );
+  await redeemPairingCode("http://127.0.0.1:4100", { code: "CODE", deviceName: "   " }, fetchImpl);
+  await redeemPairingCode("http://127.0.0.1:4100", { code: "CODE" }, fetchImpl);
+
+  expect(bodies).toEqual([
+    { code: "CODE", deviceName: "Phone" },
+    { code: "CODE" },
+    { code: "CODE" },
+  ]);
+});
+
 test("redeemPairingCode surfaces structured PairingError for 401, 429, and 403", async () => {
   const invalidFetch = vi.fn<typeof fetch>(async () =>
     jsonResponse({ error: "invalid_pairing_code" }, { status: 401 }),
