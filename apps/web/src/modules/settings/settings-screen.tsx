@@ -13,6 +13,7 @@ import { useCorralClient } from "../connection/index.ts";
 import { useConfig } from "../keymap/index.ts";
 import { AppearanceSection } from "./appearance-section.tsx";
 import { AgentsSection } from "./agents.tsx";
+import { DevicesSection } from "./devices-section.tsx";
 import { DiagnosticsSection } from "./diagnostics-section.tsx";
 import { KeyboardSection } from "./keyboard-section.tsx";
 import { ModelManagement } from "./model-management.tsx";
@@ -373,6 +374,9 @@ export function SettingsScreen({
             </SettingsSection>
             <SettingsSection id="keyboard" current={current}>
               <KeyboardSection />
+            </SettingsSection>
+            <SettingsSection id="devices" current={current}>
+              <DevicesSection active={current === "devices"} />
             </SettingsSection>
             <SettingsSection id="defaults" current={current}>
               <TaskDefaultsSection />

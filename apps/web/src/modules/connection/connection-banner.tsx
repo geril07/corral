@@ -99,7 +99,13 @@ function useBannerVisible(state: ConnectionState, graceMs: number): boolean {
  * would only repeat it; the capability field in the dialog is the way out.
  */
 function canRetry(state: ConnectionState): boolean {
-  if (state.status === "connecting") return false;
+  if (
+    state.status === "connecting" ||
+    state.status === "pairing-required" ||
+    state.status === "forbidden"
+  ) {
+    return false;
+  }
   if (state.status === "disconnected" || state.status === "protocol-mismatch") return true;
   return isDesktopHost();
 }
@@ -133,6 +139,10 @@ function describe(
         title: "This app and the server cannot talk to each other",
         detail: undefined,
       };
+    case "pairing-required":
+      return { tone: "destructive", title: "Pairing required", detail: undefined };
+    case "forbidden":
+      return { tone: "destructive", title: "Access forbidden", detail: undefined };
   }
   return { tone: "destructive", title: "Connection problem", detail: undefined };
 }
@@ -154,6 +164,10 @@ function announcement(state: Exclude<ConnectionState, { status: "connected" }>):
       return "That capability cannot be used.";
     case "protocol-mismatch":
       return "This app and the server cannot talk to each other.";
+    case "pairing-required":
+      return "Pairing required.";
+    case "forbidden":
+      return "Access forbidden.";
   }
   return "Connection problem.";
 }

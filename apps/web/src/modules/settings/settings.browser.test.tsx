@@ -1078,7 +1078,7 @@ test("a pointer click leaves no focus ring, while Tab still shows one", async ()
   expect(getComputedStyle(keyboard.element()).boxShadow).toBe("none");
 
   await userEvent.keyboard("{Tab}");
-  const next = settingsRailButton("Defaults");
+  const next = settingsRailButton("Devices");
   await expect.element(next).toHaveFocus();
   expect(getComputedStyle(next.element()).boxShadow).not.toBe("none");
 });
