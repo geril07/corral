@@ -6,7 +6,7 @@ import type { IconName } from "../../common/ui/index.ts";
  * index never reads them (`settings-search.ts`).
  */
 export const SETTINGS_GROUPS = [
-  { heading: "General", sections: ["appearance", "keyboard"] },
+  { heading: "General", sections: ["appearance", "keyboard", "devices"] },
   { heading: "Tasks", sections: ["defaults", "snooze", "naming"] },
   { heading: "Agents", sections: ["profiles", "agents"] },
   { heading: "Models", sections: ["models"] },
@@ -24,6 +24,11 @@ export const SETTINGS_SECTIONS = {
     title: "Keyboard",
     description: "The key each action runs from. Edit config.toml to change a binding.",
     icon: "keyboard",
+  },
+  devices: {
+    title: "Devices",
+    description: "Remote browsers paired with this server.",
+    icon: "devices",
   },
   defaults: {
     title: "Defaults",
