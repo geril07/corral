@@ -1,5 +1,5 @@
 import { capabilityProtocols, protocolUrl } from "@corral/protocol/handshake";
-import type { PairingCodeInfo } from "@corral/protocol/rpc";
+import type { PairingCodeInfo, ServerAccessInfo } from "@corral/protocol/rpc";
 import { RPC_PATH } from "@corral/protocol/rpc";
 import {
   endpointFilePath,
@@ -28,8 +28,16 @@ export interface PairCliOptions {
   readonly now?: () => number;
 }
 
-/** The lines the CLI prints for one minted code; the QR is omitted when no device can open a link. */
-export function formatPairingOutput(info: PairingCodeInfo, now: number): string {
+/**
+ * The lines the CLI prints for one minted code; the QR is omitted when no device can open a link.
+ * Every reachable origin beyond the primary one is printed so the user can pick the network that
+ * fits the device in hand, without re-running the command with another `--host`.
+ */
+export function formatPairingOutput(
+  info: PairingCodeInfo,
+  access: ServerAccessInfo | undefined,
+  now: number,
+): string {
   const expires = new Date(info.expiresAt).toISOString();
   const lines = [
     `Pairing code: ${info.code}`,
@@ -40,10 +48,25 @@ export function formatPairingOutput(info: PairingCodeInfo, now: number): string 
           "another device can open.",
         ].join("\n")
       : `Pairing URL:  ${info.url}`,
-    `Expires:      ${expires} (${formatRemaining(info.expiresAt - now)})`,
   ];
+  if (access !== undefined && access.endpoints.length > 1) {
+    const primaryOrigin = info.url === null ? null : new URL(info.url).origin;
+    for (const endpoint of access.endpoints) {
+      if (endpoint.origin === primaryOrigin) continue;
+      lines.push(`Alternate:    ${endpoint.origin}/#/pair?code=${info.code}`);
+    }
+  }
+  lines.push(`Expires:      ${expires} (${formatRemaining(info.expiresAt - now)})`);
   if (info.url !== null) lines.push("", renderTerminalQr(encodeQrMatrix(info.url)));
   return lines.join("\n");
+}
+
+/**
+ * An older server advertises `devices.pairing.v1` without `devices.access.v1`. The CLI then prints
+ * the code, primary URL and QR, and simply has no alternate endpoints to list.
+ */
+export function pairingAccessSupported(features: readonly string[]): boolean {
+  return features.includes("devices.access.v1");
 }
 
 function formatRemaining(milliseconds: number): string {
@@ -96,7 +119,11 @@ export async function runPairCli(options: PairCliOptions): Promise<number> {
       new RPCLink({ websocket: socket }),
     );
     const info = await api.devices.createPairingCode();
-    options.stdout(`${formatPairingOutput(info, now())}\n`);
+    const serverInfo = await api.server.info();
+    const access = pairingAccessSupported(serverInfo.features)
+      ? await api.devices.access()
+      : undefined;
+    options.stdout(`${formatPairingOutput(info, access, now())}\n`);
     return 0;
   } catch (error) {
     options.stderr(

@@ -92,10 +92,13 @@ test("the active pool is bounded and evicts the oldest code", () => {
   expect(store.consume(third.code)).toBe(true);
 });
 
-test("a public URL wins and the code rides in the fragment, never the query", () => {
+test("a configured HTTPS domain wins and the code rides in the fragment, never the query", () => {
   const url = buildPairingUrl({
     code: "ABCD-EFGH-JKMN",
-    publicUrl: new URL("https://corral.example:8443/somewhere"),
+    domains: [
+      { origin: "https://corral.example:8443", source: "cli", createdAt: null },
+      { origin: "https://second.example", source: "saved", createdAt: 1 },
+    ],
     host: "0.0.0.0",
     port: 4000,
   });
@@ -144,8 +147,33 @@ test("an explicit non-loopback host is used, with brackets for an IPv6 literal",
   );
 });
 
-test("a loopback-only server without a public URL has no link", () => {
-  for (const host of ["", "127.0.0.1", "::1", "::", "localhost", "LOCALHOST"]) {
-    expect(buildPairingUrl({ code: "ABCD-EFGH-JKMN", host, port: 4000 })).toBeNull();
+test("a loopback-only server without a domain has no link", () => {
+  for (const host of ["127.0.0.1", "::1", "localhost", "LOCALHOST"]) {
+    expect(
+      buildPairingUrl({
+        code: "ABCD-EFGH-JKMN",
+        host,
+        port: 4000,
+        networkInterfaces: interfaces({
+          eth0: [{ address: "192.168.1.20", family: "IPv4", internal: false }],
+        }),
+      }),
+    ).toBeNull();
+  }
+});
+
+test("a wildcard bind with only non-dialable interfaces has no link", () => {
+  for (const host of ["", "0.0.0.0", "::"]) {
+    expect(
+      buildPairingUrl({
+        code: "ABCD-EFGH-JKMN",
+        host,
+        port: 4000,
+        networkInterfaces: interfaces({
+          lo: [{ address: "127.0.0.1", internal: true }],
+          docker0: [{ address: "172.17.0.1", family: "IPv4", internal: false }],
+        }),
+      }),
+    ).toBeNull();
   }
 });

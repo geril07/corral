@@ -125,6 +125,17 @@ test("issue import failures name the missing tool, host or provider", () => {
   );
 });
 
+test("a refused or duplicate domain keeps the server's sentence", () => {
+  expect(
+    describeError(defined("BAD_REQUEST", { message: "invalid public domain: not HTTPS" })),
+  ).toBe("invalid public domain: not HTTPS");
+  expect(
+    describeError(
+      defined("CONFLICT", { message: "https://corral.example is already a saved public domain" }),
+    ),
+  ).toBe("https://corral.example is already a saved public domain");
+});
+
 test("an error outside the contract falls back to its message", () => {
   expect(describeError(new Error("not connected to the server"))).toBe(
     "not connected to the server",
@@ -200,6 +211,22 @@ test("auth refusals are distinct from domain errors and from an unknown procedur
   expect(authFailure(defined("TASK_NOT_FOUND", { id: "t1" }))).toBeUndefined();
   expect(authFailure({ code: "NOT_FOUND", defined: false })).toBeUndefined();
   expect(authFailure(new Error("FORBIDDEN"))).toBeUndefined();
+});
+
+test("a device or domain NOT_FOUND keeps its sentence, a terminal keeps the default", () => {
+  expect(
+    describeError(defined("NOT_FOUND", { id: "d1", message: "This device no longer exists." })),
+  ).toBe("This device no longer exists.");
+  expect(
+    describeError(
+      defined("NOT_FOUND", {
+        origin: "https://corral.example",
+        message: "This domain is not configured.",
+      }),
+    ),
+  ).toBe("This domain is not configured.");
+  // A terminal's NOT_FOUND carries only an id; the terminal sentence stays the fallback.
+  expect(describeError(defined("NOT_FOUND", { id: "t1" }))).toBe("This terminal no longer exists.");
 });
 
 test("an unknown procedure is the daemon's age, not a failed write", () => {

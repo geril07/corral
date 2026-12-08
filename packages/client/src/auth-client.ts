@@ -100,14 +100,15 @@ export async function redeemPairingCode(
   input: RedeemPairingCodeInput,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<RedeemPairingCodeResult> {
+  const deviceName = input.deviceName?.trim();
   const response = await fetchImpl(new URL("/auth/pair", origin).toString(), {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(
-      input.deviceName === undefined
+      deviceName === undefined || deviceName === ""
         ? { code: input.code }
-        : { code: input.code, deviceName: input.deviceName },
+        : { code: input.code, deviceName },
     ),
   });
   if (!response.ok) {
