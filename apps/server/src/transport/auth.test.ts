@@ -1,14 +1,21 @@
 import { OWNER_SCOPES, type AuthScope, type Principal } from "@corral/protocol/auth";
 import { CAPABILITY_REFUSED_CLOSE_CODE } from "@corral/protocol/handshake";
-import { expect, test } from "vite-plus/test";
+import { expect, test, vi } from "vite-plus/test";
 import { counter, sh } from "../../test/programs.ts";
 import { connectRpc } from "../../test/rpc-client.ts";
 import { useServer, within } from "../../test/server-fixture.ts";
 import { StreamClient } from "../../test/stream-client.ts";
-import { createAdmissionService, type AdmissionService } from "../auth/admission.ts";
+import {
+  LOCAL_BOOTSTRAP_PRINCIPAL_ID,
+  createAdmissionService,
+  type AdmissionService,
+} from "../auth/admission.ts";
+import { TerminalSession } from "../terminals/terminal-session.ts";
 
 const READ_ONLY = "test-read-only";
+const WRITE_ONLY = "test-write-only";
 const TERMINAL_READ_ONLY = "test-terminal-read";
+const LOSING_TERMINAL_READ = "test-losing-terminal-read";
 const REVOCABLE = "test-revocable";
 const EXPIRING = "test-expiring";
 
@@ -17,15 +24,24 @@ function principal(id: string, scopes: readonly AuthScope[]): Principal {
 }
 
 let admission: AdmissionService;
+let bootstrapAdmission: AdmissionService;
+let withdrawTerminalRead: () => void = () => undefined;
 const server = useServer({
   admissionFactory: ({ capability, registry }) => {
     const bootstrap = createAdmissionService({ capability, registry });
+    bootstrapAdmission = bootstrap;
     const principals = new Map<string, Principal>([
       [READ_ONLY, principal(READ_ONLY, ["read"])],
+      [WRITE_ONLY, principal(WRITE_ONLY, ["read", "write"])],
       [TERMINAL_READ_ONLY, principal(TERMINAL_READ_ONLY, ["terminal:read"])],
+      [LOSING_TERMINAL_READ, principal(LOSING_TERMINAL_READ, ["terminal:read"])],
       [REVOCABLE, principal(REVOCABLE, OWNER_SCOPES)],
       [EXPIRING, principal(EXPIRING, OWNER_SCOPES)],
     ]);
+    // A live revocation that keeps the principal resolvable, so the next frame is what refuses it.
+    withdrawTerminalRead = () => {
+      principals.set(LOSING_TERMINAL_READ, principal(LOSING_TERMINAL_READ, ["read"]));
+    };
     const revoked = new Set<string>();
     const service: AdmissionService = {
       admitCapability(token) {
@@ -90,6 +106,20 @@ test("a read-only principal reads and is refused every write", async () => {
   }
 });
 
+test("read and write without terminal:write cannot create or close a terminal", async () => {
+  const client = await connectRpc(server.url, WRITE_ONLY);
+  try {
+    await expect(
+      client.api.terminals.create({ ...sh("read x"), size: { cols: 80, rows: 24 } }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(client.api.terminals.close({ id: "missing" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+  } finally {
+    client.close();
+  }
+});
+
 test("a principal revoked between calls receives UNAUTHORIZED", async () => {
   const client = await connectRpc(server.url, EXPIRING);
   try {
@@ -131,6 +161,27 @@ test("revocation closes RPC and terminal sockets with 4002 and ends a live watch
   }
 });
 
+test("revoking the bootstrap principal detaches its terminal before the close handshake", async () => {
+  const detach = vi.spyOn(TerminalSession.prototype, "detach");
+  const info = await server.createTerminal(counter);
+  const stream = await server.attach(info.id);
+  try {
+    await stream.waitFor(() => stream.snapshots.length === 1, "the snapshot");
+
+    bootstrapAdmission.revokePrincipal(LOCAL_BOOTSTRAP_PRINCIPAL_ID);
+
+    // Synchronous: no event-loop turn has let the peer answer the Close frame yet.
+    expect(admission.resolvePrincipal(LOCAL_BOOTSTRAP_PRINCIPAL_ID)).toBeNull();
+    expect(detach).toHaveBeenCalledTimes(1);
+
+    expect(await stream.waitForClose()).toMatchObject({ code: CAPABILITY_REFUSED_CLOSE_CODE });
+    // The stream's own close listener runs the same teardown; it must not detach twice.
+    expect(detach).toHaveBeenCalledTimes(1);
+  } finally {
+    detach.mockRestore();
+  }
+});
+
 test("a principal without terminal:read gets 1008 and no snapshot", async () => {
   const info = await server.createTerminal(sh("read x"));
   const client = await StreamClient.connect(server.url, info.id, { capability: READ_ONLY });
@@ -157,6 +208,25 @@ test("terminal:read may ack flow-control receipts", async () => {
     reader.ackAll();
     await reader.waitFor(() => reader.outputBytes > 0, "output after the ack");
     expect(reader.closed).toBeUndefined();
+  } finally {
+    reader.close();
+  }
+});
+
+test("an ack after terminal:read is withdrawn is refused with 1008", async () => {
+  const info = await server.createTerminal(counter);
+  const reader = await StreamClient.connect(server.url, info.id, {
+    capability: LOSING_TERMINAL_READ,
+    ack: false,
+  });
+  try {
+    await reader.waitFor(
+      () => reader.snapshots.length === 1 && reader.outputBytes > 0,
+      "the snapshot and output",
+    );
+    withdrawTerminalRead();
+    reader.ackAll();
+    expect(await reader.waitForClose()).toMatchObject({ code: 1008, reason: "FORBIDDEN" });
   } finally {
     reader.close();
   }
