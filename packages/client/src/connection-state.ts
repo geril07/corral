@@ -9,4 +9,8 @@ export type ConnectionState =
   /** The browser could not construct a socket for this target, e.g. a malformed capability. */
   | { status: "invalid-capability"; detail: string }
   /** The server speaks another protocol version. Retrying cannot help, so the client stops. */
-  | { status: "protocol-mismatch"; serverProtocolVersion: number | undefined };
+  | { status: "protocol-mismatch"; serverProtocolVersion: number | undefined }
+  /** The paired device is unpaired or revoked; stop retrying so the UI can show pairing. */
+  | { status: "pairing-required" }
+  /** The server refused the socket for policy or scope reasons (1008); stop retrying. */
+  | { status: "forbidden" };

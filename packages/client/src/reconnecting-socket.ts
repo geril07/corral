@@ -2,8 +2,13 @@ import {
   CAPABILITY_REFUSED_CLOSE_CODE,
   PROTOCOL_MISMATCH_CLOSE_CODE,
   ProtocolMismatchReason,
+  WS_CLOSE_REASON_REVOKED,
+  WS_CLOSE_REASON_TICKET_INVALID,
 } from "@corral/protocol/handshake";
+import { PairingRequiredError } from "./auth-client.ts";
 import type { ConnectionState } from "./connection-state.ts";
+
+const POLICY_VIOLATION_CLOSE_CODE = 1008;
 
 export interface Backoff {
   initialMs: number;
@@ -24,15 +29,26 @@ export interface SocketEndpoint {
   protocols: string[];
 }
 
+export type RefreshEndpointResult = SocketEndpoint | { kind: "pairing-required" } | undefined;
+
+export type SocketAuthMode = "capability" | "ticket";
+
 export interface ReconnectingSocketOptions {
   url: string;
   /** Sent on every attempt, including reconnects, so a capability never needs re-provisioning. */
   protocols: string[];
   /**
-   * Asked before every attempt when the server may have restarted with a new capability.
-   * `undefined` means the endpoint is not available yet; the socket retries with backoff.
+   * Controls how `4002` close codes are interpreted: `"capability"` treats them as a refused
+   * capability; `"ticket"` distinguishes revoked devices from one-use invalid tickets.
    */
-  refreshEndpoint?: (() => Promise<SocketEndpoint | undefined>) | undefined;
+  authMode?: SocketAuthMode | undefined;
+  /**
+   * Asked before every attempt when the server may have restarted with a new capability, or when
+   * each connection requires a fresh one-use ticket. `undefined` means the endpoint is not
+   * available yet (retries with backoff); `{ kind: "pairing-required" }` or throwing
+   * `PairingRequiredError` stops retrying immediately.
+   */
+  refreshEndpoint?: (() => Promise<RefreshEndpointResult>) | undefined;
   backoff?: Backoff | undefined;
   createSocket?: CreateSocket | undefined;
   onState(state: ConnectionState): void;
@@ -54,6 +70,7 @@ export class ReconnectingSocket {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #failures = 0;
   #attempts = 0;
+  #consecutiveTicketInvalid = 0;
   #startedAt = Date.now();
   #stopped = false;
   #refreshing = false;
@@ -76,7 +93,26 @@ export class ReconnectingSocket {
     if (this.#stopped || this.#socket !== undefined || this.#refreshing) return;
     clearTimeout(this.#timer);
     this.#timer = undefined;
+    this.#consecutiveTicketInvalid = 0;
     this.#connect();
+  }
+
+  /**
+   * Tear down any live or stalled socket and open a fresh one immediately. Used by mobile wakeup
+   * probes when a socket still reports `OPEN` after backgrounding but no longer answers.
+   */
+  forceReconnect(): void {
+    if (this.#stopped) return;
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    this.#consecutiveTicketInvalid = 0;
+    const previous = this.#socket;
+    if (previous !== undefined) {
+      this.#socket = undefined;
+      this.#options.onClose(new CloseEvent("close", { code: 1000, reason: "force-reconnect" }));
+      previous.close();
+    }
+    if (!this.#refreshing) this.#connect();
   }
 
   #connect(): void {
@@ -97,14 +133,28 @@ export class ReconnectingSocket {
       (endpoint) => {
         this.#refreshing = false;
         if (this.#stopped) return;
+        if (endpoint !== undefined && "kind" in endpoint) {
+          this.#options.onState({ status: "pairing-required" });
+          return;
+        }
+        if (endpoint === undefined && (this.#options.authMode ?? "capability") === "ticket") {
+          // A ticket socket has no static fallback subprotocol; wait for the next retry window.
+          this.#scheduleRetry();
+          return;
+        }
         this.#open(
           endpoint?.url ?? this.#options.url,
           endpoint?.protocols ?? this.#options.protocols,
         );
       },
-      () => {
+      (error: unknown) => {
         this.#refreshing = false;
-        if (!this.#stopped) this.#scheduleRetry();
+        if (this.#stopped) return;
+        if (error instanceof PairingRequiredError) {
+          this.#options.onState({ status: "pairing-required" });
+          return;
+        }
+        this.#scheduleRetry();
       },
     );
   }
@@ -133,6 +183,16 @@ export class ReconnectingSocket {
       this.#options.onOpen(socket);
       this.#options.onState({ status: "connected" });
     });
+    // The server upgrades before closing `4002 "ticket-invalid"`, so `open` fires even for a
+    // rejected ticket. Reset the consecutive invalid-ticket counter only once real traffic arrives
+    // (or a non-ticket-invalid close occurs).
+    socket.addEventListener(
+      "message",
+      () => {
+        if (this.#socket === socket) this.#consecutiveTicketInvalid = 0;
+      },
+      { once: true },
+    );
     socket.addEventListener("close", (event) => this.#onClose(socket, event));
   }
 
@@ -147,8 +207,30 @@ export class ReconnectingSocket {
       });
       return;
     }
+    if (event.code === POLICY_VIOLATION_CLOSE_CODE) {
+      this.#options.onClose(event);
+      this.#options.onState({ status: "forbidden" });
+      return;
+    }
     if (event.code === CAPABILITY_REFUSED_CLOSE_CODE) {
       this.#options.onClose(event);
+      if ((this.#options.authMode ?? "capability") === "ticket") {
+        if (event.reason === WS_CLOSE_REASON_REVOKED) {
+          this.#options.onState({ status: "pairing-required" });
+          return;
+        }
+        if (event.reason === WS_CLOSE_REASON_TICKET_INVALID) {
+          this.#consecutiveTicketInvalid += 1;
+          if (this.#consecutiveTicketInvalid === 1) {
+            this.#connect();
+            return;
+          }
+          this.#options.onState({ status: "pairing-required" });
+          return;
+        }
+        this.#options.onState({ status: "pairing-required" });
+        return;
+      }
       this.#options.onState({
         status: "capability-refused",
         attempt: this.#attempts,
@@ -156,6 +238,7 @@ export class ReconnectingSocket {
       });
       return;
     }
+    this.#consecutiveTicketInvalid = 0;
     if (this.#options.onClose(event) === "stop") return;
     this.#scheduleRetry();
   }
