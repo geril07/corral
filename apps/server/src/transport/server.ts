@@ -14,8 +14,15 @@ import { createServer, type Server } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
-import { createAdmissionService, type AdmissionService } from "../auth/admission.ts";
+import {
+  createAdmissionService,
+  type AdmissionFactoryOptions,
+  type AdmissionService,
+} from "../auth/admission.ts";
+import { PairedDeviceStore } from "../auth/paired-devices.ts";
+import { buildPairingUrl, PairingCodeStore } from "../auth/pairing-codes.ts";
 import { PrincipalConnectionRegistry } from "../auth/principal-connection-registry.ts";
+import { WsTicketStore } from "../auth/ws-tickets.ts";
 import { ModelPreferencesStore } from "../models/model-preferences.ts";
 import { ModelCatalogService } from "../models/model-catalog.ts";
 import { ChatService } from "../chat/chat-service.ts";
@@ -116,12 +123,9 @@ export function startServer(options: {
    * Test seam: builds the run's admission service once the per-run capability exists. Production
    * omits it; a suite uses it for synthetic principals and to hold the service for revocation.
    */
-  admissionFactory?: (options: {
-    capability: string;
-    registry: PrincipalConnectionRegistry;
-  }) => AdmissionService;
+  admissionFactory?: (options: AdmissionFactoryOptions) => AdmissionService;
 }): Promise<RunningServer> {
-  if (options.publicUrl !== undefined) parsePublicUrl(options.publicUrl);
+  const publicUrl = options.publicUrl === undefined ? undefined : parsePublicUrl(options.publicUrl);
   const webDir = options.webDir ?? DEFAULT_WEB_DIR;
   const wsPingIntervalMs = options.wsPingIntervalMs ?? DEFAULT_WS_PING_INTERVAL_MS;
   if (!Number.isFinite(wsPingIntervalMs) || wsPingIntervalMs <= 0) {
@@ -135,9 +139,18 @@ export function startServer(options: {
   const database = openDatabase(dataDir);
   const serverId = readOrCreateServerId(database);
   const registry = new PrincipalConnectionRegistry();
+  const devices = new PairedDeviceStore(database);
+  const pairingCodes = new PairingCodeStore();
+  const tickets = new WsTicketStore();
   const admission =
-    options.admissionFactory?.({ capability, registry }) ??
-    createAdmissionService({ capability, registry });
+    options.admissionFactory?.({ capability, registry, devices, tickets }) ??
+    createAdmissionService({ capability, registry, devices, tickets });
+  // Known once the client listener binds; `devices.createPairingCode` runs only after that.
+  let clientPort: number | undefined;
+  const pairingUrlFor = (code: string): string | null =>
+    clientPort === undefined
+      ? null
+      : buildPairingUrl({ code, publicUrl, host: options.host, port: clientPort });
   const terminals = new TerminalRegistry();
   const projectStore = new ProjectStore(database);
   const taskStore = new TaskStore(database);
@@ -275,6 +288,9 @@ export function startServer(options: {
       admission,
       serverId,
       features: SERVER_FEATURES,
+      devices,
+      pairingCodes,
+      pairingUrlFor,
       config,
       projects,
       tasks,
@@ -443,12 +459,13 @@ export function startServer(options: {
       if (settled) return;
       listening += 1;
       if (listening < 2) return;
-      const clientPort = portOf(clientHttp);
+      const boundClientPort = portOf(clientHttp);
       const agentPort = portOf(agentHttp);
-      if (clientPort === undefined || agentPort === undefined) {
+      if (boundClientPort === undefined || agentPort === undefined) {
         fail(new Error("one of the HTTP listeners reported no bound port"));
         return;
       }
+      clientPort = boundClientPort;
       settled = true;
       agentOrigin = `http://127.0.0.1:${agentPort}`;
       sessions.restore();

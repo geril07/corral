@@ -6,8 +6,11 @@ import {
   checkProtocolVersion,
   isCapabilityToken,
   parseOfferedCapability,
+  parseOfferedCredential,
   PROTOCOL_VERSION,
   protocolUrl,
+  TICKET_SUBPROTOCOL,
+  ticketProtocols,
 } from "./handshake.ts";
 
 describe("protocol version in the URL", () => {
@@ -18,7 +21,7 @@ describe("protocol version in the URL", () => {
   });
 
   test("the integrated contract has a version distinct from both branches", () => {
-    expect(PROTOCOL_VERSION).toBe(28);
+    expect(PROTOCOL_VERSION).toBe(29);
     for (const version of [23, 26, 27])
       expect(checkProtocolVersion(new URL(`ws://h/rpc?protocol=${version}`))).toEqual({
         serverProtocolVersion: PROTOCOL_VERSION,
@@ -74,5 +77,72 @@ describe("capability subprotocol", () => {
     expect(isCapabilityToken("line\nbreak")).toBe(false);
     expect(isCapabilityToken("token\n")).toBe(false);
     expect(() => capabilityProtocols("bad token")).toThrow("not a valid WebSocket token");
+  });
+});
+
+describe("ticket subprotocol", () => {
+  test("offers the ticket marker followed by the ticket", () => {
+    expect(ticketProtocols("ticket-value")).toEqual([TICKET_SUBPROTOCOL, "ticket-value"]);
+    expect(TICKET_SUBPROTOCOL).toBe("corral.ticket");
+  });
+
+  test("an empty or non-token ticket is refused before WebSocket can throw", () => {
+    expect(() => ticketProtocols("")).toThrow("pairing ticket is empty");
+    expect(() => ticketProtocols("bad ticket")).toThrow("not a valid WebSocket token");
+  });
+});
+
+describe("offered credential", () => {
+  test("recognizes a capability marker and keeps its token", () => {
+    expect(parseOfferedCredential(capabilityProtocols("secret"))).toEqual({
+      kind: "capability",
+      hasMarker: true,
+      token: "secret",
+    });
+  });
+
+  test("recognizes a ticket marker and keeps its token", () => {
+    expect(parseOfferedCredential(ticketProtocols("ticket-value"))).toEqual({
+      kind: "ticket",
+      hasMarker: true,
+      token: "ticket-value",
+    });
+  });
+
+  test("a marker without a token still names its kind", () => {
+    expect(parseOfferedCredential([CAPABILITY_SUBPROTOCOL])).toEqual({
+      kind: "capability",
+      hasMarker: true,
+      token: undefined,
+    });
+    expect(parseOfferedCredential([TICKET_SUBPROTOCOL])).toEqual({
+      kind: "ticket",
+      hasMarker: true,
+      token: undefined,
+    });
+  });
+
+  test("no marker is a credential of no kind", () => {
+    expect(parseOfferedCredential([])).toEqual({
+      kind: null,
+      hasMarker: false,
+      token: undefined,
+    });
+    expect(parseOfferedCredential(["secret"])).toEqual({
+      kind: null,
+      hasMarker: false,
+      token: undefined,
+    });
+  });
+
+  test("a capability marker wins over a ticket marker, as the older path did", () => {
+    expect(
+      parseOfferedCredential([
+        TICKET_SUBPROTOCOL,
+        "ticket-value",
+        CAPABILITY_SUBPROTOCOL,
+        "secret",
+      ]),
+    ).toEqual({ kind: "capability", hasMarker: true, token: "secret" });
   });
 });

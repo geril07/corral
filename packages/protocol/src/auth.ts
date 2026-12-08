@@ -16,7 +16,7 @@ export const OWNER_SCOPES: readonly AuthScope[] = [
   "terminal:write",
 ];
 
-export const PrincipalKind = z.enum(["local-bootstrap"]);
+export const PrincipalKind = z.enum(["local-bootstrap", "paired-device"]);
 export type PrincipalKind = z.infer<typeof PrincipalKind>;
 
 /**

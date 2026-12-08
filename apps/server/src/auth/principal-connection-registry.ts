@@ -34,13 +34,13 @@ export class PrincipalConnectionRegistry {
     };
   }
 
-  revoke(principalId: string): void {
+  revoke(principalId: string, reason?: string): void {
     const connections = this.#connections.get(principalId);
     if (connections === undefined) return;
     // Closing is asynchronous, so no connection leaves the set while it is being iterated.
     for (const connection of connections) {
       connection.onRevoke?.();
-      connection.socket.close(CAPABILITY_REFUSED_CLOSE_CODE);
+      connection.socket.close(CAPABILITY_REFUSED_CLOSE_CODE, reason);
     }
   }
 }

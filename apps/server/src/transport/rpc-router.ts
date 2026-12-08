@@ -3,6 +3,8 @@ import { PROTOCOL_VERSION } from "@corral/protocol/handshake";
 import { contract, type RpcProcedurePath } from "@corral/protocol/rpc";
 import { implement } from "@orpc/server";
 import type { AdmissionService } from "../auth/admission.ts";
+import type { PairedDeviceStore } from "../auth/paired-devices.ts";
+import type { PairingCodeStore } from "../auth/pairing-codes.ts";
 import type { ChatService } from "../chat/chat-service.ts";
 import type { TerminalChatService } from "../chat/terminal-chat.ts";
 import { TerminalChatRefusalError } from "../chat/terminal-chat.ts";
@@ -109,6 +111,10 @@ export interface RpcServices {
   admission: AdmissionService;
   serverId: string;
   features: readonly string[];
+  devices: PairedDeviceStore;
+  pairingCodes: PairingCodeStore;
+  /** The link a pairing code opens, or `null` when no reachable origin exists. */
+  pairingUrlFor: (code: string) => string | null;
   modelPreferences: ModelPreferencesStore;
   modelCatalog: ModelCatalogService;
   config: ConfigWatcher;
@@ -185,6 +191,9 @@ const RPC_REQUIRED_SCOPES = {
   "terminals.watch": "read",
   "terminalChat.watch": "read",
   "terminalChat.send": "terminal:write",
+  "devices.list": "read",
+  "devices.createPairingCode": "write",
+  "devices.revoke": "write",
 } satisfies Record<RpcProcedurePath, AuthScope>;
 
 /** Runs `run`; a domain error becomes the typed RPC error `translate` returns for it, anything else propagates. */
@@ -412,6 +421,9 @@ export function createRpcRouter({
   admission,
   serverId,
   features,
+  devices,
+  pairingCodes,
+  pairingUrlFor,
   modelPreferences,
   modelCatalog,
   config,
@@ -448,6 +460,27 @@ export function createRpcRouter({
           scopes: [...context.principal.scopes],
         },
       })),
+    },
+    devices: {
+      list: os.devices.list.handler(({ context }) => ({
+        devices: devices.listActive().map((device) => ({
+          id: device.id,
+          name: device.name,
+          createdAt: device.createdAt,
+          lastUsedAt: device.lastUsedAt,
+          current: device.id === context.principal.id,
+        })),
+      })),
+      createPairingCode: os.devices.createPairingCode.handler(() => {
+        const { code, expiresAt } = pairingCodes.create();
+        return { code, url: pairingUrlFor(code), expiresAt };
+      }),
+      revoke: os.devices.revoke.handler(({ input }) => {
+        // `local-bootstrap` has no row, so the lookup refuses it before revocation is considered.
+        if (devices.findActiveById(input.id) === null) return { revoked: false };
+        admission.revokePrincipal(input.id);
+        return { revoked: true };
+      }),
     },
     models: {
       watch: os.models.watch.handler(({ signal }) => modelPreferences.watch(signal)),

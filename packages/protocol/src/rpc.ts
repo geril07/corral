@@ -910,6 +910,27 @@ export const ServerInfo = z.object({
 });
 export type ServerInfo = z.infer<typeof ServerInfo>;
 
+/** One paired remote device. The secret is never part of this read model. */
+export const PairedDeviceInfo = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  createdAt: z.number().int(),
+  lastUsedAt: z.number().int().nullable(),
+  current: z.boolean(),
+});
+export type PairedDeviceInfo = z.infer<typeof PairedDeviceInfo>;
+
+/**
+ * A one-use pairing code and, when the server knows a reachable origin, the link a device opens.
+ * `url` is `null` on a loopback-only server that has no public URL to publish.
+ */
+export const PairingCodeInfo = z.object({
+  code: z.string().min(1),
+  url: z.string().url().nullable(),
+  expiresAt: z.number().int(),
+});
+export type PairingCodeInfo = z.infer<typeof PairingCodeInfo>;
+
 export const contract = {
   models: modelsContract,
   config: configContract,
@@ -1463,6 +1484,23 @@ export const contract = {
         }),
       )
       .output(z.object({ terminalId: TerminalId })),
+  },
+  devices: {
+    /** Every paired device whose access has not been revoked; `current` marks the caller's own. */
+    list: authenticated.output(z.object({ devices: z.array(PairedDeviceInfo) })),
+    /**
+     * Mints a one-use code a remote device redeems to pair. The code is shown once and expires;
+     * `url` is the link to open, or `null` when the server has no reachable origin to publish.
+     */
+    createPairingCode: authenticated.output(PairingCodeInfo),
+    /**
+     * Revokes a paired device: its live sockets close, its pending tickets are dropped and the
+     * secret stops authenticating. A local-bootstrap caller is not a device and cannot be revoked
+     * this way, so an unknown or already-revoked id answers `false`.
+     */
+    revoke: authenticated
+      .input(z.object({ id: z.string().min(1) }))
+      .output(z.object({ revoked: z.boolean() })),
   },
   terminals: {
     list: authenticated.output(z.array(TerminalInfo)),
