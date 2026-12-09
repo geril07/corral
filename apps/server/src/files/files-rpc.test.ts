@@ -10,7 +10,7 @@ import { useServer, within } from "../../test/server-fixture.ts";
 const server = useServer();
 const SIZE = { cols: 80, rows: 24 };
 
-// The editor precedence is `[editor] command`, `$VISUAL`, `$EDITOR`: clear the developer's own
+// The editor precedence is `editor.command`, `$VISUAL`, `$EDITOR`: clear the developer's own
 // variables so a machine with `VISUAL=nvim` runs the same test as one without.
 beforeEach(() => {
   vi.stubEnv("VISUAL", "");
@@ -33,12 +33,12 @@ async function localTask() {
 
 type Api = Awaited<ReturnType<typeof localTask>>["api"];
 
-/** Writes `config.toml` and waits until the server has read it. */
+/** Writes `settings.json` and waits until the server has read it. */
 async function configure(api: Api, text: string): Promise<ConfigState> {
   const updates = await api.config.watch();
   await updates.next();
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(join(server.configDir, "config.toml"), text);
+  await writeFile(join(server.configDir, "settings.json"), text);
   return ConfigState.parse((await within(updates.next(), "the config change")).value);
 }
 
@@ -156,10 +156,10 @@ test("read refuses a directory, a non-previewable type and an oversized file", a
   expect(resolved[0]).toMatchObject({ status: "ok", target: { previewable: false } });
 });
 
-test("openEditor runs a resolved file through [editor] command and reports its terminal", async () => {
+test("openEditor runs a resolved file through editor.command and reports its terminal", async () => {
   const { api, repo, task } = await localTask();
   const editor = fakeEditor();
-  await configure(api, `[editor]\ncommand = "${editor.path} {file}:{line}"\n`);
+  await configure(api, JSON.stringify({ editor: { command: `${editor.path} {file}:{line}` } }));
 
   const opened = await api.files.openEditor({
     scope: { taskId: task.id, workspaceRevision: 0 },
@@ -215,10 +215,13 @@ test("openEditor refuses with a reason when nothing is configured or the editor 
     }),
   ).rejects.toMatchObject({
     code: "EDITOR_UNSET",
-    data: { reason: expect.stringContaining("[editor] command") },
+    data: { reason: expect.stringContaining("editor.command") },
   });
 
-  await configure(api, `[editor]\ncommand = "${join(server.scratchDir, "no-such-editor")}"\n`);
+  await configure(
+    api,
+    JSON.stringify({ editor: { command: join(server.scratchDir, "no-such-editor") } }),
+  );
   await expect(
     api.files.openEditor({
       scope: { taskId: task.id, workspaceRevision: 0 },
@@ -228,11 +231,14 @@ test("openEditor refuses with a reason when nothing is configured or the editor 
   ).rejects.toMatchObject({ code: "EDITOR_NOT_FOUND" });
 });
 
-test("an invalid [editor] command drops only itself and is reported", async () => {
+test("an invalid editor.command drops only itself and is reported", async () => {
   const { api, task } = await localTask();
   const state = await configure(
     api,
-    `[editor]\ncommand = "code \\"unterminated"\n\n[tasks]\nbranch-prefix = "work/"\n`,
+    JSON.stringify({
+      editor: { command: 'code "unterminated' },
+      tasks: { branchPrefix: "work/" },
+    }),
   );
 
   expect(state.problems).toMatchObject([
@@ -240,7 +246,13 @@ test("an invalid [editor] command drops only itself and is reported", async () =
   ]);
   // The rest of the file still applies, and nothing is configured for the editor.
   expect(state.config.tasks.branchPrefix.value).toBe("work/");
-  expect(state.config.editor.command).toEqual({ value: "", source: "default" });
+  await expect(
+    api.files.openEditor({
+      scope: { taskId: task.id, workspaceRevision: 0 },
+      path: "src/app.ts",
+      size: SIZE,
+    }),
+  ).rejects.toMatchObject({ code: "EDITOR_UNSET" });
   expect(
     await api.files.resolve({ scope: { taskId: task.id, workspaceRevision: 0 }, paths: [] }),
   ).toEqual({ results: [] });

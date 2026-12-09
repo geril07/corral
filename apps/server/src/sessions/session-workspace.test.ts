@@ -24,12 +24,12 @@ beforeEach(() => {
   vi.stubEnv("GIT_COMMITTER_EMAIL", "test@example.com");
 });
 
-/** Writes `config.toml` and waits until the running server has read it. */
-async function configure(api: Awaited<ReturnType<typeof server.rpc>>, text: string) {
+/** Writes `settings.json` and waits until the running server has read it. */
+async function configure(api: Awaited<ReturnType<typeof server.rpc>>, value: unknown) {
   const updates = await api.config.watch();
   await updates.next();
   await mkdir(server.configDir, { recursive: true });
-  writeFileSync(join(server.configDir, "config.toml"), text);
+  writeFileSync(join(server.configDir, "settings.json"), JSON.stringify(value));
   ConfigState.parse((await within(updates.next(), "the config change")).value);
 }
 
@@ -54,6 +54,7 @@ function attach(token: string, path: string): Promise<unknown> {
       params: { name: "corral_attach_worktree", arguments: { path } },
     }),
   }).then(async (response) => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the test owns this JSON-RPC request
     const body = (await response.json()) as {
       result?: { content?: Array<{ text?: string }>; isError?: boolean };
     };
@@ -101,6 +102,7 @@ test("an attached worktree moves new sessions only; restart and a server restart
   expect(restored[2]!.cwd).toBe(repo);
   const api2 = await server.rpc();
   const updates = await api2.sessions.watch();
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the watch yields the session list
   const listed = (await within(updates.next(), "restored sessions")).value as Awaited<
     ReturnType<typeof sessionsOf>
   >;
@@ -142,7 +144,7 @@ test("preview and Open in editor use the reference's own directory", async () =>
   const log = join(server.scratchDir, "editor.log");
   writeFileSync(editorPath, `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\n`);
   chmodSync(editorPath, 0o755);
-  await configure(api, `[editor]\ncommand = "${editorPath} {file}"\n`);
+  await configure(api, { editor: { command: `${editorPath} {file}` } });
   const agent = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
   await attach(await tokenOf((await launchesOf(agents, "claude", 1))[0]!), worktree);
 

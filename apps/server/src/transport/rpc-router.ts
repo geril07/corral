@@ -48,6 +48,11 @@ import {
 } from "../changes/errors.ts";
 import type { ConfigWatcher } from "../config/config-watcher.ts";
 import {
+  ConfigChangedError,
+  ConfigInvalidError,
+  ConfigValidationError,
+} from "../config/config-update.ts";
+import {
   EditorNotFoundError,
   EditorUnsetError,
   FileChangedError,
@@ -97,7 +102,12 @@ import {
   SessionViewBusyError,
   TerminalCloseFailedError,
 } from "../sessions/errors.ts";
-import { MissingEnvRefError, ReservedEnvRefError } from "../agents/launch-env.ts";
+import {
+  MissingEnvRefError,
+  MissingSecretRefError,
+  ReservedEnvRefError,
+} from "../agents/launch-env.ts";
+import { SecretInvalidError, type SecretStore } from "../secrets/secret-store.ts";
 import type { SessionKind } from "@corral/protocol/rpc";
 import type { AgentKind } from "@corral/protocol/config";
 import type { IssueProvider } from "@corral/protocol/rpc";
@@ -137,6 +147,7 @@ export interface RpcServices {
   modelPreferences: ModelPreferencesStore;
   modelCatalog: ModelCatalogService;
   config: ConfigWatcher;
+  secrets: SecretStore;
   projects: ProjectService;
   tasks: TaskService;
   sessions: SessionService;
@@ -158,6 +169,10 @@ const RPC_REQUIRED_SCOPES = {
   "models.catalog": "read",
   "models.thinking": "read",
   "config.watch": "read",
+  "config.update": "write",
+  "secrets.list": "read",
+  "secrets.set": "write",
+  "secrets.delete": "write",
   "server.info": "read",
   "projects.directories": "read",
   "projects.add": "write",
@@ -313,6 +328,9 @@ function launchError(
     LAUNCH_MODEL_INVALID: (options: { data: { kind: SessionKind } }) => Error;
     LAUNCH_ENV_MISSING: (options: { data: { profileId: string | null; name: string } }) => Error;
     LAUNCH_ENV_RESERVED: (options: { data: { name: string } }) => Error;
+    LAUNCH_SECRET_MISSING: (options: {
+      data: { profileId: string | null; secretRef: string };
+    }) => Error;
     LAUNCH_VIEW_UNSUPPORTED: (options: {
       data: { kind: SessionKind; view: "terminal" | "chat" };
     }) => Error;
@@ -335,6 +353,10 @@ function launchError(
   if (error instanceof MissingEnvRefError)
     return errors.LAUNCH_ENV_MISSING({
       data: { profileId: error.profileId, name: error.variable },
+    });
+  if (error instanceof MissingSecretRefError)
+    return errors.LAUNCH_SECRET_MISSING({
+      data: { profileId: error.profileId, secretRef: error.secretRef },
     });
   if (error instanceof ReservedEnvRefError)
     return errors.LAUNCH_ENV_RESERVED({ data: { name: error.variable } });
@@ -463,6 +485,7 @@ export function createRpcRouter({
   modelPreferences,
   modelCatalog,
   config,
+  secrets,
   projects,
   tasks,
   sessions,
@@ -600,6 +623,48 @@ export function createRpcRouter({
     },
     config: {
       watch: os.config.watch.handler(({ signal }) => config.watch(signal)),
+      update: os.config.update.handler(({ input, errors }) =>
+        translating(
+          () => config.update(input.expectedRevision, input.patch),
+          (error) => {
+            if (error instanceof ConfigChangedError) return errors.CONFIG_CHANGED();
+            if (error instanceof ConfigInvalidError)
+              return errors.CONFIG_INVALID({ data: { message: error.message } });
+            if (error instanceof ConfigValidationError)
+              return errors.CONFIG_VALIDATION_FAILED({ data: { problems: error.problems } });
+            return undefined;
+          },
+        ),
+      ),
+    },
+    secrets: {
+      list: os.secrets.list.handler(() => ({ names: secrets.list() })),
+      set: os.secrets.set.handler(({ input, errors }) =>
+        translating(
+          () => {
+            secrets.set(input.name, input.value);
+            config.refresh();
+            return { name: input.name };
+          },
+          (error) =>
+            error instanceof SecretInvalidError
+              ? errors.SECRET_INVALID({ data: { message: error.message } })
+              : undefined,
+        ),
+      ),
+      delete: os.secrets.delete.handler(({ input, errors }) =>
+        translating(
+          () => {
+            const deleted = secrets.delete(input.name);
+            config.refresh();
+            return { deleted };
+          },
+          (error) =>
+            error instanceof SecretInvalidError
+              ? errors.SECRET_INVALID({ data: { message: error.message } })
+              : undefined,
+        ),
+      ),
     },
     projects: {
       directories: os.projects.directories.handler(({ input, signal, errors }) =>
@@ -722,7 +787,9 @@ export function createRpcRouter({
               return errors.PROJECT_NOT_FOUND({ data: { id: error.id } });
             if (error instanceof GitError)
               return errors.GIT_FAILED({ data: { message: error.message } });
-            return undefined;
+            if (error instanceof AgentNotFoundError)
+              return errors.AGENT_NOT_FOUND({ data: { command: error.command } });
+            return launchError(error, errors);
           },
         ),
       ),

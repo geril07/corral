@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Button, VisualIconButton } from "../../common/ui/index.ts";
+import { DEVICE_GLOBAL_KEYS } from "../../common/storage-keys.ts";
 import { bindingOf, useConfig } from "../keymap/index.ts";
 import { mockSettledRows, VISUAL_REVIEW_ROWS, VISUAL_REVIEW_SELECTED } from "./visual-fixtures.ts";
 import { VisualShellView, type VisualTaskActions } from "./visual-view.tsx";
@@ -7,7 +8,7 @@ import { VisualShellView, type VisualTaskActions } from "./visual-view.tsx";
 /** Mock shelf sizes: none, one page, two pages, and a history that keeps Show more in reach. */
 const MOCK_SETTLED_COUNTS = [0, 10, 40, 120] as const;
 const INITIAL_MOCK_SETTLED = 40;
-const SHELF_KEY = "corral.sidebar-shelf";
+const SHELF_KEY = DEVICE_GLOBAL_KEYS.sidebarShelf;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -36,21 +37,21 @@ const REVIEW_SHELF_OPEN = import.meta.env.DEV ? initialShelfOpen() : false;
  * never enter the app's task store.
  */
 export function VisualReview() {
-  const { config } = useConfig();
+  const { keymap } = useConfig();
   const [selectedId, setSelectedId] = useState<string | null>(VISUAL_REVIEW_SELECTED);
   const [dark, setDark] = useState(true);
   const [settledCount, setSettledCount] = useState<number>(INITIAL_MOCK_SETTLED);
   const [shelfOpen, setShelfOpen] = useState(REVIEW_SHELF_OPEN);
   const [shelfEpoch, setShelfEpoch] = useState(0);
   const settledRows = useMemo(() => mockSettledRows(settledCount), [settledCount]);
-  const binding = bindingOf(config, "toggle-sidebar");
-  const renameBinding = bindingOf(config, "rename-task");
-  const removeBinding = bindingOf(config, "remove-task");
-  const shortcut = binding === null ? undefined : { prefix: config.keys.prefix, binding };
+  const binding = bindingOf(keymap, "toggle-sidebar");
+  const renameBinding = bindingOf(keymap, "rename-task");
+  const removeBinding = bindingOf(keymap, "remove-task");
+  const shortcut = binding === null ? undefined : { prefix: keymap.prefix, binding };
   const renameShortcut =
-    renameBinding === null ? undefined : { prefix: config.keys.prefix, binding: renameBinding };
+    renameBinding === null ? undefined : { prefix: keymap.prefix, binding: renameBinding };
   const removeShortcut =
-    removeBinding === null ? undefined : { prefix: config.keys.prefix, binding: removeBinding };
+    removeBinding === null ? undefined : { prefix: keymap.prefix, binding: removeBinding };
   // The host has no task store: the menu is here to review, so its actions are inert, and with no
   // settle action the card and menu show the documented no-store variant instead of a dead control.
   const actions: VisualTaskActions = {

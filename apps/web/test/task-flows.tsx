@@ -174,7 +174,12 @@ export async function taskWithShell(
 
 /** Adds a shell session to the current task with prefix c. */
 export async function startShell(shellCount = 1) {
+  // The new shell claims focus after it mounts, so waiting only for "the terminal has focus" can
+  // observe the previous shell and drop the next keystroke.
+  const previous = focusedIsTerminal() ? document.activeElement : null;
   await prefixThen("c");
   await expect.element(shellTabs()).toHaveLength(shellCount);
-  await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
+  await vi.waitFor(() =>
+    expect(focusedIsTerminal() && document.activeElement !== previous).toBe(true),
+  );
 }

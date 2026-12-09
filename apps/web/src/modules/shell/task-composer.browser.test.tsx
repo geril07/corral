@@ -504,9 +504,10 @@ test("Current checkout shows HEAD when detached and no row when the read fails",
 });
 
 test("a refused configured profile is named from the config problem, not silently replaced", async () => {
-  await writeConfig(
-    '[tasks]\nagent = "pi"\nprofile = "gateway"\n\n[profiles.gateway]\nname = "Gateway"\nagent = "pi"\nmodel = "stub-1"\nenabled = false\n',
-  );
+  await writeConfig({
+    tasks: { agent: "pi", profile: "gateway" },
+    profiles: { gateway: { name: "Gateway", agent: "pi", model: "stub-1", enabled: false } },
+  });
   const { client, project, screen } = await appWithProject("composer-refused-profile");
   await expect
     .poll(() =>
@@ -617,7 +618,7 @@ test("Mod+N and the New task prefix both show the picker with one project", asyn
 });
 
 test("a configured direct chord replaces the default in the shell", async () => {
-  await writeConfig('[keys.direct]\nnew-task = "ctrl+shift+j"\n');
+  await writeConfig({ keys: { direct: { "new-task": "ctrl+shift+j" } } });
   const { client, project, screen } = await appWithProject("composer-direct-config");
   await expect
     .poll(() => client.config.getSnapshot().config.keys.direct["new-task"])
@@ -863,7 +864,7 @@ test("Settings opens the existing screen over the shell and returns to the draft
 });
 
 test("a disabled instance is filtered from new choices and invalidates the current pick", async () => {
-  await writeConfig('[tasks]\nagent = "pi"\nview = "chat"\n[agents.pi]\nenabled = true\n');
+  await writeConfig({ tasks: { agent: "pi", view: "chat" }, agents: { pi: { enabled: true } } });
   const { client, project, screen } = await appWithProject("composer-disabled-instance");
   await expect.poll(() => client.config.getSnapshot().config.tasks.agent.value).toBe("pi");
 
@@ -876,7 +877,7 @@ test("a disabled instance is filtered from new choices and invalidates the curre
   await expect.element(rail.getByRole("radio", { name: "pi" })).toBeChecked();
   await userEvent.keyboard("{Escape}");
 
-  await writeConfig('[tasks]\nagent = "pi"\nview = "chat"\n[agents.pi]\nenabled = false\n');
+  await writeConfig({ tasks: { agent: "pi", view: "chat" }, agents: { pi: { enabled: false } } });
   await expect.poll(() => client.config.getSnapshot().config.agents.pi.enabled.value).toBe(false);
   await expect
     .element(composer().getByRole("alert"))
@@ -895,9 +896,12 @@ test("a disabled instance is filtered from new choices and invalidates the curre
 });
 
 test("a stale profile selection keeps the draft and needs an explicit reselect before create", async () => {
-  await writeConfig(
-    '[tasks]\nagent = "claude"\nview = "chat"\n\n[profiles.claude-gateway]\nname = "Claude gateway"\nagent = "claude"\nmodel = "claude-sonnet-4-5"\n',
-  );
+  await writeConfig({
+    tasks: { agent: "claude", view: "chat" },
+    profiles: {
+      "claude-gateway": { name: "Claude gateway", agent: "claude", model: "claude-sonnet-4-5" },
+    },
+  });
   const { client, project, screen } = await appWithProject("composer-stale-profile");
   await expect
     .poll(() =>
@@ -924,9 +928,12 @@ test("a stale profile selection keeps the draft and needs an explicit reselect b
     client.config.getSnapshot().profiles.find((profile) => profile.id === "claude-gateway")
       ?.revision;
   const before = revision();
-  await writeConfig(
-    '[tasks]\nagent = "claude"\nview = "chat"\n\n[profiles.claude-gateway]\nname = "Claude gateway"\nagent = "claude"\nmodel = "claude-haiku-4"\n',
-  );
+  await writeConfig({
+    tasks: { agent: "claude", view: "chat" },
+    profiles: {
+      "claude-gateway": { name: "Claude gateway", agent: "claude", model: "claude-haiku-4" },
+    },
+  });
   await vi.waitFor(() => expect(revision()).not.toBe(before));
 
   // The pinned selection still names the reviewed model; create refuses it in place.

@@ -3,25 +3,35 @@ import { basename, dirname, relative, sep } from "node:path";
 import { homedir } from "node:os";
 import {
   AgentKind,
+  EMPTY_CONFIG_REVISION,
   defaultClientConfig,
   type AgentAvailability,
   type ClientConfig,
+  type ConfigPatch,
   type ConfigState,
 } from "@corral/protocol/config";
 import { isExecutable } from "../agents/executable-lookup.ts";
-import { resolveInstanceEnv } from "../agents/launch-env.ts";
+import { applyLaunchEnv, resolveLaunchEnv } from "../agents/launch-env.ts";
 import { hasChatDriver } from "../chat/chat-drivers.ts";
 import { ChangeFeed } from "../changes/change-feed.ts";
+import type { SecretReader } from "../secrets/secret-store.ts";
+import { writeFileAtomic } from "../storage/atomic-write.ts";
 import { parseConfigFile, type PrivateProfile } from "./config-file.ts";
+import { applyConfigUpdate, configRevision, ConfigInvalidError } from "./config-update.ts";
 
 /** Editors write a file in several steps; one read after the last step is enough. */
 const DEBOUNCE_MS = 50;
 /** After a failed or lost watch (the directory was removed, permissions): try again. */
 const REARM_MS = 1000;
 
+/** A watcher built without a store treats every `secretRef` as missing rather than ambient. */
+const NO_SECRETS: SecretReader = { get: () => undefined, sha256: () => undefined };
+
 export interface ConfigWatcher {
   /** The latest state read from disk, including the profiles a new session may choose. */
   state(): ConfigState;
+  /** The server-only `editor.command`; `""` when unset. Never part of the client config. */
+  editorCommand(): string;
   /** Private, current launch settings; never part of state or the RPC feed. */
   resolveInstance(
     id: string,
@@ -30,6 +40,10 @@ export interface ConfigWatcher {
   ): ResolvedInstance | undefined;
   /** The state now and after every change on disk; unchanged reads push nothing. */
   watch(signal: AbortSignal | undefined): AsyncGenerator<ConfigState>;
+  /** Applies one patch against `expectedRevision`, serialized with every other write. */
+  update(expectedRevision: string, patch: ConfigPatch): Promise<ConfigState>;
+  /** Re-read the file and push a state change when it differs; a secret mutation may alter a profile. */
+  refresh(): void;
   close(): void;
 }
 
@@ -47,18 +61,25 @@ export interface ResolvedInstance extends Omit<PrivateProfile, "env" | "command"
  * watched instead, so a config file created together with its directory is not missed.
  * `dataDir` only supplies the default worktree root.
  */
-export function watchConfigFile(filePath: string, options: { dataDir: string }): ConfigWatcher {
+export function watchConfigFile(
+  filePath: string,
+  options: { dataDir: string; secrets?: SecretReader },
+): ConfigWatcher {
   const changes = new ChangeFeed();
-  let current = readConfigFile(filePath, options.dataDir);
+  const secrets = options.secrets ?? NO_SECRETS;
+  let current = readConfigFile(filePath, options.dataDir, secrets);
   let state = current.state;
   let watcher: FSWatcher | undefined;
   let watchedDir: string | undefined;
   let refreshTimer: NodeJS.Timeout | undefined;
   let rearmTimer: NodeJS.Timeout | undefined;
   let closed = false;
+  // Writes are read-modify-write against a revision, so two concurrent updates must not both
+  // validate the same bytes and overwrite each other's result.
+  let writeQueue: Promise<unknown> = Promise.resolve();
 
   function refresh() {
-    const next = readConfigFile(filePath, options.dataDir);
+    const next = readConfigFile(filePath, options.dataDir, secrets);
     current = next;
     if (sameState(next.state, state)) return;
     state = next.state;
@@ -132,23 +153,41 @@ export function watchConfigFile(filePath: string, options: { dataDir: string }):
     scheduleRefresh();
   }
 
+  function enqueue<T>(task: () => Promise<T> | T): Promise<T> {
+    const run = writeQueue.then(task, task);
+    writeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /** Reads the bytes the update's revision check and the `ConfigInvalidError` guard both need. */
+  function readBytes(): Buffer | undefined {
+    try {
+      return readFileSync(filePath);
+    } catch (error) {
+      const code = errnoCode(error);
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      throw new ConfigInvalidError("settings.json cannot be read");
+    }
+  }
+
   arm();
 
   return {
     state: () => state,
+    editorCommand: () => current.editorCommand,
     resolveInstance(id, source = process.env, home = homedir()) {
       const profile = current.privateProfiles.find((item) => item.id === id);
       if (profile === undefined) return undefined;
-      const env = resolveInstanceEnv(profile.env, source, id, home);
+      const resolved = resolveLaunchEnv(profile.env, source, secrets, id, home);
       return {
         ...profile,
         args: [...profile.args],
         command: profile.command ?? state.config.agents[profile.agent].command.value,
-        env,
-        sensitiveValues: profile.env.flatMap((entry) => {
-          const value = env[entry.targetName];
-          return value === undefined || value === "" ? [] : [value];
-        }),
+        env: applyLaunchEnv(source, resolved).env,
+        sensitiveValues: resolved.sensitiveValues,
       };
     },
     watch: (signal) =>
@@ -159,6 +198,31 @@ export function watchConfigFile(filePath: string, options: { dataDir: string }):
         state = withAvailability(state);
         return state;
       }, signal),
+    update: (expectedRevision, patch) =>
+      enqueue(() => {
+        const result = applyConfigUpdate({
+          bytes: readBytes(),
+          expectedRevision,
+          patch,
+          dataDir: options.dataDir,
+          secrets,
+        });
+        writeFileAtomic(filePath, result.text, { mode: 0o600, dirMode: 0o700 });
+        // The write may have created the config directory while the watch still sat on an
+        // ancestor, so move onto the file's own directory before resolving rather than waiting
+        // for an ancestor event or a pending re-arm.
+        arm();
+        const next = readConfigFile(filePath, options.dataDir, secrets);
+        current = next;
+        if (!sameState(next.state, state)) {
+          state = next.state;
+          changes.notify();
+        } else {
+          state = next.state;
+        }
+        return state;
+      }),
+    refresh,
     close() {
       closed = true;
       clearTimeout(refreshTimer);
@@ -173,19 +237,22 @@ export function watchConfigFile(filePath: string, options: { dataDir: string }):
 function readConfigFile(
   filePath: string,
   dataDir: string,
-): { state: ConfigState; privateProfiles: PrivateProfile[] } {
-  let text: string;
+  secrets: SecretReader,
+): { state: ConfigState; privateProfiles: PrivateProfile[]; editorCommand: string } {
+  let bytes: Buffer;
   try {
-    text = readFileSync(filePath, "utf8");
+    bytes = readFileSync(filePath);
   } catch (error) {
     const code = errnoCode(error);
     if (code === "ENOENT" || code === "ENOTDIR") {
       const config = defaultClientConfig(dataDir);
       return {
         privateProfiles: [],
+        editorCommand: "",
         state: {
           path: filePath,
           exists: false,
+          revision: EMPTY_CONFIG_REVISION,
           config,
           profiles: [],
           agents: agentAvailability(config),
@@ -196,9 +263,11 @@ function readConfigFile(
     const config = defaultClientConfig(dataDir);
     return {
       privateProfiles: [],
+      editorCommand: "",
       state: {
         path: filePath,
         exists: true,
+        revision: configRevision(undefined),
         config,
         profiles: [],
         agents: agentAvailability(config),
@@ -213,12 +282,20 @@ function readConfigFile(
     };
   }
   const privateProfiles: PrivateProfile[] = [];
-  const parsed = parseConfigFile(text, dataDir, undefined, privateProfiles);
+  const parsed = parseConfigFile(
+    bytes.toString("utf8"),
+    dataDir,
+    undefined,
+    privateProfiles,
+    secrets,
+  );
   return {
     privateProfiles,
+    editorCommand: parsed.editorCommand,
     state: {
       path: filePath,
       exists: true,
+      revision: configRevision(bytes),
       config: parsed.config,
       profiles: parsed.profiles,
       problems: parsed.problems,

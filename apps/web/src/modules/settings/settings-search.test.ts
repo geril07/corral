@@ -61,7 +61,6 @@ describe("settings index", () => {
           model: null,
           provider: null,
           env: [],
-          literalEnvNames: [],
           command: null,
           args: [],
           enabled: true,

@@ -136,6 +136,15 @@ test("a refused or duplicate domain keeps the server's sentence", () => {
   ).toBe("https://corral.example is already a saved public domain");
 });
 
+test("a model preferences write names models.json, not a config file", () => {
+  expect(describeError(defined("MODEL_PREFERENCES_CONFIG_INVALID", undefined))).toBe(
+    "Could not read model preferences. Check models.json before saving.",
+  );
+  expect(describeError(defined("MODEL_PREFERENCES_CHANGED", undefined))).toBe(
+    "Model preferences changed. Reload them before saving.",
+  );
+});
+
 test("an error outside the contract falls back to its message", () => {
   expect(describeError(new Error("not connected to the server"))).toBe(
     "not connected to the server",

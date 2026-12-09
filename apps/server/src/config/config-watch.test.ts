@@ -2,10 +2,11 @@ import {
   AgentKind,
   ClientConfig,
   ConfigState,
-  DEFAULT_BINDINGS,
+  EMPTY_CONFIG_REVISION,
   defaultClientConfig,
 } from "@corral/protocol/config";
-import { symlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, symlinkSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
@@ -13,25 +14,31 @@ import { useFakeAgents } from "../../test/fake-agents.ts";
 import { initRepo } from "../../test/git-repo.ts";
 import { useServer, within } from "../../test/server-fixture.ts";
 import { launchesOf } from "../../test/session-helpers.ts";
+import { watchConfigFile } from "./config-watcher.ts";
 
 const server = useServer();
 const agents = useFakeAgents();
-const configFile = () => join(server.configDir, "config.toml");
+const configFile = () => join(server.configDir, "settings.json");
+const writeConfig = (value: unknown) => writeFile(configFile(), JSON.stringify(value));
 /** The defaults of this server's data directory, including its worktree root. */
 const defaults = () => defaultClientConfig(server.dataDir);
 
-test("config.watch does not expose literal environment values or malformed TOML text", async () => {
+test("config.watch does not expose literal environment values or malformed JSON text", async () => {
   const watcher = await openWatcher();
   await mkdir(server.configDir, { recursive: true });
   const secret = "watch-private-secret";
   await writeFile(
     configFile(),
-    `[profiles.p]\nname = "P"\nagent = "pi"\nenv = [{ targetName = "TOKEN", value = "${secret}" }]\n`,
+    JSON.stringify({
+      profiles: {
+        p: { name: "P", agent: "pi", env: [{ targetName: "TOKEN", value: secret }] },
+      },
+    }),
   );
   const valid = await watcher.next("the private profile");
-  expect(valid.profiles[0]?.literalEnvNames).toEqual(["TOKEN"]);
+  expect(valid.profiles).toEqual([]);
   expect(JSON.stringify(valid)).not.toContain(secret);
-  await writeFile(configFile(), `[profiles.p]\nenv = [{ value = "${secret}" broken }]`);
+  await writeFile(configFile(), `{"profiles": {"p": {"env": [{"value": "${secret}" broken }}`);
   const invalid = await watcher.next("the invalid private profile");
   expect(invalid.problems).not.toEqual([]);
   expect(JSON.stringify(invalid)).not.toContain(secret);
@@ -62,6 +69,7 @@ test("yields the defaults when there is no file and no config directory", async 
   expect(watcher.initial).toEqual({
     path: configFile(),
     exists: false,
+    revision: EMPTY_CONFIG_REVISION,
     config: defaults(),
     profiles: [],
     agents: availability(),
@@ -73,11 +81,37 @@ test("picks up a config file created later, together with its directory", async 
   const watcher = await openWatcher();
 
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(configFile(), '[keys.bindings]\nnew-terminal = "z"\n');
+  await writeConfig({ keys: { bindings: { "new-terminal": "z" } } });
 
   const state = await watcher.next("the config of the new file");
   expect(state).toMatchObject({ path: configFile(), exists: true, problems: [] });
-  expect(state.config.keys.bindings).toEqual({ ...DEFAULT_BINDINGS, "new-terminal": "z" });
+  expect(state.config.keys.bindings).toEqual({ "new-terminal": "z" });
+  expect(state.revision).toMatch(/^[0-9a-f]{64}$/);
+  expect(state.revision).not.toBe(EMPTY_CONFIG_REVISION);
+});
+
+test("a save re-arms a watch that is waiting to retry, so a later edit is seen", async () => {
+  const dir = join(server.scratchDir, "locked-config");
+  mkdirSync(dir, { mode: 0o000 });
+  const filePath = join(dir, "settings.json");
+  const watcher = watchConfigFile(filePath, { dataDir: server.dataDir });
+  const iterator = watcher.watch(undefined)[Symbol.asyncIterator]();
+  try {
+    await within(iterator.next(), "the initial config");
+    // An unwatchable directory leaves the watcher on its retry timer, not watching the file.
+    chmodSync(dir, 0o700);
+    await watcher.update(EMPTY_CONFIG_REVISION, { tasks: { branchPrefix: "saved/" } });
+    await within(iterator.next(), "the saved state");
+
+    const edited = `${JSON.stringify({ tasks: { branchPrefix: "edited/" } }, null, 2)}\n`;
+    await writeFile(filePath, edited);
+
+    const state = await within(iterator.next(), "the edit after a pending re-arm");
+    expect(state.value.revision).toBe(createHash("sha256").update(edited).digest("hex"));
+  } finally {
+    await iterator.return?.(undefined);
+    watcher.close();
+  }
 });
 
 test("reports an absent file in an existing config directory, then the file", async () => {
@@ -85,7 +119,7 @@ test("reports an absent file in an existing config directory, then the file", as
   const watcher = await openWatcher();
   expect(watcher.initial.exists).toBe(false);
 
-  await writeFile(configFile(), "");
+  await writeFile(configFile(), "{}");
 
   const state = await watcher.next("the empty config file");
   expect(state.exists).toBe(true);
@@ -96,7 +130,7 @@ test("reports an absent file in an existing config directory, then the file", as
 test("an empty file flips only existence, and removing it pushes that back", async () => {
   const watcher = await openWatcher();
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(configFile(), "");
+  await writeFile(configFile(), "{}");
 
   const created = await watcher.next("the created empty file");
   expect(created.exists).toBe(true);
@@ -107,6 +141,7 @@ test("an empty file flips only existence, and removing it pushes that back", asy
 
   const removed = await watcher.next("the defaults after removing the empty file");
   expect(removed.exists).toBe(false);
+  expect(removed.revision).toBe(EMPTY_CONFIG_REVISION);
   expect(removed.config).toEqual(defaults());
   expect(removed.problems).toEqual([]);
 });
@@ -114,10 +149,10 @@ test("an empty file flips only existence, and removing it pushes that back", asy
 test("pushes an edit", async () => {
   const watcher = await openWatcher();
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(configFile(), '[keys.bindings]\ntoggle-sidebar = "z"\n');
+  await writeConfig({ keys: { bindings: { "toggle-sidebar": "z" } } });
   expect((await watcher.next("the first config")).config.keys.bindings["toggle-sidebar"]).toBe("z");
 
-  await writeFile(configFile(), '[keys.bindings]\ntoggle-sidebar = "y"\n');
+  await writeConfig({ keys: { bindings: { "toggle-sidebar": "y" } } });
 
   expect((await watcher.next("the edited config")).config.keys.bindings["toggle-sidebar"]).toBe(
     "y",
@@ -127,11 +162,11 @@ test("pushes an edit", async () => {
 test("pushes an atomic replace: a temp file renamed over the config", async () => {
   const watcher = await openWatcher();
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(configFile(), '[keys]\nprefix = "alt+b"\n');
+  await writeConfig({ keys: { prefix: "alt+b" } });
   expect((await watcher.next("the first config")).config.keys.prefix).toBe("alt+b");
 
-  const scratch = join(server.configDir, "config.toml.tmp");
-  await writeFile(scratch, '[keys]\nprefix = "alt+c"\n');
+  const scratch = join(server.configDir, "settings.json.tmp");
+  await writeFile(scratch, JSON.stringify({ keys: { prefix: "alt+c" } }));
   await rename(scratch, configFile());
 
   expect((await watcher.next("the replaced config")).config.keys.prefix).toBe("alt+c");
@@ -141,32 +176,31 @@ test("an invalid edit is pushed with its problems and keeps the valid entries", 
   const watcher = await openWatcher();
   await mkdir(server.configDir, { recursive: true });
 
-  await writeFile(
-    configFile(),
-    '[keys.bindings]\nnew-terminal = "hyper+q"\ntoggle-sidebar = "z"\n',
-  );
+  await writeConfig({
+    keys: { bindings: { "toggle-sidebar": "z", "new-task": 5 } },
+  });
   const partial = await watcher.next("the partly invalid config");
   expect(partial.config.keys.bindings["toggle-sidebar"]).toBe("z");
-  expect(partial.config.keys.bindings["new-terminal"]).toBe(DEFAULT_BINDINGS["new-terminal"]);
+  expect(partial.config.keys.bindings["new-task"]).toBeUndefined();
   expect(partial.problems).toEqual([
     {
       severity: "error",
-      path: "keys.bindings.new-terminal",
-      message: 'unknown modifier "hyper" in "hyper+q"',
+      path: "keys.bindings.new-task",
+      message: "expected a string, got a number",
     },
   ]);
 
-  await writeFile(configFile(), "[keys\nprefix");
+  await writeFile(configFile(), '{"keys": ');
   const broken = await watcher.next("the unparsable config");
   expect(broken.config).toEqual(defaults());
   expect(broken.problems).toHaveLength(1);
   expect(broken.problems[0]).toMatchObject({ severity: "error", path: "" });
-  expect(broken.problems[0]?.message).toMatch(/^invalid TOML at line 1, column \d+: /);
+  expect(broken.problems[0]?.message).toBe("invalid JSON");
 });
 
 test("an unreadable config file is reported instead of crashing the server", async () => {
   const watcher = await openWatcher();
-  await mkdir(join(server.configDir, "config.toml"), { recursive: true });
+  await mkdir(join(server.configDir, "settings.json"), { recursive: true });
 
   const state = await watcher.next("the unreadable config");
   expect(state.exists).toBe(true);
@@ -175,8 +209,8 @@ test("an unreadable config file is reported instead of crashing the server", asy
     { severity: "error", path: "", message: expect.stringContaining("cannot read the file") },
   ]);
 
-  await rm(join(server.configDir, "config.toml"), { recursive: true });
-  await writeFile(configFile(), '[keys.bindings]\nnew-terminal = "z"\n');
+  await rm(join(server.configDir, "settings.json"), { recursive: true });
+  await writeConfig({ keys: { bindings: { "new-terminal": "z" } } });
 
   expect((await watcher.next("the readable config")).config.keys.bindings["new-terminal"]).toBe(
     "z",
@@ -186,7 +220,7 @@ test("an unreadable config file is reported instead of crashing the server", asy
 test("deleting the file goes back to the defaults", async () => {
   const watcher = await openWatcher();
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(configFile(), '[keys]\nprefix = "alt+b"\n');
+  await writeConfig({ keys: { prefix: "alt+b" } });
   expect((await watcher.next("the config")).config.keys.prefix).toBe("alt+b");
 
   await rm(configFile());
@@ -194,6 +228,7 @@ test("deleting the file goes back to the defaults", async () => {
   expect(await watcher.next("the defaults after the delete")).toEqual({
     path: configFile(),
     exists: false,
+    revision: EMPTY_CONFIG_REVISION,
     config: defaults(),
     profiles: [],
     agents: availability(),
@@ -211,7 +246,7 @@ test("a project key resolves a symlink to the path the server stored", async () 
 
   const watcher = await openWatcher();
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(configFile(), `[projects."${link}"]\nbranch-prefix = "linked/"\n`);
+  await writeConfig({ projects: { [link]: { branchPrefix: "linked/" } } });
 
   const state = await watcher.next("the config with a symlinked project key");
   expect(state.problems).toEqual([]);
@@ -231,10 +266,12 @@ test("two project keys that resolve to one repository are reported, not merged",
 
   const watcher = await openWatcher();
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(
-    configFile(),
-    `[projects."${first}"]\nbranch-prefix = "first/"\n\n[projects."${second}"]\nbranch-prefix = "second/"\n`,
-  );
+  await writeConfig({
+    projects: {
+      [first]: { branchPrefix: "first/" },
+      [second]: { branchPrefix: "second/" },
+    },
+  });
 
   const state = await watcher.next("the config with two keys for one repository");
   expect(state.config.projects[repo]?.branchPrefix).toEqual({
@@ -258,10 +295,10 @@ test("task creation takes the worktree root and branch prefix from the config, p
 
   const watcher = await openWatcher();
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(
-    configFile(),
-    `[tasks]\nworktree-root = "${root}"\n\n[projects."${project.path}"]\nbranch-prefix = "proj/"\n`,
-  );
+  await writeConfig({
+    tasks: { worktreeRoot: root },
+    projects: { [project.path]: { branchPrefix: "proj/" } },
+  });
   const state = await watcher.next("the config with a project branch prefix");
   expect(state.problems).toEqual([]);
 
@@ -283,13 +320,13 @@ test("a task created from a prompt starts in the configured root, under the proj
 
   const watcher = await openWatcher();
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(
-    configFile(),
-    `[tasks]\nworktree-root = "${root}"\nbranch-prefix = "corral/"\n\n[projects."${project.path}"]\nbranch-prefix = "proj/"\n`,
-  );
+  await writeConfig({
+    tasks: { worktreeRoot: root, branchPrefix: "corral/" },
+    projects: { [project.path]: { branchPrefix: "proj/" } },
+  });
   const state = await watcher.next("the config with a task root and a project prefix");
   expect(state.problems).toEqual([]);
-  // The root comes from `[tasks]`, the prefix from the project table: the layers add up.
+  // The root comes from `tasks`, the prefix from the project table: the layers add up.
   expect(state.config.tasks.worktreeRoot.value).toBe(root);
   expect(state.config.projects[project.path]?.branchPrefix).toMatchObject({
     value: "proj/",
@@ -320,7 +357,7 @@ test("a new subscription asks the filesystem again, so a newly installed command
   const command = join(server.scratchDir, "late-pi");
   const watcher = await openWatcher();
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(configFile(), `[agents.pi]\ncommand = "${command}"\n`);
+  await writeConfig({ agents: { pi: { command } } });
 
   const configured = await watcher.next("the configured command");
   expect(configured.agents.find((agent) => agent.kind === "pi")?.found).toBe(false);

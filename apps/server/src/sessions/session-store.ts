@@ -42,9 +42,8 @@ export class SessionStore {
   }
 
   /**
-   * The private launch data captured at start: literal environment values and the resolved
-   * executable/argv. It never travels with `StoredSession`, so a session list or watch cannot
-   * leak it; only a launch reads it.
+   * The private launch data captured at start: the resolved executable/argv. It never travels with
+   * `StoredSession`, so a session list or watch cannot leak it; only a launch reads it.
    */
   privateLaunch(id: string): PrivateLaunchSpec | undefined {
     const row = this.#db

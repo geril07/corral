@@ -46,11 +46,14 @@ function openServer(): void {
     openCodeTuiIdentity: OpenCodeTuiIdentity.install(dataDir),
     openCodeServers: new OpenCodeServers({ dataDir }),
     codexServers: new CodexServers({ dataDir }),
+    secrets: { get: () => undefined, sha256: () => undefined },
     // A start and a resume read no profile; a config without profiles makes asking for one
-    // fail loudly. The launch reads `[agents]` for the command, which is the empty defaults.
+    // fail loudly. The launch reads `agents` for the command, which is the empty defaults.
     config: {
       state: () => ({
         path: "",
+        exists: false,
+        revision: "",
         config: defaultClientConfig(""),
         profiles: [],
         agents: [],

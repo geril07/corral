@@ -1,4 +1,4 @@
-import type { EnvRef } from "@corral/protocol/config";
+import type { EnvEntry } from "@corral/protocol/config";
 import type { Session } from "@corral/protocol/rpc";
 
 /**
@@ -13,7 +13,7 @@ export interface LaunchFacts {
   revision: string | null;
   model: string | null;
   provider: string | null;
-  env: readonly EnvRef[];
+  env: readonly EnvEntry[];
 }
 
 /** `undefined`: an old server did not send launch choices, so nothing may be claimed about them. */

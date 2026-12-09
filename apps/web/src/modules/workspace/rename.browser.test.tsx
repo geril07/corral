@@ -11,6 +11,7 @@ import {
   clientWithHeldTaskRename,
   focusedIsTerminal,
   sessionTab,
+  startShell,
   taskWithShell,
 } from "../../../test/task-flows.tsx";
 
@@ -31,8 +32,7 @@ async function renameCurrent(name: string) {
 test("a task session is renamed without restarting it, and the other shell keeps its kind", async () => {
   const { client, project } = await appWithProject(newClient());
   await taskWithShell(client, project.id, "Named");
-  await prefixThen("c");
-  await expect.element(shells()).toHaveLength(2);
+  await startShell(2);
   await userEvent.keyboard("echo before-$((6*7)){Enter}");
   await expect.poll(screenText).toContain("before-42");
 

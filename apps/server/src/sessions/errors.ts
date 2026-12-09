@@ -20,7 +20,7 @@ export class SessionViewBusyError extends Error {}
 export class AgentNotFoundError extends Error {
   readonly command: string;
   constructor(command: string) {
-    // A `[agents.<kind>].command` is an absolute path; PATH is not where it was looked for.
+    // A `agents.<kind>.command` is an absolute path; PATH is not where it was looked for.
     // `isAbsolute` is the same rule the config parser validates with.
     super(
       isAbsolute(command)
@@ -31,7 +31,7 @@ export class AgentNotFoundError extends Error {
   }
 }
 
-/** `[agents.<kind>].enabled = false`: a new launch is refused; an existing session can be resumed. */
+/** `agents.<kind>.enabled: false`: a new launch is refused; an existing session can be resumed. */
 export class AgentDisabledError extends Error {
   readonly kind: AgentKind;
   constructor(kind: AgentKind) {

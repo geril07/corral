@@ -358,7 +358,6 @@ test("private launch data is stored beside the session, never in its public colu
     instanceId: "one",
     command: "/opt/pi",
     args: ["--no-skills"],
-    literalEnv: [{ targetName: "TOKEN", value: "sk-private-db-sentinel" }],
   };
   sessions.insert(
     {
@@ -377,12 +376,36 @@ test("private launch data is stored beside the session, never in its public colu
   );
 
   expect(sessions.privateLaunch("s")).toEqual(spec);
-  expect(JSON.stringify(sessions.get("s"))).not.toContain("sk-private-db-sentinel");
-  expect(JSON.stringify(db.prepare("SELECT * FROM sessions").all())).not.toContain(
-    "sk-private-db-sentinel",
-  );
+  expect(JSON.stringify(sessions.get("s"))).not.toContain("/opt/pi");
+  expect(JSON.stringify(db.prepare("SELECT * FROM sessions").all())).not.toContain("/opt/pi");
 
   sessions.delete("s");
   expect(sessions.privateLaunch("s")).toBeUndefined();
+  db.close();
+});
+
+test("the migration scrubs a legacy literalEnv key from stored launch specs and leaves the rest", () => {
+  const db = new DatabaseSync(":memory:");
+  migrate(db, MIGRATIONS.slice(0, -1));
+  db.exec("PRAGMA foreign_keys = OFF;");
+  db.exec(`
+    INSERT INTO session_launch_specs (session_id, spec) VALUES
+      ('legacy', '{"instanceId":"one","command":"/opt/pi","args":["--x"],"literalEnv":[{"targetName":"TOKEN","value":"sk-legacy-sentinel"}]}'),
+      ('clean', '{"instanceId":null,"command":"/bin/pi","args":[]}'),
+      ('broken', 'not json');
+  `);
+
+  migrate(db, MIGRATIONS);
+
+  const specs = db
+    .prepare("SELECT session_id, spec FROM session_launch_specs ORDER BY session_id")
+    .all()
+    .map((row) => [row["session_id"], row["spec"]]);
+  expect(specs).toEqual([
+    ["broken", "not json"],
+    ["clean", '{"instanceId":null,"command":"/bin/pi","args":[]}'],
+    ["legacy", '{"instanceId":"one","command":"/opt/pi","args":["--x"]}'],
+  ]);
+  expect(JSON.stringify(specs)).not.toContain("sk-legacy-sentinel");
   db.close();
 });

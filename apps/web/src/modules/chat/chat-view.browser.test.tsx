@@ -1,10 +1,5 @@
 import type { ChatAnswer, ChatItem, ChatStreamMessage, ChatToolCall } from "@corral/protocol/chat";
-import {
-  DEFAULT_BINDINGS,
-  DEFAULT_DIRECT_BINDINGS,
-  DEFAULT_PREFIX,
-  defaultClientConfig,
-} from "@corral/protocol/config";
+import { resolveKeymap } from "@corral/client/resolve-keymap";
 import type { ChatSendMode } from "@corral/protocol/rpc";
 import { createConfigKeymap } from "@corral/client/prefix-keymap";
 import { useCallback, useMemo, useState } from "react";
@@ -1349,18 +1344,10 @@ function PrefixHarness({
   onAbort: () => Promise<void>;
   onAction: (action: string) => void;
 }) {
-  const config = useMemo(
-    () => ({
-      ...defaultClientConfig(""),
-      keys: {
-        prefix: DEFAULT_PREFIX,
-        bindings: { ...DEFAULT_BINDINGS },
-        direct: { ...DEFAULT_DIRECT_BINDINGS },
-      },
-    }),
+  const keymap = useMemo(
+    () => createConfigKeymap(resolveKeymap({ bindings: {}, direct: {} }, { host: "browser" })),
     [],
   );
-  const keymap = useMemo(() => createConfigKeymap(config), [config]);
   const handle = useCallback(
     (action: string) => {
       onAction(action);

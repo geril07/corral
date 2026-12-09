@@ -11,9 +11,9 @@ import { useServer, within } from "../../test/server-fixture.ts";
 const server = useServer();
 const agents = useFakeAgents();
 const SIZE = { cols: 80, rows: 24 };
-const configFile = () => join(server.configDir, "config.toml");
-const LITERAL_ONE = "sk-instance-literal-one-71c4";
-const LITERAL_TWO = "sk-instance-literal-two-9d2e";
+const configFile = () => join(server.configDir, "settings.json");
+const SECRET_ONE = "sk-instance-literal-one-71c4";
+const SECRET_TWO = "sk-instance-literal-two-9d2e";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -28,24 +28,32 @@ async function wrapper(name: string, marker: string): Promise<string> {
   return path;
 }
 
-function configFor(command: string, args: string, literal: string, extra = ""): string {
-  return `
-[profiles.one]
-name = "One"
-agent = "pi"
-command = "${command}"
-args = [${args}]
-env = [{ targetName = "INSTANCE_TOKEN", value = "${literal}" }]
-${extra}
-`;
+function configFor(
+  command: string,
+  args: string[],
+  secretName: string,
+  enabled = true,
+): Record<string, unknown> {
+  return {
+    profiles: {
+      one: {
+        name: "One",
+        agent: "pi",
+        command,
+        args,
+        env: [{ targetName: "INSTANCE_TOKEN", secretRef: secretName }],
+        ...(enabled ? {} : { enabled: false }),
+      },
+    },
+  };
 }
 
 async function writeConfig(
-  text: string,
+  value: unknown,
   until: (state: ConfigState) => boolean,
 ): Promise<ConfigState> {
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(configFile(), text);
+  await writeFile(configFile(), JSON.stringify(value));
   return watchUntil(until);
 }
 
@@ -73,6 +81,11 @@ async function watchUntil(until: (state: ConfigState) => boolean): Promise<Confi
   }
 }
 
+async function seedSecrets(...names: [string, string][]): Promise<void> {
+  const api = await server.rpc();
+  await Promise.all(names.map(([name, value]) => api.secrets.set({ name, value })));
+}
+
 function databaseContents(): string {
   const db = new DatabaseSync(join(server.dataDir, "corral.db"));
   try {
@@ -89,22 +102,26 @@ test("two instances of one agent launch their own executable, argv and environme
   vi.stubEnv("FAKE_AGENT_LOG_ENV", "INSTANCE_TOKEN,INSTANCE_PROBE");
   const one = await wrapper("pi-one", "one");
   const two = await wrapper("pi-two", "two");
+  await seedSecrets(["token-one", SECRET_ONE], ["token-two", SECRET_TWO]);
   await writeConfig(
-    `
-[profiles.one]
-name = "One"
-agent = "pi"
-command = "${one}"
-args = ["--no-skills", "--extension", "/tmp/ext-one"]
-env = [{ targetName = "INSTANCE_TOKEN", value = "${LITERAL_ONE}" }]
-
-[profiles.two]
-name = "Two"
-agent = "pi"
-command = "${two}"
-args = ["--verbose"]
-env = [{ targetName = "INSTANCE_TOKEN", value = "${LITERAL_TWO}" }]
-`,
+    {
+      profiles: {
+        one: {
+          name: "One",
+          agent: "pi",
+          command: one,
+          args: ["--no-skills", "--extension", "/tmp/ext-one"],
+          env: [{ targetName: "INSTANCE_TOKEN", secretRef: "token-one" }],
+        },
+        two: {
+          name: "Two",
+          agent: "pi",
+          command: two,
+          args: ["--verbose"],
+          env: [{ targetName: "INSTANCE_TOKEN", secretRef: "token-two" }],
+        },
+      },
+    },
     (state) => state.profiles.length === 2,
   );
   const logs: unknown[][] = [];
@@ -129,7 +146,7 @@ env = [{ targetName = "INSTANCE_TOKEN", value = "${LITERAL_TWO}" }]
     primary.agentSessionId,
     "Instance launch",
   ]);
-  expect(first!.envSentinels).toEqual({ INSTANCE_TOKEN: LITERAL_ONE, INSTANCE_PROBE: "one" });
+  expect(first!.envSentinels).toEqual({ INSTANCE_TOKEN: SECRET_ONE, INSTANCE_PROBE: "one" });
   expect(first!.cwd).toBe(task.workspacePath);
 
   // An auxiliary terminal in the same scratch workspace is not a session and keeps its own launch.
@@ -142,7 +159,7 @@ env = [{ targetName = "INSTANCE_TOKEN", value = "${LITERAL_TWO}" }]
   });
   const secondLaunch = (await launchesOf(agents, "pi", 2))[1]!;
   expect(secondLaunch.argv).toEqual(["--verbose", "--session-id", second.agentSessionId]);
-  expect(secondLaunch.envSentinels).toEqual({ INSTANCE_TOKEN: LITERAL_TWO, INSTANCE_PROBE: "two" });
+  expect(secondLaunch.envSentinels).toEqual({ INSTANCE_TOKEN: SECRET_TWO, INSTANCE_PROBE: "two" });
   expect(secondLaunch.cwd).toBe(task.workspacePath);
   expect((await api.terminals.list()).find((terminal) => terminal.id === loose.id)).toMatchObject({
     cwd: task.workspacePath,
@@ -150,7 +167,7 @@ env = [{ targetName = "INSTANCE_TOKEN", value = "${LITERAL_TWO}" }]
     taskId: null,
   });
 
-  // Neither literal value reaches a session, the config feed or a log.
+  // Neither secret value reaches a session, the config feed, the database or a log.
   const watched = await api.sessions.watch();
   const snapshot = await within(watched.next(), "the sessions");
   await watched.return?.();
@@ -158,24 +175,21 @@ env = [{ targetName = "INSTANCE_TOKEN", value = "${LITERAL_TWO}" }]
   const config = await api.config.watch();
   const configState = await within(config.next(), "the config");
   await config.return?.();
-  for (const secret of [LITERAL_ONE, LITERAL_TWO]) {
+  const stored = databaseContents();
+  for (const secret of [SECRET_ONE, SECRET_TWO]) {
     expect(publicPayloads).not.toContain(secret);
     expect(JSON.stringify(configState.value)).not.toContain(secret);
     expect(JSON.stringify(logs)).not.toContain(secret);
+    expect(stored).not.toContain(secret);
   }
-  // The server keeps them, privately, where a restart can read them.
-  const stored = databaseContents();
-  expect(stored).toContain(LITERAL_ONE);
-  expect(stored).toContain(LITERAL_TWO);
-  expect(JSON.stringify(JSON.parse(stored).sessions)).not.toContain(LITERAL_ONE);
-  expect(JSON.stringify(JSON.parse(stored).sessions)).not.toContain(LITERAL_TWO);
 });
 
-test("restarting after editing the instance resumes the captured executable, argv and literal value — also after a server restart", async () => {
+test("restarting after editing the instance resumes the captured executable and argv, and the stored secret", async () => {
   vi.stubEnv("FAKE_AGENT_LOG_ENV", "INSTANCE_TOKEN,INSTANCE_PROBE");
   const one = await wrapper("pi-one", "one");
   const two = await wrapper("pi-two", "two");
-  const original = await writeConfig(configFor(one, '"--no-skills"', LITERAL_ONE), (state) =>
+  await seedSecrets(["token-one", SECRET_ONE], ["token-two", SECRET_TWO]);
+  const original = await writeConfig(configFor(one, ["--no-skills"], "token-one"), (state) =>
     state.profiles.some((profile) => profile.id === "one"),
   );
   const revision = original.profiles[0]!.revision;
@@ -189,24 +203,24 @@ test("restarting after editing the instance resumes the captured executable, arg
   await launchesOf(agents, "pi", 1);
   await api.sessions.stop({ id: session.id });
 
-  // The same named instance is now another binary with another argv and another literal value.
-  await writeConfig(configFor(two, '"--verbose"', LITERAL_TWO), (state) => {
+  // The same named instance is now another binary with another argv and another secret reference.
+  await writeConfig(configFor(two, ["--verbose"], "token-two"), (state) => {
     const profile = state.profiles.find((candidate) => candidate.id === "one");
     return profile !== undefined && profile.revision !== revision;
   });
   const restarted = await api.sessions.restart({ id: session.id, size: SIZE });
   const second = (await launchesOf(agents, "pi", 2))[1]!;
   expect(second.argv).toEqual(["--no-skills", "--session-id", session.agentSessionId]);
-  expect(second.envSentinels).toEqual({ INSTANCE_TOKEN: LITERAL_ONE, INSTANCE_PROBE: "one" });
+  expect(second.envSentinels).toEqual({ INSTANCE_TOKEN: SECRET_ONE, INSTANCE_PROBE: "one" });
   expect(restarted.launch).toEqual(session.launch);
-  expect(JSON.stringify(restarted)).not.toContain(LITERAL_ONE);
-  expect(JSON.stringify(restarted)).not.toContain(LITERAL_TWO);
+  expect(JSON.stringify(restarted)).not.toContain(SECRET_ONE);
+  expect(JSON.stringify(restarted)).not.toContain(SECRET_TWO);
 
   // A new server reads the private spec from SQLite, not the edited config.
   await server.restart();
   const third = (await launchesOf(agents, "pi", 3))[2]!;
   expect(third.argv).toEqual(["--no-skills", "--session-id", session.agentSessionId]);
-  expect(third.envSentinels).toEqual({ INSTANCE_TOKEN: LITERAL_ONE, INSTANCE_PROBE: "one" });
+  expect(third.envSentinels).toEqual({ INSTANCE_TOKEN: SECRET_ONE, INSTANCE_PROBE: "one" });
   const restored = (await sessionsOf(await server.rpc())).find((entry) => entry.id === session.id)!;
   expect(restored).toMatchObject({ state: "running", launch: session.launch });
 });
@@ -214,7 +228,8 @@ test("restarting after editing the instance resumes the captured executable, arg
 test("a disabled or deleted instance refuses a new launch, while an existing session still restarts", async () => {
   vi.stubEnv("FAKE_AGENT_LOG_ENV", "INSTANCE_TOKEN,INSTANCE_PROBE");
   const one = await wrapper("pi-one", "one");
-  await writeConfig(configFor(one, '"--no-skills"', LITERAL_ONE), (state) =>
+  await seedSecrets(["token-one", SECRET_ONE]);
+  await writeConfig(configFor(one, ["--no-skills"], "token-one"), (state) =>
     state.profiles.some((profile) => profile.id === "one"),
   );
   const { api, task } = await addTask(server, "Keep resumable");
@@ -227,7 +242,7 @@ test("a disabled or deleted instance refuses a new launch, while an existing ses
   await launchesOf(agents, "pi", 1);
   await api.sessions.stop({ id: session.id });
 
-  await writeConfig(configFor(one, '"--no-skills"', LITERAL_ONE, "enabled = false\n"), (state) =>
+  await writeConfig(configFor(one, ["--no-skills"], "token-one", false), (state) =>
     state.profiles.some((profile) => profile.id === "one" && profile.enabled === false),
   );
   await expect(
@@ -239,7 +254,7 @@ test("a disabled or deleted instance refuses a new launch, while an existing ses
   const afterDisable = await api.sessions.restart({ id: session.id, size: SIZE });
   expect(afterDisable.state).toBe("running");
   expect((await launchesOf(agents, "pi", 2))[1]!.envSentinels).toEqual({
-    INSTANCE_TOKEN: LITERAL_ONE,
+    INSTANCE_TOKEN: SECRET_ONE,
     INSTANCE_PROBE: "one",
   });
   await api.sessions.stop({ id: session.id });
@@ -258,24 +273,18 @@ test("a disabled or deleted instance refuses a new launch, while an existing ses
 });
 
 test("instance arguments are refused by runtimes that own their argv, instead of being dropped", async () => {
-  vi.stubEnv("FAKE_AGENT_LOG_ENV", "INSTANCE_TOKEN");
   await writeConfig(
-    `
-[profiles.pi-owned]
-name = "Pi owns session flags"
-agent = "pi"
-args = ["--session-id", "stolen"]
-
-[profiles.oc-flags]
-name = "OpenCode flags"
-agent = "opencode"
-args = ["--no-skills"]
-
-[profiles.claude-flags]
-name = "Claude flags"
-agent = "claude"
-args = ["--verbose"]
-`,
+    {
+      profiles: {
+        "pi-owned": {
+          name: "Pi owns session flags",
+          agent: "pi",
+          args: ["--session-id", "stolen"],
+        },
+        "oc-flags": { name: "OpenCode flags", agent: "opencode", args: ["--no-skills"] },
+        "claude-flags": { name: "Claude flags", agent: "claude", args: ["--verbose"] },
+      },
+    },
     (state) => state.profiles.length === 3,
   );
   const { api, task } = await addTask(server, "Refused argv");
@@ -304,7 +313,7 @@ args = ["--verbose"]
 
 test("a pi chat launch puts the instance's own flags before the driver's Corral-owned argv", async () => {
   await writeConfig(
-    '[profiles.pi-chat]\nname = "Pi chat"\nagent = "pi"\nargs = ["--no-skills"]\n',
+    { profiles: { "pi-chat": { name: "Pi chat", agent: "pi", args: ["--no-skills"] } } },
     (state) => state.profiles.length === 1,
   );
   const { api, task } = await addTask(server, "Pi chat flags");

@@ -1,5 +1,3 @@
-import type { ConfigState } from "@corral/protocol/config";
-import { editorCommand } from "@corral/protocol/config";
 import {
   FILE_PREVIEW_LIMITS,
   type FileBytes,
@@ -31,8 +29,8 @@ export interface FilesServiceOptions {
   tasks: { get(id: string): Task };
   sessions: SessionStore;
   terminals: TerminalRegistry;
-  /** The effective config, read on every call so editing `[editor]` applies without a restart. */
-  config: { state(): ConfigState };
+  /** The effective config, read on every call so editing `editor.command` applies without a restart. */
+  config: { editorCommand(): string };
   /** Where `$VISUAL`/`$EDITOR` come from; tests pass their own, the server passes its own. */
   env?: Readonly<Record<string, string | undefined>>;
 }
@@ -139,7 +137,7 @@ export class FilesService {
     const cwd = this.#root(scope);
     const entry = await resolveWorkspaceEntry(cwd, path);
     if (entry.kind !== "file") throw new FileIsDirectoryError(path);
-    const sources = editorSources(editorCommand(this.#config.state().config), this.#env);
+    const sources = editorSources(this.#config.editorCommand(), this.#env);
     const resolved = resolveEditorCommand(sources, {
       file: entry.absolutePath,
       line: position.line,

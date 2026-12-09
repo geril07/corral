@@ -25,9 +25,6 @@ export interface TaskDraft {
   composer: TaskComposerDraft;
 }
 
-/** The device-local record; one document, as the draft store is written as a whole. */
-export const TASK_DRAFT_STORAGE_KEY = "corral.task-drafts";
-
 let nextKey = 0;
 
 /** OpenCode's fallback for a context where `randomUUID` is missing or refused. */

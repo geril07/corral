@@ -22,7 +22,7 @@ export const SETTINGS_SECTIONS = {
   },
   keyboard: {
     title: "Keyboard",
-    description: "The key each action runs from. Edit config.toml to change a binding.",
+    description: "The key each action runs from. Edit keys.bindings in settings.json.",
     icon: "keyboard",
   },
   devices: {
@@ -37,7 +37,7 @@ export const SETTINGS_SECTIONS = {
   },
   snooze: {
     title: "Snooze",
-    description: "The wake times a task's row menu offers. Edit config.toml to change them.",
+    description: "The wake times a task's row menu offers. Edit snooze.presets in settings.json.",
     icon: "clock",
   },
   naming: {
@@ -62,7 +62,7 @@ export const SETTINGS_SECTIONS = {
   },
   projects: {
     title: "Projects",
-    description: "Per-project task settings, read from config.toml.",
+    description: "Per-project task settings, read from settings.json.",
     icon: "project",
   },
   diagnostics: {

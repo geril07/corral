@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { DEVICE_GLOBAL_KEYS } from "../../common/storage-keys.ts";
 
 /** Corral's proposed sidebar geometry for the first visual slice (`#258`, §4.1). */
 export const VISUAL_SIDEBAR_MIN_WIDTH = 100;
@@ -7,8 +8,8 @@ export const VISUAL_SIDEBAR_DEFAULT_WIDTH = 320;
 /** The main surface never gives up more than this, so a narrow window cannot invert the layout. */
 export const VISUAL_MAIN_MIN_WIDTH = 360;
 
-const WIDTH_KEY = "corral.visual-sidebar-width";
-const HIDDEN_KEY = "corral.visual-sidebar-hidden";
+const WIDTH_KEY = DEVICE_GLOBAL_KEYS.visualSidebarWidth;
+const HIDDEN_KEY = DEVICE_GLOBAL_KEYS.visualSidebarHidden;
 
 /** The static range plus what this window can spare for the main surface. */
 export function maxVisualSidebarWidth(windowWidth: number): number {

@@ -1,6 +1,4 @@
 import { expect } from "@playwright/test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import {
   addProject,
   chooseTaskProject,
@@ -9,26 +7,21 @@ import {
   openedWindow,
   sessionTabs,
   titleField,
+  writeConfig,
 } from "./app-helpers.ts";
 import { test } from "./fixtures.ts";
 
 const shellTabs = (window: Awaited<ReturnType<typeof openedWindow>>) =>
   sessionTabs(window).getByRole("tab", { name: /^shell/ });
 
-function writeConfig(stateDir: string, text: string) {
-  const directory = path.join(stateDir, "config");
-  mkdirSync(directory, { recursive: true });
-  writeFileSync(path.join(directory, "config.toml"), text);
-}
-
 test("a config file rebinds an action before launch, and the old key does nothing", async ({
   launchApp,
   stateDir,
 }) => {
-  writeConfig(
-    stateDir,
-    '[tasks]\nagent = "pi"\nview = "terminal"\n[keys.bindings]\nnew-terminal = "z"\n',
-  );
+  writeConfig(stateDir, {
+    tasks: { agent: "pi", view: "terminal" },
+    keys: { bindings: { "new-terminal": "z" } },
+  });
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
@@ -45,4 +38,25 @@ test("a config file rebinds an action before launch, and the old key does nothin
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyC");
   await expect(shellTabs(window)).toHaveCount(1);
+});
+
+// Electron disables its native menu, so a desktop-browser chord is delivered to the page here.
+// The key stays bound and Settings reports no browser-owned problem.
+test("Electron keeps a browser-reserved chord without a browser warning", async ({
+  launchApp,
+  stateDir,
+}) => {
+  writeConfig(stateDir, { keys: { bindings: { "close-tab": "ctrl+w" } } });
+  const window = await openedWindow(await launchApp());
+  await window.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(window.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+  await window
+    .getByRole("navigation", { name: "Settings categories" })
+    .getByRole("button", { name: "Keyboard", exact: true })
+    .click();
+
+  const row = window.locator("#settings-keyboard-binding-close-tab");
+  await expect(row).toContainText("ctrl+w");
+  await expect(row).not.toContainText("browser keeps");
+  await expect(window.getByRole("button", { name: /^config:/ })).toHaveCount(0);
 });

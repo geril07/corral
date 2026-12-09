@@ -132,6 +132,28 @@ export const MIGRATIONS: readonly Migration[] = [
      origin TEXT PRIMARY KEY,
      created_at INTEGER NOT NULL
    ) STRICT;`,
+  // Literal values lived only in this private table before profiles referenced secrets by name.
+  // The column stays (STRICT tables reject a dropped one), so the leftover key is removed here;
+  // a restart resolves the snapshot's remaining references fresh.
+  (db) => {
+    const rows = db.prepare("SELECT session_id, spec FROM session_launch_specs").all();
+    const update = db.prepare("UPDATE session_launch_specs SET spec = ? WHERE session_id = ?");
+    for (const row of rows) {
+      const sessionId = row["session_id"];
+      const text = row["spec"];
+      if (typeof sessionId !== "string" || typeof text !== "string") continue;
+      let spec: unknown;
+      try {
+        spec = JSON.parse(text);
+      } catch {
+        continue;
+      }
+      if (typeof spec !== "object" || spec === null || Array.isArray(spec)) continue;
+      if (!("literalEnv" in spec)) continue;
+      Reflect.deleteProperty(spec, "literalEnv");
+      update.run(JSON.stringify(spec), sessionId);
+    }
+  },
 ];
 
 /** Whether `table` already has `column`; the guard a conditional schema step writes. */

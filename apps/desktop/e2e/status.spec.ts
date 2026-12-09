@@ -46,7 +46,7 @@ test("a blocked agent shows on its task card and session, and done updates both"
   launchApp,
   stateDir,
 }) => {
-  writeConfig(stateDir, '[tasks]\nview = "terminal"\n');
+  writeConfig(stateDir, { tasks: { view: "terminal" } });
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);

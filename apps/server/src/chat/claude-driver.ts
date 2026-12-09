@@ -77,7 +77,7 @@ export const CLAUDE_SDK: ClaudeSdk = {
 /**
  * One Claude Code chat session through the Claude Agent SDK, `handoff-only`.
  *
- * The SDK runs the user's own `claude` (the launch's `command`, `[agents.claude].command` or
+ * The SDK runs the user's own `claude` (the launch's `command`, `agents.claude.command` or
  * `PATH`): `pathToClaudeCodeExecutable` names it, the version gate refuses an install below the
  * measured floor, and the launch environment — `CLAUDE_CONFIG_DIR` included — is passed through, so
  * the SDK uses the user's login exactly as a terminal launch does and the TUI's `claude --resume

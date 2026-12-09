@@ -722,7 +722,7 @@ test("removing the last task keeps the keyboard in the shell", async () => {
 });
 
 test("a config dialog leaves no return target for a later row dialog", async () => {
-  await writeConfig('[keys.bindings]\ntoggle-sidebar = "w"\n');
+  await writeConfig({ keys: { bindings: { "toggle-sidebar": "w" } } });
   try {
     const { client, project } = await appWithProject(newClient());
     const task = await taskWithShell(client, project.id, "Stale target");
@@ -790,7 +790,7 @@ test("an empty main group is not an area stop", async () => {
 });
 
 test("the status area joins the cycle when the footer carries a message", async () => {
-  await writeConfig('[keys.bindings]\ntoggle-sidebar = "w"\n');
+  await writeConfig({ keys: { bindings: { "toggle-sidebar": "w" } } });
   try {
     const { client, project } = await appWithProject(newClient());
     await taskWithShell(client, project.id, "Status area");

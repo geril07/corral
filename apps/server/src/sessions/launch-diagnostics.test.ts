@@ -1,5 +1,6 @@
 import { expect, test } from "vite-plus/test";
 import { workspaceMissingMessage } from "@corral/protocol/workspace";
+import { MissingSecretRefError } from "../agents/launch-env.ts";
 import { WorkspaceMissingError } from "../files/errors.ts";
 import { LaunchSpawnError } from "./errors.ts";
 import { launchDiagnostic, launchFailureReason, redactLaunchError } from "./launch-diagnostics.ts";
@@ -53,4 +54,18 @@ test("a workspace gone from disk is its named sentence, not a generic launch fai
   expect(diagnostic).toContain("WorkspaceMissingError");
   expect(diagnostic).toContain(workspaceMissingMessage(path));
   expect(diagnostic).not.toMatch(/chdir|ENOENT/);
+});
+
+test("a missing stored secret names the secret and profile, and never a value", () => {
+  const error = new MissingSecretRefError("work", "github-token");
+
+  expect(launchFailureReason(error)).toBe(
+    "the server has no stored secret github-token for profile work",
+  );
+  expect(launchDiagnostic(error)).toBe(
+    "Error: the server has no stored secret github-token for profile work",
+  );
+
+  const anonymous = new MissingSecretRefError(null, "github-token");
+  expect(launchFailureReason(anonymous)).toBe("the server has no stored secret github-token");
 });

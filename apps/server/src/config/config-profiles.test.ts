@@ -1,31 +1,38 @@
-import { DEFAULT_BINDINGS, DEFAULT_PREFIX, defaultClientConfig } from "@corral/protocol/config";
+import { defaultClientConfig } from "@corral/protocol/config";
 import { expect, test } from "vite-plus/test";
+import type { SecretReader } from "../secrets/secret-store.ts";
 import { parseConfigFile } from "./config-file.ts";
 
 const DATA_DIR = "/data";
 const defaults = defaultClientConfig(DATA_DIR);
-const parseText = (text: string) => parseConfigFile(text, DATA_DIR);
+const parseText = (value: unknown, secrets?: SecretReader) =>
+  parseConfigFile(JSON.stringify(value), DATA_DIR, undefined, [], secrets);
 
-function onlyProfile(text: string) {
-  const parsed = parseText(text);
+function onlyProfile(value: unknown, secrets?: SecretReader) {
+  const parsed = parseText(value, secrets);
   expect(parsed.problems).toEqual([]);
   expect(parsed.profiles).toHaveLength(1);
   return parsed.profiles[0]!;
 }
 
-test("a Claude profile with a model and environment references is a safe descriptor", () => {
-  const profile = onlyProfile(`
-[profiles.claude-gateway]
-name = "Claude on gateway"
-agent = "claude"
-model = "claude-sonnet-4-5"
-env = [
-  { targetName = "ANTHROPIC_AUTH_TOKEN", fromEnv = "CORRAL_CLAUDE_TOKEN" },
-  { targetName = "ANTHROPIC_BASE_URL", fromEnv = "CORRAL_CLAUDE_URL" },
-]
-`);
+const profile = (body: Record<string, unknown>) => ({ profiles: { p: body } });
 
-  expect(profile).toMatchObject({
+test("a Claude profile with a model and environment references is a safe descriptor", () => {
+  const parsed = onlyProfile({
+    profiles: {
+      "claude-gateway": {
+        name: "Claude on gateway",
+        agent: "claude",
+        model: "claude-sonnet-4-5",
+        env: [
+          { targetName: "ANTHROPIC_AUTH_TOKEN", fromEnv: "CORRAL_CLAUDE_TOKEN" },
+          { targetName: "ANTHROPIC_BASE_URL", fromEnv: "CORRAL_CLAUDE_URL" },
+        ],
+      },
+    },
+  });
+
+  expect(parsed).toMatchObject({
     id: "claude-gateway",
     name: "Claude on gateway",
     agent: "claude",
@@ -36,22 +43,31 @@ env = [
       { targetName: "ANTHROPIC_BASE_URL", fromEnv: "CORRAL_CLAUDE_URL" },
     ],
   });
-  expect(profile.revision).toMatch(/^[0-9a-f]{12}$/);
+  expect(parsed.revision).toMatch(/^[0-9a-f]{12}$/);
 });
 
 test("each supported model/provider pair is accepted; opencode is env-only", () => {
   const codex = onlyProfile(
-    '[profiles.codex]\nname = "Codex"\nagent = "codex"\nmodel = "gpt-5-codex"\nprovider = "openai"\n',
+    profile({ name: "Codex", agent: "codex", model: "gpt-5-codex", provider: "openai" }),
   );
   expect(codex).toMatchObject({ model: "gpt-5-codex", provider: "openai" });
 
   const pi = onlyProfile(
-    '[profiles.pi]\nname = "pi"\nagent = "pi"\nmodel = "anthropic/claude-sonnet-4:high"\nprovider = "anthropic"\n',
+    profile({
+      name: "pi",
+      agent: "pi",
+      model: "anthropic/claude-sonnet-4:high",
+      provider: "anthropic",
+    }),
   );
   expect(pi).toMatchObject({ model: "anthropic/claude-sonnet-4:high", provider: "anthropic" });
 
   const opencode = onlyProfile(
-    '[profiles.oc]\nname = "OpenCode"\nagent = "opencode"\nenv = [{ targetName = "OPENAI_API_KEY", fromEnv = "OPENAI_KEY" }]\n',
+    profile({
+      name: "OpenCode",
+      agent: "opencode",
+      env: [{ targetName: "OPENAI_API_KEY", fromEnv: "OPENAI_KEY" }],
+    }),
   );
   expect(opencode).toMatchObject({
     model: null,
@@ -61,11 +77,16 @@ test("each supported model/provider pair is accepted; opencode is env-only", () 
 });
 
 test("a revision follows the launch-relevant content", () => {
-  const first = onlyProfile('[profiles.a]\nname = "A"\nagent = "claude"\nmodel = "one"\n').revision;
-  const same = onlyProfile('[profiles.a]\nname = "A"\nagent = "claude"\nmodel = "one"\n').revision;
-  const model = onlyProfile('[profiles.a]\nname = "A"\nagent = "claude"\nmodel = "two"\n').revision;
+  const first = onlyProfile(profile({ name: "A", agent: "claude", model: "one" })).revision;
+  const same = onlyProfile(profile({ name: "A", agent: "claude", model: "one" })).revision;
+  const model = onlyProfile(profile({ name: "A", agent: "claude", model: "two" })).revision;
   const env = onlyProfile(
-    '[profiles.a]\nname = "A"\nagent = "claude"\nmodel = "one"\nenv = [{ targetName = "TOKEN", fromEnv = "SERVER_TOKEN" }]\n',
+    profile({
+      name: "A",
+      agent: "claude",
+      model: "one",
+      env: [{ targetName: "TOKEN", fromEnv: "SERVER_TOKEN" }],
+    }),
   ).revision;
 
   expect(same).toBe(first);
@@ -73,91 +94,159 @@ test("a revision follows the launch-relevant content", () => {
   expect(env).not.toBe(first);
 });
 
+test("a referenced secret's digest moves the revision without appearing in it", () => {
+  const values = new Map([["token", "first-secret"]]);
+  const secrets: SecretReader = {
+    get: (name) => values.get(name),
+    sha256: (name) => (values.has(name) ? `digest-${values.get(name)}` : undefined),
+  };
+  const withSecret = () =>
+    onlyProfile(
+      profile({
+        name: "P",
+        agent: "claude",
+        env: [{ targetName: "TOKEN", secretRef: "token" }],
+      }),
+      secrets,
+    ).revision;
+
+  const first = withSecret();
+  expect(withSecret()).toBe(first);
+  values.set("token", "second-secret");
+  expect(withSecret()).not.toBe(first);
+  // A missing secret is its own sentinel, so deleting it also changes the revision.
+  values.delete("token");
+  expect(withSecret()).not.toBe(first);
+  expect(withSecret()).toBe(withSecret());
+});
+
 test("profiles sit beside keys; an invalid key entry still drops only itself", () => {
-  const parsed = parseText(`
-[keys]
-prefix = "ctrl+b"
-[keys.bindings]
-toggle-sidebar = "z"
-[profiles.p]
-name = "P"
-agent = "pi"
-`);
+  const parsed = parseText({
+    keys: { prefix: "ctrl+b", bindings: { "toggle-sidebar": "z" } },
+    profiles: { p: { name: "P", agent: "pi" } },
+  });
 
   expect(parsed.problems).toEqual([]);
   expect(parsed.config.keys.prefix).toBe("ctrl+b");
   expect(parsed.config.keys.bindings["toggle-sidebar"]).toBe("z");
   expect(parsed.profiles).toHaveLength(1);
 
-  const broken = parseText(
-    '[keys.bindings]\ntoggle-sidebar = "hyper+q"\n[profiles.p]\nname = "P"\nagent = "pi"\n',
-  );
+  const broken = parseText({
+    keys: { bindings: { "toggle-sidebar": true } },
+    profiles: { p: { name: "P", agent: "pi" } },
+  });
   expect(broken.profiles).toHaveLength(1);
   expect(broken.problems).toHaveLength(1);
-  expect(broken.config.keys.bindings["toggle-sidebar"]).toBe(DEFAULT_BINDINGS["toggle-sidebar"]);
+  expect(broken.config.keys.bindings).toEqual({});
 });
 
-const wholeProfileFailures: [name: string, body: string, message: string][] = [
-  ["an unknown key", 'name = "P"\nagent = "claude"\nfavourite = "x"\n', "unknown key"],
-  ["a missing name", 'agent = "claude"\n', "non-empty name"],
-  ["a non-string name", 'name = 3\nagent = "claude"\n', "non-empty name"],
-  ["an unknown agent", 'name = "P"\nagent = "grok"\n', "agent must be one of"],
-  ["a bad model", 'name = "P"\nagent = "claude"\nmodel = "bad model"\n', "valid native model id"],
+const wholeProfileFailures: [name: string, body: Record<string, unknown>, message: string][] = [
+  ["an unknown key", { name: "P", agent: "claude", favourite: "x" }, "unknown key"],
+  ["a missing name", { agent: "claude" }, "non-empty name"],
+  ["a non-string name", { name: 3, agent: "claude" }, "non-empty name"],
+  ["an unknown agent", { name: "P", agent: "grok" }, "agent must be one of"],
+  ["a bad model", { name: "P", agent: "claude", model: "bad model" }, "valid native model id"],
   [
     "a provider on claude",
-    'name = "P"\nagent = "claude"\nprovider = "gateway"\n',
+    { name: "P", agent: "claude", provider: "gateway" },
     "claude has no provider flag",
   ],
   [
     "a model on opencode",
-    'name = "P"\nagent = "opencode"\nmodel = "gpt"\n',
+    { name: "P", agent: "opencode", model: "gpt" },
     "opencode has no model flag",
   ],
   [
     "a provider on opencode",
-    'name = "P"\nagent = "opencode"\nprovider = "openai"\n',
+    { name: "P", agent: "opencode", provider: "openai" },
     "opencode has no provider flag",
   ],
   [
     "a pi provider without a model",
-    'name = "P"\nagent = "pi"\nprovider = "anthropic"\n',
+    { name: "P", agent: "pi", provider: "anthropic" },
     "pi needs a model",
   ],
   [
     "a bad provider",
-    'name = "P"\nagent = "codex"\nprovider = "not a provider"\n',
+    { name: "P", agent: "codex", provider: "not a provider" },
     "valid native provider id",
   ],
-  [
-    "two env sources",
-    'name = "P"\nagent = "claude"\nenv = [{ targetName = "TOKEN", fromEnv = "SERVER", value = "secret" }]\n',
-    "exactly one",
-  ],
-  ["a non-array env", 'name = "P"\nagent = "claude"\nenv = "TOKEN"\n', "env must be an array"],
+  ["a non-array env", { name: "P", agent: "claude", env: "TOKEN" }, "env must be an array"],
   [
     "a malformed env target",
-    'name = "P"\nagent = "claude"\nenv = [{ targetName = "BAD NAME", fromEnv = "SERVER" }]\n',
+    { name: "P", agent: "claude", env: [{ targetName: "BAD NAME", fromEnv: "SERVER" }] },
     "targetName must be",
   ],
   [
     "a malformed env source",
-    'name = "P"\nagent = "claude"\nenv = [{ targetName = "TOKEN", fromEnv = "BAD NAME" }]\n',
+    { name: "P", agent: "claude", env: [{ targetName: "TOKEN", fromEnv: "BAD NAME" }] },
     "fromEnv must be",
   ],
   [
+    "a malformed secret reference",
+    { name: "P", agent: "claude", env: [{ targetName: "TOKEN", secretRef: "../token" }] },
+    "secretRef must be",
+  ],
+  [
     "a duplicate env target",
-    'name = "P"\nagent = "claude"\nenv = [{ targetName = "TOKEN", fromEnv = "A" }, { targetName = "TOKEN", fromEnv = "B" }]\n',
+    {
+      name: "P",
+      agent: "claude",
+      env: [
+        { targetName: "TOKEN", fromEnv: "A" },
+        { targetName: "TOKEN", fromEnv: "B" },
+      ],
+    },
     "same variable twice",
   ],
 ];
 
 test.for(wholeProfileFailures)("%s drops the whole profile", ([, body, message]) => {
-  const parsed = parseText(`[profiles.p]\n${body}`);
+  const parsed = parseText(profile(body));
   expect(parsed.profiles).toEqual([]);
-  expect(parsed.problems).toHaveLength(1);
-  expect(parsed.problems[0]).toMatchObject({ severity: "error", path: "profiles.p" });
+  expect(parsed.problems.length).toBeGreaterThan(0);
+  expect(parsed.problems[0]).toMatchObject({ severity: "error" });
   expect(parsed.problems[0]?.message).toContain(message);
   expect(parsed.config).toEqual(defaults);
+});
+
+test("a literal env value is refused at the env entry without quoting it", () => {
+  const secret = "sk-live-should-never-appear";
+  for (const env of [
+    [{ targetName: "TOKEN", value: secret }],
+    [{ targetName: "TOKEN", fromEnv: "SERVER", value: secret }],
+    [{ targetName: "TOKEN", secretRef: "token", value: secret }],
+  ]) {
+    const parsed = parseText(profile({ name: "P", agent: "claude", env }));
+    expect(parsed.profiles).toEqual([]);
+    expect(parsed.problems).toEqual([
+      {
+        severity: "error",
+        path: "profiles.p.env",
+        message: "literal env values are not allowed in settings.json; use secretRef or fromEnv",
+      },
+    ]);
+    expect(JSON.stringify(parsed)).not.toContain(secret);
+  }
+});
+
+test("an unknown env key that is not value is refused without echoing it", () => {
+  const parsed = parseText(
+    profile({
+      name: "P",
+      agent: "claude",
+      env: [{ targetName: "TOKEN", fromEnv: "A", extra: "x" }],
+    }),
+  );
+
+  expect(parsed.profiles).toEqual([]);
+  expect(parsed.problems).toEqual([
+    {
+      severity: "error",
+      path: "profiles.p.env",
+      message: "an env entry holds only targetName and one source",
+    },
+  ]);
 });
 
 const reserved: string[] = [
@@ -182,7 +271,11 @@ const reserved: string[] = [
 ];
 test.for(reserved)("a profile may not set %s", (name) => {
   const parsed = parseText(
-    `[profiles.p]\nname = "P"\nagent = "claude"\nenv = [{ targetName = "${name}", fromEnv = "SERVER_VALUE" }]\n`,
+    profile({
+      name: "P",
+      agent: "claude",
+      env: [{ targetName: name, fromEnv: "SERVER_VALUE" }],
+    }),
   );
   expect(parsed.profiles).toEqual([]);
   expect(parsed.problems[0]?.message).toBe("env may not set a reserved variable");
@@ -190,26 +283,24 @@ test.for(reserved)("a profile may not set %s", (name) => {
 
 test("config problems never echo values or keys from the file", () => {
   const secret = "sk-live-should-never-appear";
-  const parsed = parseText(`
-[profiles.${"x".repeat(70)}]
-name = "${secret}"
-agent = "claude"
-env = [{ targetName = "TOKEN", fromEnv = "${secret}" }]
-`);
+  const parsed = parseText({
+    profiles: {
+      ["x".repeat(70)]: {
+        name: secret,
+        agent: "claude",
+        env: [{ targetName: "TOKEN", fromEnv: secret }],
+      },
+    },
+  });
   expect(parsed.profiles).toEqual([]);
   expect(JSON.stringify(parsed)).not.toContain(secret);
   expect(parsed.problems).toEqual([
     expect.objectContaining({ path: "profiles", message: expect.not.stringContaining(secret) }),
   ]);
-
-  const literal = parseText(
-    `[profiles.p]\nname = "P"\nagent = "claude"\nenv = [{ targetName = "TOKEN", fromEnv = "SERVER", value = "${secret}" }]\n`,
-  );
-  expect(JSON.stringify(literal)).not.toContain(secret);
 });
 
 test("an invalid profile id is reported at the section, not by echoing the key", () => {
-  const parsed = parseText(`[profiles."profile with spaces"]\nname = "P"\nagent = "claude"\n`);
+  const parsed = parseText({ profiles: { "profile with spaces": { name: "P", agent: "claude" } } });
   expect(parsed.profiles).toEqual([]);
   expect(parsed.problems).toEqual([
     {
@@ -222,15 +313,32 @@ test("an invalid profile id is reported at the section, not by echoing the key",
 });
 
 test("an empty or missing profiles table leaves the defaults and the keys untouched", () => {
-  expect(parseText("[profiles]\n")).toEqual({
+  expect(parseText({ profiles: {} })).toEqual({
     config: defaults,
     profiles: [],
     problems: [],
+    editorCommand: "",
   });
-  expect(parseText("[profiles]\np = 3\n").profiles).toEqual([]);
-  expect(parseText("[profiles]\np = 3\n").problems[0]).toMatchObject({
+  expect(parseText({ profiles: { p: 3 } }).profiles).toEqual([]);
+  expect(parseText({ profiles: { p: 3 } }).problems[0]).toMatchObject({
     path: "profiles.p",
-    message: "expected a table, got a number",
+    message: "expected an object, got a number",
   });
-  expect(DEFAULT_PREFIX).toBe(defaults.keys.prefix);
+});
+
+test("a secretRef is checked for SECRET_NAME syntax only, never for existence", () => {
+  const secrets: SecretReader = { get: () => undefined, sha256: () => undefined };
+  const descriptor = onlyProfile(
+    {
+      profiles: {
+        p: {
+          name: "P",
+          agent: "claude",
+          env: [{ targetName: "TOKEN", secretRef: "never-stored" }],
+        },
+      },
+    },
+    secrets,
+  );
+  expect(descriptor.env).toEqual([{ targetName: "TOKEN", secretRef: "never-stored" }]);
 });

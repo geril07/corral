@@ -7,7 +7,7 @@ import {
   type ElectronApplication,
 } from "@playwright/test";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -17,6 +17,7 @@ import {
   createRepo,
   promptField,
   sessionTabs,
+  writeConfig,
 } from "./app-helpers.ts";
 
 interface Fixtures {
@@ -97,13 +98,14 @@ function windowSize(app: ElectronApplication) {
 }
 
 function disableAgents(stateDir: string) {
-  mkdirSync(path.join(stateDir, "config"), { recursive: true });
-  writeFileSync(
-    path.join(stateDir, "config", "config.toml"),
-    ["claude", "codex", "opencode", "pi"]
-      .map((agent) => `[agents.${agent}]\nenabled = false\n`)
-      .join("\n"),
-  );
+  writeConfig(stateDir, {
+    agents: {
+      claude: { enabled: false },
+      codex: { enabled: false },
+      opencode: { enabled: false },
+      pi: { enabled: false },
+    },
+  });
 }
 
 async function createTaskWithoutAgent(window: import("@playwright/test").Page, title: string) {

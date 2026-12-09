@@ -41,7 +41,7 @@ test("a task gets a worktree and a terminal in it, and removing it leaves the br
   launchApp,
   stateDir,
 }) => {
-  writeConfig(stateDir, '[tasks]\nview = "terminal"\n');
+  writeConfig(stateDir, { tasks: { view: "terminal" } });
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
@@ -101,7 +101,7 @@ test("a prompt-free terminal task starts its native agent without a first prompt
   launchApp,
   stateDir,
 }) => {
-  writeConfig(stateDir, '[tasks]\nview = "terminal"\n');
+  writeConfig(stateDir, { tasks: { view: "terminal" } });
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);

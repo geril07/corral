@@ -24,7 +24,7 @@ const cache = new Map<string, Promise<string | undefined>>();
 
 /**
  * The version the executable reports, or `undefined` when it could not be read. Cached per
- * executable for the process lifetime: the binary behind `[agents.codex].command` does not change
+ * executable for the process lifetime: the binary behind `agents.codex.command` does not change
  * under a running server, and every launch would otherwise pay for a second `execFile`.
  */
 export function codexVersion(

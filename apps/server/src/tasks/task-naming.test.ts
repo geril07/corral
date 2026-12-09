@@ -16,25 +16,26 @@ const fake = useFakeNaming();
 beforeEach(() => vi.stubEnv("FAKE_NAMING_TOKEN", "gateway-secret"));
 afterEach(() => vi.restoreAllMocks());
 
-const PROFILE = `
-[profiles.gateway]
-name = "Claude via gateway"
-agent = "claude"
-env = [{ targetName = "ANTHROPIC_AUTH_TOKEN", fromEnv = "FAKE_NAMING_TOKEN" }]
-
-[naming]
-profile = "gateway"
-timeout-seconds = 1
-`;
+const PROFILE = {
+  profiles: {
+    gateway: {
+      name: "Claude via gateway",
+      agent: "claude",
+      env: [{ targetName: "ANTHROPIC_AUTH_TOKEN", fromEnv: "FAKE_NAMING_TOKEN" }],
+    },
+  },
+  naming: { profile: "gateway", timeoutSeconds: 1 },
+};
 
 /** Writes the config and waits until the server's watcher has read exactly that state. */
-async function configure(text: string): Promise<void> {
+async function configure(value: unknown): Promise<void> {
+  const text = JSON.stringify(value);
   const expected = JSON.stringify(parseConfigFile(text, server.dataDir).config);
   const api = await server.rpc();
   const updates = await api.config.watch();
   try {
     await mkdir(server.configDir, { recursive: true });
-    await writeFile(join(server.configDir, "config.toml"), text);
+    await writeFile(join(server.configDir, "settings.json"), text);
     const nextState = async () =>
       ConfigState.parse((await within(updates.next(), "the config to be read")).value);
     for (;;) {
@@ -139,7 +140,7 @@ test("a worktree task waits for naming, then branches and names the directory fr
 });
 
 test("generated slug mode names the branch and worktree from the response, under the prefix", async () => {
-  await configure(`${PROFILE}\n[tasks]\nslug-mode = "generated"\nbranch-prefix = "corral/"\n`);
+  await configure({ ...PROFILE, tasks: { slugMode: "generated", branchPrefix: "corral/" } });
   vi.stubEnv(
     "FAKE_NAMING_OUTPUT",
     JSON.stringify({ title: "Add OAuth login", branch: "corral/oauth-sso", worktree: "oauth-sso" }),
@@ -164,7 +165,7 @@ test("generated slug mode names the branch and worktree from the response, under
 });
 
 test("a generated-mode reply without branch or worktree keeps the title and uses its slug", async () => {
-  await configure(`${PROFILE}\n[tasks]\nslug-mode = "generated"\n`);
+  await configure({ ...PROFILE, tasks: { slugMode: "generated" } });
   const warn = captureWarnings();
   vi.stubEnv("FAKE_NAMING_OUTPUT", JSON.stringify({ title: "Add OAuth login" }));
 
@@ -179,7 +180,7 @@ test("a generated-mode reply without branch or worktree keeps the title and uses
 });
 
 test("garbage output keeps the seed title and the title's slug", async () => {
-  await configure(`${PROFILE}\n[tasks]\nslug-mode = "generated"\n`);
+  await configure({ ...PROFILE, tasks: { slugMode: "generated" } });
   const warn = captureWarnings();
   vi.stubEnv("FAKE_NAMING_OUTPUT", "I could not name this.");
 
@@ -196,7 +197,7 @@ test("garbage output keeps the seed title and the title's slug", async () => {
 });
 
 test("an echoed placeholder title is refused and the seed title stays", async () => {
-  await configure(`${PROFILE}\n[tasks]\nslug-mode = "generated"\n`);
+  await configure({ ...PROFILE, tasks: { slugMode: "generated" } });
   const warn = captureWarnings();
   vi.stubEnv("FAKE_NAMING_OUTPUT", JSON.stringify({ title: "…" }));
 
@@ -211,7 +212,7 @@ test("an echoed placeholder title is refused and the seed title stays", async ()
 });
 
 test("a generated branch with no usable slug falls back to the title's slug", async () => {
-  await configure(`${PROFILE}\n[tasks]\nslug-mode = "generated"\n`);
+  await configure({ ...PROFILE, tasks: { slugMode: "generated" } });
   const warn = captureWarnings();
   vi.stubEnv(
     "FAKE_NAMING_OUTPUT",
@@ -229,7 +230,7 @@ test("a generated branch with no usable slug falls back to the title's slug", as
 });
 
 test("a generated branch and worktree that disagree fall back to the title's slug", async () => {
-  await configure(`${PROFILE}\n[tasks]\nslug-mode = "generated"\n`);
+  await configure({ ...PROFILE, tasks: { slugMode: "generated" } });
   const warn = captureWarnings();
   vi.stubEnv(
     "FAKE_NAMING_OUTPUT",
@@ -305,7 +306,7 @@ test("a main-worktree create returns before a slow naming run finishes", async (
 });
 
 test("a missing naming executable keeps the seed instead of failing the task", async () => {
-  await configure('[naming]\nagent = "codex"\ntimeout-seconds = 1\n');
+  await configure({ naming: { agent: "codex", timeoutSeconds: 1 } });
   const warn = captureWarnings();
 
   const task = await createWorktreeTask("Fix the login bug");
@@ -388,7 +389,7 @@ test("an explicit or issue title never starts a naming run", async () => {
   expect(await fake.runs()).toEqual([]);
 });
 
-test("an empty [naming] keeps the seed and runs nothing", async () => {
+test("an empty naming keeps the seed and runs nothing", async () => {
   const { project } = await addProject(server);
   const api = await server.rpc();
 

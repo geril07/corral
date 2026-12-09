@@ -18,7 +18,6 @@
     "@xterm/headless": "catalog:",
     "jsonc-parser": "catalog:",
     "node-pty": "catalog:",
-    "smol-toml": "catalog:",
     "ws": "catalog:",
     "zod": "catalog:"
   },

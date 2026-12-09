@@ -14,9 +14,9 @@ const agents = useFakeAgents();
 const SIZE = { cols: 80, rows: 24 };
 
 /** Writes the server's config file and restarts it, so the state is read from disk once. */
-async function writeConfig(text: string): Promise<void> {
+async function writeConfig(value: unknown): Promise<void> {
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(join(server.configDir, "config.toml"), text);
+  await writeFile(join(server.configDir, "settings.json"), JSON.stringify(value));
   await server.restart();
 }
 
@@ -32,7 +32,7 @@ test("a custom command is used for a launch, so no PATH lookup can find the agen
   // Only the interpreter and the tools the test needs: the fake agents' directory is not on
   // PATH, so a launch that ignored `command` would fail with AGENT_NOT_FOUND.
   vi.stubEnv("PATH", `${dirname(process.execPath)}:/usr/bin:/bin`);
-  await writeConfig(`[agents.pi]\ncommand = "${join(FAKE_BIN, "pi")}"\n`);
+  await writeConfig({ agents: { pi: { command: join(FAKE_BIN, "pi") } } });
 
   const { project } = await addProject(server);
   const api = await server.rpc();
@@ -71,9 +71,10 @@ test("a custom command is used for a launch, so no PATH lookup can find the agen
 
 test("the custom command is used for a naming run too", async () => {
   vi.stubEnv("PATH", `${dirname(process.execPath)}:/usr/bin:/bin`);
-  await writeConfig(
-    `[agents.pi]\ncommand = "${join(FAKE_BIN, "pi")}"\n[naming]\nagent = "pi"\ntimeout-seconds = 1\n`,
-  );
+  await writeConfig({
+    agents: { pi: { command: join(FAKE_BIN, "pi") } },
+    naming: { agent: "pi", timeoutSeconds: 1 },
+  });
   const { project } = await addProject(server);
   const api = await server.rpc();
   const task = await api.tasks.create({
@@ -90,7 +91,7 @@ test("the custom command is used for a naming run too", async () => {
 });
 
 test("a disabled agent is refused and never launched", async () => {
-  await writeConfig("[agents.claude]\nenabled = false\n");
+  await writeConfig({ agents: { claude: { enabled: false } } });
   const { project } = await addProject(server);
   const api = await server.rpc();
 
@@ -119,7 +120,7 @@ test("a disabled agent is refused and never launched", async () => {
 
 test("a task opens in its project's chat view for every agent with a driver", async () => {
   const { project } = await addProject(server);
-  await writeConfig(`[projects."${project.path}"]\nview = "chat"\n`);
+  await writeConfig({ projects: { [project.path]: { view: "chat" } } });
   const api = await server.rpc();
 
   const chatTask = await api.tasks.create({

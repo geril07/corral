@@ -176,8 +176,11 @@ test("scratch primary view uses global defaults, never a project's override", as
   await within(updates.next(), "initial config");
   mkdirSync(server.configDir, { recursive: true });
   writeFileSync(
-    join(server.configDir, "config.toml"),
-    `[tasks]\nview = "terminal"\n\n[projects."${project.path}"]\nview = "chat"\n`,
+    join(server.configDir, "settings.json"),
+    JSON.stringify({
+      tasks: { view: "terminal" },
+      projects: { [project.path]: { view: "chat" } },
+    }),
   );
   const configured = await within(
     (async () => {
@@ -216,10 +219,13 @@ test("scratch primary view uses global defaults, never a project's override", as
   );
 });
 
-/** Writes `[agents.codex] command` and waits until the running server has read the file. */
+/** Writes `agents.codex.command` and waits until the running server has read the file. */
 async function writeCodexCommand(command: string): Promise<void> {
   mkdirSync(server.configDir, { recursive: true });
-  writeFileSync(join(server.configDir, "config.toml"), `[agents.codex]\ncommand = "${command}"\n`);
+  writeFileSync(
+    join(server.configDir, "settings.json"),
+    JSON.stringify({ agents: { codex: { command } } }),
+  );
   const api = await server.rpc();
   const updates = await api.config.watch();
   try {

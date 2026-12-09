@@ -665,17 +665,21 @@ test("separate Codex profiles apply their own configured default without sharing
   vi.stubEnv("CODEX_EFFORT_B", "high");
   await mkdir(server.configDir, { recursive: true });
   await writeFile(
-    join(server.configDir, "config.toml"),
-    `
-[profiles.one]
-name = "One"
-agent = "codex"
-env = [{ targetName = "FAKE_CODEX_EFFORT", fromEnv = "CODEX_EFFORT_A" }]
-[profiles.two]
-name = "Two"
-agent = "codex"
-env = [{ targetName = "FAKE_CODEX_EFFORT", fromEnv = "CODEX_EFFORT_B" }]
-`,
+    join(server.configDir, "settings.json"),
+    JSON.stringify({
+      profiles: {
+        one: {
+          name: "One",
+          agent: "codex",
+          env: [{ targetName: "FAKE_CODEX_EFFORT", fromEnv: "CODEX_EFFORT_A" }],
+        },
+        two: {
+          name: "Two",
+          agent: "codex",
+          env: [{ targetName: "FAKE_CODEX_EFFORT", fromEnv: "CODEX_EFFORT_B" }],
+        },
+      },
+    }),
   );
   const { api, task } = await codexTaskWithOptions();
   await within(

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
 import { instanceArgsProblem } from "../agents/instance-args.ts";
+import { MissingSecretRefError } from "../agents/launch-env.ts";
 import type { ConfigWatcher } from "../config/config-watcher.ts";
 import type { ProjectStore } from "../projects/project-store.ts";
 import type { TaskStore } from "../tasks/task-store.ts";
@@ -130,11 +131,13 @@ export class ModelCatalogService {
             pair[1] !== undefined && !pair[0].startsWith("CORRAL_"),
         ),
       );
-    } catch {
+    } catch (error) {
       return {
         ...EMPTY,
         message:
-          "The profile's environment references could not be resolved. Check the server configuration.",
+          error instanceof MissingSecretRefError
+            ? "This profile's stored secret is no longer available. Choose it again."
+            : "The profile's environment references could not be resolved. Check the server configuration.",
       };
     }
     const key = createHash("sha256")

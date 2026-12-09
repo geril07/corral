@@ -3,7 +3,7 @@ import { Button } from "../../common/ui/index.ts";
 import { useConfig } from "../keymap/index.ts";
 import { SettingsCard, SettingsProblems, SettingsRow } from "./settings-primitives.tsx";
 
-/** The server-owned file, its problems, and the fact that this background never writes it. */
+/** The server-owned settings file and the problems it reports. */
 export function DiagnosticsSection() {
   const { loaded, path, exists, problems } = useConfig();
   const [copy, setCopy] = useState<{ kind: "copied" | "failed"; nonce: number } | undefined>(
@@ -29,36 +29,29 @@ export function DiagnosticsSection() {
 
   const existence = !loaded
     ? "waiting for the server's config…"
-    : exists === false
+    : !exists
       ? "not created · Corral applies the built-in defaults"
-      : exists === undefined
-        ? "unknown · this server does not report whether the file exists"
-        : problems.length === 0
-          ? "present · no problems"
-          : "present";
+      : problems.length === 0
+        ? "present · no problems"
+        : "present";
   const empty = !loaded
     ? {
         title: "Waiting for the server's config",
         description: "Problems appear after the first state",
       }
-    : exists === false
+    : !exists
       ? {
           title: "The config file has not been created yet",
           description: "Corral applies the built-in defaults",
         }
-      : exists === undefined
-        ? {
-            title: "Existence unknown",
-            description: "This server does not report whether the config file exists",
-          }
-        : { title: "No problems", description: "Every entry in the file is valid" };
+      : { title: "No problems", description: "Every entry in the file is valid" };
   return (
     <>
       <SettingsCard>
         <SettingsRow
           id="settings-diagnostics-path"
           title="Config file"
-          description="Corral reads this file and never writes it; edit it with your editor and valid entries apply as you save"
+          description="Edit settings.json with your editor; valid entries apply as you save"
           control={
             loaded &&
             path !== "" && (

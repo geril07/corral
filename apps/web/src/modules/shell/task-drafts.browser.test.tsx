@@ -6,7 +6,8 @@ import { createGitRepo } from "../../../test/git-repo.ts";
 import { prefixThen, realServerClients } from "../../../test/real-client.ts";
 import { renderApp } from "../../../test/render-app.tsx";
 import { recordOf } from "./json-record.ts";
-import { newTaskDraft, serializeDrafts, TASK_DRAFT_STORAGE_KEY } from "./task-drafts.ts";
+import { SERVER_SCOPED_KEYS } from "../../common/storage-keys.ts";
+import { newTaskDraft, serializeDrafts } from "./task-drafts.ts";
 import { DRAFT_STORAGE_NOTICE } from "./use-task-drafts.ts";
 
 const { newClient } = realServerClients();
@@ -25,7 +26,7 @@ const draftRow = (projectName: string) =>
 const discardItem = () => page.getByRole("menuitem", { name: "Discard draft" });
 
 /** Drafts are device-local, so every test starts from an empty store on the shared page. */
-beforeEach(() => window.localStorage.removeItem(TASK_DRAFT_STORAGE_KEY));
+beforeEach(() => window.localStorage.removeItem(SERVER_SCOPED_KEYS.taskDrafts));
 
 async function appWithProjects(names: readonly string[]) {
   const client = newClient();
@@ -72,7 +73,7 @@ async function discardDraft(projectName: string) {
 }
 
 function storedDrafts(): unknown[] {
-  const raw = window.localStorage.getItem(TASK_DRAFT_STORAGE_KEY);
+  const raw = window.localStorage.getItem(SERVER_SCOPED_KEYS.taskDrafts);
   if (raw === null) return [];
   let parsed: unknown;
   try {
@@ -236,7 +237,7 @@ test("a draft with no project still gets a sidebar row", async () => {
 });
 
 test("a corrupt draft record is ignored", async () => {
-  window.localStorage.setItem(TASK_DRAFT_STORAGE_KEY, "{not json");
+  window.localStorage.setItem(SERVER_SCOPED_KEYS.taskDrafts, "{not json");
   const { projects, screen } = await appWithProjects(["drafts-corrupt"]);
 
   await startNewTaskIn(projects[0]!);
@@ -247,7 +248,7 @@ test("a corrupt draft record is ignored", async () => {
 
   // A record written by another version is not read as this version's either.
   window.localStorage.setItem(
-    TASK_DRAFT_STORAGE_KEY,
+    SERVER_SCOPED_KEYS.taskDrafts,
     JSON.stringify({
       version: 2,
       drafts: [{ id: "future", composer: { projectId: null, prompt: "from the future" } }],
@@ -530,7 +531,7 @@ test("typing is written after the debounce, not on the keystroke", async () => {
   const setItem = vi
     .spyOn(Storage.prototype, "setItem")
     .mockImplementation((key: string, value: string) => {
-      if (key === TASK_DRAFT_STORAGE_KEY) writes.push(performance.now());
+      if (key === SERVER_SCOPED_KEYS.taskDrafts) writes.push(performance.now());
       original(key, value);
     });
   try {
@@ -556,7 +557,7 @@ test("closing a window that never edited writes nothing", async () => {
   const { screen } = await appWithProjects(["drafts-idle"]);
   const setItem = vi.spyOn(Storage.prototype, "setItem");
   await screen.unmount();
-  const writes = setItem.mock.calls.filter(([key]) => key === TASK_DRAFT_STORAGE_KEY);
+  const writes = setItem.mock.calls.filter(([key]) => key === SERVER_SCOPED_KEYS.taskDrafts);
   setItem.mockRestore();
   // An idle window's empty snapshot must not replace the record another window typed into.
   expect(writes).toHaveLength(0);
@@ -567,7 +568,7 @@ test("opening New task without typing writes nothing", async () => {
   const setItem = vi.spyOn(Storage.prototype, "setItem");
   await startNewTaskIn(projects[0]!);
   await screen.unmount();
-  const writes = setItem.mock.calls.filter(([key]) => key === TASK_DRAFT_STORAGE_KEY);
+  const writes = setItem.mock.calls.filter(([key]) => key === SERVER_SCOPED_KEYS.taskDrafts);
   setItem.mockRestore();
   // An empty draft is not part of the record, so opening one must not schedule a write of the
   // older snapshot this window mounted with.
@@ -577,7 +578,8 @@ test("opening New task without typing writes nothing", async () => {
 test("closing right after typing flushes the draft", async () => {
   const { projects, screen } = await appWithProjects(["drafts-flush"]);
   const setItem = vi.spyOn(Storage.prototype, "setItem");
-  const writes = () => setItem.mock.calls.filter(([key]) => key === TASK_DRAFT_STORAGE_KEY).length;
+  const writes = () =>
+    setItem.mock.calls.filter(([key]) => key === SERVER_SCOPED_KEYS.taskDrafts).length;
   const prompt = "Flush me on close";
   await startNewTaskIn(projects[0]!);
   await promptField().fill(prompt);
@@ -595,7 +597,7 @@ test("closing right after typing flushes the draft", async () => {
 test("a page that could not read the record writes nothing", async () => {
   const original = window.localStorage.getItem.bind(window.localStorage);
   const getItem = vi.spyOn(Storage.prototype, "getItem").mockImplementation((key: string) => {
-    if (key === TASK_DRAFT_STORAGE_KEY) throw new DOMException("Denied", "SecurityError");
+    if (key === SERVER_SCOPED_KEYS.taskDrafts) throw new DOMException("Denied", "SecurityError");
     return original(key);
   });
   try {
@@ -606,7 +608,7 @@ test("a page that could not read the record writes nothing", async () => {
     // The debounce window passes without a write, and the close writes nothing either.
     await new Promise((resolve) => setTimeout(resolve, 400));
     await screen.unmount();
-    const writes = setItem.mock.calls.filter(([key]) => key === TASK_DRAFT_STORAGE_KEY);
+    const writes = setItem.mock.calls.filter(([key]) => key === SERVER_SCOPED_KEYS.taskDrafts);
     setItem.mockRestore();
     expect(writes).toHaveLength(0);
   } finally {
@@ -621,7 +623,7 @@ test("a refused write says so and keeps the draft in the page", async () => {
   const setItem = vi
     .spyOn(Storage.prototype, "setItem")
     .mockImplementation((key: string, value: string) => {
-      if (refusing && key === TASK_DRAFT_STORAGE_KEY)
+      if (refusing && key === SERVER_SCOPED_KEYS.taskDrafts)
         throw new DOMException("Quota exceeded", "QuotaExceededError");
       original(key, value);
     });
@@ -658,7 +660,7 @@ test("dismissing another notice leaves a later write failure reportable", async 
   const setItem = vi
     .spyOn(Storage.prototype, "setItem")
     .mockImplementation((key: string, value: string) => {
-      if (key === TASK_DRAFT_STORAGE_KEY)
+      if (key === SERVER_SCOPED_KEYS.taskDrafts)
         throw new DOMException("Quota exceeded", "QuotaExceededError");
       original(key, value);
     });
@@ -803,7 +805,7 @@ test("Undo refuses to replace a draft that has new content", async () => {
 test("an edit that cannot be saved warns once the record was unreadable at mount", async () => {
   const original = window.localStorage.getItem.bind(window.localStorage);
   const getItem = vi.spyOn(Storage.prototype, "getItem").mockImplementation((key: string) => {
-    if (key === TASK_DRAFT_STORAGE_KEY) throw new DOMException("Denied", "SecurityError");
+    if (key === SERVER_SCOPED_KEYS.taskDrafts) throw new DOMException("Denied", "SecurityError");
     return original(key);
   });
   try {
@@ -981,7 +983,7 @@ test("a Terminal launch keeps an unsent Chat prompt in the sidebar", async () =>
   const draft = newTaskDraft(project.id, undefined, "terminal");
   draft.composer.prompt = "This Chat prompt is never sent";
   draft.composer.title = "Terminal launch";
-  window.localStorage.setItem(TASK_DRAFT_STORAGE_KEY, serializeDrafts([draft]));
+  window.localStorage.setItem(SERVER_SCOPED_KEYS.taskDrafts, serializeDrafts([draft]));
   const screen = await renderApp(client);
   await expect.poll(() => client.projects.getSnapshot().loaded).toBe(true);
 

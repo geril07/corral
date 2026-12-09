@@ -17,5 +17,6 @@ export {
   problemAtPath,
 } from "./config-problems.tsx";
 export { KeymapProvider, useConfig, usePrefix } from "./config-context.tsx";
+export { detectKeymapHost } from "./host.ts";
 export { CommandPaletteDialog } from "./command-palette.tsx";
 export { modifierPlatform, usePausedPalette, usePrefixMode } from "./prefix-mode.ts";

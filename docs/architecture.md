@@ -24,10 +24,33 @@ timer to reconcile.
 
 A generated task title must not overwrite a title the user chose or accepted from an issue.
 
-Server settings are shared between clients; device presentation state is local. Shared model
-visibility is a presentation preference, not access control: hiding a model must not change an
-existing session. Preferences are stored separately from the hand-edited launch configuration so
-saving them does not rewrite that file.
+## Configuration ownership
+
+Configuration has two ownership poles, never merged.
+
+**Per-server** is one autonomous host: `<configDir>/settings.json` and `<configDir>/models.json`
+are sparse, pretty JSON shared by every client of that server, and their camelCase keys follow the
+protocol's schema. Both files are secret-free, so they are safe to commit to dotfiles. Secret
+material lives host-locally under `<dataDir>/secrets/` and operational state in `<dataDir>/corral.db`;
+neither is shared configuration. A server never replicates configuration to another server: in a
+multi-server setup each host keeps its own paths, agents, profiles, settings, models and secrets.
+
+**Per-device** is the client's own storage. `localStorage` is either device-global (appearance and
+chrome layout, which apply to every server opened on that device) or server-scoped (per-task screen
+splits, unsent drafts and terminal-chat recovery, tied to one server's entities). `sessionStorage`
+holds the tab's connection target and access token. A client never writes another device's local
+state.
+
+Keymap resolution belongs to the client even though the raw overrides are per-server:
+`settings.json` carries `keys` as strings, and each client applies its own action IDs, defaults,
+conflict rules and host-aware browser-reserved warnings. The server checks only the file's
+structure, so a keybinding change no longer changes the wire format.
+
+Shared model visibility is a presentation preference, not access control: hiding a model must not
+change an existing session. Model preferences live in `models.json`, separate from `settings.json`,
+so saving them does not rewrite the launch configuration. The
+[configuration ownership decision](decisions/0003-configuration-ownership.md) records why these
+poles and storage choices are separate.
 
 ## Terminal and chat
 
@@ -173,10 +196,12 @@ walk up into an unrelated ancestor repository. See
 Profiles are launch choices, **not** sandboxes or account boundaries. An agent inherits the server
 environment and can access the user's native agent configuration and credentials. A profile's
 nonsecret choices are snapshotted for a session so editing it does not silently change an existing
-conversation. Referenced environment values are resolved again at launch; configured literal values
-are kept privately for restart. A missing reference refuses the launch instead of silently using
-ambient credentials. Resolved secrets must not enter public descriptors, RPC responses or
-diagnostics.
+conversation. Its environment entries are references only: `fromEnv` names a server variable and
+`secretRef` names a file under `<dataDir>/secrets/`; `settings.json` stores no literal values. Both
+are resolved fresh at launch and at restart, so a rotated variable or secret applies without copying
+plaintext into the session record or SQLite. A missing reference refuses the launch instead of
+silently using ambient credentials. Resolved secret values must not enter public descriptors, RPC
+responses, logs or diagnostics.
 
 Discovery may start native agents and load their plugins or extensions; a metadata-only probe is
 not a sandbox and must not mutate a working session. Claude has no model-list command, so discovery

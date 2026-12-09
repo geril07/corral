@@ -20,7 +20,7 @@ import { frontendArgs, launchesOf, sessionsOf, tuiLaunchesOf } from "../../test/
 const server = useServer();
 const agents = useFakeAgents();
 const SIZE = { cols: 80, rows: 24 };
-const configFile = () => join(server.configDir, "config.toml");
+const configFile = () => join(server.configDir, "settings.json");
 const SENTINEL_TOKEN = "sk-profile-secret-sentinel-2f6d";
 // Native frontend startup and the shared fixture deadline must fit the test's own budget.
 vi.setConfig({ testTimeout: 20_000 });
@@ -28,11 +28,11 @@ vi.setConfig({ testTimeout: 20_000 });
 afterEach(() => vi.restoreAllMocks());
 
 async function writeConfig(
-  text: string,
+  value: unknown,
   until: (state: ConfigState) => boolean,
 ): Promise<ConfigState> {
   await mkdir(server.configDir, { recursive: true });
-  await writeFile(configFile(), text);
+  await writeFile(configFile(), JSON.stringify(value));
   const api = await server.rpc();
   const updates = await api.config.watch();
   try {
@@ -52,13 +52,16 @@ async function writeConfig(
 }
 
 function claudeProfile(model = "claude-sonnet-4-5", source = "LAUNCH_ANTHROPIC_TOKEN") {
-  return `
-[profiles.claude-gateway]
-name = "Claude gateway"
-agent = "claude"
-model = "${model}"
-env = [{ targetName = "ANTHROPIC_AUTH_TOKEN", fromEnv = "${source}" }]
-`;
+  return {
+    profiles: {
+      "claude-gateway": {
+        name: "Claude gateway",
+        agent: "claude",
+        model,
+        env: [{ targetName: "ANTHROPIC_AUTH_TOKEN", fromEnv: source }],
+      },
+    },
+  };
 }
 
 function databaseContents(): string {
@@ -126,7 +129,11 @@ test("a Claude profile puts its model and referenced token into the launch, and 
 
 test("a profile chooses a Codex model and native provider, and resume keeps both", async () => {
   await writeConfig(
-    '[profiles.codex]\nname = "Codex"\nagent = "codex"\nmodel = "gpt-5-codex"\nprovider = "openai"\n',
+    {
+      profiles: {
+        codex: { name: "Codex", agent: "codex", model: "gpt-5-codex", provider: "openai" },
+      },
+    },
     (config) => config.profiles.length === 1,
   );
   const { api, task } = await addTask(server, "Codex choice");
@@ -162,7 +169,16 @@ test("a profile chooses a Codex model and native provider, and resume keeps both
 
 test("a pi profile passes provider and model together, and a restart keeps them", async () => {
   await writeConfig(
-    '[profiles.pi-work]\nname = "pi work"\nagent = "pi"\nmodel = "anthropic/claude-sonnet-4:high"\nprovider = "anthropic"\n',
+    {
+      profiles: {
+        "pi-work": {
+          name: "pi work",
+          agent: "pi",
+          model: "anthropic/claude-sonnet-4:high",
+          provider: "anthropic",
+        },
+      },
+    },
     (config) => config.profiles.length === 1,
   );
   const { api, task } = await addTask(server, "pi choice");
@@ -199,7 +215,15 @@ test("an OpenCode profile is env-only, and its TUI attaches to the run's server 
   vi.stubEnv("FAKE_AGENT_LOG_ENV", "OPENCODE_TEST_TOKEN");
   vi.stubEnv("LAUNCH_OPENCODE_TOKEN", SENTINEL_TOKEN);
   await writeConfig(
-    `[profiles.oc]\nname = "OpenCode"\nagent = "opencode"\nenv = [{ targetName = "OPENCODE_TEST_TOKEN", fromEnv = "LAUNCH_OPENCODE_TOKEN" }]\n`,
+    {
+      profiles: {
+        oc: {
+          name: "OpenCode",
+          agent: "opencode",
+          env: [{ targetName: "OPENCODE_TEST_TOKEN", fromEnv: "LAUNCH_OPENCODE_TOKEN" }],
+        },
+      },
+    },
     (config) => config.profiles.length === 1,
   );
   const { api, task } = await addTask(server, "OpenCode choice");
@@ -278,7 +302,17 @@ test("a session with no profile or model keeps the unchanged default launch", as
 
 test("an invalid whole profile is not selectable, a model/provider mismatch is refused", async () => {
   await writeConfig(
-    '[profiles.broken]\nname = "Broken"\nagent = "claude"\nmodel = "not a model"\nenv = [{ targetName = "TOKEN", fromEnv = "SERVER" }]\n[profiles.ok]\nname = "OK"\nagent = "pi"\n',
+    {
+      profiles: {
+        broken: {
+          name: "Broken",
+          agent: "claude",
+          model: "not a model",
+          env: [{ targetName: "TOKEN", fromEnv: "SERVER" }],
+        },
+        ok: { name: "OK", agent: "pi" },
+      },
+    },
     (config) => config.profiles.some((profile) => profile.id === "ok"),
   );
   const { api, task } = await addTask(server, "Invalid profile");
@@ -411,15 +445,18 @@ test("a profile can move an agent's config home, and Codex discovery stays where
   vi.stubEnv("LAUNCH_CODEX_HOME", movedHome);
   vi.stubEnv("FAKE_AGENT_LOG_ENV", "OPENAI_API_KEY");
   const state = await writeConfig(
-    `
-[profiles.moved]
-name = "Moved Codex home"
-agent = "codex"
-env = [
-  { targetName = "CODEX_HOME", fromEnv = "LAUNCH_CODEX_HOME" },
-  { targetName = "OPENAI_API_KEY", fromEnv = "LAUNCH_OPENAI_KEY" },
-]
-`,
+    {
+      profiles: {
+        moved: {
+          name: "Moved Codex home",
+          agent: "codex",
+          env: [
+            { targetName: "CODEX_HOME", fromEnv: "LAUNCH_CODEX_HOME" },
+            { targetName: "OPENAI_API_KEY", fromEnv: "LAUNCH_OPENAI_KEY" },
+          ],
+        },
+      },
+    },
     (config) => config.profiles.some((profile) => profile.id === "moved"),
   );
   expect(state.problems).toEqual([]);
@@ -495,14 +532,17 @@ test("profileId plus a model override keeps the profile identity, provider and e
   vi.stubEnv("FAKE_AGENT_LOG_ENV", "OPENAI_API_KEY");
   vi.stubEnv("LAUNCH_OPENAI_KEY", "test-openai-key");
   const state = await writeConfig(
-    `
-[profiles.codex-work]
-name = "Codex work"
-agent = "codex"
-model = "gpt-5-codex"
-provider = "work"
-env = [{ targetName = "OPENAI_API_KEY", fromEnv = "LAUNCH_OPENAI_KEY" }]
-`,
+    {
+      profiles: {
+        "codex-work": {
+          name: "Codex work",
+          agent: "codex",
+          model: "gpt-5-codex",
+          provider: "work",
+          env: [{ targetName: "OPENAI_API_KEY", fromEnv: "LAUNCH_OPENAI_KEY" }],
+        },
+      },
+    },
     (config) => config.profiles.some((profile) => profile.id === "codex-work"),
   );
   const profile = state.profiles[0]!;
@@ -537,7 +577,11 @@ test("a reserved target in a saved snapshot is refused at spawn, not trusted", a
   process.env[variable] = "/tmp/corral-pi-sessions";
   try {
     await writeConfig(
-      '[profiles.claude]\nname = "Claude"\nagent = "claude"\nmodel = "claude-sonnet-4-5"\n',
+      {
+        profiles: {
+          claude: { name: "Claude", agent: "claude", model: "claude-sonnet-4-5" },
+        },
+      },
       (config) => config.profiles.some((profile) => profile.id === "claude"),
     );
     const { api, task } = await addTask(server, "Reserved snapshot");
@@ -587,26 +631,32 @@ test("a profile revision pins the definition the caller saw; a changed profile s
   vi.stubEnv("LAUNCH_OPENAI_KEY_A", "key-a");
   vi.stubEnv("LAUNCH_OPENAI_KEY_B", "key-b");
   const before = await writeConfig(
-    `
-[profiles.codex-work]
-name = "Codex work"
-agent = "codex"
-model = "gpt-5-codex"
-provider = "work-a"
-env = [{ targetName = "OPENAI_API_KEY", fromEnv = "LAUNCH_OPENAI_KEY_A" }]
-`,
+    {
+      profiles: {
+        "codex-work": {
+          name: "Codex work",
+          agent: "codex",
+          model: "gpt-5-codex",
+          provider: "work-a",
+          env: [{ targetName: "OPENAI_API_KEY", fromEnv: "LAUNCH_OPENAI_KEY_A" }],
+        },
+      },
+    },
     (config) => config.profiles.some((profile) => profile.id === "codex-work"),
   );
   const revisionA = before.profiles[0]!.revision;
   const changed = await writeConfig(
-    `
-[profiles.codex-work]
-name = "Codex work"
-agent = "codex"
-model = "gpt-5-codex-mini"
-provider = "work-b"
-env = [{ targetName = "OPENAI_API_KEY", fromEnv = "LAUNCH_OPENAI_KEY_B" }]
-`,
+    {
+      profiles: {
+        "codex-work": {
+          name: "Codex work",
+          agent: "codex",
+          model: "gpt-5-codex-mini",
+          provider: "work-b",
+          env: [{ targetName: "OPENAI_API_KEY", fromEnv: "LAUNCH_OPENAI_KEY_B" }],
+        },
+      },
+    },
     (config) => config.profiles.some((profile) => profile.revision !== revisionA),
   );
   const profileB = changed.profiles[0]!;

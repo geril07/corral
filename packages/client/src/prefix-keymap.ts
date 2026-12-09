@@ -1,4 +1,10 @@
-import { ActionId, DirectActionId, type ClientConfig } from "@corral/protocol/config";
+import {
+  ACTION_IDS,
+  DIRECT_ACTION_IDS,
+  type ActionId,
+  type DirectActionId,
+  type ResolvedKeymap,
+} from "./resolve-keymap.ts";
 import {
   matchesChord,
   matchesModChord,
@@ -7,7 +13,7 @@ import {
   type Chord,
   type ModChord,
   type ModifierPlatform,
-} from "@corral/protocol/keymap";
+} from "./keymap.ts";
 
 export interface KeyInput {
   code: string;
@@ -20,35 +26,38 @@ export interface KeyInput {
 }
 
 export interface PrefixKeymap<Action> {
-  prefix: Chord;
+  /** `null` when the configured prefix is not a chord: nothing to arm, so no press is taken. */
+  prefix: Chord | null;
   /** Chords that follow the prefix. */
   bindings: readonly { chord: Chord; action: Action }[];
 }
 
-/** `bindings` maps config chord syntax (`c`, `shift+n`) to the action it runs after the prefix. */
+/**
+ * `bindings` maps config chord syntax (`c`, `shift+n`) to the action it runs after the prefix.
+ * An unparseable chord is skipped rather than thrown: the resolver already reported it, and one
+ * broken entry must not take the whole keymap down.
+ */
 export function createPrefixKeymap<Action>(
   prefix: string,
   bindings: Readonly<Record<string, Action>>,
 ): PrefixKeymap<Action> {
   return {
-    prefix: parseChord(prefix),
-    bindings: Object.entries(bindings).map(([chord, action]) => ({
-      chord: parseChord(chord),
-      action,
-    })),
+    prefix: tryParseChord(prefix) ?? null,
+    bindings: Object.entries(bindings).flatMap(([chord, action]) => {
+      const parsed = tryParseChord(chord);
+      return parsed === undefined ? [] : [{ chord: parsed, action }];
+    }),
   };
 }
 
-/** The effective config as a keymap; an action the user unbound has no key. */
-export function createConfigKeymap(config: ClientConfig): PrefixKeymap<ActionId> {
+/** The effective keymap; an action the user unbound has no key. */
+export function createConfigKeymap(keymap: ResolvedKeymap): PrefixKeymap<ActionId> {
   const bindings: Record<string, ActionId> = {};
-  for (const action of ActionId.options) {
-    const chord: unknown = config.keys.bindings[action];
-    // A same-version daemon from before this action sends no entry; skip it instead of feeding
-    // `undefined` to `parseChord` (the client's store fills the defaults, this is the last guard).
-    if (typeof chord === "string") bindings[chord] = action;
+  for (const action of ACTION_IDS) {
+    const chord = keymap.bindings[action];
+    if (chord !== null) bindings[chord] = action;
   }
-  return createPrefixKeymap(config.keys.prefix, bindings);
+  return createPrefixKeymap(keymap.prefix, bindings);
 }
 
 /** Commands that fire without the prefix, matched with the platform's `mod` key. */
@@ -64,23 +73,42 @@ export function createDirectKeymap<Action>(
 ): DirectKeymap<Action> {
   return {
     platform,
-    bindings: Object.entries(bindings).flatMap(([chord, action]) =>
-      action === null ? [] : [{ chord: parseModChord(chord), action }],
-    ),
+    bindings: Object.entries(bindings).flatMap(([chord, action]) => {
+      if (action === null) return [];
+      const parsed = tryParseModChord(chord);
+      return parsed === undefined ? [] : [{ chord: parsed, action }];
+    }),
   };
 }
 
 /** The effective direct commands; an action the user unbound has no chord. */
 export function createConfigDirectKeymap(
-  config: ClientConfig,
+  keymap: ResolvedKeymap,
   platform: ModifierPlatform,
 ): DirectKeymap<DirectActionId> {
   const bindings: Record<string, DirectActionId> = {};
-  for (const action of DirectActionId.options) {
-    const chord: unknown = config.keys.direct[action];
-    if (typeof chord === "string") bindings[chord] = action;
+  for (const action of DIRECT_ACTION_IDS) {
+    const chord = keymap.direct[action];
+    if (chord !== null) bindings[chord] = action;
   }
   return createDirectKeymap(bindings, platform);
+}
+
+/** A prefix or binding that does not parse: the caller skips it, the resolver already reported it. */
+function tryParseChord(text: string): Chord | undefined {
+  try {
+    return parseChord(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function tryParseModChord(text: string): ModChord | undefined {
+  try {
+    return parseModChord(text);
+  } catch {
+    return undefined;
+  }
 }
 
 export interface PrefixOutcome<Action> {
@@ -104,7 +132,7 @@ export function resolvePrefixKey<Action>(
 ): PrefixOutcome<Action> {
   if (event.isComposing || MODIFIER_KEYS.has(event.key)) return { armed, handled: false };
   if (!armed) {
-    return matchesChord(event, keymap.prefix)
+    return keymap.prefix !== null && matchesChord(event, keymap.prefix)
       ? { armed: true, handled: true }
       : { armed: false, handled: false };
   }

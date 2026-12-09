@@ -213,12 +213,12 @@ async function expectNotMarked(name: string) {
 
 async function openManager(
   options: {
-    config?: string;
+    config?: object;
     beforeManage?: (client: ReturnType<typeof newClient>) => void;
   } = {},
 ) {
   const client = newClient();
-  await writeConfig(options.config ?? '[tasks]\nagent = "pi"\n');
+  await writeConfig(options.config ?? { tasks: { agent: "pi" } });
   const { rendered, repo, project } = await appWithProject(client);
   await openTaskDraftForProject(project.name);
   await promptField().fill("Keep this prompt and selection");
@@ -335,7 +335,7 @@ function expectSamePickerGeometry(
 
 test("the configured default row is marked in the real launch picker", async () => {
   const client = newClient();
-  await writeConfig('[tasks]\nagent = "pi"\nmodel = "stub-1"\n');
+  await writeConfig({ tasks: { agent: "pi", model: "stub-1" } });
   const { project } = await appWithProject(client);
   await openTaskDraftForProject(project.name);
   await newTaskView()
@@ -361,7 +361,7 @@ test("a refused preferences watch does not leave the launch picker loading forev
     label: "model preferences",
     error: new Error("refused"),
   });
-  await writeConfig('[tasks]\nagent = "pi"\n');
+  await writeConfig({ tasks: { agent: "pi" } });
   const { project } = await appWithProject(client);
   await openTaskDraftForProject(project.name);
   await newTaskView()
@@ -481,7 +481,7 @@ test("the shared manager saves an exact whitelist and returns to the composer dr
 
 test("the configured default is marked at Server home; hiding it warns once and still saves", async () => {
   const { client } = await openManager({
-    config: '[tasks]\nagent = "pi"\nmodel = "stub-1"\n',
+    config: { tasks: { agent: "pi", model: "stub-1" } },
   });
   await chooseWorkspace("Server home");
   await expect.element(checkbox("Show Stub One · stub")).toBeVisible();
@@ -512,13 +512,14 @@ test("the configured default is marked at Server home; hiding it warns once and 
 
 test("a project override moves the configured default with the selected catalog workspace", async () => {
   const { client, repo } = await openManager({
-    config: '[tasks]\nagent = "pi"\nmodel = "stub-1"\n',
+    config: { tasks: { agent: "pi", model: "stub-1" } },
   });
   await expectMarked("Stub One · stub");
 
-  await writeConfig(
-    `[tasks]\nagent = "pi"\nmodel = "stub-1"\n\n[projects."${repo}"]\nmodel = "stub-2"\n`,
-  );
+  await writeConfig({
+    tasks: { agent: "pi", model: "stub-1" },
+    projects: { [repo]: { model: "stub-2" } },
+  });
   await vi.waitFor(() =>
     expect(client.config.getSnapshot().config.projects[repo]?.model.value).toBe("stub-2"),
   );
@@ -539,13 +540,14 @@ test("a project override moves the configured default with the selected catalog 
 
 test("same-named catalog workspaces read by path, filter by name and path, and drive discovery", async () => {
   const { client } = await openManager({
-    config: '[tasks]\nagent = "pi"\nmodel = "stub-1"\n',
+    config: { tasks: { agent: "pi", model: "stub-1" } },
   });
   const first = await addNamedProject(client, "dup");
   const second = await addNamedProject(client, "dup");
-  await writeConfig(
-    `[tasks]\nagent = "pi"\nmodel = "stub-1"\n\n[projects."${first.path}"]\nmodel = "stub-2"\n`,
-  );
+  await writeConfig({
+    tasks: { agent: "pi", model: "stub-1" },
+    projects: { [first.path]: { model: "stub-2" } },
+  });
   await vi.waitFor(() =>
     expect(client.config.getSnapshot().config.projects[first.path]?.model.value).toBe("stub-2"),
   );
@@ -638,7 +640,7 @@ test("a long catalog workspace keeps the trigger bounded and the list inside Set
 });
 
 test("a different catalog-backed agent scope marks nothing rather than matching by id", async () => {
-  await openManager({ config: '[tasks]\nagent = "pi"\nmodel = "stub-1"\n' });
+  await openManager({ config: { tasks: { agent: "pi", model: "stub-1" } } });
   await expectMarked("Stub One · stub");
 
   await firstModelControl().click();
@@ -655,7 +657,7 @@ test("a different catalog-backed agent scope marks nothing rather than matching 
 
 test("the configured default mark appears when a held catalog finishes loading", async () => {
   const client = newClient();
-  await writeConfig('[tasks]\nagent = "pi"\nmodel = "stub-1"\n');
+  await writeConfig({ tasks: { agent: "pi", model: "stub-1" } });
   await appWithProject(client);
   const { release } = holdNextCatalog(client);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -965,7 +967,10 @@ test("a retry that returns a newer revision keeps the dirty draft and shows the 
 test("long profile names stay inside Settings with an actual-overflow full-name title", async () => {
   const { client } = await openManager();
   const name = "W".repeat(80);
-  await writeConfig(`[tasks]\nagent = "pi"\n[profiles.long]\nname = "${name}"\nagent = "pi"\n`);
+  await writeConfig({
+    tasks: { agent: "pi" },
+    profiles: { long: { name, agent: "pi" } },
+  });
   await vi.waitFor(() => expect(client.config.getSnapshot().profiles[0]?.name).toBe(name));
   await models().getByRole("combobox", { name: "Model tool/profile", exact: true }).click();
   await page.getByRole("option", { name: `pi · ${name}`, exact: true }).click();
@@ -1306,7 +1311,7 @@ async function assertPreviewReturnsFocus(width: number, height: number) {
 
 test("closing the Models Preview returns the keyboard to its button while Settings keeps its own opener", async () => {
   const client = newClient();
-  await writeConfig('[tasks]\nagent = "pi"\n');
+  await writeConfig({ tasks: { agent: "pi" } });
   await appWithProject(client);
   const originalViewport = { width: window.innerWidth, height: window.innerHeight };
   try {
