@@ -29,9 +29,9 @@ const DEFAULT_WINDOW_HEIGHT = 800;
 
 const stateDir = resolveStateDir(process.env, os.homedir());
 let mainWindow: BrowserWindow | undefined;
-// The page asks for this after it loads; the capability never enters the page URL. Only the
+// The page asks for this after it loads; the access token never enters the page URL. Only the
 // trusted top frame of our window gets an answer, never a popup or a sub-frame. Read the
-// endpoint every time: a server restart rotates the capability.
+// endpoint every time: a server restart rotates the access token.
 ipcMain.handle(DESKTOP_SERVER_CHANNEL, async (event) => {
   if (
     mainWindow === undefined ||

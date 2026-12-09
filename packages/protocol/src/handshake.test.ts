@@ -1,11 +1,11 @@
 import { describe, expect, test } from "vite-plus/test";
 import {
-  CAPABILITY_SUBPROTOCOL,
-  capabilityFromProtocols,
-  capabilityProtocols,
+  ACCESS_TOKEN_SUBPROTOCOL,
+  accessTokenFromProtocols,
+  accessTokenProtocols,
   checkProtocolVersion,
-  isCapabilityToken,
-  parseOfferedCapability,
+  isAccessToken,
+  parseOfferedAccessToken,
   parseOfferedCredential,
   PROTOCOL_VERSION,
   protocolUrl,
@@ -21,8 +21,8 @@ describe("protocol version in the URL", () => {
   });
 
   test("the integrated contract has a version distinct from both branches", () => {
-    expect(PROTOCOL_VERSION).toBe(29);
-    for (const version of [23, 26, 27])
+    expect(PROTOCOL_VERSION).toBe(30);
+    for (const version of [23, 26, 27, 29])
       expect(checkProtocolVersion(new URL(`ws://h/rpc?protocol=${version}`))).toEqual({
         serverProtocolVersion: PROTOCOL_VERSION,
       });
@@ -36,47 +36,48 @@ describe("protocol version in the URL", () => {
     }
   });
 
-  test("the capability is never put in the URL", () => {
+  test("the access token is never put in the URL", () => {
     const url = protocolUrl("ws://127.0.0.1:4000", "/rpc");
     expect(url).toBe(`ws://127.0.0.1:4000/rpc?protocol=${PROTOCOL_VERSION}`);
   });
 });
 
-describe("capability subprotocol", () => {
+describe("access-token subprotocol", () => {
   test("offers a marker followed by the token", () => {
-    expect(capabilityProtocols("secret")).toEqual([CAPABILITY_SUBPROTOCOL, "secret"]);
-    expect(capabilityFromProtocols(capabilityProtocols("secret"))).toBe("secret");
+    expect(accessTokenProtocols("secret")).toEqual([ACCESS_TOKEN_SUBPROTOCOL, "secret"]);
+    expect(ACCESS_TOKEN_SUBPROTOCOL).toBe("corral.access-token");
+    expect(accessTokenFromProtocols(accessTokenProtocols("secret"))).toBe("secret");
   });
 
-  test("a missing marker or a marker without a token yields no capability", () => {
-    expect(capabilityFromProtocols([])).toBeUndefined();
-    expect(capabilityFromProtocols(["secret"])).toBeUndefined();
-    expect(capabilityFromProtocols([CAPABILITY_SUBPROTOCOL])).toBeUndefined();
+  test("a missing marker or a marker without a token yields no access token", () => {
+    expect(accessTokenFromProtocols([])).toBeUndefined();
+    expect(accessTokenFromProtocols(["secret"])).toBeUndefined();
+    expect(accessTokenFromProtocols([ACCESS_TOKEN_SUBPROTOCOL])).toBeUndefined();
   });
 
-  test("a marker without a token is still an offered capability, unlike a missing marker", () => {
-    expect(parseOfferedCapability([])).toEqual({ hasMarker: false, token: undefined });
-    expect(parseOfferedCapability(["secret"])).toEqual({ hasMarker: false, token: undefined });
-    expect(parseOfferedCapability([CAPABILITY_SUBPROTOCOL])).toEqual({
+  test("a marker without a token is still an offered access token, unlike a missing marker", () => {
+    expect(parseOfferedAccessToken([])).toEqual({ hasMarker: false, token: undefined });
+    expect(parseOfferedAccessToken(["secret"])).toEqual({ hasMarker: false, token: undefined });
+    expect(parseOfferedAccessToken([ACCESS_TOKEN_SUBPROTOCOL])).toEqual({
       hasMarker: true,
       token: undefined,
     });
-    expect(parseOfferedCapability([CAPABILITY_SUBPROTOCOL, "secret"])).toEqual({
+    expect(parseOfferedAccessToken([ACCESS_TOKEN_SUBPROTOCOL, "secret"])).toEqual({
       hasMarker: true,
       token: "secret",
     });
   });
 
-  test("an empty capability is refused instead of opening an unauthenticated socket", () => {
-    expect(() => capabilityProtocols("")).toThrow("server capability is empty");
+  test("an empty access token is refused instead of opening an unauthenticated socket", () => {
+    expect(() => accessTokenProtocols("")).toThrow("server access token is empty");
   });
 
-  test("a capability that is not an HTTP token is refused before WebSocket can throw", () => {
-    expect(isCapabilityToken("abc_DEF-123")).toBe(true);
-    expect(isCapabilityToken("bad token")).toBe(false);
-    expect(isCapabilityToken("line\nbreak")).toBe(false);
-    expect(isCapabilityToken("token\n")).toBe(false);
-    expect(() => capabilityProtocols("bad token")).toThrow("not a valid WebSocket token");
+  test("an access token that is not an HTTP token is refused before WebSocket can throw", () => {
+    expect(isAccessToken("abc_DEF-123")).toBe(true);
+    expect(isAccessToken("bad token")).toBe(false);
+    expect(isAccessToken("line\nbreak")).toBe(false);
+    expect(isAccessToken("token\n")).toBe(false);
+    expect(() => accessTokenProtocols("bad token")).toThrow("not a valid WebSocket token");
   });
 });
 
@@ -93,9 +94,9 @@ describe("ticket subprotocol", () => {
 });
 
 describe("offered credential", () => {
-  test("recognizes a capability marker and keeps its token", () => {
-    expect(parseOfferedCredential(capabilityProtocols("secret"))).toEqual({
-      kind: "capability",
+  test("recognizes an access-token marker and keeps its token", () => {
+    expect(parseOfferedCredential(accessTokenProtocols("secret"))).toEqual({
+      kind: "access-token",
       hasMarker: true,
       token: "secret",
     });
@@ -110,8 +111,8 @@ describe("offered credential", () => {
   });
 
   test("a marker without a token still names its kind", () => {
-    expect(parseOfferedCredential([CAPABILITY_SUBPROTOCOL])).toEqual({
-      kind: "capability",
+    expect(parseOfferedCredential([ACCESS_TOKEN_SUBPROTOCOL])).toEqual({
+      kind: "access-token",
       hasMarker: true,
       token: undefined,
     });
@@ -135,14 +136,14 @@ describe("offered credential", () => {
     });
   });
 
-  test("a capability marker wins over a ticket marker, as the older path did", () => {
+  test("an access-token marker wins over a ticket marker, as the older path did", () => {
     expect(
       parseOfferedCredential([
         TICKET_SUBPROTOCOL,
         "ticket-value",
-        CAPABILITY_SUBPROTOCOL,
+        ACCESS_TOKEN_SUBPROTOCOL,
         "secret",
       ]),
-    ).toEqual({ kind: "capability", hasMarker: true, token: "secret" });
+    ).toEqual({ kind: "access-token", hasMarker: true, token: "secret" });
   });
 });

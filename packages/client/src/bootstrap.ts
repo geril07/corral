@@ -1,21 +1,21 @@
 import type { DesktopBridge } from "@corral/protocol/desktop-bridge";
-import { isCapabilityToken } from "@corral/protocol/handshake";
+import { isAccessToken } from "@corral/protocol/handshake";
 import type { ServerTarget } from "@corral/protocol/server-target";
 import { resolveServerUrl, type PageLocation } from "./server-url.ts";
 
-/** Query parameter inside the hash route that carries a capability on a first load. */
-export const CAPABILITY_HASH_PARAM = "capability";
+/** Query parameter inside the hash route that carries an access token on a first load. */
+export const ACCESS_TOKEN_HASH_PARAM = "accessToken";
 
-/** Session storage key that keeps the server URL and capability paired across reloads. */
+/** Session storage key that keeps the server URL and access token paired across reloads. */
 export const SERVER_TARGET_STORAGE_KEY = "corral.server-target";
 
 /** Why a page could not resolve a server target; the message stays the detailed cause. */
 export type ServerTargetFailure =
   | { kind: "desktop-endpoint" }
   | { kind: "invalid-url"; given: string | undefined }
-  | { kind: "empty-capability" }
-  | { kind: "invalid-capability" }
-  | { kind: "no-capability" }
+  | { kind: "empty-access-token" }
+  | { kind: "invalid-access-token" }
+  | { kind: "no-access-token" }
   | { kind: "other-server"; storedUrl: string; url: string };
 
 /** A bootstrap failure a surface can name, without parsing the sentence it shows. */
@@ -44,17 +44,17 @@ export interface ResolveServerTargetOptions {
   location: PageLocation & { hash: string };
   /** Present in the desktop app; its endpoint comes from the owner-only endpoint file. */
   bridge?: DesktopBridge | undefined;
-  /** Browser/dev only: keeps the URL and capability paired without putting them in a request URL. */
+  /** Browser/dev only: keeps the URL and access token paired without putting them in a request URL. */
   storage?: ServerTargetStorage | undefined;
-  /** Browser/dev only: removes the capability from the visible hash before the router starts. */
+  /** Browser/dev only: removes the access token from the visible hash before the router starts. */
   applyHash?: ((hash: string) => void) | undefined;
 }
 
 /**
- * Where this page connects and which capability it presents. Desktop mode uses the preload
- * bridge. Browser/dev mode takes an explicit capability from `#/route?capability=...`, stores
- * the target for reloads and strips it from the route. A stored capability is only reused for
- * the same server URL; an explicit new capability replaces the pair. A page with neither fails
+ * Where this page connects and which access token it presents. Desktop mode uses the preload
+ * bridge. Browser/dev mode takes an explicit access token from `#/route?accessToken=...`, stores
+ * the target for reloads and strips it from the route. A stored access token is only reused for
+ * the same server URL; an explicit new access token replaces the pair. A page with neither fails
  * instead of opening an unauthenticated socket or sending a token to another server.
  */
 export async function resolveServerTarget(
@@ -83,21 +83,21 @@ export async function resolveServerTarget(
       error instanceof Error ? error.message : String(error),
     );
   }
-  const fromHash = takeCapabilityFromHash(options.location.hash);
-  if (fromHash.capability !== undefined) {
-    if (fromHash.capability.length === 0) {
+  const fromHash = takeAccessTokenFromHash(options.location.hash);
+  if (fromHash.accessToken !== undefined) {
+    if (fromHash.accessToken.length === 0) {
       throw new ServerTargetError(
-        { kind: "empty-capability" },
-        "The server capability in the URL is empty. Open this page with the capability from endpoint.json.",
+        { kind: "empty-access-token" },
+        "The server access token in the URL is empty. Open this page with the access token from endpoint.json.",
       );
     }
-    if (!isCapabilityToken(fromHash.capability)) {
+    if (!isAccessToken(fromHash.accessToken)) {
       throw new ServerTargetError(
-        { kind: "invalid-capability" },
-        "The server capability in the URL is not a valid token. Paste the capability from endpoint.json.",
+        { kind: "invalid-access-token" },
+        "The server access token in the URL is not a valid token. Paste the access token from endpoint.json.",
       );
     }
-    const target = { url, capability: fromHash.capability };
+    const target = { url, accessToken: fromHash.accessToken };
     options.storage?.write(target);
     options.applyHash?.(fromHash.hash);
     return target;
@@ -105,25 +105,25 @@ export async function resolveServerTarget(
 
   const stored = options.storage?.read();
   if (!isServerTarget(stored)) {
-    if (hasInvalidStoredCapability(stored)) {
+    if (hasInvalidStoredAccessToken(stored)) {
       throw new ServerTargetError(
-        { kind: "invalid-capability" },
-        "The saved server capability is not a valid token. Open this page with the capability " +
+        { kind: "invalid-access-token" },
+        "The saved server access token is not a valid token. Open this page with the access token " +
           "from endpoint.json.",
       );
     }
     throw new ServerTargetError(
-      { kind: "no-capability" },
-      "No server capability. Start Corral from the desktop app, or open this page with " +
-        `#/route?${CAPABILITY_HASH_PARAM}=<capability from endpoint.json>.`,
+      { kind: "no-access-token" },
+      "No server access token. Start Corral from the desktop app, or open this page with " +
+        `#/route?${ACCESS_TOKEN_HASH_PARAM}=<access token from endpoint.json>.`,
     );
   }
   if (stored.url !== url) {
-    // Never offer a stored capability to a server the user was redirected to.
+    // Never offer a stored access token to a server the user was redirected to.
     throw new ServerTargetError(
       { kind: "other-server", storedUrl: stored.url, url },
-      `The saved capability belongs to ${stored.url}, not ${url}. Open this page with that ` +
-        `server's #/route?${CAPABILITY_HASH_PARAM}=<capability from endpoint.json>.`,
+      `The saved access token belongs to ${stored.url}, not ${url}. Open this page with that ` +
+        `server's #/route?${ACCESS_TOKEN_HASH_PARAM}=<access token from endpoint.json>.`,
     );
   }
   return stored;
@@ -135,30 +135,30 @@ export function isServerTarget(value: unknown): value is ServerTarget {
     value !== null &&
     "url" in value &&
     typeof value.url === "string" &&
-    "capability" in value &&
-    typeof value.capability === "string" &&
-    value.capability.length > 0 &&
-    isCapabilityToken(value.capability)
+    "accessToken" in value &&
+    typeof value.accessToken === "string" &&
+    value.accessToken.length > 0 &&
+    isAccessToken(value.accessToken)
   );
 }
 
-function hasInvalidStoredCapability(value: unknown): boolean {
+function hasInvalidStoredAccessToken(value: unknown): boolean {
   return (
     typeof value === "object" &&
     value !== null &&
-    "capability" in value &&
-    typeof value.capability === "string" &&
-    value.capability.length > 0 &&
-    !isCapabilityToken(value.capability)
+    "accessToken" in value &&
+    typeof value.accessToken === "string" &&
+    value.accessToken.length > 0 &&
+    !isAccessToken(value.accessToken)
   );
 }
 
 /**
- * Hash history owns everything after `#`, so the capability is a query parameter of the route
+ * Hash history owns everything after `#`, so the access token is a query parameter of the route
  * rather than a second fragment. It is removed before the router sees the route.
  */
-function takeCapabilityFromHash(hash: string): {
-  capability?: string;
+function takeAccessTokenFromHash(hash: string): {
+  accessToken?: string;
   hash: string;
 } {
   const raw = hash.startsWith("#") ? hash.slice(1) : hash;
@@ -166,9 +166,9 @@ function takeCapabilityFromHash(hash: string): {
   if (queryAt === -1) return { hash };
   const route = raw.slice(0, queryAt) || "/";
   const params = new URLSearchParams(raw.slice(queryAt + 1));
-  const capability = params.get(CAPABILITY_HASH_PARAM) ?? undefined;
-  if (capability === undefined) return { hash };
-  params.delete(CAPABILITY_HASH_PARAM);
+  const accessToken = params.get(ACCESS_TOKEN_HASH_PARAM) ?? undefined;
+  if (accessToken === undefined) return { hash };
+  params.delete(ACCESS_TOKEN_HASH_PARAM);
   const query = params.toString();
-  return { capability, hash: `#${route}${query.length > 0 ? `?${query}` : ""}` };
+  return { accessToken, hash: `#${route}${query.length > 0 ? `?${query}` : ""}` };
 }

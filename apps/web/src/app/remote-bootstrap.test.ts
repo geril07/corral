@@ -31,7 +31,7 @@ describe("takePairingCodeFromHash", () => {
 });
 
 describe("selectBootstrapMode", () => {
-  test("uses capability mode when desktop bridge is present", () => {
+  test("uses local mode when desktop bridge is present", () => {
     expect(
       selectBootstrapMode({
         hasBridge: true,
@@ -39,10 +39,10 @@ describe("selectBootstrapMode", () => {
         hash: "#/pair?code=ABCD-1234-EFGH",
         hasStoredTarget: false,
       }),
-    ).toBe("capability");
+    ).toBe("local");
   });
 
-  test("uses capability mode when ?server= or #...?capability= is present", () => {
+  test("uses local mode when ?server= or #...?accessToken= is present", () => {
     expect(
       selectBootstrapMode({
         hasBridge: false,
@@ -50,19 +50,19 @@ describe("selectBootstrapMode", () => {
         hash: "#/",
         hasStoredTarget: false,
       }),
-    ).toBe("capability");
+    ).toBe("local");
 
     expect(
       selectBootstrapMode({
         hasBridge: false,
         search: "",
-        hash: "#/?capability=abc123",
+        hash: "#/?accessToken=abc123",
         hasStoredTarget: false,
       }),
-    ).toBe("capability");
+    ).toBe("local");
   });
 
-  test("uses capability mode when a stored target exists and hash is not #/pair?code=...", () => {
+  test("uses local mode when a stored target exists and hash is not #/pair?code=...", () => {
     expect(
       selectBootstrapMode({
         hasBridge: false,
@@ -70,7 +70,7 @@ describe("selectBootstrapMode", () => {
         hash: "#/settings",
         hasStoredTarget: true,
       }),
-    ).toBe("capability");
+    ).toBe("local");
   });
 
   test("uses remote mode for #/pair?code=... even when a stored target exists", () => {

@@ -61,7 +61,7 @@ test("a file link opens the editor at its line and a web link goes to the OS bro
   const transcript = window.getByRole("log", { name: "Chat transcript" });
   await expect(transcript.getByText("Here is the answer.")).toBeVisible();
 
-  // The URL never loads in the capability-bearing window: the shell hands it to the OS browser,
+  // The URL never loads in the access token-bearing window: the shell hands it to the OS browser,
   // and the app stays on the chat lane it was showing.
   const before = window.url();
   await transcript.getByRole("link", { name: "https://example.com/docs" }).click();
@@ -79,7 +79,7 @@ test("a file link opens the editor at its line and a web link goes to the OS bro
   // The path in the answer is an action too (a button, not a URL), and it opens the editor as a
   // terminal in the workspace.
   await transcript.getByRole("button", { name: "src/app.ts:12" }).click();
-  // The capability-bearing document must never navigate away.
+  // The access-token-bearing document must never navigate away.
   expect(documentOf(window.url())).toBe(documentOf(before));
   await expect
     .poll(() => unwrappedScreenText(window), { timeout: 15_000 })

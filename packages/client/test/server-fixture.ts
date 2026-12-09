@@ -72,7 +72,7 @@ export function useServer() {
     refreshServer?: () => Promise<ServerTarget | undefined>,
   ): CorralClient {
     const client = createCorralClient({
-      server: { url, capability: server.capability },
+      server: { url, accessToken: server.accessToken },
       ...(refreshServer === undefined ? {} : { refreshServer }),
       backoff: FAST_BACKOFF,
     });
@@ -84,15 +84,15 @@ export function useServer() {
     get url() {
       return server.url;
     },
-    get capability() {
-      return server.capability;
+    get accessToken() {
+      return server.accessToken;
     },
     /** The server's data directory, which holds its database and worktrees. */
     get dataDir() {
       return dataDir;
     },
     connect,
-    /** Stops the server and starts a new one on the same data directory, a new port and capability. */
+    /** Stops the server and starts a new one on the same data directory, a new port and access token. */
     async restart(): Promise<void> {
       await server.close();
       server = await startServer({ host: "127.0.0.1", port: 0, dataDir });

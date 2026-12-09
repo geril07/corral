@@ -87,7 +87,7 @@ export function useServer(
   });
 
   async function rpc() {
-    const client = await connectRpc(server.url, server.capability);
+    const client = await connectRpc(server.url, server.accessToken);
     rpcClients.push(client);
     return client.api;
   }
@@ -99,8 +99,8 @@ export function useServer(
     get agentUrl() {
       return server.agentUrl;
     },
-    get capability() {
-      return server.capability;
+    get accessToken() {
+      return server.accessToken;
     },
     /** The server's data directory, which holds its database and worktrees. */
     get dataDir() {
@@ -134,11 +134,11 @@ export function useServer(
     },
     async attach(
       id: string,
-      options: { ack?: boolean; url?: string; capability?: string } = {},
+      options: { ack?: boolean; url?: string; accessToken?: string } = {},
     ): Promise<StreamClient> {
       const client = await StreamClient.connect(server.url, id, {
         ...options,
-        capability: options.capability ?? server.capability,
+        accessToken: options.accessToken ?? server.accessToken,
       });
       streams.push(client);
       return client;

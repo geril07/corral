@@ -1,4 +1,4 @@
-import { CAPABILITY_REFUSED_CLOSE_CODE } from "@corral/protocol/handshake";
+import { ACCESS_TOKEN_REFUSED_CLOSE_CODE } from "@corral/protocol/handshake";
 import type { WebSocket } from "ws";
 
 interface TrackedConnection {
@@ -40,7 +40,7 @@ export class PrincipalConnectionRegistry {
     // Closing is asynchronous, so no connection leaves the set while it is being iterated.
     for (const connection of connections) {
       connection.onRevoke?.();
-      connection.socket.close(CAPABILITY_REFUSED_CLOSE_CODE, reason);
+      connection.socket.close(ACCESS_TOKEN_REFUSED_CLOSE_CODE, reason);
     }
   }
 }

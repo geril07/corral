@@ -113,9 +113,9 @@ test("wakeup is a no-op in terminal connection states", () => {
   const terminalStates: ConnectionState[] = [
     { status: "pairing-required" },
     { status: "protocol-mismatch", serverProtocolVersion: 1 },
-    { status: "capability-refused", attempt: 1, startedAt: 0 },
+    { status: "access-token-refused", attempt: 1, startedAt: 0 },
     { status: "forbidden" },
-    { status: "invalid-capability", detail: "bad" },
+    { status: "invalid-access-token", detail: "bad" },
   ];
   for (const terminal of terminalStates) {
     const h = createHarness(terminal);

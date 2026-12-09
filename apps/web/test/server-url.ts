@@ -2,7 +2,7 @@ import type { ServerTarget } from "@corral/protocol/server-target";
 import { inject } from "vite-plus/test";
 import { SERVER_TARGET_KEY } from "./server-url-key.ts";
 
-/** The real server started by `real-server.ts`, with the capability every client must present. */
+/** The real server started by `real-server.ts`, with the access token every client must present. */
 export function serverTarget(): ServerTarget {
   // See real-server.ts: the key is typed `never`.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the key is typed `never`
@@ -17,7 +17,7 @@ function isServerTarget(value: unknown): value is ServerTarget {
     value !== null &&
     "url" in value &&
     typeof value.url === "string" &&
-    "capability" in value &&
-    typeof value.capability === "string"
+    "accessToken" in value &&
+    typeof value.accessToken === "string"
   );
 }

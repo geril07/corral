@@ -1,4 +1,4 @@
-import { capabilityProtocols, protocolUrl, ticketProtocols } from "@corral/protocol/handshake";
+import { accessTokenProtocols, protocolUrl, ticketProtocols } from "@corral/protocol/handshake";
 import type { ServerTarget } from "@corral/protocol/server-target";
 import { RPC_PATH, type Contract } from "@corral/protocol/rpc";
 import { createORPCClient, type ClientContext } from "@orpc/client";
@@ -11,7 +11,7 @@ import { Store, type ReadableStore } from "./store.ts";
 
 export interface RpcConnectionOptions {
   server: ClientServerTarget;
-  /** Re-read before each attempt; a restarted server has a new capability. */
+  /** Re-read before each attempt; a restarted server has a new access token. */
   refreshServer?: (() => Promise<ServerTarget | undefined>) | undefined;
   backoff?: Backoff;
   createSocket?: CreateSocket;
@@ -21,7 +21,7 @@ export interface RpcConnection {
   readonly state: ReadableStore<ConnectionState>;
   /** Stays valid across reconnects; a call made while disconnected rejects. */
   readonly api: ContractRouterClient<Contract>;
-  /** Retry now, e.g. after the user supplies a new capability. */
+  /** Retry now, e.g. after the user supplies a new access token. */
   retry(): void;
   /** Tear down any live/stalled socket and reconnect immediately. */
   forceReconnect(): void;
@@ -69,7 +69,7 @@ export function connectRpc(options: RpcConnectionOptions): RpcConnection {
         }
       : {
           url: protocolUrl(server.url, RPC_PATH),
-          protocols: capabilityProtocols(server.capability),
+          protocols: accessTokenProtocols(server.accessToken),
           ...(refreshServer === undefined
             ? {}
             : {
@@ -79,7 +79,7 @@ export function connectRpc(options: RpcConnectionOptions): RpcConnection {
                     ? undefined
                     : {
                         url: protocolUrl(target.url, RPC_PATH),
-                        protocols: capabilityProtocols(target.capability),
+                        protocols: accessTokenProtocols(target.accessToken),
                       };
                 },
               }),

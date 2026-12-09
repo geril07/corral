@@ -5,7 +5,7 @@ const SERVER_ID_KEY = "server_id";
 
 /**
  * The stable, non-secret identity of this data directory. Created once on first open and kept
- * across restarts while the per-run capability rotates; never a credential.
+ * across restarts while the per-run access token rotates; never a credential.
  */
 export function readOrCreateServerId(db: DatabaseSync): string {
   db.prepare("INSERT OR IGNORE INTO server_meta (key, value) VALUES (?, ?)").run(

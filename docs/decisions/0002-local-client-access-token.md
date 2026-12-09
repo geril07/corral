@@ -1,4 +1,4 @@
-# Authenticate local clients with a per-run capability
+# Authenticate local clients with a per-run access token
 
 **Status:** Accepted. Recorded on 2026-10-31.
 
@@ -15,20 +15,21 @@ never be useful as an additional defense.
 
 ## Decision
 
-The server generates a capability for each run and requires it before routing either RPC or a
-terminal WebSocket. The capability, not `Origin`, is the gate: a client with the capability is not
-denied based on its origin.
+The server generates an access token for each run and requires it before routing either RPC or a
+terminal WebSocket. The access token, not `Origin`, is the gate: a client with the access token is
+not denied based on its origin.
 
 ## Consequences
 
-The capability is a secret that must be delivered to legitimate clients without leaking it to
+The access token is a secret that must be delivered to legitimate clients without leaking it to
 other pages or servers. The current delivery and handling rules are in
 [Architecture](../architecture.md#local-trust-boundary).
 
 The same OS user is trusted: processes able to read that user's endpoint file can obtain the
-capability. This decision does not provide remote authentication or isolation from those processes.
+access token. This decision does not provide remote authentication or isolation from those
+processes.
 
 The [transport tests](../../apps/server/src/transport/server.test.ts) check that a missing or wrong
-capability is refused, including for a terminal, and that a hostile origin with the capability is
-not refused on origin alone. They check the chosen boundary, not the security of every possible
+access token is refused, including for a terminal, and that a hostile origin with the access token
+is not refused on origin alone. They check the chosen boundary, not the security of every possible
 `Origin`-based design.
