@@ -18,6 +18,11 @@ const env = {
   CORRAL_CONFIG_DIR: join(repository, ".dev", "config"),
 };
 
+// An inherited ELECTRON_RUN_AS_NODE makes the Electron binary run as plain Node, so the desktop
+// window and Playwright's Electron launcher both fail to start. The dev commands own their child
+// environment, and no part of this stack wants the flag.
+delete env.ELECTRON_RUN_AS_NODE;
+
 // `--desktop` loads the running web dev server in Electron instead of starting the stack, so the
 // page keeps its hot reload; the server endpoint still reaches it over the preload bridge.
 const desktop = process.argv.includes("--desktop");
