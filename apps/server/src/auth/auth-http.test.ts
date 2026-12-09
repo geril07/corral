@@ -95,7 +95,7 @@ async function spawnServer(): Promise<RunningServer> {
 }
 
 async function desktopClient(server: RunningServer): Promise<RpcClient> {
-  const client = await connectRpc(server.url, server.capability);
+  const client = await connectRpc(server.url, server.accessToken);
   clients.push(client);
   return client;
 }

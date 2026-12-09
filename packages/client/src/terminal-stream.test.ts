@@ -193,8 +193,8 @@ test("a terminal that does not exist, or was closed while attached, shows as not
   );
 });
 
-test("a restarted server's new capability reconnects RPC and new terminal streams", async () => {
-  const refreshServer = async () => ({ url: server.url, capability: server.capability });
+test("a restarted server's new access token reconnects RPC and new terminal streams", async () => {
+  const refreshServer = async () => ({ url: server.url, accessToken: server.accessToken });
   const client = await server.connected(undefined, refreshServer);
   const before = await server.createTerminal(client, sh(`echo before-restart; read x`));
   const first = await server.attachConnected(client, before.id);

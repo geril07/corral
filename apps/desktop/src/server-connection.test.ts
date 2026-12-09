@@ -1,4 +1,4 @@
-import { capabilityProtocols, PROTOCOL_VERSION, protocolUrl } from "@corral/protocol/handshake";
+import { accessTokenProtocols, PROTOCOL_VERSION, protocolUrl } from "@corral/protocol/handshake";
 import { endpointFilePath, ServerEndpoint } from "@corral/protocol/server-endpoint";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -52,12 +52,12 @@ function processGroup(pid: number): string {
 test("starts a detached server when none runs, and the next call reuses it", async () => {
   const first = await ensureServer(options);
 
-  const { pid, url, capability } = readEndpoint();
-  if (capability === undefined) throw new Error("published endpoint has no capability");
-  expect(first).toEqual({ status: "ready", pid, server: { url, capability } });
-  expect(capability).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  const { pid, url, accessToken } = readEndpoint();
+  if (accessToken === undefined) throw new Error("published endpoint has no access token");
+  expect(first).toEqual({ status: "ready", pid, server: { url, accessToken } });
+  expect(accessToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(processGroup(pid)).not.toBe(processGroup(process.pid));
-  const socket = new WebSocket(protocolUrl(url, "/rpc"), capabilityProtocols(capability));
+  const socket = new WebSocket(protocolUrl(url, "/rpc"), accessTokenProtocols(accessToken));
   await new Promise((resolve) => socket.addEventListener("open", resolve, { once: true }));
   socket.close();
 
@@ -68,7 +68,7 @@ test("an endpoint file left by a crashed server is replaced by a new server", as
   const crashed = {
     pid: 2 ** 22 + 1,
     url: "ws://127.0.0.1:1",
-    capability: "stale-capability",
+    accessToken: "stale-access-token",
     protocolVersion: PROTOCOL_VERSION,
     startedAt: 0,
   };
@@ -89,7 +89,7 @@ test("an old protocol 4 endpoint is a version mismatch, left alive, never reused
   const old = {
     pid: process.pid,
     url: `ws://127.0.0.1:${address.port}`,
-    capability: "old-protocol-4-capability",
+    accessToken: "old-protocol-4-accessToken",
     protocolVersion: 4,
     startedAt: 0,
   };
@@ -117,7 +117,7 @@ test("a live server on another protocol version is reported and left alone", asy
   const other = {
     pid: process.pid,
     url: `ws://127.0.0.1:${port}`,
-    capability: "another-server-capability",
+    accessToken: "another-server-access-token",
     protocolVersion: PROTOCOL_VERSION + 1,
     startedAt: 0,
   };
@@ -138,7 +138,7 @@ test("a never-settling liveness probe is bounded and a later probe recovers", as
   const endpoint = {
     pid: process.pid,
     url: "ws://127.0.0.1:1",
-    capability: "stalled-probe",
+    accessToken: "stalled-probe",
     protocolVersion: PROTOCOL_VERSION,
     startedAt: 0,
   };
@@ -162,13 +162,13 @@ test("a never-settling liveness probe is bounded and a later probe recovers", as
   const recovered = {
     ...endpoint,
     url: `ws://127.0.0.1:${address.port}`,
-    capability: "recovered-probe",
+    accessToken: "recovered-probe",
   };
   writeFileSync(endpointFilePath(stateDir), JSON.stringify(recovered));
 
   await expect(currentServerTarget(stateDir)).resolves.toEqual({
     url: recovered.url,
-    capability: recovered.capability,
+    accessToken: recovered.accessToken,
   });
 });
 
@@ -181,7 +181,7 @@ test("the current target is read fresh and keeps a newer protocol reachable for 
   const next = {
     pid: process.pid,
     url: `ws://127.0.0.1:${address.port}`,
-    capability: "next-server-capability",
+    accessToken: "next-server-accessToken",
     protocolVersion: PROTOCOL_VERSION + 1,
     startedAt: 0,
   };
@@ -189,7 +189,7 @@ test("the current target is read fresh and keeps a newer protocol reachable for 
 
   expect(await currentServerTarget(stateDir)).toEqual({
     url: next.url,
-    capability: next.capability,
+    accessToken: next.accessToken,
   });
 });
 

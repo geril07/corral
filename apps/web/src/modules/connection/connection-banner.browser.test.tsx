@@ -60,26 +60,26 @@ test("a transient outage names the server, its attempt and both actions", async 
   expect(opened).toEqual([details.element()]);
 });
 
-test("a refused capability shows at once and offers the dialog, not a browser retry", async () => {
+test("a refused access token shows at once and offers the dialog, not a browser retry", async () => {
   await render(
     <Banner
       graceMs={60_000}
-      state={{ status: "capability-refused", attempt: 2, startedAt: Date.now() }}
+      state={{ status: "access-token-refused", attempt: 2, startedAt: Date.now() }}
     />,
   );
 
-  // A terminal state skips the grace: it cannot recover without a new capability.
-  await expect.element(page.getByText(/^The server refused this capability · /)).toBeVisible();
+  // A terminal state skips the grace: it cannot recover without a new access token.
+  await expect.element(page.getByText(/^The server refused this access token · /)).toBeVisible();
   expect(banner()?.getAttribute("data-tone")).toBe("destructive");
   await expect.element(page.getByRole("button", { name: "Retry now" })).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Details" })).toBeVisible();
 });
 
-test("an unusable capability and a protocol mismatch name themselves", async () => {
+test("an unusable access token and a protocol mismatch name themselves", async () => {
   const invalid = await render(
-    <Banner state={{ status: "invalid-capability", detail: "bad token" }} />,
+    <Banner state={{ status: "invalid-access-token", detail: "bad token" }} />,
   );
-  await expect.element(page.getByText("That capability cannot be used")).toBeVisible();
+  await expect.element(page.getByText("That access token cannot be used")).toBeVisible();
   await invalid.unmount();
 
   await render(<Banner state={{ status: "protocol-mismatch", serverProtocolVersion: 12 }} />);

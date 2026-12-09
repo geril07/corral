@@ -26,7 +26,7 @@ export interface ConnectionBannerProps {
  * The connection notice above the working area. T3 keeps its sidebar for
  * work and reports an unavailable environment at the composer; this shell has one working area, so
  * the banner sits above it and serves both sidebar states. A transient reconnect waits out the
- * grace before it shows; a capability or protocol failure cannot recover on its own, so it shows
+ * grace before it shows; an access-token or protocol failure cannot recover on its own, so it shows
  * at once. The state word and its attempt stay visible; the full explanation is in the recovery
  * dialog behind `Details`.
  */
@@ -95,8 +95,8 @@ function useBannerVisible(state: ConnectionState, graceMs: number): boolean {
 
 /**
  * A retry fixes a dropped socket and, on the desktop bridge, a restarted server whose endpoint
- * file changed. A browser cannot re-read that file, so retrying a refused or invalid capability
- * would only repeat it; the capability field in the dialog is the way out.
+ * file changed. A browser cannot re-read that file, so retrying a refused or invalid access token
+ * would only repeat it; the access token field in the dialog is the way out.
  */
 function canRetry(state: ConnectionState): boolean {
   if (
@@ -125,14 +125,14 @@ function describe(
       return { tone: "attention", title: "Connecting to the server", detail: attempt(state, now) };
     case "disconnected":
       return { tone: "attention", title: "Cannot reach the server", detail: attempt(state, now) };
-    case "capability-refused":
+    case "access-token-refused":
       return {
         tone: "destructive",
-        title: "The server refused this capability",
+        title: "The server refused this access token",
         detail: attempt(state, now),
       };
-    case "invalid-capability":
-      return { tone: "destructive", title: "That capability cannot be used", detail: undefined };
+    case "invalid-access-token":
+      return { tone: "destructive", title: "That access token cannot be used", detail: undefined };
     case "protocol-mismatch":
       return {
         tone: "destructive",
@@ -158,10 +158,10 @@ function announcement(state: Exclude<ConnectionState, { status: "connected" }>):
       return `Connecting to the server. Attempt ${state.attempt}.`;
     case "disconnected":
       return `Cannot reach the server. Attempt ${state.attempt}.`;
-    case "capability-refused":
-      return `The server refused this capability. Attempt ${state.attempt}.`;
-    case "invalid-capability":
-      return "That capability cannot be used.";
+    case "access-token-refused":
+      return `The server refused this access token. Attempt ${state.attempt}.`;
+    case "invalid-access-token":
+      return "That access token cannot be used.";
     case "protocol-mismatch":
       return "This app and the server cannot talk to each other.";
     case "pairing-required":

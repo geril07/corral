@@ -1,6 +1,6 @@
 import {
-  CAPABILITY_SUBPROTOCOL,
-  capabilityProtocols,
+  ACCESS_TOKEN_SUBPROTOCOL,
+  accessTokenProtocols,
   PROTOCOL_VERSION,
   protocolUrl,
 } from "@corral/protocol/handshake";
@@ -38,7 +38,7 @@ function sleep(ms: number): Promise<void> {
 test("a socket that answers the protocol ping stays connected", async () => {
   const socket = new WebSocket(
     protocolUrl(server.url, RPC_PATH),
-    capabilityProtocols(server.capability),
+    accessTokenProtocols(server.accessToken),
   );
   try {
     await new Promise<void>((resolve, reject) => {
@@ -71,7 +71,7 @@ test("a socket that ignores pings is terminated by the next interval", async () 
           "Connection: Upgrade\r\n" +
           `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\n` +
           "Sec-WebSocket-Version: 13\r\n" +
-          `Sec-WebSocket-Protocol: ${CAPABILITY_SUBPROTOCOL}, ${server.capability}\r\n` +
+          `Sec-WebSocket-Protocol: ${ACCESS_TOKEN_SUBPROTOCOL}, ${server.accessToken}\r\n` +
           "\r\n",
       );
       socket.on("data", (chunk: Buffer) => {

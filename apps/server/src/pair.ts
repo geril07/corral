@@ -1,4 +1,4 @@
-import { capabilityProtocols, protocolUrl } from "@corral/protocol/handshake";
+import { accessTokenProtocols, protocolUrl } from "@corral/protocol/handshake";
 import type { PairingCodeInfo, ServerAccessInfo } from "@corral/protocol/rpc";
 import { RPC_PATH } from "@corral/protocol/rpc";
 import {
@@ -96,17 +96,17 @@ export async function runPairCli(options: PairCliOptions): Promise<number> {
     options.stderr(`${PREFIX} ${endpoint.message}\n`);
     return 1;
   }
-  const capability = endpoint.capability;
-  if (capability === undefined) {
+  const accessToken = endpoint.accessToken;
+  if (accessToken === undefined) {
     options.stderr(
-      `${PREFIX} ${endpointFilePath(stateDir)} has no capability; restart the server\n`,
+      `${PREFIX} ${endpointFilePath(stateDir)} has no access token; restart the server\n`,
     );
     return 1;
   }
 
   let socket: WebSocket;
   try {
-    socket = new WebSocket(protocolUrl(endpoint.url, RPC_PATH), capabilityProtocols(capability));
+    socket = new WebSocket(protocolUrl(endpoint.url, RPC_PATH), accessTokenProtocols(accessToken));
   } catch (error) {
     options.stderr(`${PREFIX} invalid endpoint (${endpoint.url}): ${messageOf(error)}\n`);
     return 1;
@@ -157,8 +157,8 @@ function readEndpoint(stateDir: string): ServerEndpoint | Error {
   if (!endpoint.success) {
     return new Error(`${path} is not a Corral endpoint file; restart the Corral server`);
   }
-  if (endpoint.data.capability === undefined) {
-    return new Error(`${path} has no capability; restart the Corral server`);
+  if (endpoint.data.accessToken === undefined) {
+    return new Error(`${path} has no access token; restart the Corral server`);
   }
   return endpoint.data;
 }

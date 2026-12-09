@@ -1,5 +1,5 @@
 import { OWNER_SCOPES, type AuthScope, type Principal } from "@corral/protocol/auth";
-import { CAPABILITY_REFUSED_CLOSE_CODE } from "@corral/protocol/handshake";
+import { ACCESS_TOKEN_REFUSED_CLOSE_CODE, PROTOCOL_VERSION } from "@corral/protocol/handshake";
 import { expect, test, vi } from "vite-plus/test";
 import { counter, sh } from "../../test/programs.ts";
 import { connectRpc } from "../../test/rpc-client.ts";
@@ -27,8 +27,8 @@ let admission: AdmissionService;
 let bootstrapAdmission: AdmissionService;
 let withdrawTerminalRead: () => void = () => undefined;
 const server = useServer({
-  admissionFactory: ({ capability, registry }) => {
-    const bootstrap = createAdmissionService({ capability, registry });
+  admissionFactory: ({ accessToken, registry }) => {
+    const bootstrap = createAdmissionService({ accessToken, registry });
     bootstrapAdmission = bootstrap;
     const principals = new Map<string, Principal>([
       [READ_ONLY, principal(READ_ONLY, ["read"])],
@@ -44,9 +44,9 @@ const server = useServer({
     };
     const revoked = new Set<string>();
     const service: AdmissionService = {
-      admitCapability(token) {
+      admitAccessToken(token) {
         if (revoked.has(token)) return null;
-        return principals.get(token) ?? bootstrap.admitCapability(token);
+        return principals.get(token) ?? bootstrap.admitAccessToken(token);
       },
       admitDeviceSecret() {
         return null;
@@ -75,7 +75,7 @@ test("server.info reports the server identity and the owner principal", async ()
   const api = await server.rpc();
   const info = await api.server.info();
 
-  expect(info.protocolVersion).toBe(29);
+  expect(info.protocolVersion).toBe(PROTOCOL_VERSION);
   expect(info.features).toEqual(["devices.pairing.v1", "devices.access.v1", "devices.rename.v1"]);
   expect(info.serverId).toMatch(/^[A-Za-z0-9_-]{20,}$/);
   expect(info.principal).toEqual({
@@ -145,7 +145,7 @@ test("revocation closes RPC and terminal sockets with 4002 and ends a live watch
       ...sh("read x"),
       size: { cols: 80, rows: 24 },
     });
-    stream = await StreamClient.connect(server.url, terminal.id, { capability: REVOCABLE });
+    stream = await StreamClient.connect(server.url, terminal.id, { accessToken: REVOCABLE });
 
     const watch = await client.api.projects.watch();
     const iterator = watch[Symbol.asyncIterator]();
@@ -157,8 +157,8 @@ test("revocation closes RPC and terminal sockets with 4002 and ends a live watch
 
     admission.revokePrincipal(REVOCABLE);
 
-    await expect(client.closed).resolves.toMatchObject({ code: CAPABILITY_REFUSED_CLOSE_CODE });
-    expect(await stream.waitForClose()).toMatchObject({ code: CAPABILITY_REFUSED_CLOSE_CODE });
+    await expect(client.closed).resolves.toMatchObject({ code: ACCESS_TOKEN_REFUSED_CLOSE_CODE });
+    expect(await stream.waitForClose()).toMatchObject({ code: ACCESS_TOKEN_REFUSED_CLOSE_CODE });
     const settled = await within(pending, "the watch iterator to end");
     expect(settled.kind === "aborted" || settled.result.done).toBe(true);
   } finally {
@@ -180,7 +180,7 @@ test("revoking the bootstrap principal detaches its terminal before the close ha
     expect(admission.resolvePrincipal(LOCAL_BOOTSTRAP_PRINCIPAL_ID)).toBeNull();
     expect(detach).toHaveBeenCalledTimes(1);
 
-    expect(await stream.waitForClose()).toMatchObject({ code: CAPABILITY_REFUSED_CLOSE_CODE });
+    expect(await stream.waitForClose()).toMatchObject({ code: ACCESS_TOKEN_REFUSED_CLOSE_CODE });
     // The stream's own close listener runs the same teardown; it must not detach twice.
     expect(detach).toHaveBeenCalledTimes(1);
   } finally {
@@ -190,7 +190,7 @@ test("revoking the bootstrap principal detaches its terminal before the close ha
 
 test("a principal without terminal:read gets 1008 and no snapshot", async () => {
   const info = await server.createTerminal(sh("read x"));
-  const client = await StreamClient.connect(server.url, info.id, { capability: READ_ONLY });
+  const client = await StreamClient.connect(server.url, info.id, { accessToken: READ_ONLY });
   try {
     expect(await client.waitForClose()).toMatchObject({
       code: 1008,
@@ -206,7 +206,7 @@ test("a principal without terminal:read gets 1008 and no snapshot", async () => 
 test("terminal:read may ack flow-control receipts", async () => {
   const info = await server.createTerminal(counter);
   const reader = await StreamClient.connect(server.url, info.id, {
-    capability: TERMINAL_READ_ONLY,
+    accessToken: TERMINAL_READ_ONLY,
     ack: false,
   });
   try {
@@ -222,7 +222,7 @@ test("terminal:read may ack flow-control receipts", async () => {
 test("an ack after terminal:read is withdrawn is refused with 1008", async () => {
   const info = await server.createTerminal(counter);
   const reader = await StreamClient.connect(server.url, info.id, {
-    capability: LOSING_TERMINAL_READ,
+    accessToken: LOSING_TERMINAL_READ,
     ack: false,
   });
   try {
@@ -241,7 +241,7 @@ test("an ack after terminal:read is withdrawn is refused with 1008", async () =>
 test("terminal:read cannot send PTY input", async () => {
   const info = await server.createTerminal(sh("read x; echo GOT:$x; read y; echo AGAIN:$y"));
   const reader = await StreamClient.connect(server.url, info.id, {
-    capability: TERMINAL_READ_ONLY,
+    accessToken: TERMINAL_READ_ONLY,
   });
   try {
     await reader.waitFor(() => reader.snapshots.length === 1, "the snapshot");
@@ -261,7 +261,7 @@ test("terminal:read cannot resize the shared PTY", async () => {
   const info = await server.createTerminal(sh("while read x; do stty size; done"));
   const owner = await server.attach(info.id);
   const reader = await StreamClient.connect(server.url, info.id, {
-    capability: TERMINAL_READ_ONLY,
+    accessToken: TERMINAL_READ_ONLY,
   });
   try {
     await reader.waitFor(() => reader.snapshots.length === 1, "the reader snapshot");

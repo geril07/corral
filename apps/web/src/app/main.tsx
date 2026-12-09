@@ -18,7 +18,7 @@ import { createRoot } from "react-dom/client";
 // oxlint-disable-next-line import/no-unassigned-import -- the Tailwind entry and design tokens
 import "./global.css";
 import { formatPairingError, PairingScreen } from "../modules/connection/pairing-screen.tsx";
-import { putCapabilityInHash, StartupNotice } from "../modules/connection/startup-notice.tsx";
+import { putAccessTokenInHash, StartupNotice } from "../modules/connection/startup-notice.tsx";
 import { App } from "./app.tsx";
 import { selectBootstrapMode, takePairingCodeFromHash } from "./remote-bootstrap.ts";
 
@@ -145,7 +145,7 @@ async function start(): Promise<void> {
   const server = await readTarget();
   const client = createCorralClient({
     server,
-    // A restarted server has a new capability. Desktop re-reads the endpoint file over IPC;
+    // A restarted server has a new access token. Desktop re-reads the endpoint file over IPC;
     // browser/dev re-reads the pair and a newly pasted hash bootstrap.
     refreshServer: async () => {
       try {
@@ -164,8 +164,8 @@ function showStartupProblem(error: unknown) {
     <StartupNotice
       problem={{ kind: "boot", failure: serverTargetFailure(error), message }}
       onReload={() => window.location.reload()}
-      onUseCapability={(capability) => {
-        putCapabilityInHash(capability);
+      onUseAccessToken={(accessToken) => {
+        putAccessTokenInHash(accessToken);
         window.location.reload();
       }}
     />,

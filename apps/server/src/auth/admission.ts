@@ -1,6 +1,6 @@
 import { OWNER_SCOPES, type AuthScope, type Principal } from "@corral/protocol/auth";
 import { WS_CLOSE_REASON_REVOKED } from "@corral/protocol/handshake";
-import { capabilityMatches } from "../transport/capability.ts";
+import { accessTokenMatches } from "../transport/access-token.ts";
 import type { PairedDeviceRecord, PairedDeviceStore } from "./paired-devices.ts";
 import type { PrincipalConnectionRegistry } from "./principal-connection-registry.ts";
 import type { WsTicketStore, WsTicketTarget } from "./ws-tickets.ts";
@@ -10,7 +10,7 @@ export const LOCAL_BOOTSTRAP_PRINCIPAL_ID = "local-bootstrap";
 
 export interface AdmissionService {
   /** Constant-time check of the per-run bootstrap secret; `null` when it does not match. */
-  admitCapability(token: string): Principal | null;
+  admitAccessToken(token: string): Principal | null;
   /** Check of a paired device's secret; `null` for an unknown or revoked device. */
   admitDeviceSecret(secret: string): Principal | null;
   /** Redeems a one-use ticket for exactly `expectedTarget`; `null` when stale, burned or revoked. */
@@ -23,7 +23,7 @@ export interface AdmissionService {
 }
 
 export interface AdmissionOptions {
-  readonly capability: string;
+  readonly accessToken: string;
   readonly registry: PrincipalConnectionRegistry;
   readonly devices?: PairedDeviceStore;
   readonly tickets?: WsTicketStore;
@@ -31,19 +31,19 @@ export interface AdmissionOptions {
 
 /** What `startServer` gives an `admissionFactory` seam; production builds the same options. */
 export interface AdmissionFactoryOptions {
-  readonly capability: string;
+  readonly accessToken: string;
   readonly registry: PrincipalConnectionRegistry;
   readonly devices: PairedDeviceStore;
   readonly tickets: WsTicketStore;
 }
 
 /**
- * Admission is split by credential: the per-run bootstrap capability, a device secret, and a
+ * Admission is split by credential: the per-run bootstrap access token, a device secret, and a
  * one-use ticket. Only the device and ticket paths read persisted state, because only they can be
  * revoked between calls. `local-bootstrap` has no row; its revocation is the in-memory set.
  */
 export function createAdmissionService({
-  capability,
+  accessToken,
   registry,
   devices,
   tickets,
@@ -63,8 +63,8 @@ export function createAdmissionService({
   };
 
   return {
-    admitCapability(token) {
-      if (revoked.has(bootstrap.id) || !capabilityMatches(capability, token)) return null;
+    admitAccessToken(token) {
+      if (revoked.has(bootstrap.id) || !accessTokenMatches(accessToken, token)) return null;
       return bootstrap;
     },
     admitDeviceSecret(secret) {

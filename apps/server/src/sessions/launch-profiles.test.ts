@@ -1,6 +1,6 @@
 import { ConfigState } from "@corral/protocol/config";
 import {
-  capabilityProtocols,
+  accessTokenProtocols,
   PROTOCOL_MISMATCH_CLOSE_CODE,
   PROTOCOL_VERSION,
   ProtocolMismatchReason,
@@ -679,7 +679,7 @@ test("an old protocol 4 client is refused before any profiled session or spawn",
 
   const old = new WsWebSocket(
     `${server.url}/rpc?protocol=4`,
-    capabilityProtocols(server.capability),
+    accessTokenProtocols(server.accessToken),
   );
   const closed = await within(
     new Promise<{ code: number; reason: string }>((resolve) =>
@@ -696,7 +696,7 @@ test("an old protocol 4 client is refused before any profiled session or spawn",
 
   const current = new WsWebSocket(
     protocolUrl(server.url, "/rpc"),
-    capabilityProtocols(server.capability),
+    accessTokenProtocols(server.accessToken),
   );
   try {
     await within(

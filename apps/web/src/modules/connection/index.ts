@@ -3,12 +3,12 @@ export { ConnectionBanner, type ConnectionBannerProps } from "./connection-banne
 export { isDesktopHost } from "./host.ts";
 export { PairingScreen, formatPairingError, type PairingScreenProps } from "./pairing-screen.tsx";
 export {
-  CapabilityForm,
+  AccessTokenForm,
   ConnectionRecoveryDialog,
   ProtocolMismatchNotice,
   StartupNotice,
-  hashWithCapability,
-  putCapabilityInHash,
+  hashWithAccessToken,
+  putAccessTokenInHash,
   type NoticeHost,
   type NoticeProblem,
 } from "./startup-notice.tsx";

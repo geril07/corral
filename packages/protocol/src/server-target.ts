@@ -1,5 +1,5 @@
-/** A server's WebSocket base URL and the per-run capability a client must present. */
+/** A server's WebSocket base URL and the per-run access token a client must present. */
 export interface ServerTarget {
   url: string;
-  capability: string;
+  accessToken: string;
 }

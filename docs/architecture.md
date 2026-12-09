@@ -214,18 +214,18 @@ paths, so a procedure without a scope fails type checking.
 ## Local trust boundary
 
 The server can execute commands, so a hostile web page reaching loopback must not become a client.
-The server generates a per-run capability and admits it before routing RPC or terminal sockets. A
-request that does not name the capability marker is refused with HTTP `401` before routing. One
+The server generates a per-run access token and admits it before routing RPC or terminal sockets. A
+request that does not name the access-token marker is refused with HTTP `401` before routing. One
 that names it with a missing or wrong token completes the upgrade only to close `4002`: the client
 learns to stop retrying, and no route or terminal id is revealed. The same OS user is trusted: this
 is not isolation from processes that can read that user's endpoint file. The
-[capability decision](decisions/0002-local-client-capability.md) records why `Origin` is not the
+[access-token decision](decisions/0002-local-client-access-token.md) records why `Origin` is not the
 gate.
 
 Desktop delivers the endpoint through its preload bridge only to the trusted top frame and blocks
-unexpected navigation. Browser/dev bootstrap may take the capability from the URL **fragment**,
-remove it before routing and keep it paired with its server URL; a stored capability must never
-be sent to a different server. Do not put capabilities in request URLs or diagnostic logs. The
+unexpected navigation. Browser/dev bootstrap may take the access token from the URL **fragment**,
+remove it before routing and keep it paired with its server URL; a stored access token must never
+be sent to a different server. Do not put access tokens in request URLs or diagnostic logs. The
 dev startup link includes the fragment and must be treated as a secret. See
 [`bootstrap.ts`](../packages/client/src/bootstrap.ts) and
 [`server-endpoint.ts`](../packages/protocol/src/server-endpoint.ts).
@@ -239,7 +239,7 @@ See [`opencode-server.ts`](../apps/server/src/chat/opencode-server.ts) and
 Chat-supplied file paths are untrusted. File reads stay inside the task workspace, are bounded and
 are anchored to the inode checked after path resolution; a symlink or file swap between check and
 read must not escape the workspace. A local file link is an action to open or preview the file,
-not a navigable URL. External links open outside the capability-bearing desktop window. See
+not a navigable URL. External links open outside the access-token-bearing desktop window. See
 [`apps/server/src/files/`](../apps/server/src/files/) and
 [`external-url.ts`](../packages/protocol/src/external-url.ts).
 

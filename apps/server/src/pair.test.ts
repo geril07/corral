@@ -59,7 +59,7 @@ function publish(server: RunningServer): void {
   publishEndpoint(stateDir, {
     pid: process.pid,
     url: server.url,
-    capability: server.capability,
+    accessToken: server.accessToken,
     protocolVersion: PROTOCOL_VERSION,
     startedAt: Date.now(),
   });
@@ -169,7 +169,7 @@ test("the primary link is followed by every other reachable endpoint", () => {
   expect(output).not.toContain("Alternate:    https://corral.example.test");
 });
 
-test("a server without the access capability still prints the code, URL and QR", () => {
+test("a server without the access token still prints the code, URL and QR", () => {
   const now = Date.now();
   const output = formatPairingOutput(
     {
@@ -227,7 +227,7 @@ test("an endpoint whose server is gone fails without a stack trace", async () =>
     JSON.stringify({
       pid: process.pid,
       url: "ws://127.0.0.1:1",
-      capability: "test-capability",
+      accessToken: "test-access-token",
       protocolVersion: PROTOCOL_VERSION,
       startedAt: Date.now(),
     }),

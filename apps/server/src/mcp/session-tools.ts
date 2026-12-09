@@ -49,7 +49,7 @@ export interface SessionToolAccess {
 
 /**
  * The server side of the agents' worktree tool: a stateless MCP endpoint authenticated by a
- * per-launch token, never by the client capability and never by a URL parameter. A session's
+ * per-launch token, never by the client access token and never by a URL parameter. A session's
  * identity comes from the registration `begin` wrote before the agent process started, so the
  * tool takes no task id and cannot reach another task. Nothing here writes Git: the attach is a
  * task binding, and the worktree stays external and unowned.

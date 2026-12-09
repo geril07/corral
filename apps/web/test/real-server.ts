@@ -30,7 +30,7 @@ export default async function setup(project: TestProject) {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see above
   const key = SERVER_TARGET_KEY as never;
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see above
-  project.provide(key, { url: server.url, capability: server.capability } as never);
+  project.provide(key, { url: server.url, accessToken: server.accessToken } as never);
   return async () => {
     await server.close();
     rmSync(configDir, { recursive: true, force: true });

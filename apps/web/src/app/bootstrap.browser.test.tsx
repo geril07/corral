@@ -1,7 +1,7 @@
 import { resolveServerTarget, type ServerTargetStorage } from "@corral/client/bootstrap";
 import {
-  CAPABILITY_REFUSED_CLOSE_CODE,
-  capabilityProtocols,
+  ACCESS_TOKEN_REFUSED_CLOSE_CODE,
+  accessTokenProtocols,
   protocolUrl,
 } from "@corral/protocol/handshake";
 import { RPC_PATH } from "@corral/protocol/rpc";
@@ -9,7 +9,7 @@ import type { ServerTarget } from "@corral/protocol/server-target";
 import { expect, test } from "vite-plus/test";
 import { realServerClients } from "../../test/real-client.ts";
 import { serverTarget } from "../../test/server-url.ts";
-import { hashWithCapability } from "../modules/connection/startup-notice.tsx";
+import { hashWithAccessToken } from "../modules/connection/startup-notice.tsx";
 
 const DEADLINE_MS = 10_000;
 const SENTINEL = "BROWSER_BOOTSTRAP_SENTINEL_6c1d";
@@ -66,17 +66,17 @@ function closeCode(socket: WebSocket): Promise<number> {
   });
 }
 
-test("a page from another origin cannot open a socket without the capability", async () => {
+test("a page from another origin cannot open a socket without the access token", async () => {
   const target = serverTarget();
   const url = protocolUrl(target.url, RPC_PATH);
 
   const without = new WebSocket(url);
   expect(await opened(without)).toBe("refused");
 
-  const wrong = new WebSocket(url, capabilityProtocols("not-the-capability"));
-  expect(await closeCode(wrong)).toBe(CAPABILITY_REFUSED_CLOSE_CODE);
+  const wrong = new WebSocket(url, accessTokenProtocols("not-the-access-token"));
+  expect(await closeCode(wrong)).toBe(ACCESS_TOKEN_REFUSED_CLOSE_CODE);
 
-  const trusted = new WebSocket(url, capabilityProtocols(target.capability));
+  const trusted = new WebSocket(url, accessTokenProtocols(target.accessToken));
   expect(await opened(trusted)).toBe("open");
   trusted.close();
 });
@@ -106,13 +106,13 @@ function applyRouteHash(hash: string) {
   );
 }
 
-test("a capability in the hash survives reloads, keeps the route and connects both channels", async () => {
+test("a access token in the hash survives reloads, keeps the route and connects both channels", async () => {
   const target = serverTarget();
   const original = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   const storage = memoryStorage();
   try {
     replacePage(
-      `?server=${encodeURIComponent(target.url)}#/tasks/abc?entry=e1&capability=${encodeURIComponent(target.capability)}`,
+      `?server=${encodeURIComponent(target.url)}#/tasks/abc?entry=e1&accessToken=${encodeURIComponent(target.accessToken)}`,
     );
 
     const resolved = await resolveServerTarget({
@@ -125,7 +125,7 @@ test("a capability in the hash survives reloads, keeps the route and connects bo
     expect(storage.value).toEqual(target);
     expect(window.location.hash).toBe("#/tasks/abc?entry=e1");
 
-    // A reload (same tab) keeps ?server= but has no capability in the URL, only the stored pair.
+    // A reload (same tab) keeps ?server= but has no access token in the URL, only the stored pair.
     replacePage(`?server=${encodeURIComponent(target.url)}#/tasks/abc?entry=e1`);
     const reloaded = await resolveServerTarget({
       location: window.location,
@@ -162,7 +162,7 @@ test("a capability in the hash survives reloads, keeps the route and connects bo
   }
 });
 
-test("the startup field's hash form keeps the route and the bootstrap strips only the capability", async () => {
+test("the startup field's hash form keeps the route and the bootstrap strips only the access token", async () => {
   const target = serverTarget();
   const original = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   const storage = memoryStorage();
@@ -171,7 +171,7 @@ test("the startup field's hash form keeps the route and the bootstrap strips onl
     window.history.replaceState(
       null,
       "",
-      `${window.location.pathname}${window.location.search}${hashWithCapability(window.location.hash, target.capability)}`,
+      `${window.location.pathname}${window.location.search}${hashWithAccessToken(window.location.hash, target.accessToken)}`,
     );
 
     const resolved = await resolveServerTarget({
@@ -188,7 +188,7 @@ test("the startup field's hash form keeps the route and the bootstrap strips onl
   }
 });
 
-test("a stored capability is never sent to a different ?server= host", async () => {
+test("a stored access token is never sent to a different ?server= host", async () => {
   const target = serverTarget();
   const original = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   const storage = memoryStorage(target);
