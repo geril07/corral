@@ -100,6 +100,7 @@ test("config state always names the empty-bytes revision of a missing settings f
     revision: EMPTY_CONFIG_REVISION,
     config: defaultClientConfig(""),
     profiles: [],
+    agents: [],
     problems: [],
   };
   expect(ConfigState.parse(state).revision).toBe(EMPTY_CONFIG_REVISION);

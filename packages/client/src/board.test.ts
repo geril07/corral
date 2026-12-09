@@ -47,6 +47,9 @@ const session = (
   terminalId: null,
   state,
   status: reported ?? null,
+  label: null,
+  launch: null,
+  launchError: null,
   createdAt: 0,
 });
 

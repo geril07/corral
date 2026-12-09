@@ -16,10 +16,9 @@ export interface LaunchFacts {
   env: readonly EnvEntry[];
 }
 
-/** `undefined`: an old server did not send launch choices, so nothing may be claimed about them. */
-export function launchFacts(session: Pick<Session, "launch">): LaunchFacts | undefined {
+/** The facts a session's launch snapshot names; a launch with no choice names none of them. */
+export function launchFacts(session: Pick<Session, "launch">): LaunchFacts {
   const launch = session.launch;
-  if (launch === undefined) return undefined;
   if (launch === null) {
     return { profile: null, profileId: null, revision: null, model: null, provider: null, env: [] };
   }
@@ -35,10 +34,10 @@ export function launchFacts(session: Pick<Session, "launch">): LaunchFacts | und
 
 /**
  * The compact suffix a sidebar row shows: the profile it was started with, else its model.
- * Nothing for a native-default launch and nothing for a session whose choices are unknown.
+ * Nothing for a native-default launch.
  */
 export function compactLaunchLabel(session: Pick<Session, "launch">): string | undefined {
   const launch = session.launch;
-  if (launch === undefined || launch === null) return undefined;
+  if (launch === null) return undefined;
   return launch.profile?.name ?? launch.model ?? undefined;
 }

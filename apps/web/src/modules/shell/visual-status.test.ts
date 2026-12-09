@@ -68,6 +68,9 @@ function session(id: string, overrides: Partial<Session> = {}): Session {
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: NOW - 120_000,
     ...overrides,
   };

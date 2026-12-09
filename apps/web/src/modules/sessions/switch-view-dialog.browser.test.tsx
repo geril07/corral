@@ -16,6 +16,9 @@ const session: Session = {
   terminalId: null,
   state: "stopped",
   status: null,
+  label: null,
+  launch: null,
+  launchError: null,
   createdAt: 0,
 };
 

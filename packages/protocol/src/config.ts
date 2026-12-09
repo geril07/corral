@@ -380,13 +380,9 @@ export const ClientConfig = z.object({
   tasks: ResolvedTaskSettings,
   naming: NamingSettings,
   /** `snooze`: the wake times the row menu offers, resolved once for every client. */
-  snooze: SnoozeSettings.default(() => defaultSnoozeSettings()),
-  /**
-   * `agents.<kind>`: every agent's `enabled` and `command`, with the layer each came from. The
-   * default keeps "absent means every agent offered by its own name" one definition for a
-   * protocol 9 daemon from before this table existed, like `Session.view`'s default.
-   */
-  agents: z.record(AgentKind, AgentSetting).default(() => defaultAgentSettings()),
+  snooze: SnoozeSettings,
+  /** `agents.<kind>`: every agent's `enabled` and `command`, with the layer each came from. */
+  agents: z.record(AgentKind, AgentSetting),
   /**
    * `projects["<absolute repository path>"]` resolved against `tasks`, keyed by the canonical
    * repository path: the real path when it exists (so a symlinked key matches `Project.path`),
@@ -430,11 +426,8 @@ export const ConfigState = z.object({
   config: ClientConfig,
   /** The profiles whose every field is valid; an invalid profile is dropped whole. */
   profiles: z.array(LaunchProfile),
-  /**
-   * What this host has for each agent: whether it is found, and whether it has a chat driver.
-   * Empty for a protocol 9 daemon from before the list existed; Settings then says it is unknown.
-   */
-  agents: z.array(AgentAvailability).default([]),
+  /** What this host has for each agent: whether it is found, and whether it has a chat driver. */
+  agents: z.array(AgentAvailability),
   problems: z.array(ConfigProblem),
 });
 export type ConfigState = z.infer<typeof ConfigState>;

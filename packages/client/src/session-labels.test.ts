@@ -12,6 +12,9 @@ const shell = (id: string): Session => ({
   terminalId: `term-${id}`,
   state: "running",
   status: null,
+  label: null,
+  launch: null,
+  launchError: null,
   createdAt: 0,
 });
 
