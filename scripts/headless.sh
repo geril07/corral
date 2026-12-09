@@ -31,4 +31,4 @@ for _ in $(seq 50); do
 done
 [[ -n $display ]] || { cat "$dir/sway.log" >&2; exit 1; }
 
-env -u DISPLAY WAYLAND_DISPLAY="$display" "$@"
+env -u DISPLAY -u ELECTRON_RUN_AS_NODE WAYLAND_DISPLAY="$display" "$@"
