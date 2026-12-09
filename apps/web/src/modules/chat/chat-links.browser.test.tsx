@@ -59,6 +59,9 @@ function seededSession(taskId: string, sessionId: string, launchCwd: string): Se
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
 }

@@ -163,6 +163,8 @@ function seededSession(
     state: "running",
     status,
     label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
 }

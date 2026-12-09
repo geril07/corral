@@ -61,6 +61,9 @@ const session = (
   terminalId,
   state,
   status: null,
+  label: null,
+  launch: null,
+  launchError: null,
   createdAt,
 });
 const terminal = (id: string, taskId: string | null, sessionId: string | null): TerminalInfo => ({
@@ -72,6 +75,7 @@ const terminal = (id: string, taskId: string | null, sessionId: string | null): 
   cwd: "/",
   size: { cols: 80, rows: 24 },
   exit: null,
+  label: null,
 });
 
 const projects = [project("p1"), project("p2")];

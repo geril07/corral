@@ -12,7 +12,6 @@ export const DEVICE_GLOBAL_KEYS = {
   appearance: "corral.appearance",
   visualSidebarWidth: "corral.visual-sidebar-width",
   visualSidebarHidden: "corral.visual-sidebar-hidden",
-  companionWidth: "corral.companion-width",
   sidebarShelf: "corral.sidebar-shelf",
   sidebarSnoozedShelf: "corral.sidebar-snoozed-shelf",
 } as const;
@@ -21,7 +20,6 @@ export const SERVER_SCOPED_KEYS = {
   taskTabsPrefix: "corral.task-tabs.",
   chatDraftPrefix: "corral.chat-draft.",
   taskDrafts: "corral.task-drafts",
-  terminalChatRecovery: "corral.terminal-chat-recovery.v1",
   terminalChatRecoveryPrefix: "corral.terminal-chat-recovery.v2:",
 } as const;
 

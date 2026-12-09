@@ -1,8 +1,6 @@
 import { SERVER_SCOPED_KEYS, terminalChatRecoveryKey } from "../../common/storage-keys.ts";
 
-const STORAGE_KEY = SERVER_SCOPED_KEYS.terminalChatRecovery;
 const ENTRY_PREFIX = SERVER_SCOPED_KEYS.terminalChatRecoveryPrefix;
-const DELETED = '{"deleted":true}';
 const MAX_ATTEMPTS = 50;
 /** Saved drafts are one per `(session, binding)`; this bounds how many bindings keep a copy. */
 export const MAX_DRAFTS_PER_SESSION = 10;
@@ -114,7 +112,7 @@ export function createTerminalRecoveryStore(storage: Storage | undefined): Termi
     window.addEventListener("storage", (event) => {
       if (
         event.storageArea === storage &&
-        (event.key === null || event.key.startsWith(ENTRY_PREFIX) || event.key === STORAGE_KEY)
+        (event.key === null || event.key.startsWith(ENTRY_PREFIX))
       )
         refresh();
     });
@@ -170,14 +168,7 @@ export function createTerminalRecoveryStore(storage: Storage | undefined): Termi
           refresh();
           return false;
         }
-        if (storage.getItem(STORAGE_KEY) === null) {
-          // With no legacy array left to import, the missing key is itself the durable discard;
-          // a tombstone here would only leak storage on every later send.
-          storage.removeItem(key);
-        } else {
-          // Tombstones prevent an interrupted v1 migration from re-importing an explicit discard.
-          storage.setItem(key, DELETED);
-        }
+        storage.removeItem(key);
         ownedPending.delete(id);
         volatile.delete(id);
         refresh();
@@ -272,74 +263,30 @@ function read(storage: Storage | undefined): {
 } {
   if (storage === undefined) return { entries: [], readable: false };
   try {
-    const legacy = storage.getItem(STORAGE_KEY);
-    let value: TerminalRecoveryEntry[] = [];
-    let readable = true;
-    try {
-      const parsed: unknown = JSON.parse(legacy ?? "[]");
-      if (!Array.isArray(parsed) || !parsed.every(isEntry)) readable = false;
-      else value = parsed;
-    } catch {
-      readable = false;
-    }
-    for (const entry of value) {
-      const key = entryKey(entry.id);
-      const current = storage.getItem(key);
-      if (current !== null) {
-        if (current !== DELETED && readEntry(current)?.id !== entry.id) readable = false;
-        continue;
-      }
-      try {
-        const encoded = JSON.stringify(entry);
-        storage.setItem(key, encoded);
-        if (storage.getItem(key) !== encoded) readable = false;
-      } catch {
-        readable = false;
-      }
-    }
-    if (legacy !== null && readable && storage.getItem(STORAGE_KEY) === legacy)
-      storage.removeItem(STORAGE_KEY);
     const result = new Map<string, TerminalRecoveryEntry>();
+    const stale: string[] = [];
     for (let index = 0; index < storage.length; index++) {
       const key = storage.key(index);
       if (key === null || !key.startsWith(ENTRY_PREFIX)) continue;
-      const raw = storage.getItem(key);
-      if (raw === DELETED) continue;
-      const entry = readEntry(raw);
+      const entry = readEntry(storage.getItem(key));
       if (entry === undefined || entryKey(entry.id) !== key) {
-        readable = false;
+        stale.push(key);
         continue;
       }
       result.set(entry.id, entry);
     }
-    for (const entry of value) {
-      const current = storage.getItem(entryKey(entry.id));
-      if (current === null || (current !== DELETED && readEntry(current) === undefined))
-        result.set(entry.id, entry);
+    // A value that is not a current entry is data from a format this build no longer reads; it is
+    // discarded rather than reported as a storage failure.
+    for (const key of stale) {
+      try {
+        storage.removeItem(key);
+      } catch {
+        // The value stays unusable; a later refresh retries the removal.
+      }
     }
-    sweepTombstones(storage);
-    return { entries: [...result.values()], readable };
+    return { entries: [...result.values()], readable: true };
   } catch {
     return { entries: [], readable: false };
-  }
-}
-
-/**
- * A tombstone only keeps a discard from being re-imported by the legacy array. Once that key is
- * gone it is dead weight, so a refresh reclaims it; a failed removal costs space, not correctness.
- */
-function sweepTombstones(storage: Storage): void {
-  if (storage.getItem(STORAGE_KEY) !== null) return;
-  try {
-    const stale: string[] = [];
-    for (let index = 0; index < storage.length; index++) {
-      const key = storage.key(index);
-      if (key !== null && key.startsWith(ENTRY_PREFIX) && storage.getItem(key) === DELETED)
-        stale.push(key);
-    }
-    for (const key of stale) storage.removeItem(key);
-  } catch {
-    // Keep the entries read this pass; a later refresh retries.
   }
 }
 

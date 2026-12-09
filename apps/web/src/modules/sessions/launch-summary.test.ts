@@ -35,7 +35,7 @@ test("a bare model choice has no profile and shows the model", () => {
   });
 });
 
-test("a native default claims no model, and an old session claims nothing", () => {
+test("a native default claims no model", () => {
   expect(compactLaunchLabel({ launch: null })).toBeUndefined();
   expect(launchFacts({ launch: null })).toEqual({
     profile: null,
@@ -45,6 +45,4 @@ test("a native default claims no model, and an old session claims nothing", () =
     provider: null,
     env: [],
   });
-  expect(compactLaunchLabel({ launch: undefined })).toBeUndefined();
-  expect(launchFacts({ launch: undefined })).toBeUndefined();
 });

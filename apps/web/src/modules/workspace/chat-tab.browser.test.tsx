@@ -197,6 +197,9 @@ test("a chat session renders its tab and lane, and prefix . reaches chat.abort",
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
 
@@ -331,6 +334,9 @@ test("Codex steers with Enter and queues with Ctrl+Enter, like pi", async () => 
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
   const piSession: Session = {
@@ -445,6 +451,9 @@ test("an unknown capability queues a follow-up, and a loaded Codex answer turns 
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
   const codex: ChatDriverCapabilities = {
@@ -540,6 +549,9 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
 
@@ -713,6 +725,9 @@ test("a highlighted model previews only its fresh remembered level, and a stale 
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
 
@@ -864,6 +879,9 @@ test("an OpenCode variant is a separate choice from Default and unknown", async 
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
   try {
@@ -1000,6 +1018,9 @@ test("a failed driver check is Retry in the chat model picker, not a missing cap
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
   const reason = "Could not check Chat availability.";
@@ -1106,6 +1127,9 @@ test("a failed driver check is Retry in the reasoning picker instead of a false 
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
   const reason = "Could not check Chat availability.";
@@ -1208,6 +1232,9 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
 
@@ -1396,6 +1423,9 @@ test("an unavailable selected level is explained and does not read as the picker
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
 
@@ -1469,6 +1499,9 @@ test("with no reported thinking levels, Thinking opens an empty track without pr
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
 
@@ -1557,6 +1590,9 @@ test("a refused model keeps the chooser open with a sentence, not the RPC code",
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
 

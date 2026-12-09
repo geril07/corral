@@ -45,6 +45,9 @@ test("uncertain text stays local to its target and can be copied, discarded and 
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
   const memory = chatTranscriptStore();
@@ -145,7 +148,7 @@ test("uncertain text stays local to its target and can be copied, discarded and 
   await page.getByRole("button", { name: "Discard" }).click();
   await expect.element(page.getByText("Message discarded")).toBeVisible();
   await expect.element(page.getByText("Not confirmed", { exact: true })).not.toBeInTheDocument();
-  // No legacy array exists, so the discard deletes the entry instead of leaving a tombstone.
+  // A discard leaves no value behind, so no other tab can revive it.
   expect(
     Object.keys(window.localStorage).filter(
       (key) => window.localStorage.getItem(key) === '{"deleted":true}',
@@ -263,6 +266,9 @@ function mountTerminalChat(options: {
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt: 1,
   };
   const memory = chatTranscriptStore();

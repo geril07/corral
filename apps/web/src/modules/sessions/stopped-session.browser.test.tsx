@@ -15,6 +15,9 @@ const session = (state: Session["state"], kind: Session["kind"] = "claude"): Ses
   terminalId: null,
   state,
   status: null,
+  label: null,
+  launch: null,
+  launchError: null,
   createdAt: 0,
 });
 
@@ -134,19 +137,6 @@ test("a native-default launch shows no model from today's config", async () => {
 
   await expect.element(pane()).not.toMatchTextContent("claude-sonnet-4-5");
   await expect.element(pane()).not.toMatchTextContent("agent default model");
-  await expect.element(pane().getByRole("button", { name: "Restart" })).toBeVisible();
-});
-
-test("an old session keeps Restart without launch compatibility prose", async () => {
-  await render(
-    <StoppedSession
-      session={{ ...session("stopped"), launch: undefined }}
-      onRestart={() => undefined}
-    />,
-  );
-
-  await expect.element(pane()).not.toMatchTextContent("launch choices");
-  await expect.element(pane()).not.toMatchTextContent("its model is unknown");
   await expect.element(pane().getByRole("button", { name: "Restart" })).toBeVisible();
 });
 

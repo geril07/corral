@@ -1,6 +1,6 @@
 import type { Session, Task } from "@corral/protocol/rpc";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { DEVICE_GLOBAL_KEYS, taskTabsKey } from "../../common/storage-keys.ts";
+import { taskTabsKey } from "../../common/storage-keys.ts";
 import {
   COMPANION_DEFAULT_WIDTH,
   COMPANION_MAX_WIDTH,
@@ -14,11 +14,10 @@ import {
 
 /** The main pane keeps this much room before the companion group grows into it. */
 export const MAIN_MIN_WIDTH = 360;
-const COMPANION_WIDTH_KEY = DEVICE_GLOBAL_KEYS.companionWidth;
 
 function readLayout(taskId: string): TaskTabLayout | undefined {
   try {
-    return parseLayout(window.localStorage.getItem(taskTabsKey(taskId)), readCompanionWidth());
+    return parseLayout(window.localStorage.getItem(taskTabsKey(taskId)));
   } catch {
     return undefined;
   }
@@ -30,17 +29,6 @@ function storeLayout(taskId: string, layout: TaskTabLayout): void {
   } catch {
     // A device preference that cannot be kept must not break the workspace.
   }
-}
-
-function readCompanionWidth(): number {
-  try {
-    const stored = Number(window.localStorage.getItem(COMPANION_WIDTH_KEY));
-    if (Number.isFinite(stored) && stored >= COMPANION_MIN_WIDTH && stored <= COMPANION_MAX_WIDTH)
-      return stored;
-  } catch {
-    // Storage can be unavailable; the reference default still applies.
-  }
-  return COMPANION_DEFAULT_WIDTH;
 }
 
 /**
@@ -81,10 +69,7 @@ export function useTaskTabLayout(task: Task | undefined, sessions: readonly Sess
     [layouts, taskKey?.id],
   );
   const layout = useMemo(
-    () =>
-      taskKey === undefined
-        ? undefined
-        : reconcileLayout(base, taskKey, layoutSessions, readCompanionWidth()),
+    () => (taskKey === undefined ? undefined : reconcileLayout(base, taskKey, layoutSessions)),
     [base, taskKey, layoutSessions],
   );
 
@@ -94,7 +79,7 @@ export function useTaskTabLayout(task: Task | undefined, sessions: readonly Sess
     const key = taskTabsKey(id);
     const onStorage = (event: StorageEvent) => {
       if (event.key !== key) return;
-      const parsed = parseLayout(event.newValue, readCompanionWidth());
+      const parsed = parseLayout(event.newValue);
       if (parsed === undefined) return;
       const map = new Map(layoutsRef.current);
       map.set(id, parsed);
@@ -120,9 +105,7 @@ export function useTaskTabLayout(task: Task | undefined, sessions: readonly Sess
       const previous = layoutsRef.current;
       const targetSessions = sessionsRef.current.filter((session) => session.taskId === target.id);
       const storedBase =
-        readLayout(target.id) ??
-        previous.get(target.id) ??
-        defaultLayout(target, targetSessions, readCompanionWidth());
+        readLayout(target.id) ?? previous.get(target.id) ?? defaultLayout(target, targetSessions);
       const current = reconcileLayout(storedBase, target, targetSessions);
       const next = update(current);
       if (next === current) return;

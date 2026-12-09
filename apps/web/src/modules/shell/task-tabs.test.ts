@@ -30,6 +30,9 @@ function session(id: string, kind: Session["kind"], createdAt: number): Session 
     terminalId: null,
     state: "running",
     status: null,
+    label: null,
+    launch: null,
+    launchError: null,
     createdAt,
   };
 }
@@ -285,10 +288,12 @@ describe("the device-local record", () => {
 
   test("reads a record that still carries the removed closed-tab history without it", () => {
     const stored = JSON.stringify({
-      version: 1,
+      version: 2,
       tabs: [{ kind: "session", sessionId: "s1", group: "main", order: 0 }],
       active: { main: "session:s1" },
-      companionOpen: false,
+      focused: "main",
+      expanded: null,
+      companionWidth: 600,
       closed: [{ kind: "session", sessionId: "s2", group: "main", order: 1 }],
       seenSessions: ["s1", "s2"],
     });
@@ -306,13 +311,15 @@ describe("the device-local record", () => {
 
   test("reads a record that still carries a changes tab without it", () => {
     const stored = JSON.stringify({
-      version: 1,
+      version: 2,
       tabs: [
         { kind: "session", sessionId: "s1", group: "main", order: 0 },
         { kind: "changes", group: "companion", order: 0 },
       ],
       active: { main: "session:s1", companion: "changes" },
-      companionOpen: true,
+      focused: "main",
+      expanded: null,
+      companionWidth: 600,
       seenSessions: ["s1"],
     });
     expect(parseLayout(stored)).toEqual({
@@ -329,22 +336,15 @@ describe("the device-local record", () => {
     expect(reloaded.active.main).toBe("session:s1");
   });
 
-  test("migrates a hidden companion and its previous global width", () => {
+  test("drops a version 1 record instead of partly reading it", () => {
     const stored = JSON.stringify({
       version: 1,
-      tabs: [
-        { kind: "session", sessionId: "s1", group: "main", order: 0 },
-        { kind: "session", sessionId: "s2", group: "companion", order: 0 },
-      ],
-      active: { main: "session:s1", companion: "session:s2" },
-      companionOpen: false,
-      seenSessions: ["s1", "s2"],
+      tabs: [{ kind: "session", sessionId: "s1", group: "main", order: 0 }],
+      active: { main: "session:s1" },
+      companionOpen: true,
+      seenSessions: ["s1"],
     });
-    expect(parseLayout(stored, 432)).toMatchObject({
-      focused: "main",
-      expanded: "main",
-      companionWidth: 432,
-    });
+    expect(parseLayout(stored)).toBeUndefined();
   });
 
   test("rejects malformed and unknown records instead of dropping the task's layout", () => {
@@ -353,7 +353,7 @@ describe("the device-local record", () => {
     expect(parseLayout(JSON.stringify({ version: 3, tabs: [] }))).toBeUndefined();
     expect(
       parseLayout(
-        '{"version":1,"tabs":[{"kind":"file","path":"a.ts","group":"companion","order":1e999}]}',
+        '{"version":2,"tabs":[{"kind":"file","path":"a.ts","group":"companion","order":1e999}]}',
       ),
     ).toEqual({
       tabs: [],
@@ -364,7 +364,7 @@ describe("the device-local record", () => {
       seenSessions: [],
     });
     expect(
-      parseLayout(JSON.stringify({ version: 1, tabs: [{ kind: "unknown", group: "main" }] })),
+      parseLayout(JSON.stringify({ version: 2, tabs: [{ kind: "unknown", group: "main" }] })),
     ).toEqual({
       tabs: [],
       active: {},

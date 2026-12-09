@@ -63,9 +63,9 @@ export const TerminalInfo = z.object({
   /**
    * The user's name for a loose terminal, shown instead of the one derived from the command;
    * `null` means none. Kept for as long as the terminal lives: terminals do not survive a
-   * server restart. Absent from a server that predates labels.
+   * server restart.
    */
-  label: Label.nullable().optional(),
+  label: Label.nullable(),
 });
 export type TerminalInfo = z.infer<typeof TerminalInfo>;
 
@@ -560,11 +560,9 @@ export const Session = z.object({
   /**
    * The view the session is shown in. A `chat` session runs a chat driver instead of a terminal
    * (`chat.*`) and has no terminal; its live frontend is the agent's RPC child. Persisted, so a
-   * restore resumes the same id in the same view. The default keeps "absent means terminal" one
-   * definition: a protocol 9 server from before B1's migration sends no view, and the version
-   * barrier cannot tell it apart from this one.
+   * restore resumes the same id in the same view.
    */
-  view: SessionView.default("terminal"),
+  view: SessionView,
   /**
    * The agent's own session id, used to resume it. Set at start for agents that accept one
    * (Claude Code, pi, OpenCode); discovered after start for Codex, so `null` until then.
@@ -589,22 +587,21 @@ export const Session = z.object({
   terminalActivityUnconfirmed: z.literal(true).optional(),
   /**
    * The user's name for the session, shown instead of the natural label (its kind); `null`
-   * means none. Persisted, so it survives stop, restart, settling and a server restart. Absent
-   * from a server that predates labels.
+   * means none. Persisted, so it survives stop, restart, settling and a server restart.
    */
-  label: Label.nullable().optional(),
+  label: Label.nullable(),
   /** Epoch milliseconds. */
   createdAt: z.number(),
   /**
-   * The launch choices this session was started with. Absent on an old server; `null` for a
-   * session with neither a profile nor a model choice (the unchanged default launch).
+   * The launch choices this session was started with; `null` for a session with neither a
+   * profile nor a model choice (the unchanged default launch).
    */
-  launch: LaunchSnapshot.nullable().optional(),
+  launch: LaunchSnapshot.nullable(),
   /**
    * Why the last start or restore could not launch the session, safe to show and never holding
-   * a resolved environment value. `null` when nothing failed or on an old server. Not persisted.
+   * a resolved environment value. `null` when nothing failed. Not persisted.
    */
-  launchError: z.string().nullable().optional(),
+  launchError: z.string().nullable(),
 });
 export type Session = z.infer<typeof Session>;
 
