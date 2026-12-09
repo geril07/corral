@@ -10,6 +10,7 @@ import type {
 } from "@corral/protocol/rpc";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNow } from "../../common/hooks/use-now.ts";
+import { copyText } from "../../common/lib/clipboard.ts";
 import {
   Badge,
   Button,
@@ -93,16 +94,16 @@ function isCurrentDevice(info: ServerInfo | undefined, device: PairedDeviceInfo)
   );
 }
 
-async function copyText(text: string): Promise<boolean> {
-  if (typeof navigator === "undefined" || navigator.clipboard?.writeText === undefined) {
-    return false;
-  }
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
+/** One toast is the copy answer; a refusal is high priority, so the region announces it at once. */
+async function copyLabeledText(label: string, value: string): Promise<void> {
+  const outcome = await copyText(value, `${label} copied`);
+  const failed = outcome.outcome === "refused";
+  toast.add({
+    title: outcome.message,
+    type: failed ? "error" : "success",
+    priority: failed ? "high" : "low",
+    timeout: 3000,
+  });
 }
 
 export function DevicesSection({ active }: { active: boolean }) {
@@ -113,8 +114,7 @@ export function DevicesSection({ active }: { active: boolean }) {
   const [access, setAccess] = useState<ServerAccessInfo | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
-  const [creating, setCreating] = useState(false);
-  const [pairing, setPairing] = useState<PairingCodeInfo | undefined>(undefined);
+  const [pairingOpen, setPairingOpen] = useState(false);
   const [domainInput, setDomainInput] = useState("");
   const [addingDomain, setAddingDomain] = useState(false);
   const [domainError, setDomainError] = useState<string | undefined>(undefined);
@@ -201,26 +201,17 @@ export function DevicesSection({ active }: { active: boolean }) {
     };
   }, [active, connection.status, fetchDevices, applySnapshot]);
 
-  const handleCreatePairingCode = async () => {
-    if (creating) return;
-    setCreating(true);
-    setError(undefined);
+  const loadPairingCode = useCallback(async (): Promise<PairingCodeInfo> => {
     const version = accessVersionRef.current;
-    try {
-      const [nextAccess, code] = await Promise.all([
-        accessSupported ? client.connection.api.devices.access() : Promise.resolve(undefined),
-        client.connection.api.devices.createPairingCode(),
-      ]);
-      if (nextAccess !== undefined && accessVersionRef.current === version) {
-        setAccess(nextAccess);
-      }
-      setPairing(code);
-    } catch (caught) {
-      setError(describeError(caught));
-    } finally {
-      setCreating(false);
+    const [nextAccess, code] = await Promise.all([
+      accessSupported ? client.connection.api.devices.access() : Promise.resolve(undefined),
+      client.connection.api.devices.createPairingCode(),
+    ]);
+    if (nextAccess !== undefined && accessVersionRef.current === version) {
+      setAccess(nextAccess);
     }
-  };
+    return code;
+  }, [client, accessSupported]);
 
   const handleAddDomain = async () => {
     const domain = domainInput.trim();
@@ -400,10 +391,10 @@ export function DevicesSection({ active }: { active: boolean }) {
             <Button
               variant="outline"
               size="sm"
-              disabled={!supported || creating}
-              onClick={() => void handleCreatePairingCode()}
+              disabled={!supported}
+              onClick={() => setPairingOpen(true)}
             >
-              {creating ? "Generating..." : "Pair device"}
+              Pair device
             </Button>
           }
         />
@@ -449,15 +440,12 @@ export function DevicesSection({ active }: { active: boolean }) {
         )}
       </SettingsCard>
 
-      {pairing !== undefined && (
+      {pairingOpen && (
         <PairingCodeDialog
-          key={pairing.code}
-          pairing={pairing}
           endpoints={access?.endpoints ?? []}
           accessSupported={accessSupported}
-          generating={creating}
-          onRegenerate={() => void handleCreatePairingCode()}
-          onClose={() => setPairing(undefined)}
+          loadPairingCode={loadPairingCode}
+          onClose={() => setPairingOpen(false)}
         />
       )}
 
@@ -573,124 +561,173 @@ export function DevicesSection({ active }: { active: boolean }) {
 }
 
 function PairingCodeDialog({
-  pairing,
   endpoints,
   accessSupported,
-  generating,
-  onRegenerate,
+  loadPairingCode,
   onClose,
 }: {
-  pairing: PairingCodeInfo;
   endpoints: readonly ServerEndpointInfo[];
   accessSupported: boolean;
-  generating: boolean;
-  onRegenerate: () => void;
+  loadPairingCode: () => Promise<PairingCodeInfo>;
   onClose: () => void;
 }) {
   const now = useNow(1000);
-  const [copyFeedback, setCopyFeedback] = useState<string | undefined>(undefined);
+  const [pairing, setPairing] = useState<PairingCodeInfo | undefined>(undefined);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | undefined>(undefined);
   const [selectedOrigin, setSelectedOrigin] = useState<string | undefined>(
     () => endpoints[0]?.origin,
   );
-  const expired = now >= pairing.expiresAt;
+  // Only the newest request may write; a close request and the unmount cleanup both invalidate
+  // what is in flight, so an answer that arrives after the dismissal cannot fill or reopen it.
+  const requestRef = useRef(0);
 
-  // The endpoints can change while the dialog stays open (a domain removed elsewhere). Falling
-  // back to the first endpoint keeps the picker, QR and copy link on one address.
-  const selectedEndpoint =
-    endpoints.find((endpoint) => endpoint.origin === selectedOrigin) ?? endpoints[0];
-  const targetOrigin =
-    selectedEndpoint?.origin ?? (pairing.url === null ? undefined : new URL(pairing.url).origin);
-  const activeUrl =
-    targetOrigin === undefined ? pairing.url : `${targetOrigin}/#/pair?code=${pairing.code}`;
+  const applyCode = useCallback(
+    async (id: number) => {
+      try {
+        const code = await loadPairingCode();
+        if (requestRef.current !== id) return;
+        setPairing(code);
+      } catch (caught) {
+        if (requestRef.current !== id) return;
+        setError(describeError(caught));
+      } finally {
+        if (requestRef.current === id) setLoading(false);
+      }
+    },
+    [loadPairingCode],
+  );
 
-  const handleCopy = async (label: string, value: string) => {
-    const ok = await copyText(value);
-    if (ok) {
-      setCopyFeedback(`${label} copied`);
-      toast.add({ title: `${label} copied` });
-    } else {
-      setCopyFeedback("Clipboard unavailable");
-    }
+  // The dialog opens on a loading state, so the effect only asks and applies; the visible reset
+  // belongs to the user's own Generate/Retry click.
+  useEffect(() => {
+    const id = ++requestRef.current;
+    void applyCode(id);
+    return () => {
+      requestRef.current += 1;
+    };
+  }, [applyCode]);
+
+  const request = () => {
+    const id = ++requestRef.current;
+    setLoading(true);
+    setError(undefined);
+    setPairing(undefined);
+    void applyCode(id);
   };
 
-  return (
-    <TaskDialog title="Pair device" onClose={onClose}>
-      <div className="flex flex-col items-center gap-4">
-        {endpoints.length > 1 && (
-          <div className="flex w-full flex-col gap-1">
-            <span className="text-xs text-muted-foreground">Reach via</span>
-            <Combobox
-              items={endpoints.map((endpoint) => endpoint.origin)}
-              value={selectedEndpoint?.origin ?? null}
-              onValueChange={(value) => {
-                if (typeof value === "string") setSelectedOrigin(value);
-              }}
-            >
-              <ComboboxButton layout="bounded" size="default" aria-label="Reach via">
-                {selectedEndpoint === undefined
-                  ? "Choose an address"
-                  : endpointLabel(selectedEndpoint)}
-              </ComboboxButton>
-              <ComboboxContent align="start" layout="anchor" skin="visual">
-                <ComboboxList>
-                  {endpoints.map((endpoint) => (
-                    <ComboboxItem key={endpoint.origin} value={endpoint.origin}>
-                      {endpointLabel(endpoint)}
-                    </ComboboxItem>
-                  ))}
-                </ComboboxList>
-              </ComboboxContent>
-            </Combobox>
-          </div>
-        )}
+  const expired = pairing !== undefined && now >= pairing.expiresAt;
 
-        {activeUrl !== null ? (
+  // The endpoints can change while the dialog stays open (a domain removed elsewhere). Falling
+  // back to the first endpoint keeps the picker, QR and copy link on one address. The choice
+  // survives a new code: it names the address the user wants, not anything about the code.
+  const selectedEndpoint =
+    endpoints.find((endpoint) => endpoint.origin === selectedOrigin) ?? endpoints[0];
+  const codeOrigin =
+    pairing !== undefined && pairing.url !== null ? new URL(pairing.url).origin : undefined;
+  const targetOrigin = selectedEndpoint?.origin ?? codeOrigin;
+  const activeUrl =
+    pairing === undefined
+      ? undefined
+      : targetOrigin === undefined
+        ? (pairing.url ?? undefined)
+        : `${targetOrigin}/#/pair?code=${pairing.code}`;
+
+  return (
+    <TaskDialog
+      title="Pair device"
+      onClose={onClose}
+      // The exit animation keeps the dialog mounted for another 200 ms; drop a pending answer as
+      // soon as the user asks to close, not only when the unmount cleanup runs.
+      beforeClose={() => {
+        requestRef.current += 1;
+        return true;
+      }}
+    >
+      {loading ? (
+        <div className="flex flex-col items-center gap-4">
+          <p className="m-0 text-sm text-muted-foreground" role="status">
+            Generating...
+          </p>
+        </div>
+      ) : pairing === undefined ? (
+        <div className="flex flex-col items-center gap-3">
+          {error !== undefined && <FormError>{error}</FormError>}
+          <Button onClick={request}>Retry</Button>
+        </div>
+      ) : (
+        <div className="flex flex-col items-center gap-4">
+          {endpoints.length > 1 && (
+            <div className="flex w-full flex-col gap-1">
+              <span className="text-xs text-muted-foreground">Reach via</span>
+              <Combobox
+                items={endpoints.map((endpoint) => endpoint.origin)}
+                value={selectedEndpoint?.origin ?? null}
+                onValueChange={(value) => {
+                  if (typeof value === "string") setSelectedOrigin(value);
+                }}
+              >
+                <ComboboxButton layout="bounded" size="default" aria-label="Reach via">
+                  {selectedEndpoint === undefined
+                    ? "Choose an address"
+                    : endpointLabel(selectedEndpoint)}
+                </ComboboxButton>
+                <ComboboxContent align="start" layout="anchor" skin="visual">
+                  <ComboboxList>
+                    {endpoints.map((endpoint) => (
+                      <ComboboxItem key={endpoint.origin} value={endpoint.origin}>
+                        {endpointLabel(endpoint)}
+                      </ComboboxItem>
+                    ))}
+                  </ComboboxList>
+                </ComboboxContent>
+              </Combobox>
+            </div>
+          )}
+
+          {activeUrl !== undefined ? (
+            <div className="flex flex-col items-center gap-1">
+              <QrCode value={activeUrl} />
+              {targetOrigin !== undefined && (
+                <code className="font-mono text-xs text-muted-foreground">{targetOrigin}</code>
+              )}
+            </div>
+          ) : (
+            <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+              {accessSupported
+                ? "No pairing link is available while listening locally only. Add an HTTPS domain above, or start the server with --host 0.0.0.0."
+                : "No pairing link is available while listening locally only. Start the server with --host 0.0.0.0 or --public-url to include a link."}
+            </p>
+          )}
+
           <div className="flex flex-col items-center gap-1">
-            <QrCode value={activeUrl} />
-            {targetOrigin !== undefined && (
-              <code className="font-mono text-xs text-muted-foreground">{targetOrigin}</code>
+            <code className="font-mono text-base">{pairing.code}</code>
+            <p className="m-0 text-xs text-muted-foreground" role="status">
+              {expired ? "Code expired" : `Expires in ${formatRemaining(now, pairing.expiresAt)}`}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap justify-center gap-2">
+            {expired ? (
+              <Button onClick={request}>Generate new code</Button>
+            ) : (
+              <>
+                {activeUrl !== undefined && (
+                  <Button variant="outline" onClick={() => void copyLabeledText("Link", activeUrl)}>
+                    Copy link
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  onClick={() => void copyLabeledText("Code", pairing.code)}
+                >
+                  Copy code
+                </Button>
+              </>
             )}
           </div>
-        ) : (
-          <p className="m-0 text-xs leading-relaxed text-muted-foreground">
-            {accessSupported
-              ? "No pairing link is available while listening locally only. Add an HTTPS domain above, or start the server with --host 0.0.0.0."
-              : "No pairing link is available while listening locally only. Start the server with --host 0.0.0.0 or --public-url to include a link."}
-          </p>
-        )}
-
-        <div className="flex flex-col items-center gap-1">
-          <code className="font-mono text-base">{pairing.code}</code>
-          <p className="m-0 text-xs text-muted-foreground" role="status">
-            {expired ? "Code expired" : `Expires in ${formatRemaining(now, pairing.expiresAt)}`}
-          </p>
         </div>
-
-        {copyFeedback !== undefined && (
-          <p className="m-0 text-xs text-muted-foreground" role="status">
-            {copyFeedback}
-          </p>
-        )}
-
-        <div className="flex flex-wrap justify-center gap-2">
-          {expired ? (
-            <Button disabled={generating} onClick={onRegenerate}>
-              {generating ? "Generating..." : "Generate new code"}
-            </Button>
-          ) : (
-            <>
-              {activeUrl !== null && (
-                <Button variant="outline" onClick={() => void handleCopy("Link", activeUrl)}>
-                  Copy link
-                </Button>
-              )}
-              <Button variant="outline" onClick={() => void handleCopy("Code", pairing.code)}>
-                Copy code
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
+      )}
     </TaskDialog>
   );
 }
