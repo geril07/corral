@@ -127,7 +127,8 @@ test("devices.rename names the device and reports it as current for its own sock
       name: "Field phone",
       current: true,
     });
-    expect((await phoneClient.api.devices.list()).devices[0]).toMatchObject({
+    const listed = (await phoneClient.api.devices.list()).devices;
+    expect(listed.find((device) => device.id === phone.id)).toMatchObject({
       id: phone.id,
       name: "Field phone",
     });
