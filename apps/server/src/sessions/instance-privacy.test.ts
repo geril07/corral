@@ -37,12 +37,21 @@ const SECRET = "sk-instance-error-literal-4a17";
 afterEach(() => vi.restoreAllMocks());
 
 async function configure(): Promise<ConfigState> {
+  const api = await server.rpc();
+  await api.secrets.set({ name: "instance-token", value: SECRET });
   await mkdir(server.configDir, { recursive: true });
   await writeFile(
-    join(server.configDir, "config.toml"),
-    `[profiles.secret]\nname = "Secret"\nagent = "pi"\nenv = [{ targetName = "INSTANCE_TOKEN", value = "${SECRET}" }]\n`,
+    join(server.configDir, "settings.json"),
+    JSON.stringify({
+      profiles: {
+        secret: {
+          name: "Secret",
+          agent: "pi",
+          env: [{ targetName: "INSTANCE_TOKEN", secretRef: "instance-token" }],
+        },
+      },
+    }),
   );
-  const api = await server.rpc();
   const updates = await api.config.watch();
   try {
     return await within(
@@ -60,7 +69,7 @@ async function configure(): Promise<ConfigState> {
   }
 }
 
-test("a literal environment value never reaches a launch error, the session feed, the database's public row or a log", async () => {
+test("a stored secret never reaches a launch error, the session feed, the database or a log", async () => {
   const logs: unknown[][] = [];
   vi.spyOn(console, "log").mockImplementation((...args) => logs.push(args));
   vi.spyOn(console, "warn").mockImplementation((...args) => logs.push(args));
@@ -108,7 +117,7 @@ test("a literal environment value never reaches a launch error, the session feed
     const sessions = JSON.stringify(db.prepare("SELECT * FROM sessions").all());
     const privateRows = JSON.stringify(db.prepare("SELECT * FROM session_launch_specs").all());
     expect(sessions).not.toContain(SECRET);
-    expect(privateRows).toContain(SECRET);
+    expect(privateRows).not.toContain(SECRET);
   } finally {
     db.close();
   }

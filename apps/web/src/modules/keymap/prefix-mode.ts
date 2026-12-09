@@ -4,7 +4,7 @@ import {
   type DirectKeymap,
   type PrefixKeymap,
 } from "@corral/client/prefix-keymap";
-import { matchesChord, parseChord, type ModifierPlatform } from "@corral/protocol/keymap";
+import { matchesChord, parseChord, type Chord, type ModifierPlatform } from "@corral/client/keymap";
 import { useEffect, useRef, useState } from "react";
 
 /** The platform's `mod` key for direct commands: Command on macOS, Control elsewhere. */
@@ -71,6 +71,15 @@ export function usePrefixMode<Action, Direct = never>(
   return armed;
 }
 
+/** A malformed chord yields no listener instead of an exception inside an effect. */
+function parseOrUndefined(text: string): Chord | undefined {
+  try {
+    return parseChord(text);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The palette's two-key sequence while the shell's keymap is paused, as Settings pauses it. The
  * prefix press is taken, but a key that does not complete the sequence still reaches the focused
@@ -87,8 +96,11 @@ export function usePausedPalette(
   open.current = onOpen;
   useEffect(() => {
     if (!enabled || binding === null) return undefined;
-    const prefixChord = parseChord(prefix);
-    const paletteChord = parseChord(binding);
+    // A chord the resolver could not parse must not throw from an effect: the palette simply
+    // gets no two-key listener rather than breaking the shell that mounts it.
+    const prefixChord = parseOrUndefined(prefix);
+    const paletteChord = parseOrUndefined(binding);
+    if (prefixChord === undefined || paletteChord === undefined) return undefined;
     let armed = false;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat || event.isComposing) return;

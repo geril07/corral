@@ -1,18 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import {
-  closeSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  unwatchFile,
-  watchFile,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
-import { parse, stringify } from "smol-toml";
+import { createHash } from "node:crypto";
+import { readFileSync, unwatchFile, watchFile } from "node:fs";
 import { z } from "zod";
 import { ChatModelRef } from "@corral/protocol/chat";
 import {
@@ -23,11 +10,10 @@ import {
   type ModelPreferences,
   ModelScope,
 } from "@corral/protocol/models";
+import { modelsFilePath } from "@corral/protocol/server-endpoint";
 import { ChangeFeed } from "../changes/change-feed.ts";
+import { writeFileAtomic } from "../storage/atomic-write.ts";
 
-export const MODEL_PREFERENCES_FILE = "models.toml";
-
-// TOML has no null: an omitted provider/profile means the native/default scope.
 const StoredRule = z.discriminatedUnion("type", [
   ModelRule.options[0],
   ModelRule.options[1].extend({ provider: ModelRule.options[1].shape.provider.default(null) }),
@@ -58,7 +44,7 @@ const PreferenceFile = z
 export class ModelPreferencesChangedError extends Error {}
 export class ModelPreferencesConfigError extends Error {
   constructor() {
-    super("Could not read model preferences. Check models.toml before saving.");
+    super("Could not read model preferences. Check models.json before saving.");
   }
 }
 
@@ -71,7 +57,7 @@ export class ModelPreferencesStore {
   #closed = false;
 
   constructor(configDir: string) {
-    this.#file = join(configDir, MODEL_PREFERENCES_FILE);
+    this.#file = modelsFilePath(configDir);
     this.#listener = () => this.#notify();
     this.#notify();
     // watchFile also follows atomic replacement and a config directory created after startup.
@@ -87,7 +73,7 @@ export class ModelPreferencesStore {
       throw new ModelPreferencesConfigError();
     }
     try {
-      const file = PreferenceFile.parse(parse(text));
+      const file = PreferenceFile.parse(JSON.parse(text));
       const seen = new Set<string>();
       return file.preferences
         .map(({ scope, policy: stored }) => {
@@ -136,21 +122,10 @@ export class ModelPreferencesStore {
     preferences.push({ scope: input.scope, policy });
     preferences.sort((a, b) => modelScopeKey(a.scope).localeCompare(modelScopeKey(b.scope)));
 
-    const dir = dirname(this.#file);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const temporary = join(dir, `.models-${randomUUID()}.tmp`);
-    try {
-      const descriptor = openSync(temporary, "wx", 0o600);
-      try {
-        writeFileSync(descriptor, stringify({ preferences }), "utf8");
-        fsyncSync(descriptor);
-      } finally {
-        closeSync(descriptor);
-      }
-      renameSync(temporary, this.#file);
-    } finally {
-      rmSync(temporary, { force: true });
-    }
+    writeFileAtomic(this.#file, `${JSON.stringify({ preferences }, null, 2)}\n`, {
+      mode: 0o600,
+      dirMode: 0o700,
+    });
     this.#notify();
     return this.get(input.scope);
   }

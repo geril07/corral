@@ -1,5 +1,7 @@
-const STORAGE_KEY = "corral.terminal-chat-recovery.v1";
-const ENTRY_PREFIX = "corral.terminal-chat-recovery.v2:";
+import { SERVER_SCOPED_KEYS, terminalChatRecoveryKey } from "../../common/storage-keys.ts";
+
+const STORAGE_KEY = SERVER_SCOPED_KEYS.terminalChatRecovery;
+const ENTRY_PREFIX = SERVER_SCOPED_KEYS.terminalChatRecoveryPrefix;
 const DELETED = '{"deleted":true}';
 const MAX_ATTEMPTS = 50;
 /** Saved drafts are one per `(session, binding)`; this bounds how many bindings keep a copy. */
@@ -342,7 +344,7 @@ function sweepTombstones(storage: Storage): void {
 }
 
 function entryKey(id: string): string {
-  return `${ENTRY_PREFIX}${encodeURIComponent(id)}`;
+  return terminalChatRecoveryKey(id);
 }
 
 function readEntry(raw: string | null): TerminalRecoveryEntry | undefined {

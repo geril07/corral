@@ -26,8 +26,8 @@ function pathName(path: string): string {
 }
 
 /**
- * Projects are file-owned, so this page reads config.toml and never edits it. With no project
- * chosen it lists the added projects plus any `[projects."<path>"]` table that has no added
+ * Projects are file-owned, so this page reads settings.json. With no project
+ * chosen it lists the added projects plus any `projects.<path>` entry that has no added
  * project; with one chosen it shows that project's resolved task settings and its own problems.
  */
 export function ProjectsSection({
@@ -115,9 +115,8 @@ export function ProjectsSection({
       />
       <SettingsNote>
         These values resolve from built-in defaults, then{" "}
-        <span className="font-mono text-xs">[tasks]</span>, then{" "}
-        <span className="font-mono text-xs">[projects.&quot;&lt;path&gt;&quot;]</span>. Edit
-        config.toml to change them
+        <span className="font-mono text-xs">tasks</span>, then this project&apos;s{" "}
+        <span className="font-mono text-xs">projects</span> entry in settings.json
       </SettingsNote>
     </>
   );

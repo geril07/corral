@@ -6,7 +6,7 @@ import { expandWorktreeRoot } from "./worktree-root.ts";
 
 /**
  * A1's task settings backed by the config: the effective worktree root and branch prefix for the
- * task's project (built-in default → `[tasks]` → `[projects."<path>"]`). Read on every call, so a
+ * task's project (built-in default → `tasks` → `projects."<path>"`). Read on every call, so a
  * config edit applies to the next task without a restart, and `~` is expanded here, where the
  * root becomes a directory.
  */

@@ -2,7 +2,6 @@ import { defaultModelPolicy, modelVisible, ModelPreferences } from "@corral/prot
 import type { ChatModelRef } from "@corral/protocol/chat";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parse, stringify } from "smol-toml";
 import { expect, test, vi } from "vite-plus/test";
 import { useServer, within } from "../../test/server-fixture.ts";
 import { useFakeAgents } from "../../test/fake-agents.ts";
@@ -39,8 +38,8 @@ function seedConfirmedMemory(
 
 test("shared preferences watch/save conflict and survive restart without native launches", async () => {
   await mkdir(server.configDir, { recursive: true });
-  const launchConfig = '# Keep this comment and formatting.\n[keys]\nprefix = "alt+b"\n';
-  await writeFile(join(server.configDir, "config.toml"), launchConfig);
+  const launchConfig = `${JSON.stringify({ keys: { prefix: "alt+b" } }, null, 2)}\n`;
+  await writeFile(join(server.configDir, "settings.json"), launchConfig);
   const a = await server.rpc(),
     b = await server.rpc();
   const stream = await b.models.watch();
@@ -53,11 +52,11 @@ test("shared preferences watch/save conflict and survive restart without native 
   };
   const saved = await a.models.save({ scope, revision: 0, policy });
   expect(saved.revision).toBeGreaterThan(0);
-  const preferenceFile = join(server.configDir, "models.toml");
-  expect(parse(await readFile(preferenceFile, "utf8"))).toMatchObject({
+  const preferenceFile = join(server.configDir, "models.json");
+  expect(JSON.parse(await readFile(preferenceFile, "utf8"))).toMatchObject({
     preferences: [{ scope: { kind: "pi" }, policy: { mode: "allow", allow: policy.allow } }],
   });
-  expect(await readFile(join(server.configDir, "config.toml"), "utf8")).toBe(launchConfig);
+  expect(await readFile(join(server.configDir, "settings.json"), "utf8")).toBe(launchConfig);
   expect((await within(iterator.next(), "shared update")).value).toEqual([saved]);
   await expect(
     b.models.save({ scope, revision: 0, policy: defaultModelPolicy() }),
@@ -93,9 +92,9 @@ test("external model config replacement is watched and invalidates an outstandin
     providerOrder: ["work", "personal"],
     modelOrder: [{ provider: null, id: "native model" }],
   };
-  const file = join(server.configDir, "models.toml");
-  const replacement = join(server.configDir, "edited-models.toml");
-  await writeFile(replacement, stringify({ preferences: [{ scope, policy }] }));
+  const file = join(server.configDir, "models.json");
+  const replacement = join(server.configDir, "edited-models.json");
+  await writeFile(replacement, JSON.stringify({ preferences: [{ scope, policy }] }));
   await rename(replacement, file);
   const next = ModelPreferences.array().parse(
     (await within(iterator.next(), "external config edit")).value,
@@ -103,7 +102,9 @@ test("external model config replacement is watched and invalidates an outstandin
   expect(next).toEqual([{ scope, policy, revision: expect.any(Number) }]);
   expect(next[0]!.revision).not.toBe(first.revision);
   await expect(api.models.save(first)).rejects.toMatchObject({ code: "MODEL_PREFERENCES_CHANGED" });
-  expect(await readFile(file, "utf8")).toContain('id = "native model"');
+  expect(JSON.parse(await readFile(file, "utf8")).preferences[0].policy.favorites[0].id).toBe(
+    "native model",
+  );
   const saved = await api.models.save({ ...next[0]!, policy: defaultModelPolicy() });
   expect(saved.policy).toEqual(defaultModelPolicy());
   await iterator.return?.();
@@ -113,7 +114,7 @@ test("external model config replacement is watched and invalidates an outstandin
 test("a malformed or duplicate model config is never overwritten by Settings", async () => {
   const api = await server.rpc();
   const first = await api.models.save({ scope, revision: 0, policy: defaultModelPolicy() });
-  const file = join(server.configDir, "models.toml");
+  const file = join(server.configDir, "models.json");
   const refuse = async (contents: string) => {
     await writeFile(file, contents);
     const failure = await api.models.save(first).catch((error: unknown) => error);
@@ -121,9 +122,9 @@ test("a malformed or duplicate model config is never overwritten by Settings", a
     expect(JSON.stringify(failure)).not.toContain("private-config-sentinel");
     expect(await readFile(file, "utf8")).toBe(contents);
   };
-  await refuse('preferences = ["private-config-sentinel"');
+  await refuse('{"preferences": ["private-config-sentinel"');
   await refuse(
-    stringify({
+    JSON.stringify({
       preferences: [
         { scope, policy: first.policy },
         { scope, policy: first.policy },
@@ -137,7 +138,7 @@ test.skipIf(process.platform === "win32")(
   async () => {
     const api = await server.rpc();
     await api.models.save({ scope, revision: 0, policy: defaultModelPolicy() });
-    expect((await stat(join(server.configDir, "models.toml"))).mode & 0o777).toBe(0o600);
+    expect((await stat(join(server.configDir, "models.json"))).mode & 0o777).toBe(0o600);
   },
 );
 
@@ -287,17 +288,21 @@ test("separate profiles resolve their own references, reject stale revisions, an
   vi.stubEnv("FAKE_AGENT_LOG_ENV", "DISCOVERY_ACCOUNT");
   await mkdir(server.configDir, { recursive: true });
   await writeFile(
-    join(server.configDir, "config.toml"),
-    `
-[profiles.personal]
-name = "Personal"
-agent = "pi"
-env = [{ targetName = "DISCOVERY_ACCOUNT", fromEnv = "CATALOG_PERSONAL" }]
-[profiles.work]
-name = "Work"
-agent = "pi"
-env = [{ targetName = "DISCOVERY_ACCOUNT", fromEnv = "CATALOG_WORK" }]
-`,
+    join(server.configDir, "settings.json"),
+    JSON.stringify({
+      profiles: {
+        personal: {
+          name: "Personal",
+          agent: "pi",
+          env: [{ targetName: "DISCOVERY_ACCOUNT", fromEnv: "CATALOG_PERSONAL" }],
+        },
+        work: {
+          name: "Work",
+          agent: "pi",
+          env: [{ targetName: "DISCOVERY_ACCOUNT", fromEnv: "CATALOG_WORK" }],
+        },
+      },
+    }),
   );
   const config = await within(
     (async () => {
@@ -412,17 +417,21 @@ test("Codex discovery and thinking memory remain isolated by profile", async () 
   vi.stubEnv("FAKE_AGENT_LOG_ENV", "DISCOVERY_ACCOUNT");
   await mkdir(server.configDir, { recursive: true });
   await writeFile(
-    join(server.configDir, "config.toml"),
-    `
-[profiles.one]
-name = "One"
-agent = "codex"
-env = [{ targetName = "DISCOVERY_ACCOUNT", fromEnv = "CODEX_PROFILE_ONE" }]
-[profiles.two]
-name = "Two"
-agent = "codex"
-env = [{ targetName = "DISCOVERY_ACCOUNT", fromEnv = "CODEX_PROFILE_TWO" }]
-`,
+    join(server.configDir, "settings.json"),
+    JSON.stringify({
+      profiles: {
+        one: {
+          name: "One",
+          agent: "codex",
+          env: [{ targetName: "DISCOVERY_ACCOUNT", fromEnv: "CODEX_PROFILE_ONE" }],
+        },
+        two: {
+          name: "Two",
+          agent: "codex",
+          env: [{ targetName: "DISCOVERY_ACCOUNT", fromEnv: "CODEX_PROFILE_TWO" }],
+        },
+      },
+    }),
   );
   const api = await server.rpc();
   await within(

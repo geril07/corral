@@ -1,6 +1,4 @@
 import { expect } from "@playwright/test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import {
   addProject,
   chooseTaskProject,
@@ -8,6 +6,7 @@ import {
   newTaskView,
   openedWindow,
   promptField,
+  writeConfig,
 } from "./app-helpers.ts";
 import { readLaunches, test } from "./fixtures.ts";
 
@@ -18,11 +17,7 @@ test("a task created in chat view from the composer opens as chat", async ({
   stateDir,
 }) => {
   const repo = createRepo(stateDir);
-  mkdirSync(path.join(stateDir, "config"), { recursive: true });
-  writeFileSync(
-    path.join(stateDir, "config", "config.toml"),
-    '[tasks]\nagent = "pi"\nview = "chat"\n',
-  );
+  writeConfig(stateDir, { tasks: { agent: "pi", view: "chat" } });
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
 

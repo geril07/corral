@@ -20,5 +20,5 @@ export function useConfig(): ConfigSnapshot {
 }
 
 export function usePrefix(): string {
-  return useConfig().config.keys.prefix;
+  return useConfig().keymap.prefix;
 }

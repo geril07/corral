@@ -39,7 +39,7 @@ export interface ChatLaunchRequest {
   sessionId: string;
   /** Which registered driver runs this session; the registry refuses a kind without one. */
   kind: AgentKind;
-  /** The agent executable to run, already resolved from `[agents.<kind>].command` or `PATH`. */
+  /** The agent executable to run, already resolved from `agents.<kind>.command` or `PATH`. */
   command: string;
   cwd: string;
   /** The launch environment, exactly as a terminal launch of this session would get it. */

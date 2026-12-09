@@ -1,5 +1,6 @@
 import type { Session, Task } from "@corral/protocol/rpc";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { DEVICE_GLOBAL_KEYS, taskTabsKey } from "../../common/storage-keys.ts";
 import {
   COMPANION_DEFAULT_WIDTH,
   COMPANION_MAX_WIDTH,
@@ -8,20 +9,16 @@ import {
   parseLayout,
   reconcileLayout,
   serializeLayout,
-  TASK_TAB_STORAGE_PREFIX,
   type TaskTabLayout,
 } from "./task-tabs.ts";
 
 /** The main pane keeps this much room before the companion group grows into it. */
 export const MAIN_MIN_WIDTH = 360;
-const COMPANION_WIDTH_KEY = "corral.companion-width";
+const COMPANION_WIDTH_KEY = DEVICE_GLOBAL_KEYS.companionWidth;
 
 function readLayout(taskId: string): TaskTabLayout | undefined {
   try {
-    return parseLayout(
-      window.localStorage.getItem(`${TASK_TAB_STORAGE_PREFIX}${taskId}`),
-      readCompanionWidth(),
-    );
+    return parseLayout(window.localStorage.getItem(taskTabsKey(taskId)), readCompanionWidth());
   } catch {
     return undefined;
   }
@@ -29,7 +26,7 @@ function readLayout(taskId: string): TaskTabLayout | undefined {
 
 function storeLayout(taskId: string, layout: TaskTabLayout): void {
   try {
-    window.localStorage.setItem(`${TASK_TAB_STORAGE_PREFIX}${taskId}`, serializeLayout(layout));
+    window.localStorage.setItem(taskTabsKey(taskId), serializeLayout(layout));
   } catch {
     // A device preference that cannot be kept must not break the workspace.
   }
@@ -94,7 +91,7 @@ export function useTaskTabLayout(task: Task | undefined, sessions: readonly Sess
   useEffect(() => {
     const id = taskKey?.id;
     if (id === undefined) return undefined;
-    const key = `${TASK_TAB_STORAGE_PREFIX}${id}`;
+    const key = taskTabsKey(id);
     const onStorage = (event: StorageEvent) => {
       if (event.key !== key) return;
       const parsed = parseLayout(event.newValue, readCompanionWidth());

@@ -103,6 +103,7 @@ export function VisualWorkspace({
   const connection = useConnection();
   const {
     config,
+    keymap,
     profiles,
     loaded: configLoaded,
     problems: configProblems,
@@ -269,19 +270,19 @@ export function VisualWorkspace({
       ? null
       : (tasks.tasks.find((task) => task.id === selectedRow.id)?.projectId ?? null);
   const failure = projectsFailure ?? tasksFailure ?? sessionFailure;
-  const binding = bindingOf(config, "toggle-sidebar");
-  const newTaskBinding = bindingOf(config, "new-task");
-  const settingsBinding = bindingOf(config, "settings");
-  const renameBinding = bindingOf(config, "rename-task");
-  const removeBinding = bindingOf(config, "remove-task");
-  const addProjectBinding = bindingOf(config, "add-project");
-  const findTaskBinding = bindingOf(config, "find-task");
-  const focusSidebarBinding = bindingOf(config, "focus-sidebar");
-  const nextAreaBinding = bindingOf(config, "focus-next-area");
-  const previousAreaBinding = bindingOf(config, "focus-previous-area");
-  const settleBinding = bindingOf(config, "settle-task");
-  const paletteBinding = bindingOf(config, "command-palette");
-  const prefix = config.keys.prefix;
+  const binding = bindingOf(keymap, "toggle-sidebar");
+  const newTaskBinding = bindingOf(keymap, "new-task");
+  const settingsBinding = bindingOf(keymap, "settings");
+  const renameBinding = bindingOf(keymap, "rename-task");
+  const removeBinding = bindingOf(keymap, "remove-task");
+  const addProjectBinding = bindingOf(keymap, "add-project");
+  const findTaskBinding = bindingOf(keymap, "find-task");
+  const focusSidebarBinding = bindingOf(keymap, "focus-sidebar");
+  const nextAreaBinding = bindingOf(keymap, "focus-next-area");
+  const previousAreaBinding = bindingOf(keymap, "focus-previous-area");
+  const settleBinding = bindingOf(keymap, "settle-task");
+  const paletteBinding = bindingOf(keymap, "command-palette");
+  const prefix = keymap.prefix;
   const shortcut = useMemo(
     () => (binding === null ? undefined : { prefix, binding }),
     [binding, prefix],
@@ -678,14 +679,14 @@ export function VisualWorkspace({
 
   const direct = useMemo(
     () => ({
-      bindings: config.keys.direct,
+      bindings: keymap.direct,
       onAction: (action: "new-task" | "new-task-in-project" | "new-task-no-project") => {
         if (action === "new-task") chooseProjectFirst();
         else if (action === "new-task-in-project") startInCurrentProject();
         else openDraft(null);
       },
     }),
-    [chooseProjectFirst, config.keys.direct, openDraft, startInCurrentProject],
+    [chooseProjectFirst, keymap.direct, openDraft, startInCurrentProject],
   );
 
   const selectTask = useCallback(
@@ -816,6 +817,7 @@ export function VisualWorkspace({
     terminals: terminals.terminals,
     terminalsLoaded: terminals.loaded,
     config,
+    keymap,
     profiles,
     drivers: chatCapabilities.drivers,
     capabilitiesReady: chatCapabilities.loaded,

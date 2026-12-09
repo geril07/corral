@@ -52,6 +52,13 @@ describe("parseChord", () => {
     expect(() => parseChord("alt+ä")).toThrow('unknown key "ä" in "alt+ä"');
   });
 
+  test("an object prototype name is not a named key", () => {
+    // A plain-object lookup would hand back `Object.prototype` / `Object` here and format a
+    // chord whose code is not a string, crashing a later `formatChord`.
+    expect(() => parseChord("__proto__")).toThrow('unknown key "__proto__"');
+    expect(() => parseChord("constructor")).toThrow('unknown key "constructor"');
+  });
+
   const chordText = fc
     .tuple(
       fc.subarray(["ctrl", "alt", "shift", "meta"]),

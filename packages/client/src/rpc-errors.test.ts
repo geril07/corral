@@ -125,6 +125,15 @@ test("issue import failures name the missing tool, host or provider", () => {
   );
 });
 
+test("a model preferences write names models.json, not a config file", () => {
+  expect(describeError(defined("MODEL_PREFERENCES_CONFIG_INVALID", undefined))).toBe(
+    "Could not read model preferences. Check models.json before saving.",
+  );
+  expect(describeError(defined("MODEL_PREFERENCES_CHANGED", undefined))).toBe(
+    "Model preferences changed. Reload them before saving.",
+  );
+});
+
 test("an error outside the contract falls back to its message", () => {
   expect(describeError(new Error("not connected to the server"))).toBe(
     "not connected to the server",

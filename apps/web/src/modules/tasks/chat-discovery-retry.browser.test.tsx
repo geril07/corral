@@ -117,7 +117,7 @@ function withCatalogRetry(client: CorralClient): CorralClient {
 }
 
 async function chatDefaults(client: CorralClient) {
-  await writeConfig(`[tasks]\nview = "chat"\nagent = "pi"\n`);
+  await writeConfig({ tasks: { view: "chat", agent: "pi" } });
   await vi.waitFor(() => {
     expect(client.config.getSnapshot().config.tasks.view.value).toBe("chat");
     expect(client.config.getSnapshot().config.tasks.agent.value).toBe("pi");

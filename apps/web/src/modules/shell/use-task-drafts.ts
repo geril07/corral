@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  parseDrafts,
-  serializeDrafts,
-  TASK_DRAFT_STORAGE_KEY,
-  type TaskDraft,
-} from "./task-drafts.ts";
+import { SERVER_SCOPED_KEYS } from "../../common/storage-keys.ts";
+import { parseDrafts, serializeDrafts, type TaskDraft } from "./task-drafts.ts";
 
 /** Both references debounce composer persistence; T3 writes after 300 ms and flushes on unload. */
 export const DRAFT_WRITE_DELAY = 300;
@@ -25,7 +21,7 @@ interface MountedDrafts {
 function readDrafts(): MountedDrafts {
   try {
     return {
-      drafts: parseDrafts(window.localStorage.getItem(TASK_DRAFT_STORAGE_KEY)) ?? [],
+      drafts: parseDrafts(window.localStorage.getItem(SERVER_SCOPED_KEYS.taskDrafts)) ?? [],
       readable: true,
     };
   } catch {
@@ -61,7 +57,10 @@ export function useTaskDrafts() {
       return;
     }
     try {
-      window.localStorage.setItem(TASK_DRAFT_STORAGE_KEY, serializeDrafts(draftsRef.current));
+      window.localStorage.setItem(
+        SERVER_SCOPED_KEYS.taskDrafts,
+        serializeDrafts(draftsRef.current),
+      );
       setStorageFailed(false);
     } catch {
       // A device preference that cannot be kept must not break the composer; the shell says so

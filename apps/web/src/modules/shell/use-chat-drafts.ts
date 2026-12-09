@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import { chatDraftKey, SERVER_SCOPED_KEYS } from "../../common/storage-keys.ts";
 import { DRAFT_STORAGE_NOTICE, DRAFT_WRITE_DELAY } from "./use-task-drafts.ts";
-
-export const CHAT_DRAFT_PREFIX = "corral.chat-draft.";
 
 function readDraft(sessionId: string): { value: string; readable: boolean } {
   try {
     return {
-      value: window.localStorage.getItem(`${CHAT_DRAFT_PREFIX}${sessionId}`) ?? "",
+      value: window.localStorage.getItem(chatDraftKey(sessionId)) ?? "",
       readable: true,
     };
   } catch {
@@ -53,8 +52,8 @@ export function useChatDrafts() {
         continue;
       }
       try {
-        if (value === "") window.localStorage.removeItem(`${CHAT_DRAFT_PREFIX}${id}`);
-        else window.localStorage.setItem(`${CHAT_DRAFT_PREFIX}${id}`, value);
+        if (value === "") window.localStorage.removeItem(chatDraftKey(id));
+        else window.localStorage.setItem(chatDraftKey(id), value);
         dirty.current.delete(id);
       } catch {
         failed = true;
@@ -105,8 +104,8 @@ export function useChatDrafts() {
       if (event.storageArea !== window.localStorage) return;
       if (event.key === null) {
         for (const id of draftsRef.current.keys()) sync(id);
-      } else if (event.key.startsWith(CHAT_DRAFT_PREFIX)) {
-        sync(event.key.slice(CHAT_DRAFT_PREFIX.length));
+      } else if (event.key.startsWith(SERVER_SCOPED_KEYS.chatDraftPrefix)) {
+        sync(event.key.slice(SERVER_SCOPED_KEYS.chatDraftPrefix.length));
       }
     };
     const onFocus = () => {
@@ -124,7 +123,7 @@ export function useChatDrafts() {
   }, [sync, write]);
 
   return {
-    storagePrefix: CHAT_DRAFT_PREFIX,
+    storagePrefix: SERVER_SCOPED_KEYS.chatDraftPrefix,
     storageNotice: DRAFT_STORAGE_NOTICE,
     get: (id: string) => drafts.get(id) ?? readDraft(id).value,
     getCurrent: (id: string) => draftsRef.current.get(id) ?? readDraft(id).value,
@@ -133,7 +132,7 @@ export function useChatDrafts() {
     takeIfUnchanged: (id: string, submitted: string): number | undefined => {
       if (sync(id) !== submitted || unreadable.current.has(id)) return undefined;
       try {
-        window.localStorage.removeItem(`${CHAT_DRAFT_PREFIX}${id}`);
+        window.localStorage.removeItem(chatDraftKey(id));
       } catch {
         setStorageFailed(true);
         return undefined;
@@ -155,7 +154,7 @@ export function useChatDrafts() {
       )
         return false;
       try {
-        window.localStorage.setItem(`${CHAT_DRAFT_PREFIX}${id}`, submitted);
+        window.localStorage.setItem(chatDraftKey(id), submitted);
       } catch {
         setStorageFailed(true);
         return false;

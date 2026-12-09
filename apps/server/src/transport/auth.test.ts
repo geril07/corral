@@ -1,5 +1,6 @@
 import { OWNER_SCOPES, type AuthScope, type Principal } from "@corral/protocol/auth";
-import { CAPABILITY_REFUSED_CLOSE_CODE } from "@corral/protocol/handshake";
+import { EMPTY_CONFIG_REVISION } from "@corral/protocol/config";
+import { CAPABILITY_REFUSED_CLOSE_CODE, PROTOCOL_VERSION } from "@corral/protocol/handshake";
 import { expect, test, vi } from "vite-plus/test";
 import { counter, sh } from "../../test/programs.ts";
 import { connectRpc } from "../../test/rpc-client.ts";
@@ -69,8 +70,8 @@ test("server.info reports the server identity and the owner principal", async ()
   const api = await server.rpc();
   const info = await api.server.info();
 
-  expect(info.protocolVersion).toBe(28);
-  expect(info.features).toEqual([]);
+  expect(info.protocolVersion).toBe(PROTOCOL_VERSION);
+  expect(info.features).toEqual(["config.write.v1", "secrets.store.v1"]);
   expect(info.serverId).toMatch(/^[A-Za-z0-9_-]{20,}$/);
   expect(info.principal).toEqual({
     id: "local-bootstrap",
@@ -99,6 +100,12 @@ test("a read-only principal reads and is refused every write", async () => {
         scope: { sessionId: "any" },
         path: "file.ts",
         size: { cols: 80, rows: 24 },
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      client.api.config.update({
+        expectedRevision: EMPTY_CONFIG_REVISION,
+        patch: { tasks: { branchPrefix: "forbidden/" } },
       }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
   } finally {

@@ -20,7 +20,7 @@ test("Control+V pastes into the shell and Control+C copies the selection", async
   launchApp,
   stateDir,
 }) => {
-  writeConfig(stateDir, '[tasks]\nview = "terminal"\n');
+  writeConfig(stateDir, { tasks: { view: "terminal" } });
   const repo = createRepo(stateDir);
   const app = await launchApp();
   const window = await openedWindow(app);

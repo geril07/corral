@@ -21,7 +21,7 @@ export interface TaskSettings {
    */
   slugMode(project: Project): SlugMode;
   /**
-   * The view a task's primary agent opens in when the request names none (`[tasks] view`, or the
+   * The view a task's primary agent opens in when the request names none (`tasks.view`, or the
    * project's). A `chat` view is applied only when the agent has a chat driver; otherwise the
    * task opens in the terminal.
    */

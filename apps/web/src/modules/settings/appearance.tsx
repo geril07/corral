@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { DEVICE_GLOBAL_KEYS } from "../../common/storage-keys.ts";
 
 export const UI_SCALES = [80, 90, 100, 110, 120, 130, 140] as const;
 export const DEFAULT_UI_SCALE = 100;
@@ -9,7 +10,7 @@ interface Appearance {
   tabPosition: TabPosition;
 }
 const DEFAULTS: Appearance = { scale: DEFAULT_UI_SCALE, tabPosition: "top" };
-const STORAGE_KEY = "corral.appearance";
+const STORAGE_KEY = DEVICE_GLOBAL_KEYS.appearance;
 
 function read(): Appearance {
   try {
@@ -35,7 +36,7 @@ const AppearanceContext = createContext<
   | undefined
 >(undefined);
 
-/** Device-only presentation settings; these never rewrite server-owned config.toml. */
+/** Device-only presentation settings; they never touch the server-owned settings.json. */
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const [appearance, setAppearance] = useState(read);
   useEffect(() => {

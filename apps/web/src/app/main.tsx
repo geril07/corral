@@ -1,15 +1,13 @@
-import {
-  resolveServerTarget,
-  SERVER_TARGET_STORAGE_KEY,
-  serverTargetFailure,
-} from "@corral/client/bootstrap";
+import { resolveServerTarget, serverTargetFailure } from "@corral/client/bootstrap";
 import { createCorralClient } from "@corral/client/corral-client";
 import type { ServerTarget } from "@corral/protocol/server-target";
 import type { DesktopBridge } from "@corral/protocol/desktop-bridge";
 import { createRoot } from "react-dom/client";
 // oxlint-disable-next-line import/no-unassigned-import -- the Tailwind entry and design tokens
 import "./global.css";
+import { SERVER_TARGET_STORAGE_KEY } from "../common/storage-keys.ts";
 import { putCapabilityInHash, StartupNotice } from "../modules/connection/startup-notice.tsx";
+import { detectKeymapHost } from "../modules/keymap/index.ts";
 import { App } from "./app.tsx";
 
 declare global {
@@ -52,6 +50,7 @@ async function start() {
   const server = await readTarget();
   const client = createCorralClient({
     server,
+    keymapHost: detectKeymapHost(),
     // A restarted server has a new capability. Desktop re-reads the endpoint file over IPC;
     // browser/dev re-reads the pair and a newly pasted hash bootstrap.
     refreshServer: async () => {

@@ -11,6 +11,7 @@ import type { Backoff, CreateSocket } from "./reconnecting-socket.ts";
 import { createConfigStore, type ConfigStore } from "./config-store.ts";
 import { createProjectsStore, type ProjectsStore } from "./projects-store.ts";
 import { connectRpc, type RpcConnection } from "./rpc-connection.ts";
+import type { KeymapHostKind } from "./resolve-keymap.ts";
 import { createSessionsStore, type SessionsStore } from "./sessions-store.ts";
 import { createTasksStore, type TasksStore } from "./tasks-store.ts";
 import { createTerminalsStore, type TerminalsStore } from "./terminals-store.ts";
@@ -24,6 +25,8 @@ export interface CorralClientOptions {
   server: ServerTarget;
   /** Re-read before each reconnect, so a restarted server's new capability is picked up. */
   refreshServer?: (() => Promise<ServerTarget | undefined>) | undefined;
+  /** Which client this is: only a desktop browser is warned about the chords it reserves. */
+  keymapHost?: KeymapHostKind | undefined;
   backoff?: Backoff;
   createSocket?: CreateSocket;
 }
@@ -63,7 +66,7 @@ export interface CorralClient {
 export function createCorralClient(options: CorralClientOptions): CorralClient {
   const connection = connectRpc(options);
   const streams = new Set<TerminalStream>();
-  const config = createConfigStore(connection);
+  const config = createConfigStore(connection, { host: options.keymapHost });
   const modelPreferences = createModelPreferencesStore(connection);
   const projects = createProjectsStore(connection);
   const tasks = createTasksStore(connection);

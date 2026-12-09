@@ -96,7 +96,7 @@ export function describeError(error: unknown): string {
       case "PROJECT_EXISTS":
         return "This repository is already added.";
       case "MODEL_PREFERENCES_CONFIG_INVALID":
-        return "Could not read model preferences. Check models.toml before saving.";
+        return "Could not read model preferences. Check models.json before saving.";
       case "MODEL_PREFERENCES_CHANGED":
         return "Model preferences changed. Reload them before saving.";
       case "GIT_FAILED":

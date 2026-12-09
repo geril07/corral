@@ -35,8 +35,6 @@ export interface TaskTabLayout {
   seenSessions: readonly string[];
 }
 
-export const TASK_TAB_STORAGE_PREFIX = "corral.task-tabs.";
-
 export function tabId(tab: TaskTab): string {
   if (tab.kind === "session") return `session:${tab.sessionId ?? ""}`;
   if (tab.kind === "terminal") return `terminal:${tab.terminalId ?? ""}`;

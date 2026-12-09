@@ -1,6 +1,4 @@
-import type { ConfigSnapshot } from "@corral/client/config-store";
 import type { CorralClient } from "@corral/client/corral-client";
-import { defaultClientConfig } from "@corral/protocol/config";
 import { createHashHistory } from "@tanstack/react-router";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -12,55 +10,43 @@ import { App, renderApp } from "../../../test/render-app.tsx";
 import { createGitRepo } from "../../../test/git-repo.ts";
 import { App as RootApp } from "../../../src/app/app.tsx";
 import { createAppHistory } from "../../../src/app/history.ts";
-import { KeymapProvider } from "../keymap/index.ts";
-import { DiagnosticsSection } from "./diagnostics-section.tsx";
 import { openTaskDraftForProject, promptField } from "../../../test/task-flows.tsx";
 
 const { newClient } = realServerClients();
 
-const CONFIG = `
-[keys.bindings]
-new-terminal = ""
+const CONFIG = {
+  keys: { bindings: { "new-terminal": null } },
+  profiles: {
+    "claude-gateway": {
+      name: "Claude gateway",
+      agent: "claude",
+      model: "claude-sonnet-4-5",
+      env: [{ targetName: "ANTHROPIC_AUTH_TOKEN", fromEnv: "CLAUDE_SERVER_TOKEN" }],
+    },
+    "codex-work": { name: "Codex work", agent: "codex", model: "gpt-5-codex", provider: "openai" },
+    "opencode-team": {
+      name: "OpenCode team",
+      agent: "opencode",
+      env: [
+        { targetName: "OPENAI_API_KEY", fromEnv: "TEAM_KEY" },
+        { targetName: "SECRET_TOKEN", secretRef: "team-key" },
+      ],
+    },
+    broken: { name: "Broken", agent: "grok" },
+  },
+};
 
-[profiles.claude-gateway]
-name = "Claude gateway"
-agent = "claude"
-model = "claude-sonnet-4-5"
-env = [{ targetName = "ANTHROPIC_AUTH_TOKEN", fromEnv = "CLAUDE_SERVER_TOKEN" }]
-
-[profiles.codex-work]
-name = "Codex work"
-agent = "codex"
-model = "gpt-5-codex"
-provider = "openai"
-
-[profiles.opencode-team]
-name = "OpenCode team"
-agent = "opencode"
-env = [{ targetName = "OPENAI_API_KEY", fromEnv = "TEAM_KEY" }]
-
-[profiles.broken]
-name = "Broken"
-agent = "grok"
-`;
-
-const TASK_SETTINGS = `
-[tasks]
-agent = "codex"
-workspace = "new-worktree"
-worktree-root = "/srv/corral/worktrees"
-branch-prefix = "corral/"
-slug-mode = "generated"
-
-[naming]
-agent = "claude"
-model = "claude-haiku-4-5"
-timeout-seconds = 5
-
-[projects."/repos/app"]
-branch-prefix = "app/"
-view = "terminal"
-`;
+const TASK_SETTINGS = {
+  tasks: {
+    agent: "codex",
+    workspace: "new-worktree",
+    worktreeRoot: "/srv/corral/worktrees",
+    branchPrefix: "corral/",
+    slugMode: "generated",
+  },
+  naming: { agent: "claude", model: "claude-haiku-4-5", timeoutSeconds: 5 },
+  projects: { "/repos/app": { branchPrefix: "app/", view: "terminal" } },
+};
 
 /** A regular expression for `parts` in this order, with whitespace between and nothing else. */
 function sequence(...parts: string[]): RegExp {
@@ -126,19 +112,6 @@ async function appWithTaskViaApi(client: CorralClient, title: string) {
   const rendered = await renderApp(client, [`/?task=${task.id}`]);
   await expect.element(page.getByRole("button", { name: new RegExp(title) })).toBeVisible();
   return { client, repo, rendered, project, task };
-}
-
-function configFileSnapshot(overrides: Partial<ConfigSnapshot> = {}): ConfigSnapshot {
-  return {
-    loaded: true,
-    path: "/home/me/.config/corral/config.toml",
-    exists: undefined,
-    config: defaultClientConfig("/data"),
-    profiles: [],
-    agents: [],
-    problems: [],
-    ...overrides,
-  };
 }
 
 /** The real hash history, so browser Back and Forward go through popstate where blockers run. */
@@ -257,7 +230,12 @@ test("the settings surface shows effective keys, profiles with reference names, 
 
   await profiles.getByRole("button", { name: "environment references for Claude gateway" }).click();
   await expect.element(profiles).toMatchTextContent("ANTHROPIC_AUTH_TOKEN");
+  await expect.element(profiles).toMatchTextContent("from server variable");
   await expect.element(profiles).toMatchTextContent("CLAUDE_SERVER_TOKEN");
+  await profiles.getByRole("button", { name: "environment references for OpenCode team" }).click();
+  await expect.element(profiles).toMatchTextContent("SECRET_TOKEN");
+  await expect.element(profiles).toMatchTextContent("from stored secret");
+  await expect.element(profiles).toMatchTextContent("team-key");
 
   await section("Keyboard");
   await section("Profiles");
@@ -267,7 +245,7 @@ test("the settings surface shows effective keys, profiles with reference names, 
 
   const config = await section("Diagnostics");
   await expect.element(config).toMatchTextContent(client.config.getSnapshot().path);
-  await expect.element(config).toMatchTextContent("never writes it");
+  await expect.element(config).toMatchTextContent("Edit settings.json");
   await expect.element(config).toMatchTextContent("Problems (1)");
   await expect.element(config).toMatchTextContent("profiles.broken");
   await expect.element(config.getByRole("button", { name: "Copy config path" })).toBeVisible();
@@ -277,7 +255,7 @@ test("the settings surface shows effective keys, profiles with reference names, 
 
 test("a conflicting binding shows its fallback chord and the server's reason on the action row", async () => {
   const client = newClient();
-  await writeConfig('[keys.bindings]\nnew-task = "shift+s"\nsettings = "shift+s"\n');
+  await writeConfig({ keys: { bindings: { "new-task": "shift+s", settings: "shift+s" } } });
   const originalViewport = { width: window.innerWidth, height: window.innerHeight };
   try {
     await page.viewport(1024, 640);
@@ -404,7 +382,7 @@ test("effective task defaults and naming appear with the layer each came from", 
 
 test("an empty naming section says seed titles stay, and Projects starts with a picker", async () => {
   const client = newClient();
-  await writeConfig('[tasks]\nagent = "pi"\n');
+  await writeConfig({ tasks: { agent: "pi" } });
   await renderSettings(client);
   await vi.waitFor(() => expect(client.config.getSnapshot().config.tasks.agent.value).toBe("pi"));
 
@@ -427,16 +405,13 @@ test("a project table whose path is not an added project says so on its own page
   const client = newClient();
   await appWithProjectViaApi(client);
   const project = client.projects.getSnapshot().projects[0]!;
-  await writeConfig(`
-[tasks]
-agent = "pi"
-
-[projects."${project.path}"]
-branch-prefix = "app/"
-
-[projects."/repos/not-added"]
-branch-prefix = "nope/"
-`);
+  await writeConfig({
+    tasks: { agent: "pi" },
+    projects: {
+      [project.path]: { branchPrefix: "app/" },
+      "/repos/not-added": { branchPrefix: "nope/" },
+    },
+  });
   await settingsButton().click();
   await expect.element(settingsHeading()).toBeVisible();
   await vi.waitFor(() =>
@@ -488,13 +463,9 @@ branch-prefix = "nope/"
 
 test("the Agents section names each agent, its command, whether it is found and its chat driver", async () => {
   const client = newClient();
-  await writeConfig(`
-[agents.pi]
-command = "/nonexistent/pi"
-
-[agents.claude]
-enabled = false
-`);
+  await writeConfig({
+    agents: { pi: { command: "/nonexistent/pi" }, claude: { enabled: false } },
+  });
   await renderSettings(client);
   await vi.waitFor(() =>
     expect(client.config.getSnapshot().config.agents.pi.command.value).toBe("/nonexistent/pi"),
@@ -557,7 +528,7 @@ test("an absent config file says it has not been created, then a clean file says
     const config = await section("Diagnostics");
     const path = client.config.getSnapshot().path;
     await expect.element(config).toMatchTextContent(path);
-    await expect.element(config).toMatchTextContent("never writes it");
+    await expect.element(config).toMatchTextContent("Edit settings.json");
     await expect.element(config).toMatchTextContent("The config file has not been created yet");
     await expect.element(config).toMatchTextContent("Corral applies the built-in defaults");
     await expect.element(config).not.toMatchTextContent("No problems");
@@ -566,7 +537,7 @@ test("an absent config file says it has not been created, then a clean file says
     await expect.element(config).toMatchTextContent("Path copied");
     expect(clipboard.writeText).toHaveBeenLastCalledWith(path);
 
-    await writeConfig('[tasks]\nagent = "pi"\n');
+    await writeConfig({ tasks: { agent: "pi" } });
     await vi.waitFor(() => expect(client.config.getSnapshot().exists).toBe(true));
     await expect.element(config).toMatchTextContent("No problems");
     await expect.element(config).not.toMatchTextContent("has not been created");
@@ -577,34 +548,9 @@ test("an absent config file says it has not been created, then a clean file says
   }
 });
 
-test("a daemon without the exists field says existence is unknown", async () => {
-  const clipboard = stubClipboard(async () => undefined);
-  try {
-    const snapshot = configFileSnapshot();
-    await render(
-      <KeymapProvider config={snapshot}>
-        <DiagnosticsSection />
-      </KeymapProvider>,
-    );
-
-    await expect.element(page.getByText("Existence unknown")).toBeVisible();
-    await expect
-      .element(page.getByText("This server does not report whether the config file exists"))
-      .toBeVisible();
-    await expect.element(page.getByText("No problems", { exact: true })).not.toBeInTheDocument();
-    await expect.element(page.getByText(/has not been created/)).not.toBeInTheDocument();
-    await expect.element(page.getByText(snapshot.path, { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Copy config path" }).click();
-    await expect.element(page.getByText("Path copied")).toBeVisible();
-    expect(clipboard.writeText).toHaveBeenLastCalledWith(snapshot.path);
-  } finally {
-    clipboard.restore();
-  }
-});
-
 test("a problem at the profiles table itself is shown, not only per-profile paths", async () => {
   const client = newClient();
-  await writeConfig('[profiles."bad id"]\nname = "P"\nagent = "claude"\n');
+  await writeConfig({ profiles: { "bad id": { name: "P", agent: "claude" } } });
   await renderSettings(client);
   await vi.waitFor(() => expect(client.config.getSnapshot().problems).toHaveLength(1));
 
@@ -620,13 +566,16 @@ test("config changes update the surface while it stays open", async () => {
   await renderSettings(client);
   await vi.waitFor(() => expect(client.config.getSnapshot().profiles).toHaveLength(3));
 
-  await writeConfig(`
-[profiles.live]
-name = "Live profile"
-agent = "pi"
-model = "anthropic/claude-sonnet-4:high"
-provider = "anthropic"
-`);
+  await writeConfig({
+    profiles: {
+      live: {
+        name: "Live profile",
+        agent: "pi",
+        model: "anthropic/claude-sonnet-4:high",
+        provider: "anthropic",
+      },
+    },
+  });
   await vi.waitFor(() => expect(client.config.getSnapshot().profiles[0]?.id).toBe("live"));
 
   const profiles = await section("Profiles");
@@ -684,7 +633,7 @@ test("the sidebar entry opens settings; Escape and Back return to the same task 
 
 test("a dirty Models draft refuses X and Escape until Keep editing or Discard", async () => {
   const client = newClient();
-  await writeConfig('[tasks]\nagent = "pi"\n');
+  await writeConfig({ tasks: { agent: "pi" } });
   const { rendered } = await appWithTaskViaApi(client, "Dirty settings");
   await settingsButton().click();
   await expect.element(settingsHeading()).toBeVisible();
@@ -735,7 +684,7 @@ test("a dirty Models draft refuses X and Escape until Keep editing or Discard", 
 
 test("a dirty Models draft refuses browser Back at /settings until Keep editing or Discard", async () => {
   const client = newClient();
-  await writeConfig('[tasks]\nagent = "pi"\n');
+  await writeConfig({ tasks: { agent: "pi" } });
   const { history, restore } = await renderHashApp(client, ["/", "/settings"]);
   try {
     await expect.element(settingsHeading()).toBeVisible();
@@ -766,7 +715,7 @@ test("a dirty Models draft refuses browser Back at /settings until Keep editing 
 
 test("a dirty Models draft refuses browser Forward and stays at /settings", async () => {
   const client = newClient();
-  await writeConfig('[tasks]\nagent = "pi"\n');
+  await writeConfig({ tasks: { agent: "pi" } });
   const { history, restore } = await renderHashApp(client, ["/settings", "/"]);
   try {
     history.back();
@@ -787,7 +736,7 @@ test("a dirty Models draft refuses browser Forward and stays at /settings", asyn
 async function assertBrowserCreatedForward(width: number, height: number) {
   await page.viewport(width, height);
   const client = newClient();
-  await writeConfig('[tasks]\nagent = "pi"\n');
+  await writeConfig({ tasks: { agent: "pi" } });
   const { history, restore, unmount } = await renderBrowserEntryApp(client);
   let finalHash = "";
   try {
@@ -867,7 +816,7 @@ test("a browser-created Forward entry keeps /settings on Keep editing at 1024 an
 
 test("a close request during an in-flight save is refused and keeps the draft", async () => {
   const client = newClient();
-  await writeConfig('[tasks]\nagent = "pi"\n');
+  await writeConfig({ tasks: { agent: "pi" } });
   const { history, restore } = await renderHashApp(client, ["/", "/settings"]);
   try {
     await expect.element(settingsHeading()).toBeVisible();
@@ -919,7 +868,7 @@ test("a close request during an in-flight save is refused and keeps the draft", 
 
 test("a failed save leaves no held history close and no discard confirm", async () => {
   const client = newClient();
-  await writeConfig('[tasks]\nagent = "pi"\n');
+  await writeConfig({ tasks: { agent: "pi" } });
   const { history, restore } = await renderHashApp(client, ["/", "/settings"]);
   try {
     await expect.element(settingsHeading()).toBeVisible();
@@ -993,7 +942,7 @@ test("settings preserve a draft and its caret, pause background keys and keep ap
 test("the settings action is a configurable key, never a hardcoded chord", async () => {
   const client = newClient();
   await render(<App client={client} />);
-  await writeConfig('[keys.bindings]\nsettings = "z"\n');
+  await writeConfig({ keys: { bindings: { settings: "z" } } });
   await vi.waitFor(() =>
     expect(client.config.getSnapshot().config.keys.bindings["settings"]).toBe("z"),
   );
@@ -1453,4 +1402,22 @@ test("prefix space opens the palette over Settings and Escape returns to the Set
   await expect.element(palette).not.toBeInTheDocument();
   await expect.element(settingsHeading()).toBeVisible();
   await expect.element(opener).toHaveFocus();
+});
+
+test("server and keymap problems appear together in Diagnostics and Keyboard", async () => {
+  const client = newClient();
+  await writeConfig({
+    snooze: { presets: ["not a wake time"] },
+    keys: { bindings: { "new-terminal": "hyper+q" } },
+  });
+  await renderSettings(client);
+  await vi.waitFor(() => expect(client.config.getSnapshot().problems).toHaveLength(2));
+
+  const diagnostics = await section("Diagnostics");
+  await expect.element(diagnostics).toMatchTextContent("Problems (2)");
+  await expect.element(diagnostics).toMatchTextContent("snooze.presets.0");
+  await expect.element(diagnostics).toMatchTextContent("keys.bindings.new-terminal");
+
+  const keys = await section("Keyboard");
+  await expect.element(keys).toMatchTextContent('unknown modifier "hyper" in "hyper+q"');
 });

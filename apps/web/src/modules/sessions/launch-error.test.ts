@@ -26,6 +26,16 @@ test("each typed launch refusal becomes a sentence with names, never values", ()
   expect(describeLaunchError(defined("LAUNCH_ENV_RESERVED", { name: "HOME" }))).toBe(
     "A profile may not set HOME.",
   );
+  expect(
+    describeLaunchError(
+      defined("LAUNCH_SECRET_MISSING", { profileId: "p", secretRef: "work-key" }),
+    ),
+  ).toBe('The server has no stored secret work-key for profile "p".');
+  expect(
+    describeLaunchError(
+      defined("LAUNCH_SECRET_MISSING", { profileId: null, secretRef: "work-key" }),
+    ),
+  ).toBe("The server has no stored secret work-key.");
   // The composer and the agent picker call this first, so this copy is the sentence users see.
   expect(describeLaunchError(defined("AGENT_DISABLED", { kind: "claude" }))).toBe(
     "The claude agent is disabled in the config file. Choose another agent.",

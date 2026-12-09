@@ -13,7 +13,7 @@ import { SettingsCard, SettingsNote, SettingsRow } from "./settings-primitives.t
 const TAB_POSITIONS = ["top", "bottom"] as const;
 const TAB_LABELS = { top: "Top", bottom: "Bottom" } as const;
 
-/** Device-only presentation settings; these never rewrite server-owned config.toml. */
+/** Device-only presentation settings; they never touch the server-owned settings.json. */
 export function AppearanceSection() {
   const { appearance, setScale, setTabPosition } = useAppearance();
   return (
@@ -86,7 +86,7 @@ export function AppearanceSection() {
           }
         />
       </SettingsCard>
-      <SettingsNote>Appearance is stored in this browser, not in config.toml</SettingsNote>
+      <SettingsNote>Appearance is stored in this browser, not in settings.json</SettingsNote>
     </>
   );
 }

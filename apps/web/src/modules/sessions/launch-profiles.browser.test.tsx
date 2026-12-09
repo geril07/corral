@@ -15,24 +15,23 @@ const { newClient } = realServerClients();
 
 const stoppedPane = () => page.getByRole("region", { name: /^(?:stopped|failed) session$/ });
 
-const PROFILES = `
-[profiles.claude-gateway]
-name = "Claude gateway"
-agent = "claude"
-model = "claude-sonnet-4-5"
+const PROFILES = {
+  profiles: {
+    "claude-gateway": { name: "Claude gateway", agent: "claude", model: "claude-sonnet-4-5" },
+    "opencode-team": { name: "OpenCode team", agent: "opencode" },
+  },
+};
 
-[profiles.opencode-team]
-name = "OpenCode team"
-agent = "opencode"
-`;
-
-const ENV_PROFILE = `
-[profiles.claude-env]
-name = "Claude env"
-agent = "claude"
-model = "claude-sonnet-4-5"
-env = [{ targetName = "ANTHROPIC_AUTH_TOKEN", fromEnv = "PROFILE_MISSING_TOKEN" }]
-`;
+const ENV_PROFILE = {
+  profiles: {
+    "claude-env": {
+      name: "Claude env",
+      agent: "claude",
+      model: "claude-sonnet-4-5",
+      env: [{ targetName: "ANTHROPIC_AUTH_TOKEN", fromEnv: "PROFILE_MISSING_TOKEN" }],
+    },
+  },
+};
 
 const restoredEnv: [string, string | null][] = [];
 async function withServerEnv(name: string, value: string | null) {
@@ -45,8 +44,8 @@ afterEach(async () => {
   }
 });
 
-async function applyConfig(client: CorralClient, text: string, profiles: number) {
-  await writeConfig(text);
+async function applyConfig(client: CorralClient, value: object, profiles: number) {
+  await writeConfig(value);
   await vi.waitFor(() => expect(client.config.getSnapshot().profiles).toHaveLength(profiles));
 }
 
@@ -84,7 +83,11 @@ test("a revision pinned before a config edit is refused by the real RPC with no 
 
   await applyConfig(
     client,
-    '[profiles.claude-gateway]\nname = "Claude gateway"\nagent = "claude"\nmodel = "claude-haiku-4"\n',
+    {
+      profiles: {
+        "claude-gateway": { name: "Claude gateway", agent: "claude", model: "claude-haiku-4" },
+      },
+    },
     1,
   );
   const revisionB = client.config
@@ -202,7 +205,7 @@ test("the live picker follows model-specific thinking and refuses another agent"
   const { client, project } = await appWithProject(newClient());
   await applyConfig(
     client,
-    '[profiles.pi-work]\nname = "pi work"\nagent = "pi"\nmodel = "stub-1"\n',
+    { profiles: { "pi-work": { name: "pi work", agent: "pi", model: "stub-1" } } },
     1,
   );
   const task = await client.connection.api.tasks.create({

@@ -1,8 +1,6 @@
+import { ACTION_IDS, DIRECT_ACTION_IDS, DIRECT_ACTION_LABELS } from "@corral/client/resolve-keymap";
 import {
-  ActionId,
   AgentKind,
-  DIRECT_ACTION_LABELS,
-  DirectActionId,
   taskSettingsFor,
   type ClientConfig,
   type LaunchProfile,
@@ -76,7 +74,7 @@ export function searchSettings(
     .map(({ item }) => item);
 }
 
-const ACTION_ITEMS: readonly SettingsSearchItem[] = ActionId.options.map((action) => ({
+const ACTION_ITEMS: readonly SettingsSearchItem[] = ACTION_IDS.map((action) => ({
   id: `settings-keyboard-binding-${action}`,
   title: ACTION_LABELS[action],
   section: "keyboard",
@@ -84,7 +82,7 @@ const ACTION_ITEMS: readonly SettingsSearchItem[] = ActionId.options.map((action
   secondary: true,
 }));
 
-const DIRECT_ITEMS: readonly SettingsSearchItem[] = DirectActionId.options.map((action) => ({
+const DIRECT_ITEMS: readonly SettingsSearchItem[] = DIRECT_ACTION_IDS.map((action) => ({
   id: `settings-keyboard-direct-${action}`,
   title: DIRECT_ACTION_LABELS[action],
   section: "keyboard",
@@ -224,7 +222,7 @@ const AUTHORED_ITEMS: readonly SettingsSearchItem[] = [
     id: "settings-diagnostics-path",
     title: "Config file path",
     section: "diagnostics",
-    aliases: ["config.toml", "location", "copy"],
+    aliases: ["settings.json", "location", "copy"],
   },
   {
     id: "settings-diagnostics-problems",

@@ -33,13 +33,14 @@ import {
   type CodexSessionWatch,
 } from "../agents/codex-sessions.ts";
 import { isExecutable } from "../agents/executable-lookup.ts";
-import { isReservedEnvName, resolveEnvRefs, ReservedEnvRefError } from "../agents/launch-env.ts";
+import { applyLaunchEnv, resolveLaunchEnv } from "../agents/launch-env.ts";
 import { ChangeFeed } from "../changes/change-feed.ts";
 import type { ConfigWatcher } from "../config/config-watcher.ts";
 import type { ModelCatalogService } from "../models/model-catalog.ts";
 import { isInsideResolved, workspaceExists } from "../files/file-access.ts";
 import { WorkspaceMissingError } from "../files/errors.ts";
 import { newId } from "../storage/ids.ts";
+import type { SecretReader } from "../secrets/secret-store.ts";
 import { TaskNotFoundError } from "../tasks/errors.ts";
 import { SerialQueue } from "../tasks/serial-queue.ts";
 import type { TaskStore } from "../tasks/task-store.ts";
@@ -179,6 +180,10 @@ export class SessionService {
   readonly #codexServers: CodexServers;
   /** The current config, for the instance a new session names; never read to resume one. */
   readonly #config: Pick<ConfigWatcher, "state" | "resolveInstance">;
+  /** Where a saved snapshot's `secretRef` entries resolve on every launch and restart. */
+  readonly #secrets: SecretReader;
+  /** The home a native root's leading `~` names; production uses the user's home. */
+  readonly #home: string;
   readonly #modelCatalog: Pick<ModelCatalogService, "catalog"> | undefined;
   readonly #taskEvents: SessionTasks;
   // Kept after the process is gone: a `done` or `error` outlives it. Not persisted.
@@ -221,6 +226,10 @@ export class SessionService {
     codexServers: CodexServers;
     /** The current config, for the instance a new session names. Never read to resume one. */
     config: Pick<ConfigWatcher, "state" | "resolveInstance">;
+    /** The host's secret store; a launch resolves its saved `secretRef` entries through it. */
+    secrets: SecretReader;
+    /** The home a native root's leading `~` names; defaults to the server user's home. */
+    home?: string;
     modelCatalog?: Pick<ModelCatalogService, "catalog">;
     /** Told when a removal took a task's primary session away, so the task feed republishes it. */
     taskEvents: SessionTasks;
@@ -240,6 +249,8 @@ export class SessionService {
     this.#openCodeServers = options.openCodeServers;
     this.#codexServers = options.codexServers;
     this.#config = options.config;
+    this.#secrets = options.secrets;
+    this.#home = options.home ?? homedir();
     this.#tools = options.tools;
     this.#modelCatalog = options.modelCatalog;
   }
@@ -505,14 +516,13 @@ export class SessionService {
   }
 
   /**
-   * The private launch data of a NEW session: the instance's executable and argv and its literal
-   * environment values, captured now so an edit, disable or deletion cannot move a later restart.
-   * The public snapshot stays names-only; nothing here is ever sent to a client.
+   * The private launch data of a NEW session: the instance's executable and argv, captured now so
+   * an edit, disable or deletion cannot move a later restart. Environment entries stay in the
+   * public snapshot as names and resolve fresh on every launch; nothing here is sent to a client.
    */
   #newLaunchSpec(kind: AgentKind, profile: LaunchProfile | undefined): PrivateLaunchSpec {
     let command: string;
     let args: string[] = [];
-    let literalEnv: PrivateLaunchSpec["literalEnv"] = [];
     if (profile !== undefined) {
       // A disabled instance is not offered; a new launch names it only by a direct RPC call.
       // Checked before resolution: a disabled instance with an unavailable reference is still a
@@ -525,16 +535,12 @@ export class SessionService {
       if (!instance.enabled) throw new LaunchInstanceDisabledError(profile.id, kind);
       command = instance.command;
       args = [...instance.args];
-      literalEnv = (profile.literalEnvNames ?? []).flatMap((targetName) => {
-        const value = instance.env[targetName];
-        return value === undefined ? [] : [{ targetName, value }];
-      });
     } else {
       command = agentCommand(this.#config.state().config, kind);
     }
     const problem = instanceLaunchArgsProblem(kind, args);
     if (problem !== undefined) throw new LaunchArgsUnsupportedError(kind, problem);
-    return { instanceId: profile?.id ?? null, command, args, literalEnv };
+    return { instanceId: profile?.id ?? null, command, args };
   }
 
   /**
@@ -750,11 +756,11 @@ export class SessionService {
     // Structured chat resumes the conversation Corral stored. The TUI can be showing another one
     // after /resume, and retiring that PTY would hand chat to a conversation the user left.
     if (stored.kind === "opencode") {
-      const target = this.terminalChatTarget(stored.id);
+      const terminalTarget = this.terminalChatTarget(stored.id);
       if (
         stored.agentSessionId === null ||
-        target?.kind !== "available" ||
-        target.conversationId !== stored.agentSessionId
+        terminalTarget?.kind !== "available" ||
+        terminalTarget.conversationId !== stored.agentSessionId
       )
         throw new SessionViewBusyError(
           "The terminal is showing a different conversation, or its route is not confirmed. Continue in the terminal.",
@@ -1164,34 +1170,24 @@ export class SessionService {
   }
 
   /**
-   * The effective environment of one launch: the server's own, the snapshot's resolved references
-   * and the captured literal values, then the server-owned `CORRAL_*` variables, which win over
-   * all of them. A missing reference fails here, before anything is spawned. Nothing is written to
-   * `process.env`; an instance's environment lives only in the copy handed to its child.
+   * The effective environment of one launch: the server's own with the snapshot's entries resolved
+   * fresh against the server environment and the secret store. `CORRAL_*` variables win over all of
+   * them. A missing reference fails here, before anything is spawned, even after the originating
+   * profile was edited, disabled or deleted. Nothing is written to `process.env`; an instance's
+   * environment lives only in the copy handed to its child.
    */
-  #launchEnv(
-    stored: StoredSession,
-    spec: PrivateLaunchSpec | null,
-  ): { env: Record<string, string>; sensitiveValues: string[] } {
-    const env = stringEnv({ ...process.env });
-    const referenced = resolveEnvRefs(
+  #launchEnv(stored: StoredSession): { env: Record<string, string>; sensitiveValues: string[] } {
+    const resolved = resolveLaunchEnv(
       stored.launch?.env ?? [],
       process.env,
+      this.#secrets,
       stored.launch?.profile?.id ?? null,
+      this.#home,
     );
-    const literal: Record<string, string> = {};
-    for (const entry of spec?.literalEnv ?? []) {
-      // A snapshot written by an older or hand-edited build is filtered again, not trusted.
-      if (isReservedEnvName(entry.targetName)) throw new ReservedEnvRefError(entry.targetName);
-      literal[entry.targetName] = expandNativeRoot(entry.targetName, entry.value);
-    }
-    for (const [name, value] of Object.entries(referenced)) {
-      referenced[name] = expandNativeRoot(name, value);
-    }
-    Object.assign(env, referenced, literal);
+    const { env, sensitiveValues } = applyLaunchEnv(process.env, resolved);
     env["CORRAL_SESSION_ID"] = stored.id;
     env["CORRAL_TASK_ID"] = stored.taskId;
-    return { env, sensitiveValues: [...Object.values(referenced), ...Object.values(literal)] };
+    return { env, sensitiveValues };
   }
 
   /**
@@ -1217,7 +1213,6 @@ export class SessionService {
       instanceId: null,
       command: agentCommand(this.#config.state().config, kind),
       args: [],
-      literalEnv: [],
     };
   }
 
@@ -1268,7 +1263,7 @@ export class SessionService {
     const spec = this.#launchSpec(stored, privateLaunch);
     const statusToken = newStatusToken();
     const tuiIdentityToken = newStatusToken();
-    const { env, sensitiveValues } = this.#launchEnv(stored, spec);
+    const { env, sensitiveValues } = this.#launchEnv(stored);
     // Registered before the process exists, so its first tool call finds an identity. Only the
     // agents wired to receive a scoped credential get one; a lease left on a kind with no
     // integration would be an unused secret.
@@ -1863,22 +1858,4 @@ function terminalBinding(
 /** The same, for the per-session Codex app-server the two legs of one session share. */
 function codexOwner(leg: "chat" | "terminal", sessionId: string): string {
   return `${leg}:${sessionId}`;
-}
-
-function stringEnv(env: Record<string, string | undefined>): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-  );
-}
-
-/** The three native roots whose leading `~` names the server home, expanded exactly as resolution does. */
-const NATIVE_ROOTS: ReadonlySet<string> = new Set([
-  "CLAUDE_CONFIG_DIR",
-  "CODEX_HOME",
-  "PI_CODING_AGENT_DIR",
-]);
-
-function expandNativeRoot(name: string, value: string): string {
-  if (!NATIVE_ROOTS.has(name.toUpperCase())) return value;
-  return value === "~" || value.startsWith("~/") ? homedir() + value.slice(1) : value;
 }

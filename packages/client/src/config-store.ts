@@ -1,17 +1,12 @@
 import {
-  ActionId,
-  DEFAULT_BINDINGS,
-  DEFAULT_DIRECT_BINDINGS,
-  DirectActionId,
-  defaultAgentSettings,
   defaultClientConfig,
-  defaultEditorSetting,
   type AgentAvailability,
   type ClientConfig,
   type ConfigProblem,
   type ConfigState,
   type LaunchProfile,
 } from "@corral/protocol/config";
+import { resolveKeymap, type KeymapHostKind, type ResolvedKeymap } from "./resolve-keymap.ts";
 import type { RpcConnection } from "./rpc-connection.ts";
 import { createWatchStore, type WatchStore } from "./watch-store.ts";
 
@@ -20,58 +15,47 @@ export interface ConfigSnapshot {
   loaded: boolean;
   /** Absolute path of the file the server reads. */
   path: string;
-  /**
-   * Whether the file exists; undefined before the first state and for a daemon from before the
-   * field, which does not report it.
-   */
-  exists: boolean | undefined;
+  /** Whether the file exists; false until the first state and when the file is missing. */
+  exists: boolean;
+  /** SHA-256 of the raw file bytes; empty until the first state. */
+  revision: string;
   config: ClientConfig;
+  /** The config's raw key overrides resolved against the client's defaults, for this host. */
+  keymap: ResolvedKeymap;
   /** Valid profiles only; an invalid profile is dropped whole and reported in `problems`. */
   profiles: readonly LaunchProfile[];
   /** What the server host has for each agent: found on the machine, and a chat driver or not. */
   agents: readonly AgentAvailability[];
+  /** The server's problems and the client's keymap problems, in that order. */
   problems: readonly ConfigProblem[];
 }
 
 export type ConfigStore = WatchStore<ConfigSnapshot>;
 
-/**
- * The wire config as this client understands it. A daemon from before a table sends none of it —
- * `[agents]` before B5, `[editor]` before C5 — and one from before an action sends an exhaustive
- * bindings record without it; nothing parses `ConfigState` on the client (oRPC validates no
- * outputs), so the defaults the schema comments promise are applied here, once, for every later
- * consumer. Each `??` is that promise: the daemon's own fallback is the same value.
- */
-function normalizeConfig(config: ClientConfig): ClientConfig {
-  const bindings: Record<ActionId, string | null> = { ...DEFAULT_BINDINGS };
-  for (const action of ActionId.options) {
-    const chord = config.keys?.bindings?.[action];
-    if (chord !== undefined) bindings[action] = chord;
-  }
-  const direct: Record<DirectActionId, string | null> = { ...DEFAULT_DIRECT_BINDINGS };
-  for (const action of DirectActionId.options) {
-    const chord = config.keys?.direct?.[action];
-    if (chord !== undefined) direct[action] = chord;
-  }
-  return {
-    ...config,
-    agents: config.agents ?? defaultAgentSettings(),
-    editor: config.editor ?? defaultEditorSetting(),
-    keys: { prefix: config.keys?.prefix ?? "", bindings, direct },
-  };
+export interface ConfigStoreOptions {
+  /** Which client resolves browser-owned warnings; a browser when the host is unknown. */
+  host?: KeymapHostKind | undefined;
 }
 
 /** Follows `config.watch`: the state now and after every change of the file on disk. */
-export function createConfigStore(connection: RpcConnection): ConfigStore {
+export function createConfigStore(
+  connection: RpcConnection,
+  options: ConfigStoreOptions = {},
+): ConfigStore {
+  const host = options.host ?? "browser";
+  // The data dir is only known to the server; nothing renders these values before `loaded`.
+  const defaultConfig = defaultClientConfig("");
+  const defaultKeymap = resolveKeymap(defaultConfig.keys, { host });
   const initial: ConfigSnapshot = {
     loaded: false,
     path: "",
-    exists: undefined,
-    // The data dir is only known to the server; nothing renders these values before `loaded`.
-    config: defaultClientConfig(""),
+    exists: false,
+    revision: "",
+    config: defaultConfig,
+    keymap: defaultKeymap,
     profiles: [],
     agents: [],
-    problems: [],
+    problems: defaultKeymap.problems,
   };
   return createWatchStore<ConfigState, ConfigSnapshot>(connection, {
     name: "config.watch",
@@ -84,17 +68,20 @@ export function createConfigStore(connection: RpcConnection): ConfigStore {
         for await (const state of states) yield [state];
       })();
     },
-    toSnapshot: ([state]) =>
-      state
-        ? {
-            loaded: true,
-            path: state.path,
-            exists: state.exists,
-            config: normalizeConfig(state.config),
-            profiles: state.profiles ?? [],
-            agents: state.agents ?? [],
-            problems: state.problems ?? [],
-          }
-        : initial,
+    toSnapshot: ([state]) => {
+      if (!state) return initial;
+      const keymap = resolveKeymap(state.config.keys, { host });
+      return {
+        loaded: true,
+        path: state.path,
+        exists: state.exists,
+        revision: state.revision,
+        config: state.config,
+        keymap,
+        profiles: state.profiles,
+        agents: state.agents,
+        problems: [...state.problems, ...keymap.problems],
+      };
+    },
   });
 }

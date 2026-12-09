@@ -22,7 +22,7 @@ test("an agent session is started, stopped and restarted, and a running one come
   launchApp,
   stateDir,
 }) => {
-  writeConfig(stateDir, '[tasks]\nview = "terminal"\n');
+  writeConfig(stateDir, { tasks: { view: "terminal" } });
   const repo = createRepo(stateDir);
   const first = await launchApp();
   const window = await openedWindow(first);
@@ -134,7 +134,7 @@ test("two sessions of one task are tabs that switch by click and by key", async 
   launchApp,
   stateDir,
 }) => {
-  writeConfig(stateDir, '[tasks]\nview = "terminal"\n');
+  writeConfig(stateDir, { tasks: { view: "terminal" } });
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
   // The window takes keys only once the workspace has loaded.
@@ -178,7 +178,7 @@ test("dragging and expanding groups keeps the agent and shell alive", async ({
   launchApp,
   stateDir,
 }) => {
-  writeConfig(stateDir, '[tasks]\nview = "terminal"\n');
+  writeConfig(stateDir, { tasks: { view: "terminal" } });
   const window = await openedWindow(await launchApp());
   await addProject(window, createRepo(stateDir));
   await createTerminalTask(window, "Movable tabs");

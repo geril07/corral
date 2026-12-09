@@ -1528,8 +1528,13 @@ async function finishTurn(chat: Follow, api: Api, sessionId: string): Promise<vo
 async function configureProfiles(): Promise<void> {
   await mkdir(server.configDir, { recursive: true });
   await writeFile(
-    join(server.configDir, "config.toml"),
-    `[profiles.pi-one]\nname = "Pi One"\nagent = "pi"\n\n[profiles.pi-two]\nname = "Pi Two"\nagent = "pi"\n`,
+    join(server.configDir, "settings.json"),
+    JSON.stringify({
+      profiles: {
+        "pi-one": { name: "Pi One", agent: "pi" },
+        "pi-two": { name: "Pi Two", agent: "pi" },
+      },
+    }),
   );
   const updates = await (await server.rpc()).config.watch();
   try {

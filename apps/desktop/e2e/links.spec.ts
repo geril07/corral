@@ -8,6 +8,7 @@ import {
   openedWindow,
   promptField,
   unwrappedScreenText,
+  writeConfig,
 } from "./app-helpers.ts";
 import { test } from "./fixtures.ts";
 
@@ -16,7 +17,7 @@ const documentOf = (url: string) => url.split("#")[0];
 
 /**
  * Local links in chat, in the desktop app where the OS browser is the answer for a web link: the
- * fake pi names a workspace path with a line and an ordinary URL, `[editor]` runs `/bin/echo` so the
+ * fake pi names a workspace path with a line and an ordinary URL, `editor` runs `/bin/echo` so the
  * terminal shows the argv it was given, and `shell.openExternal` is recorded in the main process.
  */
 test("a file link opens the editor at its line and a web link goes to the OS browser", async ({
@@ -27,11 +28,10 @@ test("a file link opens the editor at its line and a web link goes to the OS bro
   mkdirSync(path.join(repo, "src"));
   writeFileSync(path.join(repo, "src", "app.ts"), "const answer = 42;\n");
   // The server reads this at startup: the editor is the echo builtin, whose output is its argv.
-  mkdirSync(path.join(stateDir, "config"), { recursive: true });
-  writeFileSync(
-    path.join(stateDir, "config", "config.toml"),
-    '[tasks]\nagent = "pi"\nview = "chat"\n[editor]\ncommand = "/bin/echo {file}:{line}"\n',
-  );
+  writeConfig(stateDir, {
+    tasks: { agent: "pi", view: "chat" },
+    editor: { command: "/bin/echo {file}:{line}" },
+  });
 
   const app = await launchApp({ FAKE_PI_RPC: "links" });
   const window = await openedWindow(app);

@@ -159,7 +159,7 @@ async function laneWith(text: string, prepare?: (repo: string) => Promise<void>)
 }
 
 test("a resolved path is a link that opens the editor; an unresolved one stays text", async () => {
-  await writeConfig(`[editor]\ncommand = "/bin/cat {file}"\n`);
+  await writeConfig({ editor: { command: "/bin/cat {file}" } });
   const { real, repo, task } = await laneWith(
     "Look at src/app.ts:3 and src/missing.ts, then done.",
     (root) => writeRepoFile(root, "src/app.ts", { text: "const answer = 42;\n" }),
@@ -205,7 +205,7 @@ test("a resolved path is a link that opens the editor; an unresolved one stays t
 });
 
 test("an explicit Markdown link to a workspace path opens the editor", async () => {
-  await writeConfig(`[editor]\ncommand = "/bin/cat {file}"\n`);
+  await writeConfig({ editor: { command: "/bin/cat {file}" } });
   const { real, repo } = await laneWith("See [the file](src/app.ts:3) for it.", (root) =>
     writeRepoFile(root, "src/app.ts", { text: "const answer = 42;\n" }),
   );

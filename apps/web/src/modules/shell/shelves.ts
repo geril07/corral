@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { DEVICE_GLOBAL_KEYS } from "../../common/storage-keys.ts";
 
 /**
  * A sidebar shelf is collapsed until the user opens it; the one device-local fact it owns. The
@@ -47,13 +48,13 @@ function useShelf(key: string): Shelf {
   return { expanded, toggle };
 }
 
-const SETTLED_SHELF_KEY = "corral.sidebar-shelf";
+const SETTLED_SHELF_KEY = DEVICE_GLOBAL_KEYS.sidebarShelf;
 
 export function useSettledShelf(): Shelf {
   return useShelf(SETTLED_SHELF_KEY);
 }
 
-const SNOOZED_SHELF_KEY = "corral.sidebar-snoozed-shelf";
+const SNOOZED_SHELF_KEY = DEVICE_GLOBAL_KEYS.sidebarSnoozedShelf;
 
 export function useSnoozedShelf(): Shelf {
   return useShelf(SNOOZED_SHELF_KEY);

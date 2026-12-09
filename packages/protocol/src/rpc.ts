@@ -10,9 +10,10 @@ import {
   ChatStreamMessage,
   ChatVariantChoice,
 } from "./chat.ts";
-import { AgentKind, EnvRef, TaskView, configContract } from "./config.ts";
+import { AgentKind, EnvEntry, TaskView, configContract } from "./config.ts";
 import { Label } from "./label.ts";
 import { modelsContract } from "./models.ts";
+import { secretsContract } from "./secrets.ts";
 
 /** Control channel, served at `RPC_PATH` over WebSocket with oRPC. Terminal bytes go elsewhere. */
 export const RPC_PATH = "/rpc";
@@ -409,7 +410,7 @@ export const TaskAgent = z.object({
   expectedModel: ChatModelRef.optional(),
   thinking: ChatLaunchThinking.optional(),
   /**
-   * How the primary session opens. Omitted takes the project's configured view (`[tasks] view`,
+   * How the primary session opens. Omitted takes the project's configured view (`tasks.view`,
    * overridable per project); a `chat` view the agent has no driver for opens in the terminal.
    */
   view: SessionView.optional(),
@@ -529,10 +530,10 @@ export type AgentStatus = z.infer<typeof AgentStatus>;
 
 /**
  * The nonsecret launch choices a session was started with. Persisted and never re-read from the
- * config file, so editing or deleting a profile does not change an existing conversation.
- * Environment entries are names only; their values are resolved from the server environment
- * again on every launch. Literal instance values and the resolved executable/argv live in a
- * private server-side launch spec and never appear here.
+ * settings file, so editing or deleting a profile does not change an existing conversation.
+ * Environment entries are names only; their values are resolved from the server environment or
+ * the secret store again on every launch. The resolved executable/argv live in a private
+ * server-side launch spec and never appear here.
  */
 export const LaunchSnapshot = z.object({
   kind: AgentKind,
@@ -541,7 +542,7 @@ export const LaunchSnapshot = z.object({
   model: z.string().nullable(),
   provider: z.string().nullable(),
   expectedModel: ChatModelRef.optional(),
-  env: z.array(EnvRef),
+  env: z.array(EnvEntry),
 });
 export type LaunchSnapshot = z.infer<typeof LaunchSnapshot>;
 
@@ -775,9 +776,14 @@ const launchRefused = {
   LAUNCH_MODEL_INVALID: { data: z.object({ kind: SessionKind }) },
   LAUNCH_ENV_MISSING: { data: z.object({ profileId: z.string().nullable(), name: z.string() }) },
   LAUNCH_ENV_RESERVED: { data: z.object({ name: z.string() }) },
+  /** A `secretRef` entry whose secret is not in the store; the name is not a value. */
+  LAUNCH_SECRET_MISSING: {
+    status: 422,
+    data: z.object({ profileId: z.string().nullable(), secretRef: z.string() }),
+  },
   /** The agent has no driver for the view, or a shell was asked to run as chat. */
   LAUNCH_VIEW_UNSUPPORTED: { data: z.object({ kind: SessionKind, view: SessionView }) },
-  /** `[agents.<kind>].enabled = false`: the agent is not offered, so a new launch is refused. */
+  /** `agents.<kind>.enabled` is false: the agent is not offered, so a new launch is refused. */
   AGENT_DISABLED: { data: z.object({ kind: AgentKind }) },
   /** An unexpected spawn failure; `message` is redacted against referenced environment values. */
   LAUNCH_FAILED: { data: z.object({ kind: SessionKind, message: z.string() }) },
@@ -856,7 +862,7 @@ const fileErrors = {
    * bytes the workspace check never saw.
    */
   FILE_CHANGED: { data: z.object({ path: z.string() }) },
-  /** No `[editor] command`, `$VISUAL` or `$EDITOR` on the server; `reason` is a sentence. */
+  /** No `editor.command`, `$VISUAL` or `$EDITOR` on the server; `reason` is a sentence. */
   EDITOR_UNSET: { data: z.object({ reason: z.string() }) },
   /** The configured editor is not an executable the server can run. */
   EDITOR_NOT_FOUND: { data: z.object({ command: z.string() }) },
@@ -913,6 +919,7 @@ export type ServerInfo = z.infer<typeof ServerInfo>;
 export const contract = {
   models: modelsContract,
   config: configContract,
+  secrets: secretsContract,
   server: {
     info: authenticated.output(ServerInfo),
   },
@@ -977,8 +984,17 @@ export const contract = {
     watch: authenticated.output(eventIterator(z.array(Project))),
   },
   tasks: {
+    /**
+     * Creates the task and, when `agent` is given, its primary session: the same launch refusals
+     * as `sessions.start`, including a `secretRef` whose secret is missing from the store.
+     */
     create: authenticated
-      .errors({ ...projectNotFound, ...gitFailed })
+      .errors({
+        ...projectNotFound,
+        ...gitFailed,
+        AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
+        ...launchRefused,
+      })
       .input(CreateTaskInput)
       .output(Task),
     /**
@@ -1049,7 +1065,7 @@ export const contract = {
     /**
      * Starts a shell or an agent in the task's workspace, in a new terminal or, for `view: "chat"`,
      * as a chat session with a driver. The agent CLI is looked up on the server's `PATH`, unless
-     * `[agents.<kind>].command` names an executable; a disabled agent is refused with
+     * `agents.<kind>.command` names an executable; a disabled agent is refused with
      * `AGENT_DISABLED` and a missing one fails with `AGENT_NOT_FOUND`. A settled task becomes
      * active before the start; its shelf state is metadata, so it never refuses new work.
      *
@@ -1438,7 +1454,7 @@ export const contract = {
       .input(z.object({ scope: FileScope, path: z.string().min(1) }))
       .output(FileBytes),
     /**
-     * Opens a workspace file in the user's editor: `[editor] command`, else `$VISUAL`, else
+     * Opens a workspace file in the user's editor: `editor.command`, else `$VISUAL`, else
      * `$EDITOR`, run as a terminal in the file's source workspace (a terminal editor needs a PTY). A
      * `{line}`/`{column}` placeholder carries the position the message named. The launch is
      * refused with `EDITOR_UNSET` when nothing is configured — the desktop OS opener is not a

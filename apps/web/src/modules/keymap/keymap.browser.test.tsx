@@ -1,8 +1,9 @@
 import type { CorralClient } from "@corral/client/corral-client";
-import { ActionId } from "@corral/protocol/config";
+import { ACTION_IDS } from "@corral/client/resolve-keymap";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
+import { Button } from "../../common/ui/index.ts";
 import { writeConfig } from "../../../test/config-command.ts";
 import { prefixShifted, prefixThen, realServerClients } from "../../../test/real-client.ts";
 import { App } from "../../../test/render-app.tsx";
@@ -13,6 +14,7 @@ import {
   taskWithShell,
 } from "../../../test/task-flows.tsx";
 import { ACTION_LABELS } from "./actions.ts";
+import { usePausedPalette } from "./prefix-mode.ts";
 
 const { newClient } = realServerClients();
 const palette = () => page.getByRole("dialog", { name: "Command palette" });
@@ -34,8 +36,8 @@ async function assertRefused(press: () => Promise<void>, reason: string) {
 }
 
 /** Writes the file and waits until the client has the config the server derived from it. */
-async function applyConfig(client: CorralClient, text: string, applied: () => void) {
-  await writeConfig(text);
+async function applyConfig(client: CorralClient, value: object, applied: () => void) {
+  await writeConfig(value);
   await vi.waitFor(applied);
   await expect.poll(() => client.config.getSnapshot().loaded).toBe(true);
 }
@@ -63,7 +65,7 @@ test("number keys select the n-th session of the current task in the focused gro
 test("a binding for the removed reopen action is reported as an unknown action", async () => {
   const client = newClient();
   await render(<App client={client} />);
-  await applyConfig(client, '[keys.bindings]\nreopen-closed-tab = "shift+q"\n', () =>
+  await applyConfig(client, { keys: { bindings: { "reopen-closed-tab": "shift+q" } } }, () =>
     expect(client.config.getSnapshot().problems).toHaveLength(1),
   );
   expect(client.config.getSnapshot().problems[0]).toMatchObject({
@@ -74,13 +76,13 @@ test("a binding for the removed reopen action is reported as an unknown action",
     'unknown action "reopen-closed-tab"',
   );
   // The removed action is not part of the bindings the client reads, and nothing ran from it.
-  expect(client.config.getSnapshot().config.keys.bindings).not.toHaveProperty("reopen-closed-tab");
+  expect(client.config.getSnapshot().keymap.bindings).not.toHaveProperty("reopen-closed-tab");
 });
 
 test("a binding for the removed changes action is reported as an unknown action", async () => {
   const client = newClient();
   await render(<App client={client} />);
-  await applyConfig(client, '[keys.bindings]\nchanges = "shift+c"\n', () =>
+  await applyConfig(client, { keys: { bindings: { changes: "shift+c" } } }, () =>
     expect(client.config.getSnapshot().problems).toHaveLength(1),
   );
   expect(client.config.getSnapshot().problems[0]).toMatchObject({
@@ -89,13 +91,13 @@ test("a binding for the removed changes action is reported as an unknown action"
   });
   expect(client.config.getSnapshot().problems[0]?.message).toContain('unknown action "changes"');
   // The key is not in the bindings the client reads, so nothing is dispatched from it.
-  expect(client.config.getSnapshot().config.keys.bindings).not.toHaveProperty("changes");
+  expect(client.config.getSnapshot().keymap.bindings).not.toHaveProperty("changes");
 });
 
 test("a config file rebinds an action and the chord follows it", async () => {
   const { client, project } = await appWithProject(newClient());
   await taskWithShell(client, project.id, "Keymap");
-  await applyConfig(client, '[keys.bindings]\nnew-terminal = "a"\n', () =>
+  await applyConfig(client, { keys: { bindings: { "new-terminal": "a" } } }, () =>
     expect(client.config.getSnapshot().config.keys.bindings["new-terminal"]).toBe("a"),
   );
 
@@ -119,7 +121,7 @@ test("the sidebar-list action is rebindable, and a file chord on its default con
   await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
 
   // A chord in the file wins over the default, and the default key then does nothing.
-  await applyConfig(client, '[keys.bindings]\nfocus-sidebar = "y"\n', () =>
+  await applyConfig(client, { keys: { bindings: { "focus-sidebar": "y" } } }, () =>
     expect(client.config.getSnapshot().config.keys.bindings["focus-sidebar"]).toBe("y"),
   );
   await prefixThen("w");
@@ -128,7 +130,7 @@ test("the sidebar-list action is rebindable, and a file chord on its default con
   await expect.element(row).toHaveFocus();
 
   // The default is not a chord the file can take: the explicit entry is dropped and reported.
-  await applyConfig(client, '[keys.bindings]\ntoggle-sidebar = "w"\n', () =>
+  await applyConfig(client, { keys: { bindings: { "toggle-sidebar": "w" } } }, () =>
     expect(client.config.getSnapshot().problems).toHaveLength(1),
   );
   expect(client.config.getSnapshot().problems[0]).toMatchObject({
@@ -142,7 +144,7 @@ test("the sidebar-list action is rebindable, and a file chord on its default con
 test("a config file unbinds an action, whose key then does nothing", async () => {
   const client = newClient();
   await render(<App client={client} />);
-  await applyConfig(client, '[keys.bindings]\nnew-terminal = ""\n', () =>
+  await applyConfig(client, { keys: { bindings: { "new-terminal": "" } } }, () =>
     expect(client.config.getSnapshot().config.keys.bindings["new-terminal"]).toBeNull(),
   );
   await prefixThen("c");
@@ -153,7 +155,7 @@ test("a config file unbinds an action, whose key then does nothing", async () =>
 test("a config file changes the prefix and every action follows it", async () => {
   const { client, project } = await appWithProject(newClient());
   await taskWithShell(client, project.id, "Prefix");
-  await applyConfig(client, '[keys]\nprefix = "ctrl+b"\n', () =>
+  await applyConfig(client, { keys: { prefix: "ctrl+b" } }, () =>
     expect(client.config.getSnapshot().config.keys.prefix).toBe("ctrl+b"),
   );
   await userEvent.keyboard("{Control>}b{/Control}c");
@@ -243,10 +245,10 @@ test("every action is listed, and a disabled row carries the sentence its chord 
   await prefixThen(" ");
 
   const options = palette().getByRole("option").elements();
-  expect(options).toHaveLength(ActionId.options.length);
-  const bindingOf = client.config.getSnapshot().config.keys.bindings;
-  const prefix = client.config.getSnapshot().config.keys.prefix;
-  const observed = ActionId.options.map((action) => {
+  expect(options).toHaveLength(ACTION_IDS.length);
+  const bindingOf = client.config.getSnapshot().keymap.bindings;
+  const prefix = client.config.getSnapshot().keymap.prefix;
+  const observed = ACTION_IDS.map((action) => {
     const label = ACTION_LABELS[action];
     const row = options.find(
       (option) => option.querySelector("[data-palette-label]")?.textContent === label,
@@ -260,9 +262,9 @@ test("every action is listed, and a disabled row carries the sentence its chord 
       chord: row.querySelector("kbd")?.textContent?.trim(),
     };
   });
-  expect(observed.map((row) => row.action)).toEqual([...ActionId.options]);
+  expect(observed.map((row) => row.action)).toEqual([...ACTION_IDS]);
   expect(observed.map((row) => row.chord)).toEqual(
-    ActionId.options.map((action) =>
+    ACTION_IDS.map((action) =>
       bindingOf[action] === null ? "unbound" : `${prefix} ${bindingOf[action]}`,
     ),
   );
@@ -368,4 +370,27 @@ test("the palette's next and previous task rows move the selection", async () =>
   await userEvent.keyboard("previous task");
   await userEvent.keyboard("{Enter}");
   await expect.poll(currentTaskId).toBe(first);
+});
+
+function PausedPaletteHarness({
+  prefix,
+  binding,
+  onOpen,
+}: {
+  prefix: string;
+  binding: string | null;
+  onOpen: () => void;
+}) {
+  usePausedPalette(prefix, binding, onOpen, true);
+  return <Button>paused palette target</Button>;
+}
+
+test("a paused palette with malformed chords mounts and takes no key", async () => {
+  const opened = vi.fn<() => void>();
+  await render(<PausedPaletteHarness prefix="+++" binding="ctrl+notakey" onOpen={opened} />);
+  const target = page.getByRole("button", { name: "paused palette target" });
+  await target.click();
+  await userEvent.keyboard("{Alt>}a{/Alt}");
+  await userEvent.keyboard("{Control>}c{/Control}");
+  expect(opened).not.toHaveBeenCalled();
 });

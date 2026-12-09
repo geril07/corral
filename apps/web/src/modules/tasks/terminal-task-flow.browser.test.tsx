@@ -65,7 +65,7 @@ test("the configured view opens the terminal form for one project and chat for a
     ),
   );
 
-  await writeConfig(`[tasks]\nview = "terminal"\n\n[projects."${chatRepo}"]\nview = "chat"\n`);
+  await writeConfig({ tasks: { view: "terminal" }, projects: { [chatRepo]: { view: "chat" } } });
   await waitForView(client, "terminal");
   await waitForProjectView(client, chatRepo, "chat");
 
@@ -92,7 +92,7 @@ test("the terminal composer orders by saved task history and can switch to a cha
       true,
     ),
   );
-  await writeConfig(`[tasks]\nview = "terminal"\n\n[projects."${chatRepo}"]\nview = "chat"\n`);
+  await writeConfig({ tasks: { view: "terminal" }, projects: { [chatRepo]: { view: "chat" } } });
   await waitForView(client, "terminal");
   await waitForProjectView(client, chatRepo, "chat");
 
@@ -144,9 +144,10 @@ test("moving a written chat draft to a terminal-default project still sends from
       client.projects.getSnapshot().projects.some((each) => each.id === terminalProject.id),
     ).toBe(true),
   );
-  await writeConfig(
-    `[tasks]\nview = "chat"\nagent = "pi"\n\n[projects."${terminalRepo}"]\nview = "terminal"\n`,
-  );
+  await writeConfig({
+    tasks: { view: "chat", agent: "pi" },
+    projects: { [terminalRepo]: { view: "terminal" } },
+  });
   await waitForProjectView(client, terminalRepo, "terminal");
 
   await openForProject(project.name);
@@ -173,7 +174,7 @@ test("a terminal task creates without a prompt while chat capabilities never loa
   const base = newClient();
   const client = awaitingChatCapabilities(base);
   const { project, rendered: screen } = await appWithProject(client);
-  await writeConfig(`[tasks]\nview = "terminal"\nagent = "pi"\n`);
+  await writeConfig({ tasks: { view: "terminal", agent: "pi" } });
   await waitForView(client, "terminal");
   const before = (await agentLaunches()).length;
 
@@ -207,7 +208,7 @@ test("a terminal task creates without a prompt while chat capabilities never loa
 
 test("the terminal form honors a title, a branch and a worktree directory independently", async () => {
   const { client, project, rendered: screen } = await appWithProject(newClient());
-  await writeConfig(`[tasks]\nview = "terminal"\n`);
+  await writeConfig({ tasks: { view: "terminal" } });
   await waitForView(client, "terminal");
 
   await openForProject(project.name);
@@ -252,7 +253,7 @@ test("the terminal form honors a title, a branch and a worktree directory indepe
 
 test("two unnamed common-checkout terminal tasks show distinct sidebar labels", async () => {
   const { client, project, repo, rendered: screen } = await appWithProject(newClient());
-  await writeConfig(`[tasks]\nview = "terminal"\n`);
+  await writeConfig({ tasks: { view: "terminal" } });
   await waitForView(client, "terminal");
 
   await openForProject(project.name);

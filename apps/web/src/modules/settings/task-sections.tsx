@@ -19,7 +19,7 @@ export function TaskDefaultsSection() {
   );
 }
 
-/** `[naming]`, and the note that an empty section means seed titles only. */
+/** `naming`, and the note that an empty entry means seed titles only. */
 export function NamingSection() {
   const { config, loaded } = useConfig();
   if (!loaded) return <PendingConfig />;
@@ -31,15 +31,15 @@ export function NamingSection() {
       {!namingConfigured(config.naming) && (
         <SettingsNote>
           No naming profile or agent is set, so a task keeps the title derived from its prompt. Add{" "}
-          <span className="font-mono text-xs">[naming]</span> with a profile, or an agent and model,
-          to generate one
+          <span className="font-mono text-xs">naming</span> to settings.json with a profile, or an
+          agent and model, to generate one
         </SettingsNote>
       )}
     </>
   );
 }
 
-/** `[snooze]`: the wake times the row menu offers, read from the file; the menu is edited there. */
+/** `snooze`: the wake times the row menu offers, read from settings.json. */
 export function SnoozeSection() {
   const { config, loaded } = useConfig();
   if (!loaded) return <PendingConfig />;
@@ -52,8 +52,8 @@ export function SnoozeSection() {
         <SettingsNote>
           No presets are set, so the row menu offers only{" "}
           <span className="font-mono text-xs">Custom…</span>. Add{" "}
-          <span className="font-mono text-xs">[snooze]</span> with a{" "}
-          <span className="font-mono text-xs">presets</span> list to name wake times
+          <span className="font-mono text-xs">snooze.presets</span> to settings.json to name wake
+          times
         </SettingsNote>
       )}
     </>

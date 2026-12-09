@@ -60,7 +60,7 @@ test("the environment decides only when the config key is silent, VISUAL before 
   const env = { VISUAL: "code --wait", EDITOR: "nvim" };
   expect(editorSources("", env).map((source) => source.label)).toEqual(["$VISUAL", "$EDITOR"]);
   expect(editorSources("hx", env).map((source) => source.label)).toEqual([
-    "[editor] command",
+    "editor.command",
     "$VISUAL",
     "$EDITOR",
   ]);

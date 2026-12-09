@@ -1,6 +1,4 @@
 import { expect } from "@playwright/test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import {
   addProject,
   chooseTaskProject,
@@ -10,6 +8,7 @@ import {
   screenText,
   titleField,
   unwrappedScreenText,
+  writeConfig,
 } from "./app-helpers.ts";
 import { isAlive, readLaunches, test } from "./fixtures.ts";
 
@@ -19,11 +18,7 @@ test("settling a task shelves it while its agent keeps working, and unsettling s
   stateDir,
 }) => {
   const repo = createRepo(stateDir);
-  mkdirSync(path.join(stateDir, "config"), { recursive: true });
-  writeFileSync(
-    path.join(stateDir, "config", "config.toml"),
-    '[tasks]\nagent = "claude"\nview = "terminal"\n',
-  );
+  writeConfig(stateDir, { tasks: { agent: "claude", view: "terminal" } });
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
   await window.getByRole("button", { name: "New task", exact: true }).click();

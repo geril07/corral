@@ -1,10 +1,10 @@
 import {
   DEFAULT_BINDINGS,
   DEFAULT_DIRECT_BINDINGS,
-  defaultClientConfig,
-  type ClientConfig,
-} from "@corral/protocol/config";
-import { parseChord } from "@corral/protocol/keymap";
+  resolveKeymap,
+  type ResolvedKeymap,
+} from "./resolve-keymap.ts";
+import { parseChord } from "./keymap.ts";
 import { expect, test } from "vite-plus/test";
 import {
   createConfigDirectKeymap,
@@ -15,6 +15,14 @@ import {
   resolvePrefixKey,
   type KeyInput,
 } from "./prefix-keymap.ts";
+
+function resolved(
+  bindings: Record<string, string | null> = {},
+  direct: Record<string, string | null> = {},
+  prefix = "alt+a",
+): ResolvedKeymap {
+  return resolveKeymap({ prefix, bindings, direct }, { host: "browser" });
+}
 
 const keymap = createPrefixKeymap("alt+a", { c: "create", x: "close", "shift+n": "next-shifted" });
 
@@ -72,16 +80,10 @@ test("modifier presses and IME composition never change state", () => {
   });
 });
 
-test("the config builds the keymap and leaves an unbound action without a key", () => {
-  const config: ClientConfig = {
-    ...defaultClientConfig(""),
-    keys: {
-      prefix: "ctrl+b",
-      bindings: { ...DEFAULT_BINDINGS, "restart-session": null, "toggle-sidebar": "z" },
-      direct: { ...DEFAULT_DIRECT_BINDINGS },
-    },
-  };
-  const fromConfig = createConfigKeymap(config);
+test("the resolved keymap builds the keymap and leaves an unbound action without a key", () => {
+  const fromConfig = createConfigKeymap(
+    resolved({ ...DEFAULT_BINDINGS, "restart-session": null, "toggle-sidebar": "z" }, {}, "ctrl+b"),
+  );
 
   expect(fromConfig.prefix).toEqual(parseChord("ctrl+b"));
   expect(fromConfig.bindings).toContainEqual({
@@ -92,29 +94,8 @@ test("the config builds the keymap and leaves an unbound action without a key", 
   expect(fromConfig.bindings.some(({ action }) => action === "restart-session")).toBe(false);
 });
 
-test("a binding a same-version daemon does not know is skipped, not parsed", () => {
-  const config = {
-    ...defaultClientConfig(""),
-    keys: {
-      prefix: "alt+a",
-      bindings: { ...DEFAULT_BINDINGS, "change-model": undefined },
-      direct: { ...DEFAULT_DIRECT_BINDINGS },
-    },
-  };
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a same-version daemon's wire
-  expect(() => createConfigKeymap(config as unknown as ClientConfig)).not.toThrow();
-});
-
-test("a keymap from config dispatches the action bound in the file", () => {
-  const config: ClientConfig = {
-    ...defaultClientConfig(""),
-    keys: {
-      prefix: "alt+a",
-      bindings: { ...DEFAULT_BINDINGS, "new-terminal": "a" },
-      direct: { ...DEFAULT_DIRECT_BINDINGS },
-    },
-  };
-  const fromConfig = createConfigKeymap(config);
+test("a keymap from the resolver dispatches the action bound in the file", () => {
+  const fromConfig = createConfigKeymap(resolved({ ...DEFAULT_BINDINGS, "new-terminal": "a" }));
 
   expect(resolvePrefixKey(fromConfig, true, key("KeyA"))).toEqual({
     armed: false,
@@ -141,15 +122,10 @@ test("direct commands match the platform's mod key and leave other presses alone
 });
 
 test("the config's direct commands are unbound when the file says null", () => {
-  const config: ClientConfig = {
-    ...defaultClientConfig(""),
-    keys: {
-      prefix: "alt+a",
-      bindings: { ...DEFAULT_BINDINGS },
-      direct: { ...DEFAULT_DIRECT_BINDINGS, "new-task": null, "new-task-no-project": "alt+n" },
-    },
-  };
-  const direct = createConfigDirectKeymap(config, "other");
+  const direct = createConfigDirectKeymap(
+    resolved({}, { ...DEFAULT_DIRECT_BINDINGS, "new-task": null, "new-task-no-project": "alt+n" }),
+    "other",
+  );
 
   expect(direct.bindings.map(({ action }) => action)).toEqual([
     "new-task-in-project",
@@ -159,4 +135,52 @@ test("the config's direct commands are unbound when the file says null", () => {
   expect(resolveDirectKey(direct, key("KeyN", { altKey: true }))).toMatchObject({
     action: "new-task-no-project",
   });
+});
+
+test.for(["ctrl+notakey", "", "+++"])(
+  'a malformed prefix "%s" makes the resolver a no-op instead of throwing',
+  (bad) => {
+    const broken = createPrefixKeymap(bad, { c: "create" });
+
+    expect(broken.prefix).toBeNull();
+    expect(resolvePrefixKey(broken, false, key("KeyC"))).toEqual({
+      armed: false,
+      handled: false,
+    });
+    // A press passed in as armed still resolves its binding; only arming requires a prefix.
+    expect(resolvePrefixKey(broken, true, key("KeyC"))).toEqual({
+      armed: false,
+      handled: true,
+      action: "create",
+    });
+  },
+);
+
+test.for(["ctrl+notakey", "", "+++"])('a malformed chord "%s" is skipped, not thrown', (bad) => {
+  const prefixKeymap = createPrefixKeymap("alt+a", { [bad]: "create", c: "close" });
+  expect(prefixKeymap.bindings.map(({ action }) => action)).toEqual(["close"]);
+
+  const directKeymap = createDirectKeymap({ [bad]: "new-task", "mod+n": "new-task" }, "other");
+  expect(() => resolveDirectKey(directKeymap, key("KeyN", { ctrlKey: true }))).not.toThrow();
+  expect(directKeymap.bindings.map(({ action }) => action)).toEqual(["new-task"]);
+});
+
+test("a resolved keymap with a malformed chord never throws while building", () => {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- defense in depth: a stale device override may be malformed
+  const broken = {
+    prefix: "ctrl+notakey",
+    bindings: { ...DEFAULT_BINDINGS, "new-terminal": "+++" },
+    direct: { ...DEFAULT_DIRECT_BINDINGS, "new-task": "" },
+    problems: [],
+  } as unknown as ResolvedKeymap;
+
+  expect(() => createConfigKeymap(broken)).not.toThrow();
+  expect(() => createConfigDirectKeymap(broken, "other")).not.toThrow();
+  expect(createConfigKeymap(broken).prefix).toBeNull();
+  expect(createConfigKeymap(broken).bindings.some(({ action }) => action === "new-terminal")).toBe(
+    false,
+  );
+  expect(
+    createConfigDirectKeymap(broken, "other").bindings.some(({ action }) => action === "new-task"),
+  ).toBe(false);
 });

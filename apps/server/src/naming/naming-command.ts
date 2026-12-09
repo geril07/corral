@@ -1,7 +1,7 @@
 import type { AgentKind } from "@corral/protocol/config";
 import { AGENTS } from "../agents/agents.ts";
 
-/** The agent `[naming]` resolved to, and the model/provider a profile or the section chose. */
+/** The agent `naming` resolved to, and the model/provider a profile or the section chose. */
 export interface NamingLaunch {
   kind: AgentKind;
   model: string | null;

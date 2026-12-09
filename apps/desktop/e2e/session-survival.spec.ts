@@ -1,7 +1,5 @@
 import { expect } from "@playwright/test";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import {
   addProject,
   chooseTaskProject,
@@ -10,6 +8,7 @@ import {
   openedWindow,
   titleField,
   unwrappedScreenText,
+  writeConfig,
 } from "./app-helpers.ts";
 import { isAlive, readEndpoint, test } from "./fixtures.ts";
 
@@ -20,11 +19,7 @@ test("a terminal and its screen are still there after closing the app and openin
 }) => {
   const marker = `hello-${randomBytes(4).toString("hex")}`;
   const repo = createRepo(stateDir);
-  mkdirSync(path.join(stateDir, "config"), { recursive: true });
-  writeFileSync(
-    path.join(stateDir, "config", "config.toml"),
-    '[tasks]\nagent = "pi"\nview = "terminal"\n',
-  );
+  writeConfig(stateDir, { tasks: { agent: "pi", view: "terminal" } });
   const first = await launchApp();
   const firstWindow = await openedWindow(first);
   await addProject(firstWindow, repo);
