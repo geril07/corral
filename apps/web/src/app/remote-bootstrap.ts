@@ -1,4 +1,4 @@
-import { CAPABILITY_HASH_PARAM } from "@corral/client/bootstrap";
+import { ACCESS_TOKEN_HASH_PARAM } from "@corral/client/bootstrap";
 
 export interface PairingHashResult {
   readonly code?: string | undefined;
@@ -22,11 +22,11 @@ export function takePairingCodeFromHash(hash: string): PairingHashResult {
   return { code: code.length > 0 ? code : undefined, hash: "#/" };
 }
 
-export function hasCapabilityParamInHash(hash: string): boolean {
+export function hasAccessTokenParamInHash(hash: string): boolean {
   const raw = hash.startsWith("#") ? hash.slice(1) : hash;
   const queryAt = raw.indexOf("?");
   if (queryAt === -1) return false;
-  return new URLSearchParams(raw.slice(queryAt + 1)).has(CAPABILITY_HASH_PARAM);
+  return new URLSearchParams(raw.slice(queryAt + 1)).has(ACCESS_TOKEN_HASH_PARAM);
 }
 
 export interface BootstrapModeInput {
@@ -36,14 +36,14 @@ export interface BootstrapModeInput {
   readonly hasStoredTarget: boolean;
 }
 
-export type BootstrapMode = "capability" | "remote";
+export type BootstrapMode = "local" | "remote";
 
 export function selectBootstrapMode(input: BootstrapModeInput): BootstrapMode {
-  if (input.hasBridge) return "capability";
-  if (new URLSearchParams(input.search).has("server")) return "capability";
-  if (hasCapabilityParamInHash(input.hash)) return "capability";
+  if (input.hasBridge) return "local";
+  if (new URLSearchParams(input.search).has("server")) return "local";
+  if (hasAccessTokenParamInHash(input.hash)) return "local";
   const pairing = takePairingCodeFromHash(input.hash);
   if (pairing.code !== undefined) return "remote";
-  if (input.hasStoredTarget) return "capability";
+  if (input.hasStoredTarget) return "local";
   return "remote";
 }

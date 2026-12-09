@@ -1,5 +1,5 @@
 import {
-  CAPABILITY_REFUSED_CLOSE_CODE,
+  ACCESS_TOKEN_REFUSED_CLOSE_CODE,
   protocolUrl,
   TICKET_SUBPROTOCOL,
   ticketProtocols,
@@ -166,7 +166,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
 
   test("full pairing flow sets port-scoped HTTP cookie and authenticates /auth/session", async () => {
     const server = await spawnServer();
-    const desktop = await connectRpc(server.url, server.capability);
+    const desktop = await connectRpc(server.url, server.accessToken);
     try {
       const { code } = await desktop.api.devices.createPairingCode();
       const pairRes = await sendHttp(server.url, "POST", "/auth/pair", {
@@ -216,7 +216,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
 
   test("publicUrl mode sets __Host-corral_session Secure cookie when Host matches", async () => {
     const server = await spawnServer({ publicUrl: "https://corral.example.test" });
-    const desktop = await connectRpc(server.url, server.capability);
+    const desktop = await connectRpc(server.url, server.accessToken);
     try {
       const { code } = await desktop.api.devices.createPairingCode();
       const pairRes = await sendHttp(server.url, "POST", "/auth/pair", {
@@ -252,7 +252,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
 
   test("WS ticket lifecycle: wrong target does not burn ticket; replay fails with 4002 ticket-invalid", async () => {
     const server = await spawnServer();
-    const desktop = await connectRpc(server.url, server.capability);
+    const desktop = await connectRpc(server.url, server.accessToken);
     try {
       const { code } = await desktop.api.devices.createPairingCode();
       const pairRes = await sendHttp(server.url, "POST", "/auth/pair", {
@@ -275,7 +275,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
       // Presenting an RPC ticket to a terminal path closes 4002 "ticket-invalid" without burning it.
       const wrongTarget = await openTicketSocket(server.url, terminalStreamPath("term-1"), ticket);
       expect(await wrongTarget.closed).toEqual({
-        code: CAPABILITY_REFUSED_CLOSE_CODE,
+        code: ACCESS_TOKEN_REFUSED_CLOSE_CODE,
         reason: WS_CLOSE_REASON_TICKET_INVALID,
       });
 
@@ -289,7 +289,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
       // Reusing the consumed ticket closes 4002 "ticket-invalid".
       const replay = await openTicketSocket(server.url, RPC_PATH, ticket);
       expect(await replay.closed).toEqual({
-        code: CAPABILITY_REFUSED_CLOSE_CODE,
+        code: ACCESS_TOKEN_REFUSED_CLOSE_CODE,
         reason: WS_CLOSE_REASON_TICKET_INVALID,
       });
     } finally {
@@ -299,7 +299,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
 
   test("server.info reports paired-device principal and lastUsedAt updates only on connect", async () => {
     const server = await spawnServer();
-    const desktop = await connectRpc(server.url, server.capability);
+    const desktop = await connectRpc(server.url, server.accessToken);
     try {
       const { code } = await desktop.api.devices.createPairingCode();
       const pairRes = await sendHttp(server.url, "POST", "/auth/pair", {
@@ -347,7 +347,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
 
     const server1 = await spawnServer({ dataDir });
     const port1 = Number(portOf(server1.url));
-    const desktop1 = await connectRpc(server1.url, server1.capability);
+    const desktop1 = await connectRpc(server1.url, server1.accessToken);
     const { code } = await desktop1.api.devices.createPairingCode();
     const pairRes = await sendHttp(server1.url, "POST", "/auth/pair", {
       headers: { "content-type": "application/json" },
@@ -388,7 +388,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
 
   test("live revocation closes remote RPC and terminal sockets with 4002 revoked and keeps desktop connected", async () => {
     const server = await spawnServer();
-    const desktop = await connectRpc(server.url, server.capability);
+    const desktop = await connectRpc(server.url, server.accessToken);
     try {
       const { code } = await desktop.api.devices.createPairingCode();
       const pairRes = await sendHttp(server.url, "POST", "/auth/pair", {
@@ -433,11 +433,11 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
       await desktop.api.devices.revoke({ id: deviceId });
 
       expect(await remoteRpc.closed).toEqual({
-        code: CAPABILITY_REFUSED_CLOSE_CODE,
+        code: ACCESS_TOKEN_REFUSED_CLOSE_CODE,
         reason: WS_CLOSE_REASON_REVOKED,
       });
       expect(await remoteTerm.closed).toEqual({
-        code: CAPABILITY_REFUSED_CLOSE_CODE,
+        code: ACCESS_TOKEN_REFUSED_CLOSE_CODE,
         reason: WS_CLOSE_REASON_REVOKED,
       });
 
@@ -466,7 +466,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
 
   test("POST /auth/logout revokes device, closes live sockets with 4002 revoked, and clears cookie", async () => {
     const server = await spawnServer();
-    const desktop = await connectRpc(server.url, server.capability);
+    const desktop = await connectRpc(server.url, server.accessToken);
     try {
       const { code } = await desktop.api.devices.createPairingCode();
       const pairRes = await sendHttp(server.url, "POST", "/auth/pair", {
@@ -499,7 +499,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
       expect(String(logoutRes.headers["set-cookie"])).toContain("Max-Age=0");
 
       expect(await remoteRpc.closed).toEqual({
-        code: CAPABILITY_REFUSED_CLOSE_CODE,
+        code: ACCESS_TOKEN_REFUSED_CLOSE_CODE,
         reason: WS_CLOSE_REASON_REVOKED,
       });
       expect((await desktop.api.devices.list()).devices).toEqual([]);
@@ -513,7 +513,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
       publicUrl: "https://corral.example.test",
       pairRateLimit: { maxAttempts: 2, windowMs: 60_000 },
     });
-    const desktop = await connectRpc(server.url, server.capability);
+    const desktop = await connectRpc(server.url, server.accessToken);
     try {
       const { code } = await desktop.api.devices.createPairingCode();
 
@@ -614,7 +614,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
 
   test("hardening: malformed URLs never crash, Host:443 normalizes, unknown ticket path hides route shape, and HTTP status codes hold", async () => {
     const server = await spawnServer({ publicUrl: "https://corral.example.test" });
-    const desktop = await connectRpc(server.url, server.capability);
+    const desktop = await connectRpc(server.url, server.accessToken);
     try {
       // 1. Malformed origin-form targets (`//:`) must not crash the HTTP or WS upgrade listener.
       const rawHttpHead = await sendRawTcp(
@@ -697,7 +697,7 @@ describe("remote auth HTTP routes and ticket WebSockets", () => {
 
       const unknownPathSocket = await openTicketSocket(server.url, "/not-a-ws-route", ticket);
       expect(await unknownPathSocket.closed).toEqual({
-        code: CAPABILITY_REFUSED_CLOSE_CODE,
+        code: ACCESS_TOKEN_REFUSED_CLOSE_CODE,
         reason: WS_CLOSE_REASON_TICKET_INVALID,
       });
 

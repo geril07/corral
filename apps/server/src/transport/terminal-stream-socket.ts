@@ -1,4 +1,4 @@
-import { CAPABILITY_REFUSED_CLOSE_CODE } from "@corral/protocol/handshake";
+import { ACCESS_TOKEN_REFUSED_CLOSE_CODE } from "@corral/protocol/handshake";
 import {
   ClientTerminalMessage,
   TERMINAL_NOT_FOUND_CLOSE_CODE,
@@ -24,7 +24,7 @@ export function serveTerminalStream(
 ): () => void {
   const principal = admission.resolvePrincipal(principalId);
   if (principal === null) {
-    ws.close(CAPABILITY_REFUSED_CLOSE_CODE);
+    ws.close(ACCESS_TOKEN_REFUSED_CLOSE_CODE);
     return () => undefined;
   }
   if (!admission.hasScope(principal, "terminal:read")) {
@@ -56,7 +56,7 @@ export function serveTerminalStream(
   ws.on("message", (data: RawData, isBinary: boolean) => {
     const current = admission.resolvePrincipal(principalId);
     if (current === null) {
-      ws.close(CAPABILITY_REFUSED_CLOSE_CODE);
+      ws.close(ACCESS_TOKEN_REFUSED_CLOSE_CODE);
       return;
     }
     const canWrite = () => {

@@ -1,5 +1,5 @@
 import {
-  CAPABILITY_REFUSED_CLOSE_CODE,
+  ACCESS_TOKEN_REFUSED_CLOSE_CODE,
   PROTOCOL_MISMATCH_CLOSE_CODE,
   ProtocolMismatchReason,
   WS_CLOSE_REASON_REVOKED,
@@ -31,19 +31,19 @@ export interface SocketEndpoint {
 
 export type RefreshEndpointResult = SocketEndpoint | { kind: "pairing-required" } | undefined;
 
-export type SocketAuthMode = "capability" | "ticket";
+export type SocketAuthMode = "access-token" | "ticket";
 
 export interface ReconnectingSocketOptions {
   url: string;
-  /** Sent on every attempt, including reconnects, so a capability never needs re-provisioning. */
+  /** Sent on every attempt, including reconnects, so an access token never needs re-provisioning. */
   protocols: string[];
   /**
-   * Controls how `4002` close codes are interpreted: `"capability"` treats them as a refused
-   * capability; `"ticket"` distinguishes revoked devices from one-use invalid tickets.
+   * Controls how `4002` close codes are interpreted: `"access-token"` treats them as a refused
+   * access token; `"ticket"` distinguishes revoked devices from one-use invalid tickets.
    */
   authMode?: SocketAuthMode | undefined;
   /**
-   * Asked before every attempt when the server may have restarted with a new capability, or when
+   * Asked before every attempt when the server may have restarted with a new access token, or when
    * each connection requires a fresh one-use ticket. `undefined` means the endpoint is not
    * available yet (retries with backoff); `{ kind: "pairing-required" }` or throwing
    * `PairingRequiredError` stops retrying immediately.
@@ -56,7 +56,7 @@ export interface ReconnectingSocketOptions {
   onOpen(socket: WebSocket): void;
   /**
    * Every time a socket closes; say whether a transient drop should try again. A protocol
-   * mismatch or refused capability also reports here so the caller can clear its socket; the
+   * mismatch or refused access token also reports here so the caller can clear its socket; the
    * return value is ignored for those terminal states.
    */
   onClose(event: CloseEvent): "retry" | "stop";
@@ -137,7 +137,7 @@ export class ReconnectingSocket {
           this.#options.onState({ status: "pairing-required" });
           return;
         }
-        if (endpoint === undefined && (this.#options.authMode ?? "capability") === "ticket") {
+        if (endpoint === undefined && (this.#options.authMode ?? "access-token") === "ticket") {
           // A ticket socket has no static fallback subprotocol; wait for the next retry window.
           this.#scheduleRetry();
           return;
@@ -164,10 +164,10 @@ export class ReconnectingSocket {
     try {
       socket = this.#options.createSocket?.(url, protocols) ?? new WebSocket(url, protocols);
     } catch (error) {
-      // A capability that is not a valid subprotocol token throws here, before any socket exists.
-      // Retrying the same target cannot help; a new capability can, so `retry()` stays available.
+      // An access token that is not a valid subprotocol token throws here, before any socket exists.
+      // Retrying the same target cannot help; a new access token can, so `retry()` stays available.
       this.#options.onState({
-        status: "invalid-capability",
+        status: "invalid-access-token",
         detail: error instanceof Error ? error.message : String(error),
       });
       return;
@@ -212,9 +212,9 @@ export class ReconnectingSocket {
       this.#options.onState({ status: "forbidden" });
       return;
     }
-    if (event.code === CAPABILITY_REFUSED_CLOSE_CODE) {
+    if (event.code === ACCESS_TOKEN_REFUSED_CLOSE_CODE) {
       this.#options.onClose(event);
-      if ((this.#options.authMode ?? "capability") === "ticket") {
+      if ((this.#options.authMode ?? "access-token") === "ticket") {
         if (event.reason === WS_CLOSE_REASON_REVOKED) {
           this.#options.onState({ status: "pairing-required" });
           return;
@@ -232,7 +232,7 @@ export class ReconnectingSocket {
         return;
       }
       this.#options.onState({
-        status: "capability-refused",
+        status: "access-token-refused",
         attempt: this.#attempts,
         startedAt: this.#startedAt,
       });

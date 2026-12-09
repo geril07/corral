@@ -38,14 +38,14 @@ export interface EnsureServerOptions {
 
 /**
  * The endpoint file's current target, read fresh every time. A restarted server publishes a new
- * capability under the same path; callers must not cache an older one.
+ * access token under the same path; callers must not cache an older one.
  */
 export async function currentServerTarget(stateDir: string): Promise<ServerTarget | undefined> {
   const endpoint = await findLiveServer(stateDir);
-  // The version check happens after the capability is accepted, so a protocol mismatch still
+  // The version check happens after the access token is accepted, so a protocol mismatch still
   // reaches the client as close code 4001 instead of an endless 401 retry.
-  if (endpoint === undefined || endpoint.capability === undefined) return undefined;
-  return { url: endpoint.url, capability: endpoint.capability };
+  if (endpoint === undefined || endpoint.accessToken === undefined) return undefined;
+  return { url: endpoint.url, accessToken: endpoint.accessToken };
 }
 
 /** Reuses the live server named by the endpoint file, else starts a detached one. */
@@ -78,15 +78,15 @@ function describe(endpoint: ServerEndpoint): ServerConnection {
       serverProtocolVersion: endpoint.protocolVersion,
     };
   }
-  if (endpoint.capability === undefined) {
+  if (endpoint.accessToken === undefined) {
     return {
       status: "failed",
-      message: `The running Corral server (pid ${endpoint.pid}) published an endpoint without a capability. Stop that server and start the app again. It was left running, so its sessions are untouched.`,
+      message: `The running Corral server (pid ${endpoint.pid}) published an endpoint without an access token. Stop that server and start the app again. It was left running, so its sessions are untouched.`,
     };
   }
   return {
     status: "ready",
-    server: { url: endpoint.url, capability: endpoint.capability },
+    server: { url: endpoint.url, accessToken: endpoint.accessToken },
     pid: endpoint.pid,
   };
 }

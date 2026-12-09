@@ -1,6 +1,6 @@
 import {
-  CAPABILITY_REFUSED_CLOSE_CODE,
-  capabilityProtocols,
+  ACCESS_TOKEN_REFUSED_CLOSE_CODE,
+  accessTokenProtocols,
   PROTOCOL_VERSION,
   protocolUrl,
 } from "@corral/protocol/handshake";
@@ -107,9 +107,9 @@ function readEndpoint(): ServerEndpoint {
   return ServerEndpoint.parse(JSON.parse(readFileSync(endpointFilePath(stateDir), "utf8")));
 }
 
-function capabilityOf(endpoint = readEndpoint()): string {
-  if (endpoint.capability === undefined) throw new Error("endpoint has no capability");
-  return endpoint.capability;
+function accessTokenOf(endpoint = readEndpoint()): string {
+  if (endpoint.accessToken === undefined) throw new Error("endpoint has no access token");
+  return endpoint.accessToken;
 }
 
 function stop(server: Launched, signal: NodeJS.Signals) {
@@ -157,31 +157,31 @@ describe("endpoint file", () => {
     expect(readEndpoint()).toEqual({
       pid: server.pid,
       url: server.url,
-      capability: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+      accessToken: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
       protocolVersion: PROTOCOL_VERSION,
       startedAt: expect.any(Number),
     });
     const endpoint = readEndpoint();
     const socket = new WebSocket(
       protocolUrl(endpoint.url, "/rpc"),
-      capabilityProtocols(capabilityOf(endpoint)),
+      accessTokenProtocols(accessTokenOf(endpoint)),
     );
     await within(new Promise((resolve) => socket.addEventListener("open", resolve)), "open");
     socket.close();
   });
 
-  test("is readable only by its owner and the capability is never written to the log or argv", async () => {
+  test("is readable only by its owner and the access token is never written to the log or argv", async () => {
     chmodSync(stateDir, 0o755);
     const server = await start();
     const endpoint = readEndpoint();
 
     expect(statSync(stateDir).mode & 0o777).toBe(0o700);
     expect(statSync(endpointFilePath(stateDir)).mode & 0o777).toBe(0o600);
-    expect(server.output()).not.toContain(endpoint.capability);
+    expect(server.output()).not.toContain(endpoint.accessToken);
     const argv = execFileSync("ps", ["-o", "args=", "-p", String(server.pid)], {
       encoding: "utf8",
     });
-    expect(argv).not.toContain(endpoint.capability);
+    expect(argv).not.toContain(endpoint.accessToken);
   });
 
   test("replacing an endpoint left with looser permissions makes the new file owner-only", async () => {
@@ -206,25 +206,25 @@ describe("endpoint file", () => {
     expect(readEndpoint().pid).toBe(server.pid);
   });
 
-  test("a restarted server rotates the capability, and the old one is refused", async () => {
+  test("a restarted server rotates the access token, and the old one is refused", async () => {
     const first = await start();
-    const oldCapability = capabilityOf();
+    const oldAccessToken = accessTokenOf();
     await stop(first, "SIGTERM");
 
     await start();
-    const newCapability = capabilityOf();
-    expect(newCapability).not.toBe(oldCapability);
+    const newAccessToken = accessTokenOf();
+    expect(newAccessToken).not.toBe(oldAccessToken);
 
     const socket = new WsWebSocket(
       protocolUrl(readEndpoint().url, "/rpc"),
-      capabilityProtocols(oldCapability),
+      accessTokenProtocols(oldAccessToken),
     );
     const code = await within(
       new Promise<number>((resolve) => socket.once("close", (closeCode) => resolve(closeCode))),
-      "the old capability to be refused",
+      "the old access token to be refused",
     );
-    expect(code).toBe(CAPABILITY_REFUSED_CLOSE_CODE);
-    expect(readEndpoint().capability).toBe(newCapability);
+    expect(code).toBe(ACCESS_TOKEN_REFUSED_CLOSE_CODE);
+    expect(readEndpoint().accessToken).toBe(newAccessToken);
   });
 });
 

@@ -49,7 +49,7 @@ function fixtureRepo(name) {
 
 const endpoint = JSON.parse(readFileSync(join(stateDir, "endpoint.json"), "utf8"));
 const client = createCorralClient({
-  server: { url: endpoint.url, capability: endpoint.capability },
+  server: { url: endpoint.url, accessToken: endpoint.accessToken },
 });
 const api = client.connection.api;
 const size = { cols: 100, rows: 30 };

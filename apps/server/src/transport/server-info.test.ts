@@ -24,7 +24,7 @@ async function start(dataDir = join(root, "data")): Promise<RunningServer> {
 }
 
 async function serverIdOf(server: RunningServer): Promise<string> {
-  const client = await connectRpc(server.url, server.capability);
+  const client = await connectRpc(server.url, server.accessToken);
   try {
     return (await client.api.server.info()).serverId;
   } finally {
@@ -32,7 +32,7 @@ async function serverIdOf(server: RunningServer): Promise<string> {
   }
 }
 
-test("the serverId survives a restart on one data directory while the capability rotates", async () => {
+test("the serverId survives a restart on one data directory while the access token rotates", async () => {
   const dataDir = join(root, "persistent");
   const first = await start(dataDir);
   const firstId = await serverIdOf(first);
@@ -40,7 +40,7 @@ test("the serverId survives a restart on one data directory while the capability
 
   const second = await start(dataDir);
   try {
-    expect(second.capability).not.toBe(first.capability);
+    expect(second.accessToken).not.toBe(first.accessToken);
     expect(await serverIdOf(second)).toBe(firstId);
   } finally {
     await second.close();
@@ -68,7 +68,7 @@ test("a wildcard bind publishes a dialable loopback URL", async () => {
   try {
     const url = new URL(server.url);
     expect(url.hostname).toBe("127.0.0.1");
-    const client = await connectRpc(server.url, server.capability);
+    const client = await connectRpc(server.url, server.accessToken);
     client.close();
   } finally {
     await server.close();

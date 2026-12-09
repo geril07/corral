@@ -21,11 +21,11 @@ function memoryStorage(initial?: ServerTarget): ServerTargetStorage & {
 }
 
 const page = { search: "", protocol: "http:", host: "127.0.0.1:5173", hash: "#/" };
-const sameServer = { url: "ws://127.0.0.1:5173", capability: "stored" };
+const sameServer = { url: "ws://127.0.0.1:5173", accessToken: "stored" };
 
 describe("desktop bridge", () => {
   test("takes the endpoint from the shell and never from the page URL", async () => {
-    const target: ServerTarget = { url: "ws://127.0.0.1:4100", capability: "from-endpoint" };
+    const target: ServerTarget = { url: "ws://127.0.0.1:4100", accessToken: "from-endpoint" };
     const storage = memoryStorage();
 
     const resolved = await resolveServerTarget({
@@ -50,12 +50,12 @@ describe("desktop bridge", () => {
 });
 
 describe("browser bootstrap", () => {
-  test("takes the capability from the hash route, keeps the route and strips only the capability", async () => {
+  test("takes the access token from the hash route, keeps the route and strips only the access token", async () => {
     const storage = memoryStorage();
     let applied = "";
 
     const resolved = await resolveServerTarget({
-      location: { ...page, hash: "#/tasks/abc?entry=e1&capability=from-hash" },
+      location: { ...page, hash: "#/tasks/abc?entry=e1&accessToken=from-hash" },
       storage,
       applyHash: (hash) => {
         applied = hash;
@@ -64,13 +64,13 @@ describe("browser bootstrap", () => {
 
     expect(resolved).toEqual({
       url: "ws://127.0.0.1:5173",
-      capability: "from-hash",
+      accessToken: "from-hash",
     });
     expect(storage.value).toEqual(resolved);
     expect(applied).toBe("#/tasks/abc?entry=e1");
   });
 
-  test("a reload with a normal hash route reuses the stored URL and capability", async () => {
+  test("a reload with a normal hash route reuses the stored URL and access token", async () => {
     const storage = memoryStorage(sameServer);
     let applied = "";
 
@@ -87,7 +87,7 @@ describe("browser bootstrap", () => {
     expect(storage.value).toEqual(sameServer);
   });
 
-  test("a stored capability is never offered to a different ?server= URL", async () => {
+  test("a stored access token is never offered to a different ?server= URL", async () => {
     const storage = memoryStorage(sameServer);
 
     await expect(
@@ -111,7 +111,7 @@ describe("browser bootstrap", () => {
       location: {
         ...page,
         search: "?server=ws%3A%2F%2F127.0.0.1%3A4200",
-        hash: "#/tasks/abc?capability=new-server",
+        hash: "#/tasks/abc?accessToken=new-server",
       },
       storage,
       applyHash: (hash) => {
@@ -119,34 +119,34 @@ describe("browser bootstrap", () => {
       },
     });
 
-    expect(resolved).toEqual({ url: "ws://127.0.0.1:4200", capability: "new-server" });
+    expect(resolved).toEqual({ url: "ws://127.0.0.1:4200", accessToken: "new-server" });
     expect(storage.value).toEqual(resolved);
     expect(applied).toBe("#/tasks/abc");
   });
 
-  test("no capability anywhere fails clearly instead of opening an unauthenticated socket", async () => {
+  test("no access token anywhere fails clearly instead of opening an unauthenticated socket", async () => {
     await expect(resolveServerTarget({ location: page, storage: memoryStorage() })).rejects.toThrow(
-      "No server capability",
+      "No server access token",
     );
   });
 
-  test("an empty capability in the hash is refused instead of falling back", async () => {
+  test("an empty access token in the hash is refused instead of falling back", async () => {
     await expect(
       resolveServerTarget({
-        location: { ...page, hash: "#/?capability=" },
+        location: { ...page, hash: "#/?accessToken=" },
         storage: memoryStorage(sameServer),
       }),
-    ).rejects.toThrow("capability in the URL is empty");
+    ).rejects.toThrow("access token in the URL is empty");
   });
 
   test("a failure names its kind without changing the sentence the error carries", async () => {
     const failure = await resolveServerTarget({ location: page, storage: memoryStorage() }).catch(
       (error: unknown) => error,
     );
-    expect(serverTargetFailure(failure)).toEqual({ kind: "no-capability" });
+    expect(serverTargetFailure(failure)).toEqual({ kind: "no-access-token" });
     expect(failure).toBeInstanceOf(Error);
     if (!(failure instanceof Error)) throw new Error("expected a bootstrap error");
-    expect(failure.message).toContain("No server capability");
+    expect(failure.message).toContain("No server access token");
 
     const wrongServer = await resolveServerTarget({
       location: { ...page, search: "?server=ws%3A%2F%2Fevil.example" },
@@ -170,17 +170,17 @@ describe("browser bootstrap", () => {
       message: "server URL must be ws:// or wss://",
     },
     {
-      kind: "empty-capability",
-      location: { ...page, hash: "#/?capability=" },
+      kind: "empty-access-token",
+      location: { ...page, hash: "#/?accessToken=" },
       bridge: undefined,
-      expected: { kind: "empty-capability" },
-      message: "capability in the URL is empty",
+      expected: { kind: "empty-access-token" },
+      message: "access token in the URL is empty",
     },
     {
-      kind: "invalid-capability",
-      location: { ...page, hash: "#/?capability=bad%20token" },
+      kind: "invalid-access-token",
+      location: { ...page, hash: "#/?accessToken=bad%20token" },
       bridge: undefined,
-      expected: { kind: "invalid-capability" },
+      expected: { kind: "invalid-access-token" },
       message: "not a valid token",
     },
     {
@@ -205,13 +205,13 @@ describe("browser bootstrap", () => {
     },
   );
 
-  test("an invalid capability is not stored and keeps the previous target", async () => {
+  test("an invalid access token is not stored and keeps the previous target", async () => {
     const storage = memoryStorage(sameServer);
     let applied: string | undefined;
 
     await expect(
       resolveServerTarget({
-        location: { ...page, hash: "#/?capability=bad%20token" },
+        location: { ...page, hash: "#/?accessToken=bad%20token" },
         storage,
         applyHash: (hash) => {
           applied = hash;

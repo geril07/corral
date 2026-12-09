@@ -10,7 +10,7 @@ import { PairedDeviceStore } from "./paired-devices.ts";
 import { PrincipalConnectionRegistry } from "./principal-connection-registry.ts";
 import { WsTicketStore } from "./ws-tickets.ts";
 
-const CAPABILITY = "bootstrap-secret";
+const ACCESS_TOKEN = "bootstrap-secret";
 
 function setup(now: () => number = () => 1_000): {
   db: DatabaseSync;
@@ -23,7 +23,7 @@ function setup(now: () => number = () => 1_000): {
   const devices = new PairedDeviceStore(db, now);
   const tickets = new WsTicketStore({ now });
   const admission = createAdmissionService({
-    capability: CAPABILITY,
+    accessToken: ACCESS_TOKEN,
     registry: new PrincipalConnectionRegistry(),
     devices,
     tickets,
@@ -31,15 +31,15 @@ function setup(now: () => number = () => 1_000): {
   return { db, devices, tickets, admission };
 }
 
-test("the bootstrap capability still admits the local principal", () => {
+test("the bootstrap access token still admits the local principal", () => {
   const { db, admission } = setup();
 
-  expect(admission.admitCapability(CAPABILITY)).toEqual({
+  expect(admission.admitAccessToken(ACCESS_TOKEN)).toEqual({
     id: LOCAL_BOOTSTRAP_PRINCIPAL_ID,
     kind: "local-bootstrap",
     scopes: ["read", "write", "terminal:read", "terminal:write"],
   });
-  expect(admission.admitCapability("wrong")).toBeNull();
+  expect(admission.admitAccessToken("wrong")).toBeNull();
   db.close();
 });
 

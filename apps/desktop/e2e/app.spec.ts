@@ -163,7 +163,7 @@ test("the window and the sidebar keep the 1024×640 floor", async ({ launchApp }
   await expect(separator).toHaveAttribute("aria-valuenow", "100");
 });
 
-test("the window is given the URL of the server the app started, and the capability only over IPC", async ({
+test("the window is given the URL of the server the app started, and the access token only over IPC", async ({
   launchApp,
   stateDir,
 }) => {
@@ -172,12 +172,12 @@ test("the window is given the URL of the server the app started, and the capabil
   const endpoint = readEndpoint(stateDir);
   expect(endpoint).toBeDefined();
   expect(new URL(window.url()).searchParams.get("server")).toBe(endpoint?.url);
-  expect(window.url()).not.toContain(endpoint?.capability);
+  expect(window.url()).not.toContain(endpoint?.accessToken);
   expect(
-    await window.evaluate<{ url: string; capability: string }>("window.corral.server()"),
-  ).toEqual({ url: endpoint?.url, capability: endpoint?.capability });
+    await window.evaluate<{ url: string; accessToken: string }>("window.corral.server()"),
+  ).toEqual({ url: endpoint?.url, accessToken: endpoint?.accessToken });
   const log = readFileSync(path.join(stateDir, "server.log"), "utf8");
-  expect(log).not.toContain(endpoint?.capability);
+  expect(log).not.toContain(endpoint?.accessToken);
 
   // The preload bridge is for the trusted top frame only; a document inside an iframe has none.
   const frameBridge = await window.evaluate<string>(
@@ -257,7 +257,7 @@ function startServer(stateDir: string): void {
   child.unref();
 }
 
-test("a server restart with a new capability reconnects without quitting the app", async ({
+test("a server restart with a new access token reconnects without quitting the app", async ({
   launchApp,
   stateDir,
 }) => {
@@ -271,8 +271,8 @@ test("a server restart with a new capability reconnects without quitting the app
 
   const before = readEndpoint(stateDir);
   const oldPid = before?.pid ?? 0;
-  const oldCapability = before?.capability;
-  expect(oldCapability).toBeDefined();
+  const oldAccessToken = before?.accessToken;
+  expect(oldAccessToken).toBeDefined();
   let reconnectFrames = 0;
   window.on("websocket", (socket) => {
     if (socket.url().includes("/rpc")) socket.on("framereceived", () => (reconnectFrames += 1));
@@ -285,11 +285,11 @@ test("a server restart with a new capability reconnects without quitting the app
     .poll(
       () => {
         const current = readEndpoint(stateDir);
-        return current !== undefined && current.pid !== oldPid ? current.capability : undefined;
+        return current !== undefined && current.pid !== oldPid ? current.accessToken : undefined;
       },
       { timeout: 20_000 },
     )
-    .not.toBe(oldCapability);
+    .not.toBe(oldAccessToken);
   await expect.poll(() => reconnectFrames, { timeout: 20_000 }).toBeGreaterThan(0);
 
   await expect(selectedTask).toHaveAttribute("aria-current", "true");
@@ -318,7 +318,7 @@ test("a live server on another protocol version is reported in the window and le
     const other: ServerEndpoint = {
       pid: process.pid,
       url: `ws://127.0.0.1:${address.port}`,
-      capability: "another-server-capability",
+      accessToken: "another-server-access-token",
       protocolVersion: PROTOCOL_VERSION + 1,
       startedAt: 0,
     };

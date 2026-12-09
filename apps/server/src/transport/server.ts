@@ -1,7 +1,7 @@
 import type { Principal } from "@corral/protocol/auth";
 import {
-  CAPABILITY_REFUSED_CLOSE_CODE,
-  CAPABILITY_SUBPROTOCOL,
+  ACCESS_TOKEN_REFUSED_CLOSE_CODE,
+  ACCESS_TOKEN_SUBPROTOCOL,
   checkProtocolVersion,
   parseOfferedCredential,
   PROTOCOL_MISMATCH_CLOSE_CODE,
@@ -67,7 +67,7 @@ import { SerialQueue } from "../tasks/serial-queue.ts";
 import type { TaskSettings } from "../tasks/task-settings.ts";
 import { TaskStore } from "../tasks/task-store.ts";
 import { TerminalRegistry } from "../terminals/terminal-registry.ts";
-import { newCapability } from "./capability.ts";
+import { newAccessToken } from "./access-token.ts";
 import { parsePublicUrl } from "./public-url.ts";
 import { createRpcRouter } from "./rpc-router.ts";
 import { DEFAULT_WEB_DIR, serveStaticWeb } from "./static-web.ts";
@@ -83,7 +83,7 @@ export interface RunningServer {
    */
   readonly agentUrl: string;
   /** Per-run secret every client must present; clients get it from the endpoint file. */
-  readonly capability: string;
+  readonly accessToken: string;
   close(): Promise<void>;
 }
 
@@ -129,7 +129,7 @@ export function startServer(options: {
   /** Test seam for `POST /auth/pair` rate limiting; production uses 10 attempts per 5 minutes. */
   pairRateLimit?: PairRateLimitOptions;
   /**
-   * Test seam: builds the run's admission service once the per-run capability exists. Production
+   * Test seam: builds the run's admission service once the per-run access token exists. Production
    * omits it; a suite uses it for synthetic principals and to hold the service for revocation.
    */
   admissionFactory?: (options: AdmissionFactoryOptions) => AdmissionService;
@@ -144,7 +144,7 @@ export function startServer(options: {
     options.dataDir === undefined ? mkdtempSync(join(tmpdir(), "corral-data-")) : undefined;
   const dataDir = options.dataDir ?? temporaryDataDir!;
   const home = options.home ?? homedir();
-  const capability = newCapability();
+  const accessToken = newAccessToken();
   const database = openDatabase(dataDir);
   const serverId = readOrCreateServerId(database);
   const registry = new PrincipalConnectionRegistry();
@@ -153,8 +153,8 @@ export function startServer(options: {
   const pairingCodes = new PairingCodeStore();
   const tickets = new WsTicketStore();
   const admission =
-    options.admissionFactory?.({ capability, registry, devices, tickets }) ??
-    createAdmissionService({ capability, registry, devices, tickets });
+    options.admissionFactory?.({ accessToken, registry, devices, tickets }) ??
+    createAdmissionService({ accessToken, registry, devices, tickets });
   // Known once the client listener binds; `devices.createPairingCode` runs only after that.
   let clientPort: number | undefined;
   const pairingUrlFor = (code: string): string | null =>
@@ -385,9 +385,9 @@ export function startServer(options: {
   });
   const wss = new WebSocketServer({
     noServer: true,
-    // Negotiate only the marker, so the capability or ticket token is never echoed in the response.
+    // Negotiate only the marker, so the access token or ticket is never echoed in the response.
     handleProtocols: (protocols) => {
-      if (protocols.has(CAPABILITY_SUBPROTOCOL)) return CAPABILITY_SUBPROTOCOL;
+      if (protocols.has(ACCESS_TOKEN_SUBPROTOCOL)) return ACCESS_TOKEN_SUBPROTOCOL;
       if (protocols.has(TICKET_SUBPROTOCOL)) return TICKET_SUBPROTOCOL;
       return false;
     },
@@ -427,7 +427,7 @@ export function startServer(options: {
       }
       // Re-check before tracking: a revocation may land between admission and this callback.
       if (admission.resolvePrincipal(principal.id) === null) {
-        ws.close(CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_REVOKED);
+        ws.close(ACCESS_TOKEN_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_REVOKED);
         return;
       }
       const state = { alive: true };
@@ -465,12 +465,12 @@ export function startServer(options: {
       socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
-    if (offered.kind === "capability") {
-      const principal = admission.admitCapability(offered.token ?? "");
+    if (offered.kind === "access-token") {
+      const principal = admission.admitAccessToken(offered.token ?? "");
       if (principal === null) {
         // A marker with a bad token upgrades only to close 4002: browsers cannot read an HTTP
         // rejection of an upgrade, and routing before this check would leak a terminal-id oracle.
-        wss.handleUpgrade(request, socket, head, (ws) => ws.close(CAPABILITY_REFUSED_CLOSE_CODE));
+        wss.handleUpgrade(request, socket, head, (ws) => ws.close(ACCESS_TOKEN_REFUSED_CLOSE_CODE));
         return;
       }
       const url = parseRequestUrl(request.url, "ws://localhost");
@@ -498,7 +498,7 @@ export function startServer(options: {
     // never burned.
     if (!offered.token || !route) {
       wss.handleUpgrade(request, socket, head, (ws) =>
-        ws.close(CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_TICKET_INVALID),
+        ws.close(ACCESS_TOKEN_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_TICKET_INVALID),
       );
       return;
     }
@@ -507,7 +507,7 @@ export function startServer(options: {
     const principal = admission.admitWsTicket(offered.token, expectedTarget);
     if (principal === null) {
       wss.handleUpgrade(request, socket, head, (ws) =>
-        ws.close(CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_TICKET_INVALID),
+        ws.close(ACCESS_TOKEN_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_TICKET_INVALID),
       );
       return;
     }
@@ -564,7 +564,7 @@ export function startServer(options: {
       resolve({
         url: `ws://${loopbackHost(options.host)}:${clientPort}`,
         agentUrl: agentOrigin,
-        capability,
+        accessToken,
         close: () => (closing ??= shutDown()),
       });
     };

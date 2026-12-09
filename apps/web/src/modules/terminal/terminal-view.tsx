@@ -225,11 +225,11 @@ function TerminalNotice({
       </Alert>
     );
   }
-  if (streamState.status === "capability-refused") {
+  if (streamState.status === "access-token-refused") {
     return (
       <Alert role="status" aria-label="terminal connection">
         <AlertDescription>
-          The server refused this terminal's capability. Reconnect with the connection status to
+          The server refused this terminal's access token. Reconnect with the connection status to
           reattach it.
         </AlertDescription>
       </Alert>

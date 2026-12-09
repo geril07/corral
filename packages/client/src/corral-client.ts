@@ -23,7 +23,7 @@ import {
 
 export interface CorralClientOptions {
   server: ClientServerTarget;
-  /** Re-read before each reconnect, so a restarted server's new capability is picked up. */
+  /** Re-read before each reconnect, so a restarted server's new access token is picked up. */
   refreshServer?: (() => Promise<ServerTarget | undefined>) | undefined;
   backoff?: Backoff;
   createSocket?: CreateSocket;

@@ -1,9 +1,9 @@
 import type { ConnectionState } from "@corral/client/connection-state";
 import { ReconnectingSocket } from "@corral/client/reconnecting-socket";
 import {
-  CAPABILITY_REFUSED_CLOSE_CODE,
-  CAPABILITY_SUBPROTOCOL,
-  capabilityProtocols,
+  ACCESS_TOKEN_REFUSED_CLOSE_CODE,
+  ACCESS_TOKEN_SUBPROTOCOL,
+  accessTokenProtocols,
   PROTOCOL_MISMATCH_CLOSE_CODE,
   PROTOCOL_VERSION,
   ProtocolMismatchReason,
@@ -91,7 +91,7 @@ function closeOf(
   });
 }
 
-test("a socket without the capability is refused before any route is chosen", async () => {
+test("a socket without the access token is refused before any route is chosen", async () => {
   for (const path of ["/rpc", "/terminals/anything", "/not-a-route"]) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- paths are checked one at a time
     const missing = await handshake(`${server.url}${path}?protocol=${PROTOCOL_VERSION}`);
@@ -101,18 +101,18 @@ test("a socket without the capability is refused before any route is chosen", as
     // oxlint-disable-next-line eslint/no-await-in-loop -- paths are checked one at a time
     const wrong = await closeOf(
       `${server.url}${path}?protocol=${PROTOCOL_VERSION}`,
-      capabilityProtocols("not-the-capability"),
+      accessTokenProtocols("not-the-access-token"),
     );
     expect(wrong.opened).toBe(true);
-    expect(wrong.code).toBe(CAPABILITY_REFUSED_CLOSE_CODE);
+    expect(wrong.code).toBe(ACCESS_TOKEN_REFUSED_CLOSE_CODE);
     // Only the marker is echoed, never the offered token.
-    expect(wrong.protocol).toBe(CAPABILITY_SUBPROTOCOL);
+    expect(wrong.protocol).toBe(ACCESS_TOKEN_SUBPROTOCOL);
   }
 
-  // With the capability, routing still distinguishes a real path from an unknown one.
+  // With the access token, routing still distinguishes a real path from an unknown one.
   const unknown = await handshake(
     `${server.url}/not-a-route?protocol=${PROTOCOL_VERSION}`,
-    capabilityProtocols(server.capability),
+    accessTokenProtocols(server.accessToken),
   );
   expect(unknown.opened).toBe(false);
   expect(unknown.error).toContain("404");
@@ -121,43 +121,43 @@ test("a socket without the capability is refused before any route is chosen", as
 test("a marker with a missing token upgrades only to close 4002 before any route", async () => {
   const missingToken = await closeOf(
     `${server.url}/terminals/does-not-exist?protocol=${PROTOCOL_VERSION}`,
-    [CAPABILITY_SUBPROTOCOL],
+    [ACCESS_TOKEN_SUBPROTOCOL],
   );
 
   expect(missingToken.opened).toBe(true);
-  expect(missingToken.code).toBe(CAPABILITY_REFUSED_CLOSE_CODE);
-  expect(missingToken.protocol).toBe(CAPABILITY_SUBPROTOCOL);
+  expect(missingToken.code).toBe(ACCESS_TOKEN_REFUSED_CLOSE_CODE);
+  expect(missingToken.protocol).toBe(ACCESS_TOKEN_SUBPROTOCOL);
 });
 
-test("a hostile page origin is not the gate: no capability is refused, a capability is accepted", async () => {
+test("a hostile page origin is not the gate: no access token is refused, an access token is accepted", async () => {
   const rpcUrl = `${server.url}/rpc?protocol=${PROTOCOL_VERSION}`;
 
   const without = await handshake(rpcUrl, [], "http://hostile.example");
   expect(without.opened).toBe(false);
   expect(without.error).toContain("401");
 
-  // Origin is not proof of trust; the capability is. A holder may connect from anywhere.
-  const withCapability = await handshake(
+  // Origin is not proof of trust; the access token is. A holder may connect from anywhere.
+  const withAccessToken = await handshake(
     rpcUrl,
-    capabilityProtocols(server.capability),
+    accessTokenProtocols(server.accessToken),
     "http://hostile.example",
   );
-  expect(withCapability).toEqual({ opened: true });
+  expect(withAccessToken).toEqual({ opened: true });
 });
 
-test("a stale capability against a real server becomes capability-refused", async () => {
+test("a stale access token against a real server becomes access-token-refused", async () => {
   let socket: ReconnectingSocket | undefined;
   try {
     const state = await new Promise<ConnectionState>((resolve, reject) => {
       const timer = setTimeout(() => {
-        reject(new Error("timed out waiting for capability-refused"));
+        reject(new Error("timed out waiting for access-token-refused"));
       }, DEADLINE_MS);
       socket = new ReconnectingSocket({
         url: protocolUrl(server.url, "/rpc"),
-        protocols: capabilityProtocols("stale-capability"),
+        protocols: accessTokenProtocols("stale-access-token"),
         backoff: { initialMs: 10, maxMs: 10 },
         onState: (next) => {
-          if (next.status !== "capability-refused") return;
+          if (next.status !== "access-token-refused") return;
           clearTimeout(timer);
           resolve(next);
         },
@@ -165,7 +165,7 @@ test("a stale capability against a real server becomes capability-refused", asyn
         onClose: () => "retry",
       });
     });
-    expect(state).toMatchObject({ status: "capability-refused", attempt: 1 });
+    expect(state).toMatchObject({ status: "access-token-refused", attempt: 1 });
   } finally {
     socket?.close();
   }
@@ -173,7 +173,7 @@ test("a stale capability against a real server becomes capability-refused", asyn
 
 test("a trusted client keeps command, args and env, and both channels deliver output", async () => {
   const sentinel = `${SENTINEL}_trusted`;
-  const rpc = await connectRpc(server.url, server.capability);
+  const rpc = await connectRpc(server.url, server.accessToken);
   try {
     const info = await rpc.api.terminals.create({
       command: "/bin/sh",
@@ -184,7 +184,7 @@ test("a trusted client keeps command, args and env, and both channels deliver ou
     expect(info.command).toBe("/bin/sh");
 
     const stream = await StreamClient.connect(server.url, info.id, {
-      capability: server.capability,
+      accessToken: server.accessToken,
     });
     try {
       await stream.waitForScreen(sentinel);
@@ -196,8 +196,8 @@ test("a trusted client keeps command, args and env, and both channels deliver ou
   }
 });
 
-test("a missing or wrong capability cannot attach a terminal stream either", async () => {
-  const rpc = await connectRpc(server.url, server.capability);
+test("a missing or wrong access token cannot attach a terminal stream either", async () => {
+  const rpc = await connectRpc(server.url, server.accessToken);
   try {
     const info = await rpc.api.terminals.create({
       ...sh(`printf '${SENTINEL}\\n'; read x`),
@@ -209,30 +209,33 @@ test("a missing or wrong capability cannot attach a terminal stream either", asy
     expect(missing.opened).toBe(false);
     expect(missing.error).toContain("401");
 
-    const wrong = await closeOf(`${server.url}${path}`, capabilityProtocols("not-the-capability"));
+    const wrong = await closeOf(
+      `${server.url}${path}`,
+      accessTokenProtocols("not-the-access-token"),
+    );
     expect(wrong.opened).toBe(true);
-    expect(wrong.code).toBe(CAPABILITY_REFUSED_CLOSE_CODE);
-    expect(wrong.protocol).toBe(CAPABILITY_SUBPROTOCOL);
+    expect(wrong.code).toBe(ACCESS_TOKEN_REFUSED_CLOSE_CODE);
+    expect(wrong.protocol).toBe(ACCESS_TOKEN_SUBPROTOCOL);
   } finally {
     rpc.close();
   }
 });
 
 test("the pre-fix attack cannot run a command or read its environment output", async () => {
-  // This is the exact shape of the hostile-page attack: no capability, arbitrary command/env.
+  // This is the exact shape of the hostile-page attack: no access token, arbitrary command/env.
   // It must be refused before terminals.create can run anything.
   const rpc = await closeOf(
     `${server.url}/rpc?protocol=${PROTOCOL_VERSION}`,
-    capabilityProtocols("not-the-capability"),
+    accessTokenProtocols("not-the-access-token"),
   );
   expect(rpc.opened).toBe(true);
-  expect(rpc.code).toBe(CAPABILITY_REFUSED_CLOSE_CODE);
+  expect(rpc.code).toBe(ACCESS_TOKEN_REFUSED_CLOSE_CODE);
 });
 
 test("a client on another protocol version is told the server's version and disconnected", async () => {
   const socket = new WsWebSocket(
     `${server.url}/rpc?protocol=${PROTOCOL_VERSION + 1}`,
-    capabilityProtocols(server.capability),
+    accessTokenProtocols(server.accessToken),
   );
   const closed = await new Promise<{ code: number; reason: string }>((resolve) =>
     socket.once("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") })),
@@ -244,7 +247,7 @@ test("a client on another protocol version is told the server's version and disc
   });
 });
 
-test("a version mismatch without the capability is an upgrade rejection, not a close code", async () => {
+test("a version mismatch without the access token is an upgrade rejection, not a close code", async () => {
   const socket = new WsWebSocket(`${server.url}/rpc?protocol=${PROTOCOL_VERSION + 1}`);
   const error = await new Promise<string>((resolve) =>
     socket.once("error", (event) => resolve(event.message)),
@@ -259,13 +262,13 @@ test.for([
   const dir = await mkdtemp(join(tmpdir(), "corral-close-"));
   try {
     const pidFile = join(dir, "pid");
-    const rpc = await connectRpc(server.url, server.capability);
+    const rpc = await connectRpc(server.url, server.accessToken);
     const info = await rpc.api.terminals.create({
       ...sh(`echo $$ > ${pidFile}; echo started; ${script}`),
       size: { cols: 80, rows: 24 },
     });
     const client = await StreamClient.connect(server.url, info.id, {
-      capability: server.capability,
+      accessToken: server.accessToken,
     });
     await client.waitForScreen("started");
     const pid = Number(await readFile(pidFile, "utf8"));

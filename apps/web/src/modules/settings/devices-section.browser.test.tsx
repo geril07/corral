@@ -124,7 +124,7 @@ function createFakeClient({
             fetch: fetchImpl,
           },
         }
-      : { url: "ws://127.0.0.1:4321", capability: "local-cap" },
+      : { url: "ws://127.0.0.1:4321", accessToken: "local-cap" },
     connection: {
       state: connectionState,
       api: {

@@ -37,7 +37,7 @@ if (publicUrl !== undefined) {
 const stateDir = resolveStateDir(process.env, homedir());
 try {
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-  // The endpoint file carries the capability, so an existing state dir must not stay group/world readable.
+  // The endpoint file carries the access token, so an existing state dir must not stay group/world readable.
   chmodSync(stateDir, 0o700);
 } catch (error) {
   console.error(`corral-server: cannot use state directory ${stateDir}: ${messageOf(error)}`);
@@ -89,7 +89,7 @@ if (!standDownIfLockLost()) {
     endpoint = publishEndpoint(stateDir, {
       pid: process.pid,
       url: server.url,
-      capability: server.capability,
+      accessToken: server.accessToken,
       protocolVersion: PROTOCOL_VERSION,
       startedAt: Date.now(),
     });

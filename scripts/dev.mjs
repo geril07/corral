@@ -58,7 +58,7 @@ if (!desktop) void announceBrowserUrl();
 
 /**
  * Prints the page URL once the server publishes its endpoint, and again whenever `node --watch`
- * restarts it with a new capability. The window URL carries no token; this link is the one place
+ * restarts it with a new access token. The window URL carries no token; this link is the one place
  * the dev page learns it (like pasting from `endpoint.json`, without the copying).
  */
 async function announceBrowserUrl() {
@@ -74,11 +74,11 @@ async function announceBrowserUrl() {
 
   async function poll() {
     const endpoint = await publishedEndpoint();
-    if (endpoint === undefined || endpoint.capability === announced) return;
-    announced = endpoint.capability;
+    if (endpoint === undefined || endpoint.accessToken === announced) return;
+    announced = endpoint.accessToken;
     const url = new URL(webUrl);
     url.searchParams.set("server", endpoint.url);
-    url.hash = `/?capability=${endpoint.capability}`;
+    url.hash = `/?accessToken=${endpoint.accessToken}`;
     console.log(`\ncorral dev: ${url}\n`);
     if (await servesApp(webUrl)) return;
     console.log(
@@ -97,10 +97,10 @@ async function publishedEndpoint() {
   }
   try {
     const endpoint = JSON.parse(raw);
-    if (typeof endpoint.capability !== "string" || typeof endpoint.url !== "string") {
+    if (typeof endpoint.accessToken !== "string" || typeof endpoint.url !== "string") {
       return undefined;
     }
-    // A killed run leaves its file behind; only a live pid published a capability we can use.
+    // A killed run leaves its file behind; only a live pid published an access token we can use.
     process.kill(endpoint.pid, 0);
     return endpoint;
   } catch {

@@ -1,5 +1,5 @@
 import {
-  CAPABILITY_REFUSED_CLOSE_CODE,
+  ACCESS_TOKEN_REFUSED_CLOSE_CODE,
   PROTOCOL_MISMATCH_CLOSE_CODE,
   PROTOCOL_VERSION,
   WS_CLOSE_REASON_REVOKED,
@@ -53,7 +53,7 @@ function harness(overrides: Partial<ReconnectingSocketOptions> = {}) {
   };
   const socket = new ReconnectingSocket({
     url: "ws://127.0.0.1:4100/rpc?protocol=11",
-    protocols: ["corral.capability", "token"],
+    protocols: ["corral.access-token", "token"],
     backoff: { initialMs: 10, maxMs: 10 },
     createSocket,
     onState: (state) => states.push(state),
@@ -64,7 +64,7 @@ function harness(overrides: Partial<ReconnectingSocketOptions> = {}) {
   return { socket, sockets, states };
 }
 
-test("a refused capability stops retrying and names the state", () => {
+test("a refused access token stops retrying and names the state", () => {
   vi.useFakeTimers();
   try {
     const { socket, sockets, states } = harness();
@@ -72,8 +72,8 @@ test("a refused capability stops retrying and names the state", () => {
     sockets[0]?.open();
     expect(states.at(-1)).toEqual({ status: "connected" });
 
-    sockets[0]?.fail(CAPABILITY_REFUSED_CLOSE_CODE);
-    expect(states.at(-1)).toMatchObject({ status: "capability-refused", attempt: 1 });
+    sockets[0]?.fail(ACCESS_TOKEN_REFUSED_CLOSE_CODE);
+    expect(states.at(-1)).toMatchObject({ status: "access-token-refused", attempt: 1 });
 
     vi.advanceTimersByTime(10_000);
     expect(sockets).toHaveLength(1);
@@ -129,7 +129,7 @@ test("a WebSocket constructor error becomes a typed cause instead of escaping", 
   const states: ConnectionState[] = [];
   const socket = new ReconnectingSocket({
     url: "ws://127.0.0.1:4100/rpc?protocol=12",
-    protocols: ["corral.capability", "bad token"],
+    protocols: ["corral.access-token", "bad token"],
     createSocket: () => {
       throw new SyntaxError("The string did not match the expected pattern.");
     },
@@ -139,18 +139,18 @@ test("a WebSocket constructor error becomes a typed cause instead of escaping", 
   });
 
   expect(states.at(-1)).toEqual({
-    status: "invalid-capability",
+    status: "invalid-access-token",
     detail: "The string did not match the expected pattern.",
   });
   socket.close();
 });
 
-test("retry now opens a new attempt after a refused capability instead of waiting", () => {
+test("retry now opens a new attempt after a refused access token instead of waiting", () => {
   vi.useFakeTimers();
   try {
     const { socket, sockets, states } = harness();
     sockets[0]?.open();
-    sockets[0]?.fail(CAPABILITY_REFUSED_CLOSE_CODE);
+    sockets[0]?.fail(ACCESS_TOKEN_REFUSED_CLOSE_CODE);
 
     socket.retry();
     expect(sockets).toHaveLength(2);
@@ -186,7 +186,7 @@ test("ticket mode 4002 revoked stops retrying and transitions to pairing-require
     const onClose = vi.fn<() => "retry">(() => "retry");
     const { socket, sockets, states } = harness({ authMode: "ticket", onClose });
     sockets[0]?.open();
-    sockets[0]?.fail(CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_REVOKED);
+    sockets[0]?.fail(ACCESS_TOKEN_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_REVOKED);
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(states.at(-1)).toEqual({ status: "pairing-required" });
@@ -221,13 +221,13 @@ test("ticket mode 4002 ticket-invalid retries once immediately, then transitions
     // Real servers complete the WS upgrade (`open`) before closing `4002 "ticket-invalid"`.
     // First ticket-invalid triggers one bounded immediate refresh retry.
     sockets[0]?.open();
-    sockets[0]?.fail(CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_TICKET_INVALID);
+    sockets[0]?.fail(ACCESS_TOKEN_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_TICKET_INVALID);
     await vi.waitFor(() => expect(sockets).toHaveLength(2));
     expect(refreshEndpoint).toHaveBeenCalledTimes(2);
 
     // A second consecutive ticket-invalid stops retrying and transitions to pairing-required.
     sockets[1]?.open();
-    sockets[1]?.fail(CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_TICKET_INVALID);
+    sockets[1]?.fail(ACCESS_TOKEN_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_TICKET_INVALID);
     expect(states.at(-1)).toEqual({ status: "pairing-required" });
 
     vi.advanceTimersByTime(10_000);

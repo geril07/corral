@@ -4,10 +4,10 @@ export type ConnectionState =
   | { status: "connected" }
   /** The socket dropped or could not open; a retry is scheduled. */
   | { status: "disconnected"; attempt: number; startedAt: number }
-  /** The server refused the presented capability. Retrying it cannot help. */
-  | { status: "capability-refused"; attempt: number; startedAt: number }
-  /** The browser could not construct a socket for this target, e.g. a malformed capability. */
-  | { status: "invalid-capability"; detail: string }
+  /** The server refused the presented access token. Retrying it cannot help. */
+  | { status: "access-token-refused"; attempt: number; startedAt: number }
+  /** The browser could not construct a socket for this target, e.g. a malformed access token. */
+  | { status: "invalid-access-token"; detail: string }
   /** The server speaks another protocol version. Retrying cannot help, so the client stops. */
   | { status: "protocol-mismatch"; serverProtocolVersion: number | undefined }
   /** The paired device is unpaired or revoked; stop retrying so the UI can show pairing. */

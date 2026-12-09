@@ -247,7 +247,7 @@ export function useMarkdownLinks(): MarkdownLinks {
  *
  * **Nothing else is a link.** A destination the lane does not own — `mailto:`, an app route, an
  * unknown scheme, a path it cannot place — renders as the label's text, because a chat message
- * must not be able to navigate the capability-bearing window. A path the server reports outside the
+ * must not be able to navigate the access-token-bearing window. A path the server reports outside the
  * workspace says so in place, without offering anything to click.
  */
 function LocalLinkAnchor({ href, children }: { href?: string | undefined; children?: ReactNode }) {
@@ -291,7 +291,7 @@ function LocalLinkAnchor({ href, children }: { href?: string | undefined; childr
 }
 
 /**
- * An ordinary web link leaves the capability-bearing window: the desktop shell hands it to the OS
+ * An ordinary web link leaves the access-token-bearing window: the desktop shell hands it to the OS
  * browser, a plain browser opens a tab. The URL is re-checked here because detection is just text.
  */
 export { openWebLink } from "../../common/lib/open-web-link.ts";

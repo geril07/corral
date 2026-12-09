@@ -526,7 +526,7 @@ enabled = false
 });
 
 test("the task sections wait for the server's config instead of showing built-in values", async () => {
-  const client = newClient({ url: "ws://127.0.0.1:1", capability: "unreachable" });
+  const client = newClient({ url: "ws://127.0.0.1:1", accessToken: "unreachable" });
   await render(<App client={client} initialEntries={["/settings"]} />);
   await expect.element(settingsHeading()).toBeVisible();
 

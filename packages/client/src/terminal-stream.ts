@@ -1,4 +1,4 @@
-import { capabilityProtocols, protocolUrl, ticketProtocols } from "@corral/protocol/handshake";
+import { accessTokenProtocols, protocolUrl, ticketProtocols } from "@corral/protocol/handshake";
 import type { ServerTarget } from "@corral/protocol/server-target";
 import type { TerminalExit, TerminalSize } from "@corral/protocol/rpc";
 import {
@@ -29,7 +29,7 @@ export type TerminalStreamState =
 
 export interface TerminalStreamOptions {
   server: ClientServerTarget;
-  /** Re-read before each attempt; a restarted server has a new capability. */
+  /** Re-read before each attempt; a restarted server has a new access token. */
   refreshServer?: (() => Promise<ServerTarget | undefined>) | undefined;
   terminalId: string;
   surface: TerminalSurface;
@@ -115,7 +115,7 @@ export class TerminalStream {
         : {
             ...shared,
             url: protocolUrl(server.url, streamPath),
-            protocols: capabilityProtocols(server.capability),
+            protocols: accessTokenProtocols(server.accessToken),
             ...(refreshServer === undefined
               ? {}
               : {
@@ -125,7 +125,7 @@ export class TerminalStream {
                       ? undefined
                       : {
                           url: protocolUrl(target.url, streamPath),
-                          protocols: capabilityProtocols(target.capability),
+                          protocols: accessTokenProtocols(target.accessToken),
                         };
                   },
                 }),
@@ -150,7 +150,7 @@ export class TerminalStream {
     this.#sendDesiredSize();
   }
 
-  /** Retry now with the current target, e.g. after the user supplied a new capability. */
+  /** Retry now with the current target, e.g. after the user supplied a new access token. */
   retry(): void {
     this.#connection.retry();
   }

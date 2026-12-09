@@ -161,7 +161,7 @@ test("createCorralClient in ticket mode pairs, runs RPC + terminal stream, and t
     dataDir: join(scratchDir, "data"),
   });
   const ownerClient = createCorralClient({
-    server: { url: server.url, capability: server.capability },
+    server: { url: server.url, accessToken: server.accessToken },
     backoff: { initialMs: 10, maxMs: 50 },
   });
   let ticketClient: ReturnType<typeof createCorralClient> | undefined;

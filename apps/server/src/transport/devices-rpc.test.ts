@@ -1,4 +1,7 @@
-import { CAPABILITY_REFUSED_CLOSE_CODE, WS_CLOSE_REASON_REVOKED } from "@corral/protocol/handshake";
+import {
+  ACCESS_TOKEN_REFUSED_CLOSE_CODE,
+  WS_CLOSE_REASON_REVOKED,
+} from "@corral/protocol/handshake";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +20,7 @@ let phone!: { id: string; secret: string };
 let tablet!: { id: string; secret: string };
 
 const server = useServer({
-  admissionFactory: ({ capability, registry, devices: deviceStore, tickets: ticketStore }) => {
+  admissionFactory: ({ accessToken, registry, devices: deviceStore, tickets: ticketStore }) => {
     devices = deviceStore;
     tickets = ticketStore;
     const phoneDevice = deviceStore.create("phone");
@@ -25,16 +28,16 @@ const server = useServer({
     phone = { id: phoneDevice.device.id, secret: phoneDevice.secret };
     tablet = { id: tabletDevice.device.id, secret: tabletDevice.secret };
     const base = createAdmissionService({
-      capability,
+      accessToken,
       registry,
       devices: deviceStore,
       tickets: ticketStore,
     });
     // The upgrade path that admits a device secret arrives with the HTTP pairing routes (2B); the
-    // seam lets a test present the secret as the capability token until then.
+    // seam lets a test present the secret as the access token token until then.
     admission = {
       ...base,
-      admitCapability: (token) => base.admitDeviceSecret(token) ?? base.admitCapability(token),
+      admitAccessToken: (token) => base.admitDeviceSecret(token) ?? base.admitAccessToken(token),
     };
     return admission;
   },
@@ -93,7 +96,7 @@ test("devices.revoke marks the row, drops tickets and closes its sockets with 40
     expect(await api.devices.revoke({ id: tablet.id })).toEqual({ revoked: true });
 
     await expect(closed).resolves.toEqual({
-      code: CAPABILITY_REFUSED_CLOSE_CODE,
+      code: ACCESS_TOKEN_REFUSED_CLOSE_CODE,
       reason: WS_CLOSE_REASON_REVOKED,
     });
     expect(devices.findActiveById(tablet.id)).toBeNull();
@@ -206,7 +209,7 @@ test("devices.removeDomain refuses the CLI-configured origin", async () => {
     dataDir: join(dir, "data"),
     publicUrl: "https://cli.example.test",
   });
-  const client = await connectRpc(cliServer.url, cliServer.capability);
+  const client = await connectRpc(cliServer.url, cliServer.accessToken);
   try {
     expect((await client.api.devices.access()).domains).toEqual([
       { origin: "https://cli.example.test", source: "cli", createdAt: null },

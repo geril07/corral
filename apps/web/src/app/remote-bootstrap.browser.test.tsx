@@ -54,7 +54,7 @@ test("Root renders PairingScreen on pairing-required and calls forceReconnect af
   );
 });
 
-test("ConnectionRecoveryDialog hides the local capability field for ticket-auth clients", async () => {
+test("ConnectionRecoveryDialog hides the local access token field for ticket-auth clients", async () => {
   const connectionState = new Store<ConnectionState>({
     status: "disconnected",
     attempt: 2,
@@ -77,7 +77,7 @@ test("ConnectionRecoveryDialog hides the local capability field for ticket-auth 
   );
 
   await expect.element(page.getByRole("dialog", { name: "Cannot reach the server" })).toBeVisible();
-  await expect.element(page.getByLabelText("Capability")).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText("Access token")).not.toBeInTheDocument();
   await userEvent.click(page.getByRole("button", { name: "Retry now" }));
   expect(recover).toHaveBeenCalledTimes(1);
 });
