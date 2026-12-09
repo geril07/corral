@@ -6,7 +6,9 @@ test("agents are listed in the order the picker numbers them", () => {
 });
 
 test("a running session has nothing to say", () => {
-  expect(describeSessionState({ kind: "claude", state: "running", status: null })).toEqual({
+  expect(
+    describeSessionState({ kind: "claude", state: "running", status: null, launchError: null }),
+  ).toEqual({
     badge: undefined,
     action: undefined,
     note: undefined,
@@ -14,12 +16,16 @@ test("a running session has nothing to say", () => {
 });
 
 test("a stopped shell restarts fresh, a stopped agent resumes", () => {
-  expect(describeSessionState({ kind: "shell", state: "stopped", status: null })).toEqual({
+  expect(
+    describeSessionState({ kind: "shell", state: "stopped", status: null, launchError: null }),
+  ).toEqual({
     badge: "stopped",
     action: "Restart",
     note: "Starting it again opens a fresh shell in the task's workspace.",
   });
-  expect(describeSessionState({ kind: "claude", state: "stopped", status: null })).toEqual({
+  expect(
+    describeSessionState({ kind: "claude", state: "stopped", status: null, launchError: null }),
+  ).toEqual({
     badge: "stopped",
     action: "Restart",
     note: "Starting it again resumes the agent's conversation.",
@@ -66,7 +72,9 @@ test("a failed start is named failed and offers the same restart", () => {
 });
 
 test("an unresumable session offers a new conversation and says why", () => {
-  expect(describeSessionState({ kind: "codex", state: "unresumable", status: null })).toEqual({
+  expect(
+    describeSessionState({ kind: "codex", state: "unresumable", status: null, launchError: null }),
+  ).toEqual({
     badge: "unresumable",
     action: "Start a new conversation",
     note: "The agent's conversation was never identified, so starting it again will start a new conversation.",

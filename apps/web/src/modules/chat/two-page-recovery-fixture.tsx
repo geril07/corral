@@ -68,6 +68,9 @@ export function mountTwoPageFixture(element: HTMLElement, beforeReserve?: () => 
             terminalId: null,
             state: "running",
             status: null,
+            label: null,
+            launch: null,
+            launchError: null,
             createdAt: 1,
           }}
           draft={draft}

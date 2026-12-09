@@ -78,7 +78,6 @@ export function orderedTaskSessions(
 export function defaultLayout(
   task: Pick<Task, "id" | "primarySessionId">,
   sessions: readonly Session[],
-  companionWidth = COMPANION_DEFAULT_WIDTH,
 ): TaskTabLayout {
   const ordered = orderedTaskSessions(task, sessions);
   const tabs = ordered.map<TaskTab>((session) => ({
@@ -92,7 +91,7 @@ export function defaultLayout(
     active: first === undefined ? {} : { main: tabId(first) },
     focused: "main",
     expanded: null,
-    companionWidth,
+    companionWidth: COMPANION_DEFAULT_WIDTH,
     seenSessions: ordered.map((session) => session.id),
   };
 }
@@ -155,9 +154,8 @@ export function reconcileLayout(
   stored: TaskTabLayout | undefined,
   task: Pick<Task, "id" | "primarySessionId">,
   sessions: readonly Session[],
-  defaultWidth = COMPANION_DEFAULT_WIDTH,
 ): TaskTabLayout {
-  if (stored === undefined) return defaultLayout(task, sessions, defaultWidth);
+  if (stored === undefined) return defaultLayout(task, sessions);
   const available = new Set(taskSessions(task, sessions).map((session) => session.id));
   const known = new Set(stored.seenSessions.filter((id) => available.has(id)));
   const tabs = uniqueTabs(stored.tabs.filter((tab) => hasSession(available, tab))).map((tab) => {
@@ -476,13 +474,9 @@ function readStoredTab(value: unknown): ReadTab | undefined {
 /**
  * A stored record, or `undefined` when it is absent, another version or malformed. A record from
  * before the closed-tab history was removed still carries `closed`, and one from before the
- * Changes tab was removed still carries a `changes` tab; both are read without them. Version 1's
- * companion visibility and shared width are imported into the per-task layout.
+ * Changes tab was removed still carries a `changes` tab; both are read without them.
  */
-export function parseLayout(
-  raw: string | null,
-  legacyWidth = COMPANION_DEFAULT_WIDTH,
-): TaskTabLayout | undefined {
+export function parseLayout(raw: string | null): TaskTabLayout | undefined {
   if (raw === null) return undefined;
   let parsed: unknown;
   try {
@@ -492,8 +486,7 @@ export function parseLayout(
   }
   const record = recordOf(parsed);
   if (record === undefined) return undefined;
-  if ((record["version"] !== 1 && record["version"] !== 2) || !Array.isArray(record["tabs"]))
-    return undefined;
+  if (record["version"] !== 2 || !Array.isArray(record["tabs"])) return undefined;
   const tabs = record["tabs"].flatMap((value) => {
     const entry = readStoredTab(value);
     return entry === undefined ? [] : [entry];
@@ -519,12 +512,7 @@ export function parseLayout(
       : undefined;
   const width = record["companionWidth"];
   const focused = asGroup(record["focused"]) ?? "main";
-  const expanded =
-    record["version"] === 1
-      ? record["companionOpen"] === true
-        ? null
-        : "main"
-      : (asGroup(record["expanded"]) ?? null);
+  const expanded = asGroup(record["expanded"]) ?? null;
   return normalizeGroups({
     tabs: ordered,
     active: {
@@ -536,7 +524,7 @@ export function parseLayout(
     companionWidth:
       typeof width === "number" && Number.isFinite(width)
         ? Math.round(Math.max(COMPANION_MIN_WIDTH, Math.min(COMPANION_MAX_WIDTH, width)))
-        : legacyWidth,
+        : COMPANION_DEFAULT_WIDTH,
     seenSessions,
   });
 }

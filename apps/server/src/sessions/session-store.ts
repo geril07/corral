@@ -1,4 +1,4 @@
-import { LaunchSnapshot, Session } from "@corral/protocol/rpc";
+import { Session } from "@corral/protocol/rpc";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { PrivateLaunchSpec } from "./private-launch.ts";
@@ -11,7 +11,7 @@ export const StoredSession = Session.omit({
   terminalId: true,
   status: true,
   launchError: true,
-}).extend({ launch: LaunchSnapshot.nullable() });
+});
 export type StoredSession = z.infer<typeof StoredSession>;
 
 const COLUMNS = `id, task_id AS taskId, launch_cwd AS launchCwd, kind, view, agent_session_id AS agentSessionId, state, label,

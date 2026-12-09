@@ -66,7 +66,7 @@ test("a worktree directory is an optional basename on a worktree workspace", () 
   ).toBe(false);
 });
 
-test("a session's view may be omitted, reads back as terminal, and is only terminal or chat", () => {
+test("a session requires view, label, launch and launchError on the wire", () => {
   const session = {
     id: "s1",
     taskId: "t1",
@@ -78,12 +78,15 @@ test("a session's view may be omitted, reads back as terminal, and is only termi
     status: null,
     createdAt: 1,
   };
+  const complete = { ...session, view: "terminal", label: null, launch: null, launchError: null };
 
-  // A protocol 9 server from before B1's migration has no view column; the default supplies
-  // `terminal`, so every read carries the field and there is one definition of "absent means
-  // terminal". The server's own rows always name it.
-  expect(Session.parse(session).view).toBe("terminal");
-  expect(Session.parse({ ...session, view: "terminal" }).view).toBe("terminal");
-  expect(Session.parse({ ...session, view: "chat" }).view).toBe("chat");
-  expect(Session.safeParse({ ...session, view: "screen" }).success).toBe(false);
+  // The server always fills these, so a peer that leaves one out is not a shape this build reads.
+  expect(Session.safeParse(session).success).toBe(false);
+  expect(Session.safeParse({ ...complete, view: undefined }).success).toBe(false);
+  expect(Session.safeParse({ ...complete, label: undefined }).success).toBe(false);
+  expect(Session.safeParse({ ...complete, launch: undefined }).success).toBe(false);
+  expect(Session.safeParse({ ...complete, launchError: undefined }).success).toBe(false);
+  expect(Session.parse(complete).view).toBe("terminal");
+  expect(Session.parse({ ...complete, view: "chat" }).view).toBe("chat");
+  expect(Session.safeParse({ ...complete, view: "screen" }).success).toBe(false);
 });

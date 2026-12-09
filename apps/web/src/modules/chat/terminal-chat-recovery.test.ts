@@ -1,3 +1,4 @@
+import { terminalChatRecoveryKey } from "../../common/storage-keys.ts";
 import { expect, test } from "vite-plus/test";
 import { createTerminalRecoveryStore, MAX_DRAFTS_PER_SESSION } from "./terminal-chat-recovery.ts";
 
@@ -74,54 +75,6 @@ test("independent stores keep both attempts, and stale updates cannot revive a d
   ).toEqual(["second"]);
 });
 
-test("partial legacy migration preserves existing newer entries and a discard stays discarded", () => {
-  const storage = new MemoryStorage();
-  const legacy = [
-    { kind: "draft", id: "a", sessionId: "s", binding: "A", text: "old", createdAt: 1 },
-    { kind: "draft", id: "b", sessionId: "s", binding: "A", text: "second", createdAt: 2 },
-  ];
-  storage.setItem("corral.terminal-chat-recovery.v1", JSON.stringify(legacy));
-  storage.setItem(
-    "corral.terminal-chat-recovery.v2:a",
-    JSON.stringify({ ...legacy[0], text: "new" }),
-  );
-  const set = storage.setItem.bind(storage);
-  storage.setItem = (key, value) => {
-    if (key === "corral.terminal-chat-recovery.v2:b") throw new Error("quota");
-    set(key, value);
-  };
-  const recovery = createTerminalRecoveryStore(storage);
-  expect(recovery.storageFailed()).toBe(true);
-  expect(recovery.getSnapshot().map((entry) => entry.text)).toEqual(["new", "second"]);
-  recovery.remove("a");
-  storage.setItem = set;
-  expect(
-    createTerminalRecoveryStore(storage)
-      .getSnapshot()
-      .map((entry) => entry.text),
-  ).toEqual(["second"]);
-  expect(storage.getItem("corral.terminal-chat-recovery.v1")).toBeNull();
-  expect(
-    createTerminalRecoveryStore(storage)
-      .getSnapshot()
-      .map((entry) => entry.text),
-  ).toEqual(["second"]);
-});
-
-test("a corrupt per-entry value cannot cause its valid legacy copy to be removed", () => {
-  const storage = new MemoryStorage();
-  const legacy = JSON.stringify([
-    { kind: "draft", id: "a", sessionId: "s", binding: "A", text: "legacy", createdAt: 1 },
-  ]);
-  storage.setItem("corral.terminal-chat-recovery.v1", legacy);
-  storage.setItem("corral.terminal-chat-recovery.v2:a", "broken");
-  const recovery = createTerminalRecoveryStore(storage);
-  expect(recovery.storageFailed()).toBe(true);
-  expect(recovery.getSnapshot().map((entry) => entry.text)).toEqual(["legacy"]);
-  expect(storage.getItem("corral.terminal-chat-recovery.v1")).toBe(legacy);
-  expect(storage.getItem("corral.terminal-chat-recovery.v2:a")).toBe("broken");
-});
-
 test("a binding's recovered draft is replaced instead of appended", () => {
   const storage = new MemoryStorage();
   const recovery = createTerminalRecoveryStore(storage);
@@ -179,22 +132,23 @@ test("the draft cap refuses a new binding and leaves its live draft in place", (
 
 test("drafts above the cap remain readable after a refused add", () => {
   const storage = new MemoryStorage();
-  const legacy = Array.from({ length: MAX_DRAFTS_PER_SESSION + 2 }, (_, index) => ({
+  const stored = Array.from({ length: MAX_DRAFTS_PER_SESSION + 2 }, (_, index) => ({
     kind: "draft",
-    id: `legacy-${index}`,
+    id: `old-${index}`,
     sessionId: "session",
     binding: `B${index}`,
     text: `text ${index}`,
     createdAt: index,
   }));
-  storage.setItem("corral.terminal-chat-recovery.v1", JSON.stringify(legacy));
+  for (const entry of stored)
+    storage.setItem(terminalChatRecoveryKey(entry.id), JSON.stringify(entry));
   const recovery = createTerminalRecoveryStore(storage);
   recovery.addDraft("session", "extra", "refused");
   expect(
     createTerminalRecoveryStore(storage)
       .getSnapshot()
       .map((entry) => entry.text),
-  ).toEqual(legacy.map((entry) => entry.text));
+  ).toEqual(stored.map((entry) => entry.text));
 });
 
 test("an interrupted attempt is uncertain after reopening", () => {
@@ -215,14 +169,15 @@ test("an interrupted attempt is uncertain after reopening", () => {
   ]);
 });
 
-test("an unreadable recovery record is not overwritten", () => {
+test("a value this build does not read is dropped without reporting a storage failure", () => {
   const storage = new MemoryStorage();
   storage.setItem("corral.terminal-chat-recovery.v1", "broken");
+  storage.setItem("corral.terminal-chat-recovery.v2:old", '{"deleted":true}');
   const recovery = createTerminalRecoveryStore(storage);
-  recovery.addDraft("session", "A", "new text");
-  expect(recovery.storageFailed()).toBe(true);
+  expect(recovery.getSnapshot()).toEqual([]);
+  expect(recovery.storageFailed()).toBe(false);
+  expect(storage.getItem("corral.terminal-chat-recovery.v2:old")).toBeNull();
   expect(storage.getItem("corral.terminal-chat-recovery.v1")).toBe("broken");
-  expect(recovery.getSnapshot()[0]?.text).toBe("new text");
 });
 
 test("attempt capacity refuses another reservation without evicting older text", () => {
@@ -270,23 +225,20 @@ test("a failed reservation never removes an existing recovery copy", () => {
   ).toEqual(["existing"]);
 });
 
-test("legacy entries above the limit remain available after a refused reservation", () => {
+test("attempts above the limit remain available after a refused reservation", () => {
   const storage = new MemoryStorage();
-  storage.setItem(
-    "corral.terminal-chat-recovery.v1",
-    JSON.stringify(
-      Array.from({ length: 51 }, (_, index) => ({
-        kind: "attempt",
-        id: `${index}`,
-        sessionId: "session",
-        binding: "A",
-        text: `text ${index}`,
-        state: "uncertain",
-        note: "",
-        createdAt: index,
-      })),
-    ),
-  );
+  const stored = Array.from({ length: 51 }, (_, index) => ({
+    kind: "attempt",
+    id: `${index}`,
+    sessionId: "session",
+    binding: "A",
+    text: `text ${index}`,
+    state: "uncertain",
+    note: "",
+    createdAt: index,
+  }));
+  for (const entry of stored)
+    storage.setItem(terminalChatRecoveryKey(entry.id), JSON.stringify(entry));
   const recovery = createTerminalRecoveryStore(storage);
   expect(
     recovery.addAttempt({
@@ -301,7 +253,7 @@ test("legacy entries above the limit remain available after a refused reservatio
   expect(createTerminalRecoveryStore(storage).getSnapshot()).toHaveLength(51);
 });
 
-test("a discard without a legacy array deletes the key, stays discarded, and undo restores it", () => {
+test("a discard deletes the key, stays discarded, and undo restores it", () => {
   const storage = new MemoryStorage();
   const recovery = createTerminalRecoveryStore(storage);
   recovery.addAttempt({
@@ -324,20 +276,6 @@ test("a discard without a legacy array deletes the key, stays discarded, and und
   expect(createTerminalRecoveryStore(storage).getSnapshot()).toMatchObject([
     { id: "a", text: "hello" },
   ]);
-});
-
-test("leftover tombstones are reclaimed only once the legacy array is gone", () => {
-  const storage = new MemoryStorage();
-  storage.setItem("corral.terminal-chat-recovery.v2:old", '{"deleted":true}');
-  storage.setItem("corral.terminal-chat-recovery.v1", "broken");
-  const recovery = createTerminalRecoveryStore(storage);
-  expect(recovery.storageFailed()).toBe(true);
-  expect(storage.getItem("corral.terminal-chat-recovery.v2:old")).toBe('{"deleted":true}');
-  storage.removeItem("corral.terminal-chat-recovery.v1");
-  recovery.refresh();
-  expect(storage.getItem("corral.terminal-chat-recovery.v2:old")).toBeNull();
-  expect(recovery.getSnapshot()).toEqual([]);
-  expect(recovery.storageFailed()).toBe(false);
 });
 
 test("ordinary reserve and remove cycles never approach the attempt cap", () => {

@@ -671,7 +671,7 @@ test("the layout stored for this task and device is restored on open", async () 
   window.localStorage.setItem(
     `corral.task-tabs.${seeded.task.id}`,
     JSON.stringify({
-      version: 1,
+      version: 2,
       tabs: [
         { kind: "session", sessionId: seeded.primary.id, group: "main", order: 0 },
         { kind: "session", sessionId: seeded.shell.id, group: "companion", order: 0 },
@@ -680,7 +680,9 @@ test("the layout stored for this task and device is restored on open", async () 
         main: `session:${seeded.primary.id}`,
         companion: `session:${seeded.shell.id}`,
       },
-      companionOpen: true,
+      focused: "main",
+      expanded: null,
+      companionWidth: 600,
       closed: [],
       seenSessions: [seeded.primary.id, seeded.shell.id],
     }),
@@ -715,10 +717,12 @@ test("a stored layout that still carries closed-tab history opens without it", a
   window.localStorage.setItem(
     `corral.task-tabs.${seeded.task.id}`,
     JSON.stringify({
-      version: 1,
+      version: 2,
       tabs: [{ kind: "session", sessionId: seeded.primary.id, group: "main", order: 0 }],
       active: { main: `session:${seeded.primary.id}` },
-      companionOpen: false,
+      focused: "main",
+      expanded: null,
+      companionWidth: 600,
       closed: [{ kind: "session", sessionId: seeded.shell.id, group: "main", order: 1 }],
       seenSessions: [seeded.primary.id, seeded.shell.id],
     }),
@@ -736,13 +740,15 @@ test("a stored layout that still carries a changes tab opens without it", async 
   window.localStorage.setItem(
     `corral.task-tabs.${seeded.task.id}`,
     JSON.stringify({
-      version: 1,
+      version: 2,
       tabs: [
         { kind: "session", sessionId: seeded.primary.id, group: "main", order: 0 },
         { kind: "changes", group: "companion", order: 0 },
       ],
       active: { main: `session:${seeded.primary.id}`, companion: "changes" },
-      companionOpen: true,
+      focused: "main",
+      expanded: null,
+      companionWidth: 600,
       seenSessions: [seeded.primary.id, seeded.shell.id],
     }),
   );
@@ -786,9 +792,8 @@ test("number, step, focus and move keys reach both groups", async () => {
 });
 
 test("the splitter stores the width the frame can show in both directions", async () => {
-  // A narrow sidebar leaves room for a real range: 320..348 at 1024.
+  // A narrow sidebar leaves room for a real range: 160..548 at 1024.
   window.localStorage.setItem("corral.visual-sidebar-width", "100");
-  window.localStorage.setItem("corral.companion-width", "320");
   const seeded = await seed();
   const beta = await seeded.client.connection.api.tasks.create({
     projectId: seeded.projectId,
@@ -803,36 +808,36 @@ test("the splitter stores the width the frame can show in both directions", asyn
   await prefixShifted("o");
   await expect.element(companionTabs()).toBeVisible();
   const handle = page.getByRole("separator", { name: "Resize companion group" });
-  await expect.element(handle).toHaveAttribute("aria-valuenow", "320");
+  await expect.element(handle).toHaveAttribute("aria-valuenow", "548");
   const press = (key: string) =>
     handle
       .element()
       .dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-  press("ArrowLeft");
-  await expect.element(handle).toHaveAttribute("aria-valuenow", "336");
+  press("ArrowRight");
+  await expect.element(handle).toHaveAttribute("aria-valuenow", "532");
   await expect
     .poll(
       () =>
         JSON.parse(window.localStorage.getItem(`corral.task-tabs.${seeded.task.id}`) ?? "{}")
           .companionWidth,
     )
-    .toBe(336);
+    .toBe(532);
   await page.getByRole("button", { name: /Beta/ }).click();
   await expect.element(page.getByRole("heading", { name: "Beta" })).toBeVisible();
   await userEvent.click(sessionTab(/^shell/));
   await prefixShifted("o");
-  await expect.element(handle).toHaveAttribute("aria-valuenow", "320");
+  await expect.element(handle).toHaveAttribute("aria-valuenow", "548");
   await page.getByRole("button", { name: /Alpha/ }).click();
-  await expect.element(handle).toHaveAttribute("aria-valuenow", "336");
-  press("ArrowRight");
-  await expect.element(handle).toHaveAttribute("aria-valuenow", "320");
+  await expect.element(handle).toHaveAttribute("aria-valuenow", "532");
+  press("ArrowLeft");
+  await expect.element(handle).toHaveAttribute("aria-valuenow", "548");
   await expect
     .poll(
       () =>
         JSON.parse(window.localStorage.getItem(`corral.task-tabs.${seeded.task.id}`) ?? "{}")
           .companionWidth,
     )
-    .toBe(320);
+    .toBe(548);
   window.localStorage.setItem("corral.visual-sidebar-width", "320");
 });
 
