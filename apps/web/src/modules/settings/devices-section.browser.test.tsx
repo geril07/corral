@@ -11,6 +11,7 @@ import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { stubClipboard } from "../../../test/clipboard.ts";
+import { TaskDialog, ToastProvider } from "../../common/ui/index.ts";
 import { CorralClientProvider } from "../connection/index.ts";
 import { DevicesSection } from "./devices-section.tsx";
 
@@ -153,6 +154,25 @@ function createFakeClient({
     removeDomainSpy,
   };
 }
+
+function freshPairingCode(code = "ABCD-1234-EFGH"): PairingCodeInfo {
+  return {
+    code,
+    url: `https://corral.example/#/pair?code=${code}`,
+    expiresAt: Date.now() + 90_000,
+  };
+}
+
+/** A promise the test settles, so a request can be held in flight across an assertion. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+const toastCards = () => [...document.querySelectorAll<HTMLElement>('[data-slot="toast"]')];
 
 test("does not call devices RPCs when server lacks devices.pairing.v1 feature", async () => {
   const { client, listSpy } = createFakeClient({
@@ -427,9 +447,11 @@ test("switching Reach via in the pairing dialog updates the QR link and keeps th
     });
 
     await render(
-      <CorralClientProvider client={client}>
-        <DevicesSection active />
-      </CorralClientProvider>,
+      <ToastProvider>
+        <CorralClientProvider client={client}>
+          <DevicesSection active />
+        </CorralClientProvider>
+      </ToastProvider>,
     );
 
     await userEvent.click(page.getByRole("button", { name: "Pair device" }));
@@ -449,10 +471,155 @@ test("switching Reach via in the pairing dialog updates the QR link and keeps th
     expect(clipboard.writeText).toHaveBeenLastCalledWith(
       "http://192.168.1.42:4321/#/pair?code=ABCD-1234-EFGH",
     );
+    // The toast is the only confirmation; the dialog must not add a second copy line.
     await expect.element(page.getByText("Link copied")).toBeVisible();
+    expect(page.getByText("Link copied").elements()).toHaveLength(1);
+    expect(dialog.getByText("Link copied").elements()).toHaveLength(0);
   } finally {
     clipboard.restore();
   }
+});
+
+test("a clipboard refusal is one error toast, not a second line in the dialog", async () => {
+  const clipboard = stubClipboard(() =>
+    Promise.reject(new Error("The system denied clipboard access.")),
+  );
+  try {
+    const { client } = createFakeClient({
+      serverInfo: localBootstrapInfo(FULL_FEATURES),
+      pairingCode: freshPairingCode(),
+    });
+
+    await render(
+      <ToastProvider>
+        <CorralClientProvider client={client}>
+          <DevicesSection active />
+        </CorralClientProvider>
+      </ToastProvider>,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Pair device" }));
+    const dialog = page.getByRole("dialog", { name: "Pair device" });
+    await userEvent.click(dialog.getByRole("button", { name: "Copy code" }));
+
+    // The visible card and the library's visually hidden alert for a high-priority toast both
+    // carry the sentence; the dialog must not add a third copy.
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("The system denied clipboard access.");
+    expect(toastCards()).toHaveLength(1);
+    expect(toastCards()[0]?.getAttribute("data-tone")).toBe("error");
+    expect(dialog.getByText(/clipboard/i).elements()).toHaveLength(0);
+  } finally {
+    clipboard.restore();
+  }
+});
+
+test("Pair device opens at once and asks for the code inside the dialog", async () => {
+  const pending = deferred<PairingCodeInfo>();
+  const { client, createPairingCodeSpy } = createFakeClient({
+    serverInfo: localBootstrapInfo(FULL_FEATURES),
+  });
+  createPairingCodeSpy.mockReturnValueOnce(pending.promise);
+
+  await render(
+    <CorralClientProvider client={client}>
+      <DevicesSection active />
+    </CorralClientProvider>,
+  );
+
+  const trigger = page.getByRole("button", { name: "Pair device" });
+  const triggerElement = trigger.element();
+  await userEvent.click(trigger);
+  const dialog = page.getByRole("dialog", { name: "Pair device" });
+  await expect.element(dialog).toBeVisible();
+  await expect.element(dialog.getByRole("status")).toHaveTextContent("Generating...");
+  // The trigger only opens the dialog; the wait belongs to the dialog's own body. The open dialog
+  // hides it from the accessibility tree, so its label is read from the element captured above.
+  expect(triggerElement.textContent).toBe("Pair device");
+  expect(page.getByText("Generating...").elements()).toHaveLength(1);
+
+  pending.resolve(freshPairingCode());
+  await expect.element(dialog.getByText("ABCD-1234-EFGH")).toBeVisible();
+  await expect.element(dialog.getByRole("status")).toMatchTextContent(/Expires in/);
+});
+
+test("a failed pairing request stays in the dialog with Retry", async () => {
+  const { client, createPairingCodeSpy } = createFakeClient({
+    serverInfo: localBootstrapInfo(FULL_FEATURES),
+  });
+  createPairingCodeSpy.mockRejectedValueOnce(new Error("Pairing is unavailable right now."));
+
+  await render(
+    <CorralClientProvider client={client}>
+      <DevicesSection active />
+    </CorralClientProvider>,
+  );
+
+  await userEvent.click(page.getByRole("button", { name: "Pair device" }));
+  const dialog = page.getByRole("dialog", { name: "Pair device" });
+  await expect
+    .element(dialog.getByRole("alert"))
+    .toHaveTextContent("Pairing is unavailable right now.");
+
+  await userEvent.click(dialog.getByRole("button", { name: "Retry" }));
+  await expect.element(dialog.getByText("ABCD-1234-EFGH")).toBeVisible();
+  await expect.element(dialog.getByRole("alert")).not.toBeInTheDocument();
+});
+
+test("closing Pair device while the code is pending never shows that code", async () => {
+  const pending = deferred<PairingCodeInfo>();
+  const { client, createPairingCodeSpy } = createFakeClient({
+    serverInfo: localBootstrapInfo(FULL_FEATURES),
+  });
+  createPairingCodeSpy.mockReturnValueOnce(pending.promise);
+
+  await render(
+    <CorralClientProvider client={client}>
+      <DevicesSection active />
+    </CorralClientProvider>,
+  );
+
+  await userEvent.click(page.getByRole("button", { name: "Pair device" }));
+  const dialog = page.getByRole("dialog", { name: "Pair device" });
+  await expect.element(dialog).toBeVisible();
+  await userEvent.click(dialog.getByRole("button", { name: "Close" }));
+  await expect.element(dialog).not.toBeInTheDocument();
+
+  pending.resolve(freshPairingCode());
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(page.getByText("ABCD-1234-EFGH").elements()).toHaveLength(0);
+});
+
+test("the Pair device dialog dims the Settings surface with its own scrim", async () => {
+  const { client } = createFakeClient({
+    serverInfo: localBootstrapInfo(FULL_FEATURES),
+    pairingCode: freshPairingCode(),
+  });
+
+  await render(
+    <CorralClientProvider client={client}>
+      <TaskDialog title="Settings" layout="settings" onClose={() => undefined}>
+        <DevicesSection active />
+      </TaskDialog>
+    </CorralClientProvider>,
+  );
+
+  await expect.element(page.getByRole("dialog", { name: "Settings", exact: true })).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Pair device" }));
+  await expect.element(page.getByRole("dialog", { name: "Pair device" })).toBeVisible();
+
+  const overlays = [...document.querySelectorAll<HTMLElement>('[data-slot="dialog-overlay"]')];
+  expect(overlays).toHaveLength(2);
+  const nested = overlays.at(-1);
+  if (nested === undefined) throw new Error("the Pair device scrim is missing");
+  const box = nested.getBoundingClientRect();
+  expect(box.left).toBe(0);
+  expect(box.top).toBe(0);
+  expect(box.width).toBe(window.innerWidth);
+  expect(box.height).toBe(window.innerHeight);
+  // The Settings scrim stays underneath, so the workspace outside it remains dimmed too.
+  expect(overlays[0]?.getBoundingClientRect().width).toBe(window.innerWidth);
 });
 
 test("renames a paired device through the Rename dialog", async () => {

@@ -22,6 +22,8 @@ function AlertDialogOverlay({ className, ...props }: AlertDialogPrimitive.Backdr
   return (
     <AlertDialogPrimitive.Backdrop
       data-slot="alert-dialog-overlay"
+      // Same reason as `DialogOverlay`: a nested confirm must dim the Settings panel beneath it.
+      forceRender
       className={cn(
         "fixed inset-0 isolate z-50 bg-scrim data-open:motion-safe:animate-in data-open:motion-safe:fade-in-0 data-closed:motion-safe:animate-out data-closed:motion-safe:fade-out-0 motion-safe:animation-duration-200",
         className,

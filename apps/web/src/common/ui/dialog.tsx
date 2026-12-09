@@ -25,6 +25,11 @@ function DialogOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) 
   return (
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
+      // Base UI drops a nested dialog's backdrop (`enabled: forceRender || !nested`), which leaves
+      // the Settings panel undimmed when a task dialog opens over it. Every level draws its own
+      // scrim instead; the outer one already sits behind an opaque panel, so only that panel's
+      // margin darkens twice.
+      forceRender
       className={cn(
         "fixed inset-0 isolate z-50 bg-scrim data-open:motion-safe:animate-in data-open:motion-safe:fade-in-0 data-closed:motion-safe:animate-out data-closed:motion-safe:fade-out-0 motion-safe:animation-duration-200",
         className,
