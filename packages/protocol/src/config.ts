@@ -3,48 +3,33 @@ import { z } from "zod";
 import { authenticated } from "./auth.ts";
 
 /**
- * User configuration, read by the server from `$CORRAL_CONFIG_DIR/config.toml`, else
- * `$XDG_CONFIG_HOME/corral/config.toml`, else `~/.config/corral/config.toml`, and pushed to
- * every client. The server owns the file so that every client (desktop, browser, later
- * mobile) gets the same bindings.
+ * User configuration, read by the server from `$CORRAL_CONFIG_DIR/settings.json`, else
+ * `$XDG_CONFIG_HOME/corral/settings.json`, else `~/.config/corral/settings.json`, and pushed to
+ * every client. The server owns the file so that every client (desktop, browser, later mobile)
+ * gets the same settings. The file is sparse: an omitted field means its built-in default.
  *
- * ```toml
- * [keys]
- * prefix = "alt+a"
- *
- * [keys.bindings]   # action = chord after the prefix; "" unbinds
- * new-terminal = "a"
- *
- * [keys.direct]     # direct commands; `mod` is Cmd on macOS, Ctrl elsewhere
- * new-task = "mod+n"
- *
- * [profiles.gateway]  # a launch profile
- * name = "Claude via gateway"
- * agent = "claude"
- * model = "claude-sonnet-4-5"
- * env = [{ targetName = "ANTHROPIC_AUTH_TOKEN", fromEnv = "GATEWAY_TOKEN" }]
- *
- * [tasks]             # what a new task starts with
- * workspace = "new-worktree"
- * branch-prefix = "corral/"
- * view = "chat"       # chat (default) | terminal; chat needs a driver
- *
- * [naming]            # title generation; absent means seed titles
- * agent = "claude"
- * model = "claude-haiku-4-5"
- *
- * [snooze]            # the row menu's wake times: a duration from now, or a local day and time
- * presets = ["90m", "3h", "today 18:00", "tomorrow 09:00", "monday 09:00"]
- *
- * [agents.pi]         # per agent; no per-project layer
- * enabled = true      # false hides it from every picker and refuses a new launch
- * command = "/opt/pi/bin/pi"  # an absolute path overriding the PATH lookup
- *
- * [editor]            # what a local file link in chat opens; no per-project layer
- * command = "code --goto {file}:{line}"  # else $VISUAL, else $EDITOR, run in a terminal
- *
- * [projects."/home/me/code/app"]  # the same keys, for that project only
- * workspace = "main-worktree"
+ * ```json
+ * {
+ *   "keys": {
+ *     "prefix": "alt+a",
+ *     "bindings": { "new-terminal": "a", "close-tab": null },
+ *     "direct": { "new-task": "mod+n" }
+ *   },
+ *   "profiles": {
+ *     "gateway": {
+ *       "name": "Claude via gateway",
+ *       "agent": "claude",
+ *       "model": "claude-sonnet-4-5",
+ *       "env": [{ "targetName": "ANTHROPIC_AUTH_TOKEN", "secretRef": "gateway-token" }]
+ *     }
+ *   },
+ *   "tasks": { "workspace": "new-worktree", "branchPrefix": "corral/", "view": "chat" },
+ *   "naming": { "agent": "claude", "model": "claude-haiku-4-5" },
+ *   "snooze": { "presets": ["90m", "3h", "today 18:00", "tomorrow 09:00"] },
+ *   "agents": { "pi": { "enabled": true, "command": "/opt/pi/bin/pi" } },
+ *   "editor": { "command": "code --goto {file}:{line}" },
+ *   "projects": { "/home/me/code/app": { "workspace": "main-worktree" } }
+ * }
  * ```
  */
 
@@ -69,109 +54,6 @@ export const AGENT_LAUNCH_CAPABILITY = {
   opencode: { model: false, provider: false, providerRequiresModel: false },
 } as const satisfies Readonly<Record<AgentKind, AgentLaunchCapability>>;
 
-/** Every action a key can run, also listed in the command palette. */
-export const ActionId = z.enum([
-  "new-terminal",
-  "restart-session",
-  "rename-session",
-  "next-session",
-  "previous-session",
-  "abort-turn",
-  "change-model",
-  "change-reasoning",
-  "switch-view",
-  "close-tab",
-  "toggle-companion",
-  "move-tab",
-  "focus-companion",
-  "session-1",
-  "session-2",
-  "session-3",
-  "session-4",
-  "session-5",
-  "session-6",
-  "session-7",
-  "session-8",
-  "session-9",
-  "new-task",
-  "remove-task",
-  "rename-task",
-  "settle-task",
-  "find-task",
-  "next-task",
-  "previous-task",
-  "toggle-sidebar",
-  "focus-sidebar",
-  "focus-next-area",
-  "focus-previous-area",
-  "add-project",
-  "command-palette",
-  "settings",
-]);
-export type ActionId = z.infer<typeof ActionId>;
-
-/** Chords after the prefix, in the syntax of `parseChord` (`keymap.ts`). */
-export const DEFAULT_PREFIX = "alt+a";
-export const DEFAULT_BINDINGS: Readonly<Record<ActionId, string>> = {
-  "new-terminal": "c",
-  "restart-session": "r",
-  "rename-session": "shift+r",
-  "next-session": "n",
-  "previous-session": "p",
-  "abort-turn": ".",
-  "change-model": "m",
-  "change-reasoning": "shift+m",
-  "switch-view": "v",
-  "close-tab": "q",
-  "toggle-companion": "shift+b",
-  "move-tab": "shift+o",
-  "focus-companion": "shift+w",
-  "session-1": "1",
-  "session-2": "2",
-  "session-3": "3",
-  "session-4": "4",
-  "session-5": "5",
-  "session-6": "6",
-  "session-7": "7",
-  "session-8": "8",
-  "session-9": "9",
-  "new-task": "t",
-  "remove-task": "shift+t",
-  "rename-task": "e",
-  "settle-task": "d",
-  "find-task": "f",
-  "next-task": "j",
-  "previous-task": "k",
-  "toggle-sidebar": "\\",
-  "focus-sidebar": "w",
-  "focus-next-area": "]",
-  "focus-previous-area": "[",
-  "add-project": "shift+p",
-  "command-palette": "space",
-  settings: "o",
-};
-
-/**
- * A direct command: it fires without the prefix. The three creation commands mirror T3's
- * desktop/web semantics. A chord is config syntax understood by
- * `parseModChord`; `mod` is Command on macOS and Control elsewhere.
- */
-export const DirectActionId = z.enum(["new-task", "new-task-in-project", "new-task-no-project"]);
-export type DirectActionId = z.infer<typeof DirectActionId>;
-
-export const DEFAULT_DIRECT_BINDINGS: Readonly<Record<DirectActionId, string>> = {
-  "new-task": "mod+n",
-  "new-task-in-project": "mod+shift+n",
-  "new-task-no-project": "mod+alt+n",
-};
-
-/** What each direct command opens, for Settings and the browser-owned warning. */
-export const DIRECT_ACTION_LABELS: Readonly<Record<DirectActionId, string>> = {
-  "new-task": "New task (choose a project)",
-  "new-task-in-project": "New task in the current project",
-  "new-task-no-project": "New task without a project",
-};
-
 /**
  * A server environment variable a profile hands to the agent. Only names: the value is read
  * from the server environment at launch and never stored, sent to a client or written to argv.
@@ -185,9 +67,24 @@ export const EnvRef = z.object({
 export type EnvRef = z.infer<typeof EnvRef>;
 
 /**
- * A named launch profile from the config file: an agent and, where the agent supports it, a
- * native model/provider. Literal environment values remain private to the server. Instance
- * command, args and enabled are descriptors; launch integration is not yet complete.
+ * A stored secret a profile hands to the agent. Like `EnvRef` this carries names only; the value
+ * lives under `<dataDir>/secrets/` and is read at launch, never sent to a client or written to argv.
+ */
+export const SecretEnvRef = z.object({
+  /** Variable name in the agent's environment. */
+  targetName: z.string(),
+  /** Secret name in the server's secret store. */
+  secretRef: z.string(),
+});
+export type SecretEnvRef = z.infer<typeof SecretEnvRef>;
+
+/** One environment entry: a server variable or a stored secret, by name only. */
+export const EnvEntry = z.union([EnvRef, SecretEnvRef]);
+export type EnvEntry = z.infer<typeof EnvEntry>;
+
+/**
+ * A named launch profile: an agent and, where the agent supports it, a native model/provider.
+ * Instance command and args are descriptors; launch integration is not yet complete.
  */
 export const LaunchProfile = z.object({
   id: z.string(),
@@ -195,9 +92,7 @@ export const LaunchProfile = z.object({
   agent: AgentKind,
   model: z.string().nullable(),
   provider: z.string().nullable(),
-  env: z.array(EnvRef),
-  /** Literal entry names only; their values never leave the server. */
-  literalEnvNames: z.array(z.string()).optional(),
+  env: z.array(EnvEntry),
   command: z.string().nullable().optional(),
   args: z.array(z.string()).optional(),
   enabled: z.boolean().optional(),
@@ -211,7 +106,7 @@ export const SettingSource = z.enum(["default", "global", "project"]);
 export type SettingSource = z.infer<typeof SettingSource>;
 
 /**
- * `[agents.<kind>]`: what Corral offers and runs for one agent. It has no per-project layer — an
+ * `agents.<kind>`: what Corral offers and runs for one agent. It has no per-project layer — an
  * agent is a property of the machine, not of a repository — so a value is either the built-in
  * default or the file's global one. Launch profiles stay the place for a model, a provider and
  * environment references; this table does not repeat them.
@@ -235,31 +130,9 @@ export function agentCommand(config: ClientConfig, kind: AgentKind): string {
   return config.agents[kind].command.value;
 }
 
-/** Whether the agent is offered: `[agents.<kind>].enabled`, true by default. */
+/** Whether the agent is offered: `agents.<kind>.enabled`, true by default. */
 export function agentEnabled(config: ClientConfig, kind: AgentKind): boolean {
   return config.agents[kind].enabled.value;
-}
-
-/**
- * `[editor]`: the command a local file link in chat opens. Like `[agents.<kind>]` it describes the
- * machine, not a repository, so it has no per-project layer. Empty means "not configured": the
- * server falls back to `$VISUAL`, then `$EDITOR`, and a file link without any of them is refused
- * with `EDITOR_UNSET`.
- */
-export const EditorSetting = z.object({
-  /** A command line, split like a shell would; `{file}`, `{line}` and `{column}` are filled in. */
-  command: sourced(z.string()),
-});
-export type EditorSetting = z.infer<typeof EditorSetting>;
-
-/** The editor before the file: nothing configured, so `$VISUAL`/`$EDITOR` decide. */
-export function defaultEditorSetting(): EditorSetting {
-  return { command: builtin("") };
-}
-
-/** The command a file link runs: `[editor] command`, or the empty string for the environment. */
-export function editorCommand(config: ClientConfig): string {
-  return config.editor.command.value;
 }
 
 /**
@@ -269,7 +142,7 @@ export function editorCommand(config: ClientConfig): string {
  */
 export const AgentAvailability = z.object({
   kind: AgentKind,
-  /** Whether the effective command (`[agents.<kind>].command`, else the agent's name) is executable. */
+  /** Whether the effective command (`agents.<kind>.command`, else the agent's name) is executable. */
   found: z.boolean(),
   /** Whether this server build can show the agent as chat (`chat.capabilities`). */
   chatDriver: z.boolean(),
@@ -340,7 +213,7 @@ function isSnoozePresetDay(value: string): value is SnoozePresetDay {
 }
 
 /**
- * One preset as `config.toml` writes it: `"90m"`, `"2h"`, `"1d"` is a duration from now, and
+ * One preset as `settings.json` writes it: `"90m"`, `"2h"`, `"1d"` is a duration from now, and
  * `"today 18:00"`, `"tomorrow 09:00"`, `"monday 09:00"` is a local time. Anything else has none,
  * so the file can drop a bad entry without dropping the rest.
  */
@@ -364,7 +237,7 @@ export function parseSnoozePreset(text: string): SnoozePreset | undefined {
   return { kind: "at", day, time: at[2]! };
 }
 
-/** The presets as `config.toml` writes them, canonical: `2h` rather than `120m`, `1d` rather than `24h`. */
+/** The presets as `settings.json` writes them, canonical: `2h` rather than `120m`, `1d` rather than `24h`. */
 export function formatSnoozePreset(preset: SnoozePreset): string {
   if (preset.kind === "at") return `${preset.day} ${preset.time}`;
   const { minutes } = preset;
@@ -379,7 +252,7 @@ function sourced<T extends z.ZodType>(value: T) {
 
 /**
  * What task creation and the new-task composer use for one project, with the layer each value
- * came from. The server resolves it (built-in default → `[tasks]` → `[projects."<path>"]`), so
+ * came from. The server resolves it (built-in default → `tasks` → `projects["<path>"]`), so
  * clients render it instead of looking layers up themselves. `profile` wins over `agent` when
  * both are set; `model` overrides the profile's model, as it does on `sessions.start`.
  */
@@ -397,7 +270,7 @@ export const ResolvedTaskSettings = z.object({
 export type ResolvedTaskSettings = z.infer<typeof ResolvedTaskSettings>;
 
 /**
- * `[naming]`: the launch profile or agent and model that generates task titles,
+ * `naming`: the launch profile or agent and model that generates task titles,
  * and how long Corral waits for it. Naming has no per-project layer: one setting for the server.
  */
 export const NamingSettings = z.object({
@@ -409,7 +282,7 @@ export const NamingSettings = z.object({
 export type NamingSettings = z.infer<typeof NamingSettings>;
 
 /**
- * `[snooze]`: the row menu's wake times, with the layer they came from. There is no per-project
+ * `snooze`: the row menu's wake times, with the layer they came from. There is no per-project
  * layer: one menu for the server.
  */
 export const SnoozeSettings = z.object({
@@ -420,7 +293,7 @@ export type SnoozeSettings = z.infer<typeof SnoozeSettings>;
 /** The default wait for a naming request, in seconds. */
 export const DEFAULT_NAMING_TIMEOUT_SECONDS = 8;
 
-/** Whether `[naming]` names something to run; empty means seed titles only. */
+/** Whether `naming` names something to run; empty means seed titles only. */
 export function namingConfigured(naming: NamingSettings): boolean {
   return naming.profile.value !== null || naming.agent.value !== null;
 }
@@ -463,17 +336,25 @@ export function defaultWorktreeRoot(dataDir: string): string {
 }
 
 /**
- * The configuration before the file: keys, and the built-in layer of every task and naming
- * value. This is the only definition of Corral's defaults; the server passes its data dir, and
- * a client that has no state yet passes `""` (it renders defaults only once loaded).
+ * The raw `keys` overrides from `settings.json`, with open string maps: the client owns the action
+ * names, defaults, chord syntax and conflict checks, so the server forwards these verbatim. A key
+ * present with `null` is an explicit unbind; an absent key means the client default.
+ */
+export const RawKeysConfig = z.object({
+  prefix: z.string().optional(),
+  bindings: z.record(z.string(), z.string().nullable()),
+  direct: z.record(z.string(), z.string().nullable()),
+});
+export type RawKeysConfig = z.infer<typeof RawKeysConfig>;
+
+/**
+ * The configuration before the file: empty raw key overrides and the built-in layer of every task
+ * and naming value. This is the only definition of the server-owned defaults; the client owns key
+ * defaults. The server passes its data dir, and a client that has no state yet passes `""`.
  */
 export function defaultClientConfig(dataDir: string): ClientConfig {
   return {
-    keys: {
-      prefix: DEFAULT_PREFIX,
-      bindings: { ...DEFAULT_BINDINGS },
-      direct: { ...DEFAULT_DIRECT_BINDINGS },
-    },
+    keys: { bindings: {}, direct: {} },
     tasks: {
       agent: builtin<AgentKind | null>(null),
       profile: builtin<string | null>(null),
@@ -487,44 +368,27 @@ export function defaultClientConfig(dataDir: string): ClientConfig {
     naming: defaultNamingSettings(),
     snooze: defaultSnoozeSettings(),
     agents: defaultAgentSettings(),
-    editor: defaultEditorSetting(),
     projects: {},
   };
 }
 
 /** The effective configuration: defaults with the file's valid entries applied. */
 export const ClientConfig = z.object({
-  keys: z.object({
-    prefix: z.string(),
-    /** Every action; `null` when the user unbound it. */
-    bindings: z.record(ActionId, z.string().nullable()),
-    /**
-     * Direct commands, `null` when unbound. The default keeps a daemon from before this table
-     * answering with the accepted creation shortcuts.
-     */
-    direct: z
-      .record(DirectActionId, z.string().nullable())
-      .default(() => ({ ...DEFAULT_DIRECT_BINDINGS })),
-  }),
-  /** The `[tasks]` values every project without an override gets. */
+  /** Raw overrides only; the client resolves them over its own defaults. */
+  keys: RawKeysConfig,
+  /** The `tasks` values every project without an override gets. */
   tasks: ResolvedTaskSettings,
   naming: NamingSettings,
-  /** `[snooze]`: the wake times the row menu offers, resolved once for every client. */
+  /** `snooze`: the wake times the row menu offers, resolved once for every client. */
   snooze: SnoozeSettings.default(() => defaultSnoozeSettings()),
   /**
-   * `[agents.<kind>]`: every agent's `enabled` and `command`, with the layer each came from. The
+   * `agents.<kind>`: every agent's `enabled` and `command`, with the layer each came from. The
    * default keeps "absent means every agent offered by its own name" one definition for a
    * protocol 9 daemon from before this table existed, like `Session.view`'s default.
    */
   agents: z.record(AgentKind, AgentSetting).default(() => defaultAgentSettings()),
   /**
-   * `[editor]`: the command a local file link opens. The default keeps "absent means the server's
-   * `$VISUAL`/`$EDITOR` decide" one definition for a protocol 10 daemon from before the table
-   * existed, like `agents` above.
-   */
-  editor: EditorSetting.default(() => defaultEditorSetting()),
-  /**
-   * `[projects."<absolute repository path>"]` resolved against `[tasks]`, keyed by the canonical
+   * `projects["<absolute repository path>"]` resolved against `tasks`, keyed by the canonical
    * repository path: the real path when it exists (so a symlinked key matches `Project.path`),
    * else the key as written. A project without an entry uses `tasks`.
    */
@@ -532,7 +396,7 @@ export const ClientConfig = z.object({
 });
 export type ClientConfig = z.infer<typeof ClientConfig>;
 
-/** The effective task settings for `path`: its own table, else the global `[tasks]` values. */
+/** The effective task settings for `path`: its own entry, else the global `tasks` values. */
 export function taskSettingsFor(config: ClientConfig, path: string): ResolvedTaskSettings {
   return config.projects[path] ?? config.tasks;
 }
@@ -549,15 +413,20 @@ export const ConfigProblem = z.object({
 });
 export type ConfigProblem = z.infer<typeof ConfigProblem>;
 
+/** SHA-256 of the empty byte sequence: the revision of a `settings.json` that does not exist. */
+export const EMPTY_CONFIG_REVISION =
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
 export const ConfigState = z.object({
   /** Absolute path of the file the server reads; it may not exist. */
   path: z.string(),
   /**
    * Whether the file exists: false when it is missing (ENOENT/ENOTDIR), true otherwise —
-   * including a file that exists but cannot be read, which also reports a problem. Absent from a
-   * daemon from before this field: a client treats that as unknown.
+   * including a file that exists but cannot be read, which also reports a problem.
    */
-  exists: z.boolean().optional(),
+  exists: z.boolean(),
+  /** SHA-256 hex of the raw file bytes, or `EMPTY_CONFIG_REVISION` when the file is missing. */
+  revision: z.string(),
   config: ClientConfig,
   /** The profiles whose every field is valid; an invalid profile is dropped whole. */
   profiles: z.array(LaunchProfile),
@@ -570,7 +439,91 @@ export const ConfigState = z.object({
 });
 export type ConfigState = z.infer<typeof ConfigState>;
 
+export const AgentConfigPatch = z.object({
+  enabled: z.boolean().nullable().optional(),
+  command: z.string().nullable().optional(),
+});
+
+/**
+ * A permissive record at the Zod boundary: extra keys such as `value` reach the config validator
+ * and return `422 CONFIG_VALIDATION_FAILED`; a stricter schema would strip them or answer 400.
+ */
+export const ProfileEnvInput = z.record(z.string(), z.unknown());
+
+export const ProfileInput = z.object({
+  name: z.string(),
+  agent: z.string(),
+  model: z.string().nullable().optional(),
+  provider: z.string().nullable().optional(),
+  env: z.array(ProfileEnvInput).optional(),
+  command: z.string().nullable().optional(),
+  args: z.array(z.string()).optional(),
+  enabled: z.boolean().optional(),
+});
+
+export const TaskSettingsPatch = z.object({
+  agent: z.string().nullable().optional(),
+  profile: z.string().nullable().optional(),
+  model: z.string().nullable().optional(),
+  workspace: z.string().nullable().optional(),
+  worktreeRoot: z.string().nullable().optional(),
+  branchPrefix: z.string().nullable().optional(),
+  slugMode: z.string().nullable().optional(),
+  view: z.string().nullable().optional(),
+});
+
+export const NamingPatch = z.object({
+  profile: z.string().nullable().optional(),
+  agent: z.string().nullable().optional(),
+  model: z.string().nullable().optional(),
+  timeoutSeconds: z.number().nullable().optional(),
+});
+
+export const SnoozePatch = z.object({
+  presets: z.array(z.string()).nullable().optional(),
+});
+
+export const EditorPatch = z.object({
+  command: z.string().nullable().optional(),
+});
+
+/** One key's change: set a chord, write an explicit `null` unbind, or delete the override. */
+export const KeyBindingPatch = z.union([
+  z.object({ set: z.string() }),
+  z.object({ unbind: z.literal(true) }),
+  z.object({ reset: z.literal(true) }),
+]);
+
+export const RawKeysPatch = z.object({
+  prefix: z.string().nullable().optional(),
+  bindings: z.record(z.string(), KeyBindingPatch).nullable().optional(),
+  direct: z.record(z.string(), KeyBindingPatch).nullable().optional(),
+});
+
+export const ConfigPatch = z.object({
+  agents: z.record(z.string(), AgentConfigPatch.nullable()).nullable().optional(),
+  profiles: z.record(z.string(), ProfileInput.nullable()).nullable().optional(),
+  tasks: TaskSettingsPatch.nullable().optional(),
+  projects: z.record(z.string(), TaskSettingsPatch.nullable()).nullable().optional(),
+  naming: NamingPatch.nullable().optional(),
+  snooze: SnoozePatch.nullable().optional(),
+  editor: EditorPatch.nullable().optional(),
+  keys: RawKeysPatch.nullable().optional(),
+});
+export type ConfigPatch = z.infer<typeof ConfigPatch>;
+
 export const configContract = {
   /** Yields the state now and again whenever the file changes on disk. */
   watch: authenticated.output(eventIterator(ConfigState)),
+  update: authenticated
+    .errors({
+      CONFIG_CHANGED: { status: 409 },
+      CONFIG_INVALID: { status: 422, data: z.object({ message: z.string() }) },
+      CONFIG_VALIDATION_FAILED: {
+        status: 422,
+        data: z.object({ problems: z.array(ConfigProblem) }),
+      },
+    })
+    .input(z.object({ expectedRevision: z.string(), patch: ConfigPatch }))
+    .output(ConfigState),
 };

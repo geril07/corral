@@ -19,6 +19,7 @@ import { createRoot } from "react-dom/client";
 import "./global.css";
 import { formatPairingError, PairingScreen } from "../modules/connection/pairing-screen.tsx";
 import { putAccessTokenInHash, StartupNotice } from "../modules/connection/startup-notice.tsx";
+import { detectKeymapHost } from "../modules/keymap/index.ts";
 import { App } from "./app.tsx";
 import { selectBootstrapMode, takePairingCodeFromHash } from "./remote-bootstrap.ts";
 
@@ -145,6 +146,7 @@ async function start(): Promise<void> {
   const server = await readTarget();
   const client = createCorralClient({
     server,
+    keymapHost: detectKeymapHost(),
     // A restarted server has a new access token. Desktop re-reads the endpoint file over IPC;
     // browser/dev re-reads the pair and a newly pasted hash bootstrap.
     refreshServer: async () => {

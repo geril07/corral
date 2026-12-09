@@ -1,6 +1,6 @@
 /**
  * The editor a local file link opens, decided once here so the config parser and the launch agree:
- * `[editor] command`, else `$VISUAL`, else `$EDITOR` (the order X11 and most CLIs use), and each
+ * `editor.command`, else `$VISUAL`, else `$EDITOR` (the order X11 and most CLIs use), and each
  * parsed as a command line. `{file}`, `{line}` and `{column}` are filled in; a command without a
  * placeholder gets the path appended, which is what `$EDITOR=nvim` relies on.
  */
@@ -93,7 +93,7 @@ export interface EditorSource {
 }
 
 /**
- * The editors the server would try, `[editor] command` first, then `$VISUAL`, then `$EDITOR`. Empty
+ * The editors the server would try, `editor.command` first, then `$VISUAL`, then `$EDITOR`. Empty
  * values are skipped, so setting `VISUAL=` to opt out falls through to `$EDITOR` as X11 expects.
  */
 export function editorSources(
@@ -101,7 +101,7 @@ export function editorSources(
   env: Readonly<Record<string, string | undefined>>,
 ): EditorSource[] {
   const sources: EditorSource[] = [];
-  if (configured.trim() !== "") sources.push({ label: "[editor] command", text: configured });
+  if (configured.trim() !== "") sources.push({ label: "editor.command", text: configured });
   const visual = env["VISUAL"] ?? "";
   if (visual.trim() !== "") sources.push({ label: "$VISUAL", text: visual });
   const editor = env["EDITOR"] ?? "";
@@ -146,7 +146,7 @@ export function editorUnsetReason(
 ): string {
   if (resolved !== undefined) return `No usable editor: ${resolved.problem}.`;
   if (sources.length === 0) {
-    return "No editor is configured: set [editor] command in config.toml, or $VISUAL or $EDITOR on the server.";
+    return "No editor is configured: set editor.command in settings.json, or $VISUAL or $EDITOR on the server.";
   }
   return "No usable editor is configured for local file links.";
 }

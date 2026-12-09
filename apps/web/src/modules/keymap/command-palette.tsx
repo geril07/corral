@@ -1,4 +1,4 @@
-import { ActionId } from "@corral/protocol/config";
+import { ACTION_IDS, type ActionId } from "@corral/client/resolve-keymap";
 import { Fragment, useRef, type ComponentProps } from "react";
 import {
   Command,
@@ -51,11 +51,11 @@ function PaletteCommands({
   actions: ActionTable;
   onChoose: (action: ActionId) => void;
 }) {
-  const { config } = useConfig();
+  const { keymap } = useConfig();
   const close = useTaskDialogClose();
   const groups = ACTION_GROUPS.map((group) => ({
     group,
-    actions: ActionId.options.filter((action) => actions[action].group === group),
+    actions: ACTION_IDS.filter((action) => actions[action].group === group),
   }));
 
   return (
@@ -92,7 +92,7 @@ function PaletteCommands({
                           </span>
                         )}
                       </span>
-                      <Kbd>{formatBinding(config, action)}</Kbd>
+                      <Kbd>{formatBinding(keymap, action)}</Kbd>
                     </CommandItem>
                     {!enabled && retry !== undefined && (
                       <CommandItem value={`${action} ${label} ${retry.label}`} onSelect={retry.run}>

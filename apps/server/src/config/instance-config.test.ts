@@ -1,33 +1,61 @@
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
+import type { SecretReader } from "../secrets/secret-store.ts";
 import { parseConfigFile } from "./config-file.ts";
 import { watchConfigFile } from "./config-watcher.ts";
 
-const config = (secret: string) => `
-[agents.pi]
-command = "/default/pi"
-[profiles.one]
-name = "First"
-agent = "pi"
-command = "/one/pi"
-args = ["--verbose"]
-env = [{ targetName = "TOKEN", value = "${secret}" }, { targetName = "PI_CODING_AGENT_DIR", value = "~/one" }, { targetName = "OTHER", fromEnv = "SOURCE" }]
-[profiles.two]
-name = "Second"
-agent = "pi"
-args = ["--quiet"]
-enabled = false
-env = [{ targetName = "TOKEN", value = "second-secret" }, { targetName = "CODEX_HOME", fromEnv = "ROOT" }, { targetName = "PLAIN", value = "~/unchanged" }]
-`;
-const descriptor = (text: string) => parseConfigFile(text, "/data").profiles[0]!;
+function store(values: Record<string, string>): SecretReader {
+  return {
+    get: (name) => values[name],
+    sha256: (name) => (values[name] === undefined ? undefined : `digest:${values[name]}`),
+  };
+}
+
+const config = () =>
+  JSON.stringify({
+    agents: { pi: { command: "/default/pi" } },
+    profiles: {
+      one: {
+        name: "First",
+        agent: "pi",
+        command: "/one/pi",
+        args: ["--verbose"],
+        env: [
+          { targetName: "TOKEN", secretRef: "first" },
+          { targetName: "PI_CODING_AGENT_DIR", secretRef: "root" },
+          { targetName: "OTHER", fromEnv: "SOURCE" },
+        ],
+      },
+      two: {
+        name: "Second",
+        agent: "pi",
+        args: ["--quiet"],
+        enabled: false,
+        env: [
+          { targetName: "TOKEN", secretRef: "second" },
+          { targetName: "CODEX_HOME", fromEnv: "ROOT" },
+          { targetName: "PLAIN", fromEnv: "PLAIN" },
+        ],
+      },
+    },
+  });
+
+const descriptor = (value: unknown, secrets?: SecretReader) =>
+  parseConfigFile(JSON.stringify(value), "/data", undefined, [], secrets).profiles[0]!;
 
 test("private instances resolve separately and edits update the public revision", async () => {
   const dir = mkdtempSync(join(tmpdir(), "instance-config-"));
-  const file = join(dir, "config.toml");
-  writeFileSync(file, config("first-secret"));
-  const watcher = watchConfigFile(file, { dataDir: dir });
+  const file = join(dir, "settings.json");
+  const values: Record<string, string> = {
+    first: "first-secret",
+    second: "second-secret",
+    root: "~/one",
+  };
+  const secrets = store(values);
+  writeFileSync(file, config());
+  const watcher = watchConfigFile(file, { dataDir: dir, secrets });
   const controller = new AbortController();
   const updates = watcher.watch(controller.signal);
   try {
@@ -37,10 +65,9 @@ test("private instances resolve separately and edits update the public revision"
     expect(JSON.stringify(initial)).not.toContain("second-secret");
     expect(initial.profiles[1]?.enabled).toBe(false);
     const source = {
-      TOKEN: "inherited",
       SOURCE: "reference",
       ROOT: "~/codex",
-      PI_CODING_AGENT_DIR: "/inherited",
+      PLAIN: "~/unchanged",
     };
     expect(watcher.resolveInstance("one", source, "/server-home")).toMatchObject({
       command: "/one/pi",
@@ -53,10 +80,11 @@ test("private instances resolve separately and edits update the public revision"
       enabled: false,
       env: { TOKEN: "second-secret", CODEX_HOME: "/server-home/codex", PLAIN: "~/unchanged" },
     });
-    expect(source.TOKEN).toBe("inherited");
+    expect(source.PLAIN).toBe("~/unchanged");
     expect(() => watcher.resolveInstance("one", {}, "/server-home")).toThrow("SOURCE");
     const next = updates.next();
-    writeFileSync(file, config("changed-secret"));
+    values["first"] = "changed-secret";
+    writeFileSync(file, config());
     const changed = (await next).value!;
     expect(changed.profiles[0]?.revision).not.toBe(initial.profiles[0]?.revision);
     expect(JSON.stringify(changed)).not.toContain("changed-secret");
@@ -72,38 +100,40 @@ test("private instances resolve separately and edits update the public revision"
 });
 
 test("instance identity survives renames and revisions cover each new field", () => {
-  const base = '[profiles.stable]\nname = "First"\nagent = "pi"\n';
-  const original = descriptor(base);
-  const renamed = descriptor(base.replace("First", "Renamed"));
+  const base = { name: "First", agent: "pi" };
+  const original = descriptor({ profiles: { stable: base } });
+  const renamed = descriptor({ profiles: { stable: { ...base, name: "Renamed" } } });
   expect(renamed.id).toBe(original.id);
   for (const extra of [
-    'command = "/opt/pi"\n',
-    'args = ["--verbose"]\n',
-    "enabled = false\n",
-    'env = [{ targetName = "TOKEN", value = "private" }]\n',
+    { command: "/opt/pi" },
+    { args: ["--verbose"] },
+    { enabled: false },
+    { env: [{ targetName: "TOKEN", fromEnv: "SOURCE" }] },
   ])
-    expect(descriptor(base + extra).revision).not.toBe(original.revision);
+    expect(descriptor({ profiles: { stable: { ...base, ...extra } } }).revision).not.toBe(
+      original.revision,
+    );
 });
 
-test("invalid literal sources and malformed TOML never enter public diagnostics", () => {
+test("invalid literal sources and malformed JSON never enter public diagnostics", () => {
   const secret = "secret-never-public";
-  for (const env of [
-    `{ targetName = "TOKEN", value = "${secret}", fromEnv = "SOURCE" }`,
-    `{ targetName = "TOKEN" }`,
-    `{ targetName = "TOKEN", value = "${secret}" }, { targetName = "TOKEN", value = "x" }`,
-    `{ targetName = "NODE_OPTIONS", value = "${secret}" }`,
-  ]) {
-    const parsed = parseConfigFile(
-      `[profiles.p]\nname = "P"\nagent = "pi"\nenv = [${env}]`,
-      "/data",
-    );
-    expect(parsed.profiles).toEqual([]);
-    expect(parsed.problems.length).toBeGreaterThan(0);
-    expect(JSON.stringify(parsed.problems)).not.toContain(secret);
-  }
-  const invalid = parseConfigFile(
-    `[profiles.p]\nenv = [ { value = "${secret}" broken } ]`,
+  const literal = parseConfigFile(
+    JSON.stringify({
+      profiles: {
+        p: {
+          name: "P",
+          agent: "pi",
+          env: [{ targetName: "TOKEN", fromEnv: "SERVER", value: secret }],
+        },
+      },
+    }),
     "/data",
   );
+  expect(literal.profiles).toEqual([]);
+  expect(literal.problems.length).toBeGreaterThan(0);
+  expect(JSON.stringify(literal.problems)).not.toContain(secret);
+
+  const invalid = parseConfigFile(`{"profiles": {"p": {"env": [{"value": "${secret}"`, "/data");
+  expect(invalid.problems).toEqual([{ severity: "error", path: "", message: "invalid JSON" }]);
   expect(JSON.stringify(invalid.problems)).not.toContain(secret);
 });

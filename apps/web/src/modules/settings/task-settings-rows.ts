@@ -66,7 +66,7 @@ export function taskSettingRows(settings: ResolvedTaskSettings): TaskSettingRow[
   ];
 }
 
-/** `[naming]`, and the layer each value came from. */
+/** `naming`, and the layer each value came from. */
 export function namingSettingRows(naming: NamingSettings): TaskSettingRow[] {
   return [
     {
@@ -96,7 +96,7 @@ export function namingSettingRows(naming: NamingSettings): TaskSettingRow[] {
   ];
 }
 
-/** `[snooze]`: one row for the whole menu, because a preset is a wake time and not a key. */
+/** `snooze`: one row for the whole menu, because a preset is a wake time and not a key. */
 export function snoozeSettingRows(snooze: SnoozeSettings): TaskSettingRow[] {
   return [
     {

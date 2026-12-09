@@ -33,10 +33,7 @@ export function ProfileList({
   return (
     <>
       {profiles.length === 0 ? (
-        <SettingsNote>
-          No profiles. Add a <span className="font-mono text-xs">[profiles.&lt;id&gt;]</span> table
-          to the config file
-        </SettingsNote>
+        <SettingsNote>No profiles. Add a "profiles" entry to settings.json</SettingsNote>
       ) : (
         <SettingsCard>
           {profiles.map((profile) => (
@@ -77,10 +74,18 @@ function ProfileRow({ profile }: { profile: LaunchProfile }) {
     >
       {envOpen && (
         <ul className="m-0 mt-1 list-none space-y-1 p-0 text-xs text-muted-foreground">
-          {profile.env.map((ref) => (
-            <li key={ref.targetName}>
-              <span className="font-mono text-xs">{ref.targetName}</span> from server variable{" "}
-              <span className="font-mono text-xs">{ref.fromEnv}</span>
+          {profile.env.map((entry) => (
+            <li key={entry.targetName}>
+              <span className="font-mono text-xs">{entry.targetName}</span>{" "}
+              {"fromEnv" in entry ? (
+                <>
+                  from server variable <span className="font-mono text-xs">{entry.fromEnv}</span>
+                </>
+              ) : (
+                <>
+                  from stored secret <span className="font-mono text-xs">{entry.secretRef}</span>
+                </>
+              )}
             </li>
           ))}
         </ul>

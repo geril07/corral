@@ -10,7 +10,11 @@ import {
   WS_CLOSE_REASON_TICKET_INVALID,
 } from "@corral/protocol/handshake";
 import { RPC_PATH, type ServerAccessInfo } from "@corral/protocol/rpc";
-import { configFilePath, resolveConfigDir } from "@corral/protocol/server-endpoint";
+import {
+  resolveConfigDir,
+  secretsDirPath,
+  settingsFilePath,
+} from "@corral/protocol/server-endpoint";
 import { statusReportPath } from "@corral/protocol/status-report";
 import { RPCHandler } from "@orpc/server/ws";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -50,6 +54,7 @@ import { ProjectService } from "../projects/project-service.ts";
 import { ProjectStore } from "../projects/project-store.ts";
 import { SessionService } from "../sessions/session-service.ts";
 import { SessionStore } from "../sessions/session-store.ts";
+import { SecretStore } from "../secrets/secret-store.ts";
 import { OpenCodeIntegration } from "../status/opencode-integration.ts";
 import { OpenCodeTuiIdentity } from "../chat/opencode-tui-identity.ts";
 import { TerminalChatService } from "../chat/terminal-chat.ts";
@@ -236,8 +241,10 @@ export function startServer(options: {
             : { exitGraceMs: options.chat.exitGraceMs }),
         }),
   });
-  const config = watchConfigFile(configFilePath(resolveConfigDir(process.env, home)), {
+  const secrets = new SecretStore(secretsDirPath(dataDir));
+  const config = watchConfigFile(settingsFilePath(resolveConfigDir(process.env, home)), {
     dataDir,
+    secrets,
   });
   const modelPreferences = new ModelPreferencesStore(resolveConfigDir(process.env, home));
   const modelCatalog = new ModelCatalogService({
@@ -280,6 +287,8 @@ export function startServer(options: {
     openCodeServers,
     codexServers,
     config,
+    secrets,
+    home,
     modelCatalog,
     // Defined below, once there is a TaskService to notify; called only after startup.
     taskEvents: {
@@ -295,8 +304,8 @@ export function startServer(options: {
     sessions,
     // A0's config supplies the worktree root, branch prefix and slug mode; tests may pass their own.
     settings: options.settings ?? configTaskSettings(config, { home }),
-    // `[naming]` and its profiles, read on every create so an edit applies without a restart.
-    naming: configNaming(config),
+    // `naming` and its profiles, read on every create so an edit applies without a restart.
+    naming: configNaming(config, secrets, home),
     workspaces,
     workspaceChanged: (id) => changes.workspaceChanged(id, { byTask: true }),
   });
@@ -321,6 +330,7 @@ export function startServer(options: {
       cliPublicUrl: publicUrl,
       serverAccess,
       config,
+      secrets,
       projects,
       tasks,
       sessions,

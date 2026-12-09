@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 import {
   addProject,
@@ -11,6 +11,7 @@ import {
   sessionTab,
   titleField,
   unwrappedScreenText,
+  writeConfig,
 } from "./app-helpers.ts";
 import { isAlive, readEndpoint, readLaunches, test } from "./fixtures.ts";
 
@@ -35,11 +36,7 @@ test("a renamed task session keeps its name, its process and its conversation ac
   stateDir,
 }) => {
   const repo = createRepo(stateDir);
-  mkdirSync(path.join(stateDir, "config"), { recursive: true });
-  writeFileSync(
-    path.join(stateDir, "config", "config.toml"),
-    '[tasks]\nagent = "claude"\nview = "terminal"\n',
-  );
+  writeConfig(stateDir, { tasks: { agent: "claude", view: "terminal" } });
   const first = await launchApp();
   const window = await openedWindow(first);
   await addProject(window, repo);

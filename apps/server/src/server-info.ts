@@ -6,4 +6,6 @@ export const SERVER_FEATURES: readonly string[] = [
   "devices.pairing.v1",
   "devices.access.v1",
   "devices.rename.v1",
+  "config.write.v1",
+  "secrets.store.v1",
 ];

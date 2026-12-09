@@ -1,20 +1,18 @@
 import { expect } from "@playwright/test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { addProject, createRepo, createTask, openedWindow, screenText } from "./app-helpers.ts";
+import {
+  addProject,
+  createRepo,
+  createTask,
+  openedWindow,
+  screenText,
+  writeConfig,
+} from "./app-helpers.ts";
 import { isAlive, readLaunches, readPiJournal, readPiOverlap, test } from "./fixtures.ts";
 
 /** The value after `--session-id`, whatever else the launch carried. */
 function sessionIdOf(argv: readonly string[]): string | undefined {
   const index = argv.indexOf("--session-id");
   return index < 0 ? undefined : argv[index + 1];
-}
-
-/** The `[tasks]` default agent, so the composer starts this task's agent as pi. */
-function writeConfig(stateDir: string, text: string) {
-  const directory = path.join(stateDir, "config");
-  mkdirSync(directory, { recursive: true });
-  writeFileSync(path.join(directory, "config.toml"), text);
 }
 
 /**
@@ -27,7 +25,7 @@ test("prefix v hands a session between chat and terminal on one agent session id
   launchApp,
   stateDir,
 }) => {
-  writeConfig(stateDir, '[tasks]\nagent = "pi"\nview = "chat"\n');
+  writeConfig(stateDir, { tasks: { agent: "pi", view: "chat" } });
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);

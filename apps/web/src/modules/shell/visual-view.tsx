@@ -2,7 +2,15 @@ import type { ConnectionState } from "@corral/client/connection-state";
 import { createDirectKeymap, createPrefixKeymap } from "@corral/client/prefix-keymap";
 import { resolveSnoozeChoices } from "@corral/client/snooze";
 import { stepActive } from "@corral/client/terminal-selection";
-import { ActionId, DirectActionId, type SnoozePreset } from "@corral/protocol/config";
+import {
+  ACTION_IDS,
+  DEFAULT_PREFIX,
+  DIRECT_ACTION_IDS,
+  isActionId,
+  type ActionId,
+  type DirectActionId,
+} from "@corral/client/resolve-keymap";
+import type { SnoozePreset } from "@corral/protocol/config";
 import {
   useCallback,
   useEffect,
@@ -314,7 +322,7 @@ export interface VisualShellViewProps {
    * wake time is the server's, and whether it applies now is the wake rule's answer.
    */
   snoozedRows?: readonly VisualTaskRow[] | undefined;
-  /** The wake times the row menu offers, from the server's `[snooze]` config. */
+  /** The wake times the row menu offers, from the server's `snooze` config. */
   snoozePresets?: readonly SnoozePreset[] | undefined;
   /** The shell's clock, which the snooze menu resolves its choices against. */
   snoozeNow?: number | undefined;
@@ -758,7 +766,7 @@ export function VisualShellView({
     renameShortcut?.prefix ??
     removeShortcut?.prefix ??
     paletteShortcut?.prefix ??
-    "alt+a";
+    DEFAULT_PREFIX;
   const keymap = useMemo(() => {
     const bindings: Record<string, string> = {};
     if (shortcut?.binding !== null && shortcut?.binding !== undefined)
@@ -820,7 +828,7 @@ export function VisualShellView({
   const directKeymap = useMemo(() => {
     if (direct === undefined) return undefined;
     const bindings: Record<string, DirectActionId> = {};
-    for (const action of DirectActionId.options) {
+    for (const action of DIRECT_ACTION_IDS) {
       const chord = direct.bindings[action];
       if (chord !== null) bindings[chord] = action;
     }
@@ -1299,7 +1307,7 @@ export function VisualShellView({
     };
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one entry per ActionId option
     const table = Object.fromEntries(
-      ActionId.options.map((action): [ActionId, ActionEntry] => [action, entryFor(action)]),
+      ACTION_IDS.map((action): [ActionId, ActionEntry] => [action, entryFor(action)]),
     ) as ActionTable;
     return table;
   }, [
@@ -1315,8 +1323,7 @@ export function VisualShellView({
   /** A chord on an unavailable action says why instead of running it. */
   const runAction = useCallback(
     (action: string) => {
-      const parsed = ActionId.safeParse(action);
-      const entry = parsed.success ? actions[parsed.data] : undefined;
+      const entry = isActionId(action) ? actions[action] : undefined;
       if (entry === undefined) {
         dispatch(action);
         return;

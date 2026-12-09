@@ -2,6 +2,7 @@ import type { ConfigSnapshot } from "@corral/client/config-store";
 import type { ConnectionState } from "@corral/client/connection-state";
 import type { CorralClient } from "@corral/client/corral-client";
 import { Store } from "@corral/client/store";
+import { resolveKeymap } from "@corral/client/resolve-keymap";
 import { defaultClientConfig } from "@corral/protocol/config";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { expect, test, vi } from "vite-plus/test";
@@ -16,7 +17,9 @@ test("Root renders PairingScreen on pairing-required and calls forceReconnect af
     loaded: true,
     path: "/tmp/config.toml",
     exists: false,
+    revision: "",
     config: defaultClientConfig("/tmp/data"),
+    keymap: resolveKeymap(defaultClientConfig("/tmp/data").keys, { host: "browser" }),
     profiles: [],
     agents: [],
     problems: [],

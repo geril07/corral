@@ -26,32 +26,44 @@ test("named Pi metadata uses isolated executable, argv and private environment a
   const api = await server.rpc();
   vi.stubEnv("FAKE_AGENT_LOG_ENV", "DISCOVERY_ACCOUNT,PI_CODING_AGENT_DIR,INSTANCE_WRAPPER");
   vi.stubEnv("PRIVATE_PI_ROOT", "~/private-pi-root");
-  const contents = (secret: string, firstArgs = '["--no-skills"]') => `
-[profiles.one]
-name = "One"
-agent = "pi"
-command = "${one}"
-args = ${firstArgs}
-model = "stub-1"
-provider = "stub"
-env = [{ targetName = "DISCOVERY_ACCOUNT", value = "${secret}" }, { targetName = "PI_CODING_AGENT_DIR", fromEnv = "PRIVATE_PI_ROOT" }]
-[profiles.two]
-name = "Two"
-agent = "pi"
-command = "${two}"
-args = ["--no-extensions"]
-env = [{ targetName = "DISCOVERY_ACCOUNT", value = "second-private" }, { targetName = "PI_CODING_AGENT_DIR", value = "/isolated/two" }]
-[profiles.disabled]
-name = "Disabled"
-agent = "pi"
-enabled = false
-`;
+  await api.secrets.set({ name: "token-one", value: "first-private" });
+  await api.secrets.set({ name: "token-two", value: "second-private" });
+  await api.secrets.set({ name: "token-one-changed", value: "changed-private" });
+  await api.secrets.set({ name: "two-root", value: "/isolated/two" });
+  const contents = (secretName: string, firstArgs = ["--no-skills"]) =>
+    JSON.stringify({
+      profiles: {
+        one: {
+          name: "One",
+          agent: "pi",
+          command: one,
+          args: firstArgs,
+          model: "stub-1",
+          provider: "stub",
+          env: [
+            { targetName: "DISCOVERY_ACCOUNT", secretRef: secretName },
+            { targetName: "PI_CODING_AGENT_DIR", fromEnv: "PRIVATE_PI_ROOT" },
+          ],
+        },
+        two: {
+          name: "Two",
+          agent: "pi",
+          command: two,
+          args: ["--no-extensions"],
+          env: [
+            { targetName: "DISCOVERY_ACCOUNT", secretRef: "token-two" },
+            { targetName: "PI_CODING_AGENT_DIR", secretRef: "two-root" },
+          ],
+        },
+        disabled: { name: "Disabled", agent: "pi", enabled: false },
+      },
+    });
   await mkdir(server.configDir, { recursive: true });
-  const file = join(server.configDir, "config.toml");
+  const file = join(server.configDir, "settings.json");
   const stream = await api.config.watch();
   const iterator = stream[Symbol.asyncIterator]();
   await iterator.next();
-  await writeFile(file, contents("first-private"));
+  await writeFile(file, contents("token-one"));
   const initial = ConfigState.parse((await within(iterator.next(), "instance config")).value);
   const input = (id: string) => ({
     scope: { kind: "pi" as const, profileId: id },
@@ -100,20 +112,20 @@ enabled = false
   expect((await tasks[Symbol.asyncIterator]().next()).value).toEqual([]);
   const sessions = await api.sessions.watch();
   expect((await sessions[Symbol.asyncIterator]().next()).value).toEqual([]);
-  await writeFile(file, contents("changed-private"));
+  await writeFile(file, contents("token-one-changed"));
   const edited = ConfigState.parse(
     (await within(iterator.next(), "changed instance config")).value,
   );
   expect(edited.profiles[0]?.revision).not.toBe(initial.profiles[0]?.revision);
   expect((await api.models.catalog(input("one"))).status).toBe("ready");
   expect(await agents.launches()).toHaveLength(4);
-  await writeFile(file, contents("changed-private", '["--mode=rpc"]'));
+  await writeFile(file, contents("token-one-changed", ["--mode=rpc"]));
   await within(iterator.next(), "invalid instance args");
   const rejected = await api.models.catalog(input("one"));
   expect(rejected.status).toBe("error");
   expect(JSON.stringify(rejected)).not.toContain("changed-private");
   expect(await agents.launches()).toHaveLength(4);
-  await writeFile(file, contents("changed-private", '["--model", "other"]'));
+  await writeFile(file, contents("token-one-changed", ["--model", "other"]));
   await within(iterator.next(), "conflicting model args");
   expect((await api.models.catalog(input("one"))).status).toBe("error");
   expect(await agents.launches()).toHaveLength(4);
@@ -123,6 +135,7 @@ enabled = false
 test("native metadata that echoes a private value cannot expose it as a model", async () => {
   const { project } = await addProject(server, "instance-redaction");
   const api = await server.rpc();
+  await api.secrets.set({ name: "private-token", value: "my-private-value" });
   await mkdir(agents.piRpcHome, { recursive: true });
   await writeFile(
     join(agents.piRpcHome, "catalog.json"),
@@ -137,8 +150,16 @@ test("native metadata that echoes a private value cannot expose it as a model", 
   const iterator = stream[Symbol.asyncIterator]();
   await iterator.next();
   await writeFile(
-    join(server.configDir, "config.toml"),
-    '[profiles.p]\nname = "P"\nagent = "pi"\nenv = [{ targetName = "TOKEN", value = "my-private-value" }]\n',
+    join(server.configDir, "settings.json"),
+    JSON.stringify({
+      profiles: {
+        p: {
+          name: "P",
+          agent: "pi",
+          env: [{ targetName: "TOKEN", secretRef: "private-token" }],
+        },
+      },
+    }),
   );
   await within(iterator.next(), "private config");
   const catalog = await api.models.catalog({
@@ -163,14 +184,25 @@ test("OpenCode named metadata uses the instance command and env, refusing extra 
   const { project } = await addProject(server, "instance-opencode");
   const api = await server.rpc();
   vi.stubEnv("FAKE_AGENT_LOG_ENV", "DISCOVERY_ACCOUNT,INSTANCE_WRAPPER");
+  await api.secrets.set({ name: "oc-token", value: "oc-private" });
   await mkdir(server.configDir, { recursive: true });
-  const file = join(server.configDir, "config.toml");
-  const config = (args: string) =>
-    `[profiles.oc]\nname = "OC"\nagent = "opencode"\ncommand = "${command}"\nargs = ${args}\nenv = [{ targetName = "DISCOVERY_ACCOUNT", value = "oc-private" }]\n`;
+  const file = join(server.configDir, "settings.json");
+  const config = (args: string[]) =>
+    JSON.stringify({
+      profiles: {
+        oc: {
+          name: "OC",
+          agent: "opencode",
+          command,
+          args,
+          env: [{ targetName: "DISCOVERY_ACCOUNT", secretRef: "oc-token" }],
+        },
+      },
+    });
   const stream = await api.config.watch();
   const iterator = stream[Symbol.asyncIterator]();
   await iterator.next();
-  await writeFile(file, config("[]"));
+  await writeFile(file, config([]));
   await within(iterator.next(), "OpenCode instance");
   const input = {
     scope: { kind: "opencode" as const, profileId: "oc" },
@@ -185,7 +217,7 @@ test("OpenCode named metadata uses the instance command and env, refusing extra 
     INSTANCE_WRAPPER: "opencode-instance",
   });
   expect(await readFile(agents.openCodeLog, "utf8")).toContain('"action":"model-list"');
-  await writeFile(file, config('["--verbose"]'));
+  await writeFile(file, config(["--verbose"]));
   await within(iterator.next(), "OpenCode args edit");
   expect((await api.models.catalog(input)).status).toBe("error");
   expect(await agents.launches()).toHaveLength(1);

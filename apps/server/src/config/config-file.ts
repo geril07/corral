@@ -1,10 +1,5 @@
 import {
-  ActionId,
   AgentKind,
-  DEFAULT_BINDINGS,
-  DEFAULT_DIRECT_BINDINGS,
-  DEFAULT_PREFIX,
-  DirectActionId,
   MAX_SNOOZE_PRESETS,
   TaskView,
   WorkspaceMode,
@@ -14,33 +9,25 @@ import {
   parseSnoozePreset,
   type ClientConfig,
   type ConfigProblem,
-  type EnvRef,
+  type EnvEntry,
   type LaunchProfile,
   type NamingSettings,
+  type RawKeysConfig,
   type ResolvedTaskSettings,
   type SettingSource,
   type SnoozePreset,
 } from "@corral/protocol/config";
-import {
-  formatChord,
-  formatModChord,
-  hasCommandModifier,
-  parseChord,
-  parseModChord,
-  type Chord,
-  type ModChord,
-} from "@corral/protocol/keymap";
+import { isValidSecretName } from "@corral/protocol/secrets";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isAbsolute, normalize, sep } from "node:path";
-import { parse as parseToml, TomlError } from "smol-toml";
 import { launchChoiceProblems, modelIdProblem } from "../agents/launch-capabilities.ts";
-import { ENV_NAME, isReservedEnvName, type InstanceEnvEntry } from "../agents/launch-env.ts";
+import { ENV_NAME, isReservedEnvName } from "../agents/launch-env.ts";
 import { hasChatDriver } from "../chat/chat-drivers.ts";
 import { placeholderProblem, splitCommand } from "../files/editor-command.ts";
+import type { SecretReader } from "../secrets/secret-store.ts";
 import { worktreeRootProblem } from "./worktree-root.ts";
 
-const PREFIX_PATH = "keys.prefix";
 const BINDINGS_PATH = "keys.bindings";
 const DIRECT_PATH = "keys.direct";
 const PROFILES_PATH = "profiles";
@@ -70,27 +57,26 @@ const PROFILE_KEYS = new Set([
   "args",
   "enabled",
 ]);
-const ENV_KEYS = new Set(["targetName", "fromEnv", "value"]);
+const ENV_KEYS = new Set(["targetName", "fromEnv", "secretRef"]);
 const AGENT_KEYS = new Set(["enabled", "command"]);
 const EDITOR_KEYS = new Set(["command"]);
+const KEYS_KEYS = new Set(["prefix", "bindings", "direct"]);
 const PROFILE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_PROFILE_NAME = 80;
 const MAX_ENV_REFS = 32;
-// A public unkeyed digest of a literal would allow offline guessing of low-entropy secrets.
-const revisionKey = randomBytes(32);
 
-/** The keys `[tasks]` and `[projects."<path>"]` share. */
+/** The keys `tasks` and `projects.<path>` share. */
 const TASK_KEYS: ReadonlySet<string> = new Set([
   "agent",
   "profile",
   "model",
   "workspace",
-  "worktree-root",
-  "branch-prefix",
-  "slug-mode",
+  "worktreeRoot",
+  "branchPrefix",
+  "slugMode",
   "view",
 ]);
-const NAMING_KEYS: ReadonlySet<string> = new Set(["profile", "agent", "model", "timeout-seconds"]);
+const NAMING_KEYS: ReadonlySet<string> = new Set(["profile", "agent", "model", "timeoutSeconds"]);
 const SNOOZE_KEYS: ReadonlySet<string> = new Set(["presets"]);
 
 /** One full set of task settings, before or after a layer is applied. */
@@ -105,7 +91,7 @@ interface TaskValues {
   view: TaskView;
 }
 
-/** The entries one table (`[tasks]` or a project's) sets; a missing key falls through. */
+/** The entries one table (`tasks` or a project's) sets; a missing key falls through. */
 type TaskLayer = { [K in keyof TaskValues]?: TaskValues[K] };
 
 interface NamingValues {
@@ -117,13 +103,13 @@ interface NamingValues {
 
 type NamingLayer = { [K in keyof NamingValues]?: NamingValues[K] };
 
-/** The entries one `[agents.<kind>]` table sets; a missing key falls through to the default. */
+/** The entries one `agents.<kind>` table sets; a missing key falls through to the default. */
 interface AgentLayer {
   enabled?: boolean;
   command?: string;
 }
 
-/** The entries `[editor]` sets; a missing key falls through to the default (nothing configured). */
+/** The entries `editor` sets; a missing key falls through to the default (nothing configured). */
 interface EditorLayer {
   command?: string;
 }
@@ -138,6 +124,8 @@ export interface ParsedConfigFile {
   config: ClientConfig;
   profiles: LaunchProfile[];
   problems: ConfigProblem[];
+  /** The server-only `editor.command`; `""` when unset. Never part of the client config. */
+  editorCommand: string;
 }
 
 export interface PrivateProfile {
@@ -146,25 +134,22 @@ export interface PrivateProfile {
   command: string | null;
   args: string[];
   enabled: boolean;
-  env: InstanceEnvEntry[];
+  env: EnvEntry[];
 }
 
-/** A binding the file set: a chord, or no chord (`""` unbinds the action). */
-type FileBinding = { text: string; chord: Chord } | { text: null };
+const NO_SECRETS: SecretReader = { get: () => undefined, sha256: () => undefined };
 
-/** A direct command the file set, in the same shape as a prefix binding. */
-type FileDirectBinding = { text: string; chord: ModChord } | { text: null };
-
-interface DirectAssignment {
-  action: DirectActionId;
-  path: string;
-  explicit: boolean;
-  chord: ModChord;
-}
+/**
+ * Per-process key: folding a secret's digest into a profile revision lets a saved or deleted
+ * secret bump the revision, but hashing the digest again keeps the result from confirming a
+ * guessed value. A restart changes every revision, which is fine because revisions are compared
+ * only within one server run.
+ */
+const SECRET_REVISION_KEY = randomBytes(32);
 
 /**
  * File text to the effective config: the defaults with every valid entry applied, and one
- * problem per rejected entry. The caller reads the text; the only file access here is resolving
+ * problem per rejected entry. The caller reads the bytes; the only file access here is resolving
  * a project key through a symlink (`realpathSync`), so it matches the path the server stored.
  * `dataDir` only supplies the built-in worktree root (`<data dir>/worktrees`).
  */
@@ -175,19 +160,26 @@ export function parseConfigFile(
   hasDriver: (kind: AgentKind) => boolean = hasChatDriver,
   /** Explicit server-only destination for private definitions; never included in the result. */
   privateProfiles: PrivateProfile[] = [],
+  /** The store a profile's `secretRef` digest reads; a watcher passes its own. */
+  secrets: SecretReader = NO_SECRETS,
 ): ParsedConfigFile {
   const problems: ConfigProblem[] = [];
   const config = defaultClientConfig(dataDir);
   let document: unknown;
   try {
-    document = parseToml(text);
-  } catch (error) {
-    return { config, profiles: [], problems: [tomlProblem(error)] };
+    document = JSON.parse(text);
+  } catch {
+    // The parser's own message can quote the input, which may be a secret: never echo it.
+    return { config, profiles: [], problems: [errorAt("", "invalid JSON")], editorCommand: "" };
   }
-  if (!isTable(document))
-    return { config, profiles: [], problems: [errorAt("", "the file is not a table")] };
+  if (!isPlainObject(document))
+    return {
+      config,
+      profiles: [],
+      problems: [errorAt("", "the file is not a JSON object")],
+      editorCommand: "",
+    };
 
-  const keys = document["keys"];
   for (const key of Object.keys(document)) {
     if (!SECTIONS.has(key)) problems.push(errorAt(key, `unknown section "${key}"`));
   }
@@ -203,9 +195,13 @@ export function parseConfigFile(
     AgentKind.options.filter((kind) => !config.agents[kind].enabled.value),
   );
   const editor = editorLayer(document[EDITOR_PATH], problems);
-  if (editor.command !== undefined)
-    config.editor.command = { value: editor.command, source: "global" };
-  const profiles = validProfiles(document["profiles"], problems, disabled, privateProfiles);
+  const profiles = validProfiles(
+    document["profiles"],
+    problems,
+    disabled,
+    privateProfiles,
+    secrets,
+  );
   const profilesById = new Map(profiles.map((profile) => [profile.id, profile]));
   const tasks = taskLayer(document[TASKS_PATH], TASKS_PATH, problems, profilesById, disabled);
   const naming = namingLayer(document[NAMING_PATH], problems, profilesById, disabled);
@@ -229,213 +225,77 @@ export function parseConfigFile(
     disabled,
     hasDriver,
   );
-  if (keys !== undefined && !isTable(keys)) {
-    problems.push(errorAt("keys", `expected a table, got ${describe(keys)}`));
-  } else if (keys !== undefined) {
-    for (const key of Object.keys(keys)) {
-      if (key !== "prefix" && key !== "bindings" && key !== "direct")
-        problems.push(errorAt(`keys.${key}`, `unknown key "${key}"`));
-    }
-  }
-  const prefix: { text: string; chord: Chord } | undefined = validPrefix(keys, problems);
-  const bindings = validBindings(keys, problems);
-  const direct = validDirectBindings(keys, problems);
-
-  const droppedPrefix = { value: false };
-  const droppedBindings = new Set<ActionId>();
-  /** The entries that apply right now: the file's valid ones unless a conflict dropped them. */
-  const assignments = (): Assignment[] => {
-    const list: Assignment[] = [
-      {
-        path: PREFIX_PATH,
-        name: "the prefix",
-        explicit: prefix !== undefined && !droppedPrefix.value,
-        chord: parseChord(
-          prefix !== undefined && !droppedPrefix.value ? prefix.text : DEFAULT_PREFIX,
-        ),
-        drop: () => (droppedPrefix.value = true),
-      },
-    ];
-    for (const action of ActionId.options) {
-      const binding = bindings.get(action);
-      const applied = binding !== undefined && !droppedBindings.has(action) ? binding : undefined;
-      if (applied?.text === null) continue;
-      list.push({
-        path: `${BINDINGS_PATH}.${action}`,
-        name: action,
-        explicit: applied !== undefined,
-        chord: applied?.chord ?? parseChord(DEFAULT_BINDINGS[action]),
-        drop: () => droppedBindings.add(action),
-      });
-    }
-    return list;
-  };
-
-  // A chord may not serve two actions. Every file entry in a conflict falls back to its
-  // default, and a fallback can collide in turn, so repeat until nothing conflicts.
-  while (true) {
-    const conflicts = conflictsOf(assignments());
-    const toDrop = conflicts.flatMap((group) => group.filter((entry) => entry.explicit));
-    if (toDrop.length === 0) break;
-    for (const group of conflicts) {
-      const names = group.map((entry) => entry.name);
-      for (const entry of group) {
-        if (!entry.explicit) continue;
-        entry.drop();
-        const others = names.filter((name) => name !== entry.name).join(" and ");
-        problems.push(
-          errorAt(entry.path, `the chord "${formatChord(entry.chord)}" is also used by ${others}`),
-        );
-      }
-    }
-  }
-
-  for (const entry of assignments()) {
-    if (entry.explicit && isBrowserOwned(entry.chord)) {
-      problems.push({
-        severity: "warning",
-        path: entry.path,
-        message: `the browser keeps "${formatChord(entry.chord)}" for itself, so the page may never see it`,
-      });
-    }
-  }
-
-  config.keys.prefix = prefix !== undefined && !droppedPrefix.value ? prefix.text : DEFAULT_PREFIX;
-  for (const action of ActionId.options) {
-    const binding = bindings.get(action);
-    config.keys.bindings[action] =
-      binding !== undefined && !droppedBindings.has(action)
-        ? binding.text
-        : DEFAULT_BINDINGS[action];
-  }
-
-  // Direct commands are a second chord space: they fire outside the prefix, so only another
-  // direct command or the prefix chord itself can take the same press.
-  const droppedDirect = new Set<DirectActionId>();
-  const directAssignments = (): DirectAssignment[] =>
-    DirectActionId.options.flatMap((action) => {
-      const binding = direct.get(action);
-      const applied = binding !== undefined && !droppedDirect.has(action) ? binding : undefined;
-      if (applied?.text === null) return [];
-      return [
-        {
-          action,
-          path: `${DIRECT_PATH}.${action}`,
-          explicit: applied !== undefined,
-          chord: applied?.chord ?? parseModChord(DEFAULT_DIRECT_BINDINGS[action]),
-        },
-      ];
-    });
-  while (true) {
-    const entries = directAssignments();
-    const pair = firstDirectConflict(entries);
-    if (pair === undefined) break;
-    const explicit = pair.filter((entry) => entry.explicit);
-    if (explicit.length === 0) break;
-    for (const entry of explicit) {
-      const other = pair.find((candidate) => candidate !== entry)!;
-      droppedDirect.add(entry.action);
-      problems.push(
-        errorAt(
-          entry.path,
-          `the chord "${formatModChord(entry.chord)}" is also used by ${other.action}`,
-        ),
-      );
-    }
-  }
-  // A direct chord on the prefix's own chord can never fire: the prefix is checked first. The
-  // comparison resolves `mod` on both platforms, so `mod+n` and `ctrl+n` are one press on Linux.
-  const prefixChord = parseChord(config.keys.prefix);
-  const prefixKeys = new Set([formatChord(prefixChord)]);
-  for (const entry of directAssignments()) {
-    if (!directChordKeys(entry.chord).some((chord) => prefixKeys.has(chord))) continue;
-    if (entry.explicit) {
-      droppedDirect.add(entry.action);
-      problems.push(
-        errorAt(
-          entry.path,
-          `the chord "${formatModChord(entry.chord)}" is also used by the prefix`,
-        ),
-      );
-    } else if (prefix !== undefined && !droppedPrefix.value) {
-      problems.push(
-        errorAt(
-          PREFIX_PATH,
-          `the chord "${formatChord(prefixChord)}" is also used by a direct command`,
-        ),
-      );
-      droppedPrefix.value = true;
-      config.keys.prefix = DEFAULT_PREFIX;
-    }
-  }
-  for (const entry of directAssignments()) {
-    if (entry.explicit && isBrowserOwnedDirect(entry.chord)) {
-      problems.push({
-        severity: "warning",
-        path: entry.path,
-        message: `the browser keeps "${formatModChord(entry.chord)}" for itself, so the page may never see it`,
-      });
-    }
-  }
-  for (const action of DirectActionId.options) {
-    const binding = direct.get(action);
-    config.keys.direct[action] =
-      binding !== undefined && !droppedDirect.has(action)
-        ? binding.text
-        : DEFAULT_DIRECT_BINDINGS[action];
-  }
-  return { config, profiles, problems };
-}
-
-interface Assignment {
-  /** Dotted path in the file the entry came from. */
-  path: string;
-  /** How the problem messages call it. */
-  name: string;
-  /** False for a default that nothing in the file overrides: a conflict never drops it. */
-  explicit: boolean;
-  chord: Chord;
-  drop(): void;
-}
-
-function conflictsOf(assignments: Assignment[]): Assignment[][] {
-  const byChord = new Map<string, Assignment[]>();
-  for (const assignment of assignments) {
-    const key = formatChord(assignment.chord);
-    byChord.set(key, [...(byChord.get(key) ?? []), assignment]);
-  }
-  return [...byChord.values()].filter((group) => group.length > 1);
-}
-
-function validPrefix(
-  keys: unknown,
-  problems: ConfigProblem[],
-): { text: string; chord: Chord } | undefined {
-  if (!isTable(keys)) return undefined;
-  const text = keys["prefix"];
-  if (text === undefined) return undefined;
-  if (typeof text !== "string") {
-    problems.push(errorAt(PREFIX_PATH, `expected a string, got ${describe(text)}`));
-    return undefined;
-  }
-  try {
-    return { text, chord: parseChord(text) };
-  } catch (error) {
-    problems.push(errorAt(PREFIX_PATH, messageOf(error)));
-    return undefined;
-  }
+  // Keybindings are the client's: the server forwards the raw overrides and checks only that the
+  // JSON shape is one the client can resolve, so an unknown action name survives to its validator.
+  config.keys = rawKeys(document["keys"], problems);
+  return { config, profiles, problems, editorCommand: editor.command ?? "" };
 }
 
 /**
- * `[agents.<kind>]`: every valid entry, and one problem per rejected one. An invalid value drops
+ * The keys the server can check without owning the keymap: `prefix` is a non-empty string,
+ * `bindings` and `direct` are string-or-null maps. An empty string is an unbind, exactly like
+ * `null`; unknown action or command names stay verbatim for the client.
+ */
+function rawKeys(value: unknown, problems: ConfigProblem[]): RawKeysConfig {
+  if (value === undefined) return { bindings: {}, direct: {} };
+  if (!isPlainObject(value)) {
+    problems.push(errorAt("keys", `expected an object, got ${describe(value)}`));
+    return { bindings: {}, direct: {} };
+  }
+  for (const key of Object.keys(value)) {
+    if (!KEYS_KEYS.has(key)) problems.push(errorAt(`keys.${key}`, `unknown key "${key}"`));
+  }
+  const config: RawKeysConfig = { bindings: {}, direct: {} };
+  const prefix = value["prefix"];
+  if (prefix !== undefined) {
+    if (typeof prefix !== "string") {
+      problems.push(errorAt("keys.prefix", `expected a string, got ${describe(prefix)}`));
+    } else if (prefix === "") {
+      problems.push(errorAt("keys.prefix", "the prefix may not be empty"));
+    } else {
+      config.prefix = prefix;
+    }
+  }
+  config.bindings = bindingMap(value["bindings"], BINDINGS_PATH, problems);
+  config.direct = bindingMap(value["direct"], DIRECT_PATH, problems);
+  return config;
+}
+
+function bindingMap(
+  value: unknown,
+  path: string,
+  problems: ConfigProblem[],
+): Record<string, string | null> {
+  const bindings: Record<string, string | null> = {};
+  if (value === undefined) return bindings;
+  if (!isPlainObject(value)) {
+    problems.push(errorAt(path, `expected an object, got ${describe(value)}`));
+    return bindings;
+  }
+  for (const [key, chord] of Object.entries(value)) {
+    // A plain object cannot hold `__proto__` as an own key: assigning it would rewrite the
+    // prototype, and the wire schema strips it, so report it instead of losing it silently.
+    if (key === "__proto__") {
+      problems.push(errorAt(`${path}.${key}`, '"__proto__" is not a valid key binding name'));
+      continue;
+    }
+    if (typeof chord === "string") bindings[key] = chord === "" ? null : chord;
+    else if (chord === null) bindings[key] = null;
+    else problems.push(errorAt(`${path}.${key}`, `expected a string, got ${describe(chord)}`));
+  }
+  return bindings;
+}
+
+/**
+ * `agents.<kind>`: every valid entry, and one problem per rejected one. An invalid value drops
  * only itself, so a bad `command` does not take `enabled` with it. Unlike a profile, the table is
  * not all-or-nothing: each agent is independent.
  */
 function agentLayer(value: unknown, problems: ConfigProblem[]): Map<AgentKind, AgentLayer> {
   const layers = new Map<AgentKind, AgentLayer>();
   if (value === undefined) return layers;
-  if (!isTable(value)) {
-    problems.push(errorAt(AGENTS_PATH, `expected a table, got ${describe(value)}`));
+  if (!isPlainObject(value)) {
+    problems.push(errorAt(AGENTS_PATH, `expected an object, got ${describe(value)}`));
     return layers;
   }
   for (const [key, entry] of Object.entries(value)) {
@@ -447,8 +307,8 @@ function agentLayer(value: unknown, problems: ConfigProblem[]): Map<AgentKind, A
       );
       continue;
     }
-    if (!isTable(entry)) {
-      problems.push(errorAt(path, `expected a table, got ${describe(entry)}`));
+    if (!isPlainObject(entry)) {
+      problems.push(errorAt(path, `expected an object, got ${describe(entry)}`));
       continue;
     }
     const layer: AgentLayer = {};
@@ -476,14 +336,14 @@ function agentLayer(value: unknown, problems: ConfigProblem[]): Map<AgentKind, A
 }
 
 /**
- * `[editor]`: the command a local file link in chat runs. An invalid value drops only itself (the
+ * `editor`: the command a local file link in chat runs. An invalid value drops only itself (the
  * server then falls back to `$VISUAL`/`$EDITOR`), so a typo in one key never takes the rest of the
  * file with it.
  */
 function editorLayer(value: unknown, problems: ConfigProblem[]): EditorLayer {
   if (value === undefined) return {};
-  if (!isTable(value)) {
-    problems.push(errorAt(EDITOR_PATH, `expected a table, got ${describe(value)}`));
+  if (!isPlainObject(value)) {
+    problems.push(errorAt(EDITOR_PATH, `expected an object, got ${describe(value)}`));
     return {};
   }
   for (const key of Object.keys(value)) {
@@ -505,13 +365,13 @@ function editorLayer(value: unknown, problems: ConfigProblem[]): EditorLayer {
 }
 
 /**
- * `[snooze]` presets. A bad entry drops alone, so one typo keeps the rest of the menu; an empty
+ * `snooze` presets. A bad entry drops alone, so one typo keeps the rest of the menu; an empty
  * list is a menu that offers only the custom time.
  */
 function snoozeLayer(value: unknown, problems: ConfigProblem[]): { presets?: SnoozePreset[] } {
   if (value === undefined) return {};
-  if (!isTable(value)) {
-    problems.push(errorAt(SNOOZE_PATH, `expected a table, got ${describe(value)}`));
+  if (!isPlainObject(value)) {
+    problems.push(errorAt(SNOOZE_PATH, `expected an object, got ${describe(value)}`));
     return {};
   }
   for (const key of Object.keys(value)) {
@@ -596,10 +456,11 @@ function validProfiles(
   problems: ConfigProblem[],
   disabled: DisabledAgents,
   privateProfiles: PrivateProfile[],
+  secrets: SecretReader,
 ): LaunchProfile[] {
   if (value === undefined) return [];
-  if (!isTable(value)) {
-    problems.push(errorAt(PROFILES_PATH, `expected a table, got ${describe(value)}`));
+  if (!isPlainObject(value)) {
+    problems.push(errorAt(PROFILES_PATH, `expected an object, got ${describe(value)}`));
     return [];
   }
   const profiles: LaunchProfile[] = [];
@@ -614,8 +475,8 @@ function validProfiles(
       continue;
     }
     const path = `${PROFILES_PATH}.${id}`;
-    if (!isTable(entry)) {
-      problems.push(errorAt(path, `expected a table, got ${describe(entry)}`));
+    if (!isPlainObject(entry)) {
+      problems.push(errorAt(path, `expected an object, got ${describe(entry)}`));
       continue;
     }
     const issues: string[] = [];
@@ -626,10 +487,10 @@ function validProfiles(
     const parsedAgent = AgentKind.safeParse(entry["agent"]);
     const agent = parsedAgent.success ? parsedAgent.data : null;
     if (agent === null) issues.push(`agent must be one of ${AgentKind.options.join(", ")}`);
-    else if (disabled.has(agent)) issues.push(`the ${agent} agent is disabled in [${AGENTS_PATH}]`);
+    else if (disabled.has(agent)) issues.push(`the ${agent} agent is disabled in agents`);
     const model = textField(entry["model"], "model", issues);
     const provider = textField(entry["provider"], "provider", issues);
-    const env = profileEnv(entry["env"], issues);
+    const env = profileEnv(entry["env"], path, problems);
     const rawCommand = entry["command"];
     const command = rawCommand === undefined || rawCommand === "" ? null : rawCommand;
     if (
@@ -654,7 +515,7 @@ function validProfiles(
         issues.push(problem.message);
       }
     }
-    if (issues.length > 0 || agent === null) {
+    if (issues.length > 0 || agent === null || env === undefined) {
       for (const message of issues) problems.push(errorAt(path, message));
       continue;
     }
@@ -673,13 +534,15 @@ function validProfiles(
       agent,
       model,
       provider,
-      env: env.filter((item): item is EnvRef => "fromEnv" in item),
-      literalEnvNames: env.filter((item) => "value" in item).map((item) => item.targetName),
+      env,
       command: privateProfile.command,
       args,
       enabled: privateProfile.enabled,
     };
-    profiles.push({ ...definition, revision: profileRevision(definition, privateProfile) });
+    profiles.push({
+      ...definition,
+      revision: profileRevision(definition, privateProfile, secrets),
+    });
   }
   return profiles;
 }
@@ -709,7 +572,7 @@ function profileName(value: unknown, issues: string[]): string {
 }
 
 function textField(value: unknown, field: string, issues: string[]): string | null {
-  if (value === undefined) return null;
+  if (value === undefined || value === null) return null;
   if (typeof value !== "string") {
     issues.push(`${field} must be a string`);
     return null;
@@ -717,70 +580,100 @@ function textField(value: unknown, field: string, issues: string[]): string | nu
   return value;
 }
 
-function profileEnv(value: unknown, issues: string[]): InstanceEnvEntry[] {
+/**
+ * Environment references only: a literal `value` is refused wherever it appears, because a
+ * settings file that is safe to commit must never hold secret material. The message never quotes
+ * the value. Returns `undefined` when the whole profile must be dropped.
+ */
+function profileEnv(
+  value: unknown,
+  base: string,
+  problems: ConfigProblem[],
+): EnvEntry[] | undefined {
   if (value === undefined) return [];
+  const path = `${base}.env`;
   if (!Array.isArray(value)) {
-    issues.push("env must be an array of { targetName, fromEnv or value } tables");
-    return [];
+    problems.push(
+      errorAt(path, "env must be an array of { targetName, fromEnv or secretRef } objects"),
+    );
+    return undefined;
   }
   if (value.length > MAX_ENV_REFS) {
-    issues.push(`env may hold at most ${MAX_ENV_REFS} entries`);
-    return [];
+    problems.push(errorAt(path, `env may hold at most ${MAX_ENV_REFS} entries`));
+    return undefined;
   }
-  const refs: InstanceEnvEntry[] = [];
+  const refs: EnvEntry[] = [];
   const targets = new Set<string>();
+  let ok = true;
   for (const item of value) {
-    if (!isTable(item)) {
-      issues.push("each env entry must be a table");
+    if (!isPlainObject(item)) {
+      problems.push(errorAt(path, "each env entry must be an object"));
+      ok = false;
+      continue;
+    }
+    if ("value" in item) {
+      problems.push(
+        errorAt(
+          path,
+          "literal env values are not allowed in settings.json; use secretRef or fromEnv",
+        ),
+      );
+      ok = false;
       continue;
     }
     for (const key of Object.keys(item)) {
       if (!ENV_KEYS.has(key)) {
-        issues.push("an env entry holds only targetName and one source");
+        problems.push(errorAt(path, "an env entry holds only targetName and one source"));
+        ok = false;
       }
     }
     const targetName = item["targetName"];
     const fromEnv = item["fromEnv"];
+    const secretRef = item["secretRef"];
     if (typeof targetName !== "string" || !ENV_NAME.test(targetName)) {
-      issues.push("env targetName must be an environment variable name");
+      problems.push(errorAt(path, "env targetName must be an environment variable name"));
+      ok = false;
       continue;
     }
-    const literal = item["value"];
-    if ((fromEnv === undefined) === (literal === undefined)) {
-      issues.push("env needs exactly one of fromEnv or value");
+    if ((fromEnv === undefined) === (secretRef === undefined)) {
+      problems.push(errorAt(path, "env needs exactly one of fromEnv or secretRef"));
+      ok = false;
       continue;
     }
     if (fromEnv !== undefined && (typeof fromEnv !== "string" || !ENV_NAME.test(fromEnv))) {
-      issues.push("env fromEnv must be an environment variable name");
+      problems.push(errorAt(path, "env fromEnv must be an environment variable name"));
+      ok = false;
       continue;
     }
+    // Syntax only: a dotfile must stay portable to a machine where the secret was never stored.
     if (
-      literal !== undefined &&
-      (typeof literal !== "string" || literal.length > 16384 || hasControlCharacters(literal))
+      secretRef !== undefined &&
+      (typeof secretRef !== "string" || !isValidSecretName(secretRef))
     ) {
-      issues.push(
-        "env value must be a string of at most 16384 characters without control characters",
-      );
+      problems.push(errorAt(path, "env secretRef must be a secret name"));
+      ok = false;
       continue;
     }
     if (isReservedEnvName(targetName)) {
-      issues.push("env may not set a reserved variable");
+      problems.push(errorAt(path, "env may not set a reserved variable"));
+      ok = false;
       continue;
     }
     if (targets.has(targetName)) {
-      issues.push("env sets the same variable twice");
+      problems.push(errorAt(path, "env sets the same variable twice"));
+      ok = false;
       continue;
     }
     targets.add(targetName);
     if (typeof fromEnv === "string") refs.push({ targetName, fromEnv });
-    else if (typeof literal === "string") refs.push({ targetName, value: literal });
+    else if (typeof secretRef === "string") refs.push({ targetName, secretRef });
   }
-  return refs;
+  return ok ? refs : undefined;
 }
 
 /**
- * A `[tasks]` or `[projects."<path>"]` table: every valid entry, and one problem per rejected
- * one. A rejected entry is dropped alone, so the rest of the table still applies.
+ * A `tasks` or `projects."<path>"` table: every valid entry, and one problem per rejected one. A
+ * rejected entry is dropped alone, so the rest of the table still applies.
  */
 function taskLayer(
   value: unknown,
@@ -790,8 +683,8 @@ function taskLayer(
   disabled: DisabledAgents,
 ): TaskLayer {
   if (value === undefined) return {};
-  if (!isTable(value)) {
-    problems.push(errorAt(base, `expected a table, got ${describe(value)}`));
+  if (!isPlainObject(value)) {
+    problems.push(errorAt(base, `expected an object, got ${describe(value)}`));
     return {};
   }
   for (const key of Object.keys(value)) {
@@ -823,18 +716,18 @@ function taskLayer(
     problems,
   );
   if (workspace !== undefined) layer.workspace = workspace;
-  const root = worktreeRoot(value["worktree-root"], `${base}.worktree-root`, problems);
+  const root = worktreeRoot(value["worktreeRoot"], `${base}.worktreeRoot`, problems);
   if (root !== undefined) layer.worktreeRoot = root;
-  const prefix = branchPrefix(value["branch-prefix"], `${base}.branch-prefix`, problems);
+  const prefix = branchPrefix(value["branchPrefix"], `${base}.branchPrefix`, problems);
   if (prefix !== undefined) layer.branchPrefix = prefix;
-  const slugMode = choiceField(SlugMode.options, value["slug-mode"], `${base}.slug-mode`, problems);
+  const slugMode = choiceField(SlugMode.options, value["slugMode"], `${base}.slugMode`, problems);
   if (slugMode !== undefined) layer.slugMode = slugMode;
   const view = taskView(value["view"], `${base}.view`, problems);
   if (view !== undefined) layer.view = view;
   return layer;
 }
 
-/** `[naming]`: a profile or an agent and model, and how long to wait for it. */
+/** `naming`: a profile or an agent and model, and how long to wait for it. */
 function namingLayer(
   value: unknown,
   problems: ConfigProblem[],
@@ -842,8 +735,8 @@ function namingLayer(
   disabled: DisabledAgents,
 ): NamingLayer {
   if (value === undefined) return {};
-  if (!isTable(value)) {
-    problems.push(errorAt(NAMING_PATH, `expected a table, got ${describe(value)}`));
+  if (!isPlainObject(value)) {
+    problems.push(errorAt(NAMING_PATH, `expected an object, got ${describe(value)}`));
     return {};
   }
   for (const key of Object.keys(value)) {
@@ -885,7 +778,7 @@ function namingLayer(
           problems,
         );
   if (model !== undefined) {
-    // Unlike `[tasks]`, naming runs unattended: a model the file names no agent or profile for
+    // Unlike `tasks`, naming runs unattended: a model the file names no agent or profile for
     // would never run, so it is a problem of its own. A runner that was written but rejected is
     // reported as itself, and the model waits until it is fixed.
     if (value["agent"] === undefined && value["profile"] === undefined) {
@@ -897,15 +790,15 @@ function namingLayer(
     }
   }
   const timeout = timeoutSeconds(
-    value["timeout-seconds"],
-    `${NAMING_PATH}.timeout-seconds`,
+    value["timeoutSeconds"],
+    `${NAMING_PATH}.timeoutSeconds`,
     problems,
   );
   if (timeout !== undefined) layer.timeoutSeconds = timeout;
   return layer;
 }
 
-/** Each configured project's table, resolved against `[tasks]`. Keys match `Project.path`. */
+/** Each configured project's table, resolved against `tasks`. Keys match `Project.path`. */
 function resolvedProjects(
   value: unknown,
   global: TaskLayer,
@@ -916,8 +809,8 @@ function resolvedProjects(
   hasDriver: (kind: AgentKind) => boolean,
 ): Record<string, ResolvedTaskSettings> {
   if (value === undefined) return {};
-  if (!isTable(value)) {
-    problems.push(errorAt(PROJECTS_PATH, `expected a table, got ${describe(value)}`));
+  if (!isPlainObject(value)) {
+    problems.push(errorAt(PROJECTS_PATH, `expected an object, got ${describe(value)}`));
     return {};
   }
   const projects: Record<string, ResolvedTaskSettings> = {};
@@ -928,8 +821,8 @@ function resolvedProjects(
       problems.push(errorAt(base, pathProblem));
       continue;
     }
-    if (!isTable(entry)) {
-      problems.push(errorAt(base, `expected a table, got ${describe(entry)}`));
+    if (!isPlainObject(entry)) {
+      problems.push(errorAt(base, `expected an object, got ${describe(entry)}`));
       continue;
     }
     // Projects are stored by the main working tree's real path, so a symlinked key has to
@@ -968,8 +861,8 @@ function resolvedProjects(
  * request that names none.
  *
  * The warning goes where the fix is: the table that set the view, or the project whose own agent
- * made an inherited view unusable. A project that inherits both from `[tasks]` is covered by the
- * warning `[tasks]` already got.
+ * made an inherited view unusable. A project that inherits both from `tasks` is covered by the
+ * warning `tasks` already got.
  */
 function chatViewKeepingAgent(
   settings: ResolvedTaskSettings,
@@ -1000,7 +893,7 @@ function chatViewKeepingAgent(
 
 /**
  * The post-layering half of the profile/agent rule: a profile from one layer (say the project's)
- * can meet an agent from another (say `[tasks]`). A launch refuses that pair, so it is reported
+ * can meet an agent from another (say `tasks`). A launch refuses that pair, so it is reported
  * at the project's key and the agent is dropped; the profile's agent is the one that launches.
  */
 function launchConsistentSettings(
@@ -1027,7 +920,7 @@ function launchConsistentSettings(
  * Only "not there" falls back: a path that exists but cannot be resolved (permissions, a
  * symlink loop) is a problem, because its overrides could silently never apply.
  */
-function canonicalProjectPath(path: string): { path: string } | { problem: string } {
+export function canonicalProjectPath(path: string): { path: string } | { problem: string } {
   try {
     return { path: realpathSync(path) };
   } catch (error) {
@@ -1043,7 +936,7 @@ function errnoCode(error: unknown): string | undefined {
 }
 
 /**
- * Resolution for one project: built-in default, then `[tasks]`, then the
+ * Resolution for one project: built-in default, then `tasks`, then the
  * project's own table. The result says which layer each value came from, so no client has to
  * look it up.
  */
@@ -1103,7 +996,7 @@ function builtinTaskValues(dataDir: string): TaskValues {
   };
 }
 
-/** `[naming]` has no per-project layer, so a value is either the built-in default or the file's. */
+/** `naming` has no per-project layer, so a value is either the built-in default or the file's. */
 function resolvedNaming(layer: NamingLayer): NamingSettings {
   const defaults = defaultNamingSettings();
   const resolved = <K extends keyof NamingValues>(key: K) => {
@@ -1148,7 +1041,7 @@ function taskView(value: unknown, path: string, problems: ConfigProblem[]): Task
 }
 
 /**
- * The agent a table names, unless `[agents.<kind>]` disabled it: a disabled agent is not offered
+ * The agent a table names, unless `agents.<kind>` disabled it: a disabled agent is not offered
  * anywhere, so a default or a naming runner pointing at it is reported and dropped.
  */
 function enabledAgent(
@@ -1158,7 +1051,7 @@ function enabledAgent(
   disabled: DisabledAgents,
 ): AgentKind | undefined {
   if (kind === undefined || !disabled.has(kind)) return kind;
-  problems.push(errorAt(path, `the ${kind} agent is disabled in [${AGENTS_PATH}]`));
+  problems.push(errorAt(path, `the ${kind} agent is disabled in agents`));
   return undefined;
 }
 
@@ -1196,7 +1089,7 @@ function modelField(
   agent: AgentKind | undefined,
   problems: ConfigProblem[],
 ): string | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   if (typeof value !== "string") {
     problems.push(errorAt(path, `expected a string, got ${describe(value)}`));
     return undefined;
@@ -1219,7 +1112,7 @@ function modelField(
  * The value stays as written so Settings shows what the user typed.
  */
 function worktreeRoot(value: unknown, path: string, problems: ConfigProblem[]): string | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   if (typeof value !== "string") {
     problems.push(errorAt(path, `expected a string, got ${describe(value)}`));
     return undefined;
@@ -1232,9 +1125,9 @@ function worktreeRoot(value: unknown, path: string, problems: ConfigProblem[]): 
   return value;
 }
 
-/** A prefix `<branch-prefix><slug>` has to stay usable as a branch name. */
+/** A prefix `<branchPrefix><slug>` has to stay usable as a branch name. */
 function branchPrefix(value: unknown, path: string, problems: ConfigProblem[]): string | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   if (typeof value !== "string") {
     problems.push(errorAt(path, `expected a string, got ${describe(value)}`));
     return undefined;
@@ -1262,7 +1155,7 @@ function timeoutSeconds(
   path: string,
   problems: ConfigProblem[],
 ): number | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
     problems.push(errorAt(path, "the timeout must be a whole number of seconds, at least 1"));
     return undefined;
@@ -1280,6 +1173,7 @@ function projectPathProblem(path: string): string | undefined {
 function profileRevision(
   profile: Omit<LaunchProfile, "revision">,
   privateProfile: PrivateProfile,
+  secrets: SecretReader,
 ): string {
   return createHash("sha256")
     .update(
@@ -1289,167 +1183,37 @@ function profileRevision(
         profile.agent,
         profile.model,
         profile.provider,
-        {
-          ...privateProfile,
-          env: privateProfile.env.map((entry) =>
-            "value" in entry
-              ? {
-                  targetName: entry.targetName,
-                  value: createHmac("sha256", revisionKey).update(entry.value).digest("hex"),
-                }
-              : entry,
-          ),
-        },
+        privateProfile,
+        secretRevision(privateProfile.env, secrets),
       ]),
     )
     .digest("hex")
     .slice(0, 12);
 }
 
-function validBindings(keys: unknown, problems: ConfigProblem[]): Map<ActionId, FileBinding> {
-  const bindings = new Map<ActionId, FileBinding>();
-  const table = isTable(keys) ? keys["bindings"] : undefined;
-  if (table === undefined) return bindings;
-  if (!isTable(table)) {
-    problems.push(errorAt(BINDINGS_PATH, `expected a table, got ${describe(table)}`));
-    return bindings;
-  }
-  for (const [key, value] of Object.entries(table)) {
-    const path = `${BINDINGS_PATH}.${key}`;
-    const action = ActionId.safeParse(key);
-    if (!action.success) {
-      problems.push(errorAt(path, `unknown action "${key}"`));
-      continue;
-    }
-    if (typeof value !== "string") {
-      problems.push(errorAt(path, `expected a string, got ${describe(value)}`));
-      continue;
-    }
-    if (value === "") {
-      bindings.set(action.data, { text: null });
-      continue;
-    }
-    try {
-      bindings.set(action.data, { text: value, chord: parseChord(value) });
-    } catch (error) {
-      problems.push(errorAt(path, messageOf(error)));
-    }
-  }
-  return bindings;
-}
-
-/** The actual chords a direct binding means, once `mod` becomes ctrl and meta. */
-function directChordKeys(chord: ModChord): string[] {
-  return [
-    ...new Set([
-      formatChord({
-        code: chord.code,
-        ctrl: chord.mod ? true : chord.ctrl,
-        alt: chord.alt,
-        shift: chord.shift,
-        meta: chord.mod ? false : chord.meta,
-      }),
-      formatChord({
-        code: chord.code,
-        ctrl: chord.mod ? false : chord.ctrl,
-        alt: chord.alt,
-        shift: chord.shift,
-        meta: chord.mod ? true : chord.meta,
-      }),
-    ]),
-  ];
-}
-
-function firstDirectConflict(
-  entries: readonly DirectAssignment[],
-): [DirectAssignment, DirectAssignment] | undefined {
-  const keys = entries.map((entry) => directChordKeys(entry.chord));
-  for (let left = 0; left < entries.length; left++) {
-    for (let right = left + 1; right < entries.length; right++) {
-      if (keys[left]!.some((chord) => keys[right]!.includes(chord)))
-        return [entries[left]!, entries[right]!];
-    }
-  }
-  return undefined;
-}
-
-function validDirectBindings(
-  keys: unknown,
-  problems: ConfigProblem[],
-): Map<DirectActionId, FileDirectBinding> {
-  const bindings = new Map<DirectActionId, FileDirectBinding>();
-  const table = isTable(keys) ? keys["direct"] : undefined;
-  if (table === undefined) return bindings;
-  if (!isTable(table)) {
-    problems.push(errorAt(DIRECT_PATH, `expected a table, got ${describe(table)}`));
-    return bindings;
-  }
-  for (const [key, value] of Object.entries(table)) {
-    const path = `${DIRECT_PATH}.${key}`;
-    const action = DirectActionId.safeParse(key);
-    if (!action.success) {
-      problems.push(errorAt(path, `unknown direct command "${key}"`));
-      continue;
-    }
-    if (typeof value !== "string") {
-      problems.push(errorAt(path, `expected a string, got ${describe(value)}`));
-      continue;
-    }
-    if (value === "") {
-      bindings.set(action.data, { text: null });
-      continue;
-    }
-    try {
-      const chord = parseModChord(value);
-      if (!hasCommandModifier(chord))
-        problems.push(
-          errorAt(path, `"${value}" needs mod, ctrl, meta or alt so typing is not captured`),
-        );
-      else bindings.set(action.data, { text: value, chord });
-    } catch (error) {
-      problems.push(errorAt(path, messageOf(error)));
-    }
-  }
-  return bindings;
-}
-
 /**
- * A direct command fires before anything has focus, so a chord the browser reserves never reaches
- * the page. `mod` means ctrl or meta, and both are browser-owned on W/T/N and Tab; Alt is not.
+ * Each referenced secret's current digest under the per-process key, or a `"missing"` sentinel:
+ * a `secrets.set` or `secrets.delete` changes this, so the revision and any discovery cache keyed
+ * on it change too, without the revision ever revealing a value.
  */
-function isBrowserOwnedDirect(chord: ModChord): boolean {
-  if (chord.alt) return false;
-  if (!(chord.mod || chord.ctrl || chord.meta)) return false;
-  return chord.code === "Tab" || ["KeyW", "KeyT", "KeyN"].includes(chord.code);
-}
-
-/**
- * Chords the browser handles before the page sees them: Ctrl or Cmd with W, T or N
- * (Ctrl+Shift+T included) and Ctrl+Tab. Alt gets a chord past the browser, so `alt+ctrl+w` stays
- * ours. A binding fires after the prefix, as its own key press without the prefix's modifiers, so
- * only the binding's own modifiers can make it browser-owned.
- */
-function isBrowserOwned(chord: Chord): boolean {
-  if (chord.alt) return false;
-  if (chord.code === "Tab") return chord.ctrl;
-  return (chord.ctrl || chord.meta) && ["KeyW", "KeyT", "KeyN"].includes(chord.code);
-}
-
-function tomlProblem(error: unknown): ConfigProblem {
-  if (error instanceof TomlError) {
-    return errorAt(
-      "",
-      `invalid TOML at line ${error.line}, column ${error.column}: invalid syntax`,
-    );
-  }
-  return errorAt("", "invalid TOML");
+function secretRevision(env: readonly EnvEntry[], secrets: SecretReader): string {
+  return JSON.stringify(
+    env.map((entry) => {
+      if (!("secretRef" in entry)) return [entry.targetName, "fromEnv"];
+      const digest = secrets.sha256(entry.secretRef) ?? "missing";
+      return [
+        entry.targetName,
+        createHmac("sha256", SECRET_REVISION_KEY).update(digest).digest("hex"),
+      ];
+    }),
+  );
 }
 
 function errorAt(path: string, message: string): ConfigProblem {
   return { severity: "error", path, message };
 }
 
-function isTable(value: unknown): value is Record<string, unknown> {
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date)
   );
@@ -1457,8 +1221,9 @@ function isTable(value: unknown): value is Record<string, unknown> {
 
 function describe(value: unknown): string {
   if (Array.isArray(value)) return "an array";
-  if (isTable(value)) return "a table";
+  if (isPlainObject(value)) return "an object";
   if (value instanceof Date) return "a date";
+  if (value === null) return "null";
   return typeof value === "string" ? "a string" : `a ${typeof value}`;
 }
 

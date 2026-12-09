@@ -35,7 +35,7 @@ const server = useServer({ chat: { drivers: {} } });
 const agents = useFakeAgents();
 const SIZE = { cols: 80, rows: 24 };
 const SENTINEL = "sk-native-error-secret-4a91";
-const configFile = () => join(server.configDir, "config.toml");
+const configFile = () => join(server.configDir, "settings.json");
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -43,12 +43,16 @@ async function writeProfile(): Promise<void> {
   await mkdir(server.configDir, { recursive: true });
   await writeFile(
     configFile(),
-    `[profiles.claude-gateway]
-name = "Claude gateway"
-agent = "claude"
-model = "claude-sonnet-4-5"
-env = [{ targetName = "ANTHROPIC_AUTH_TOKEN", fromEnv = "LAUNCH_SPAWN_TOKEN" }]
-`,
+    JSON.stringify({
+      profiles: {
+        "claude-gateway": {
+          name: "Claude gateway",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          env: [{ targetName: "ANTHROPIC_AUTH_TOKEN", fromEnv: "LAUNCH_SPAWN_TOKEN" }],
+        },
+      },
+    }),
   );
   const api = await server.rpc();
   const updates = await api.config.watch();

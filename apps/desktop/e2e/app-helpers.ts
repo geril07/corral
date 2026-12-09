@@ -100,11 +100,15 @@ export interface CreateTaskOptions {
   workspace?: "new-worktree" | "main-worktree";
 }
 
-/** Writes the server config before the app starts; the watcher picks up later edits too. */
-export function writeConfig(stateDir: string, text: string) {
+/**
+ * Writes the server's `settings.json` before the app starts; the watcher picks up later edits too.
+ * An object is serialized as JSON, a string is written verbatim for a test of an invalid file.
+ */
+export function writeConfig(stateDir: string, value: string | object) {
   const dir = path.join(stateDir, "config");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, "config.toml"), text);
+  const text = typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`;
+  writeFileSync(path.join(dir, "settings.json"), text);
 }
 
 /**

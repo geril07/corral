@@ -1,6 +1,4 @@
 import { expect } from "@playwright/test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import {
   addProject,
   chooseTaskProject,
@@ -10,14 +8,9 @@ import {
   sessionTabs,
   taskCard,
   titleField,
+  writeConfig,
 } from "./app-helpers.ts";
 import { readLaunches, test } from "./fixtures.ts";
-
-function writeConfig(stateDir: string, text: string) {
-  const directory = path.join(stateDir, "config");
-  mkdirSync(directory, { recursive: true });
-  writeFileSync(path.join(directory, "config.toml"), text);
-}
 
 // A safe placeholder, not a credential: the profile only needs the server to have the name.
 const ENV_SENTINEL = "e2e-profile-sentinel";
@@ -27,19 +20,22 @@ test("a profile's model starts in Electron, and settings shows the profile read-
   stateDir,
 }) => {
   process.env["E2E_PROFILE_TOKEN"] = ENV_SENTINEL;
-  writeConfig(
-    stateDir,
-    `[profiles.claude-sonnet]
-name = "Claude sonnet"
-agent = "claude"
-model = "claude-sonnet-4-5"
-env = [{ targetName = "ANTHROPIC_AUTH_TOKEN", fromEnv = "E2E_PROFILE_TOKEN" }]
-
-[tasks]
-agent = "pi"
-view = "terminal"
-`,
-  );
+  writeConfig(stateDir, {
+    profiles: {
+      "claude-sonnet": {
+        name: "Claude sonnet",
+        agent: "claude",
+        model: "claude-sonnet-4-5",
+        env: [{ targetName: "ANTHROPIC_AUTH_TOKEN", fromEnv: "E2E_PROFILE_TOKEN" }],
+      },
+      "claude-secret": {
+        name: "Claude secret",
+        agent: "claude",
+        env: [{ targetName: "ANTHROPIC_API_KEY", secretRef: "e2e-token" }],
+      },
+    },
+    tasks: { agent: "pi", view: "terminal" },
+  });
 
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
@@ -80,8 +76,12 @@ view = "terminal"
   await expect(profiles).toContainText("Claude sonnet");
   await expect(profiles).toContainText("claude-sonnet-4-5");
   await profiles.getByRole("button", { name: "environment references for Claude sonnet" }).click();
+  await expect(profiles).toContainText("from server variable");
   await expect(profiles).toContainText("ANTHROPIC_AUTH_TOKEN");
   await expect(profiles).toContainText("E2E_PROFILE_TOKEN");
+  await profiles.getByRole("button", { name: "environment references for Claude secret" }).click();
+  await expect(profiles).toContainText("from stored secret");
+  await expect(profiles).toContainText("e2e-token");
   await expect(profiles.getByRole("button", { name: /save|create/i })).toHaveCount(0);
 
   await window.keyboard.press("Escape");

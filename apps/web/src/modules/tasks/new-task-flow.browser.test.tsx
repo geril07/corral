@@ -159,9 +159,10 @@ test("each project's own defaults prefill the composer and name the agent the ta
   const { client, repo, project } = await appWithProject(newClient());
 
   // A global default and an override for this project: the composer renders what A0 resolved.
-  await writeConfig(
-    `[tasks]\nview = "chat"\nagent = "codex"\nworkspace = "new-worktree"\n\n[projects."${repo}"]\nagent = "pi"\n`,
-  );
+  await writeConfig({
+    tasks: { view: "chat", agent: "codex", workspace: "new-worktree" },
+    projects: { [repo]: { agent: "pi" } },
+  });
   await vi.waitFor(() =>
     expect(client.config.getSnapshot().config.projects[repo]?.agent.value).toBe("pi"),
   );
@@ -193,7 +194,7 @@ test("each project's own defaults prefill the composer and name the agent the ta
 test("a project's chat view default opens the new task as chat", async () => {
   const { client, repo, project } = await appWithProject(newClient());
   const before = (await agentLaunches()).length;
-  await writeConfig(`[projects."${repo}"]\nview = "chat"\n`);
+  await writeConfig({ projects: { [repo]: { view: "chat" } } });
   await vi.waitFor(() =>
     expect(client.config.getSnapshot().config.projects[repo]?.view.value).toBe("chat"),
   );
@@ -227,7 +228,7 @@ test("a project's chat view default opens the new task as chat", async () => {
 test("a disabled agent disappears from the pickers and the task starts one still enabled", async () => {
   const { client, project } = await appWithProject(newClient());
   const before = (await agentLaunches()).length;
-  await writeConfig("[agents.claude]\nenabled = false\n");
+  await writeConfig({ agents: { claude: { enabled: false } } });
   await vi.waitFor(() =>
     expect(client.config.getSnapshot().config.agents.claude.enabled.value).toBe(false),
   );

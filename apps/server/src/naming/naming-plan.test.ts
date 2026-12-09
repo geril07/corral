@@ -1,5 +1,6 @@
 import type { LaunchProfile, NamingSettings } from "@corral/protocol/config";
 import { defaultNamingSettings } from "@corral/protocol/config";
+import { homedir } from "node:os";
 import { expect, test, vi } from "vite-plus/test";
 import { namingPlan, type NamingSettingsSource } from "./naming.ts";
 
@@ -23,7 +24,7 @@ const source = (naming: NamingSettings, profiles: LaunchProfile[] = []): NamingS
   profiles: () => profiles,
 });
 
-test("empty [naming] runs nothing", () => {
+test("empty naming runs nothing", () => {
   expect(namingPlan(source(settings()), { generatedSlug: false })).toBeUndefined();
 });
 
@@ -40,14 +41,35 @@ test("a profile supplies agent, model and environment; the section's model wins"
       ),
       { generatedSlug: true },
     ),
-  ).toEqual({
+  ).toMatchObject({
     launch: { kind: "claude", model: "claude-haiku-4-5", provider: null },
     command: "claude",
     env: profile.env,
     profileId: "gateway",
+    home: homedir(),
     timeoutMs: 3000,
     generatedSlug: true,
   });
+});
+
+test("a profile's secretRef and the source's home travel with the plan", () => {
+  const secret = "stored-secret";
+  const withSecret: LaunchProfile = {
+    ...profile,
+    env: [{ targetName: "ANTHROPIC_AUTH_TOKEN", secretRef: "work-token" }],
+  };
+  const plan = namingPlan(
+    {
+      ...source(settings({ profile: { value: "gateway", source: "global" } }), [withSecret]),
+      secrets: () => ({ get: () => secret, sha256: () => undefined }),
+      home: () => "/home/tester",
+    },
+    { generatedSlug: false },
+  );
+
+  expect(plan?.env).toEqual([{ targetName: "ANTHROPIC_AUTH_TOKEN", secretRef: "work-token" }]);
+  expect(plan?.secrets.get("work-token")).toBe(secret);
+  expect(plan?.home).toBe("/home/tester");
 });
 
 test("a source that knows the configured command carries it into the plan", () => {

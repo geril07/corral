@@ -3,7 +3,8 @@ import type { CorralClient } from "@corral/client/corral-client";
 import { describeError } from "@corral/client/rpc-errors";
 import { describeSessionState } from "@corral/client/session-state";
 import { sessionLabels } from "@corral/client/session-labels";
-import type { ActionId, ClientConfig, LaunchProfile } from "@corral/protocol/config";
+import type { ActionId, ResolvedKeymap } from "@corral/client/resolve-keymap";
+import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
 import type {
   AgentKind,
   Session,
@@ -191,6 +192,7 @@ export function useTaskWorkspace({
   terminals,
   terminalsLoaded,
   config,
+  keymap,
   profiles,
   drivers,
   capabilitiesReady,
@@ -206,6 +208,7 @@ export function useTaskWorkspace({
   /** False until `terminals.watch` has answered once, so cleanup never drops a tab on an empty first list. */
   terminalsLoaded: boolean;
   config: ClientConfig;
+  keymap: ResolvedKeymap;
   profiles: readonly LaunchProfile[];
   drivers: readonly {
     kind: AgentKind;
@@ -922,11 +925,11 @@ export function useTaskWorkspace({
       "session-9",
     ];
     for (const action of actions) {
-      const chord = bindingOf(config, action);
+      const chord = bindingOf(keymap, action);
       if (typeof chord === "string") result[chord] = action;
     }
     return result;
-  }, [config]);
+  }, [keymap]);
 
   useLayoutEffect(() => {
     const node = document.querySelector<HTMLElement>(".visual-workspace-body");
@@ -1088,7 +1091,7 @@ export function useTaskWorkspace({
     });
   };
 
-  const newTerminalBinding = bindingOf(config, "new-terminal");
+  const newTerminalBinding = bindingOf(keymap, "new-terminal");
   const addSessionControl = (group: TaskTabGroup) => (
     <VisualIconButton
       label="Add session"
@@ -1096,7 +1099,7 @@ export function useTaskWorkspace({
       shortcut={
         newTerminalBinding === null
           ? undefined
-          : { prefix: config.keys.prefix, binding: newTerminalBinding }
+          : { prefix: keymap.prefix, binding: newTerminalBinding }
       }
       onClick={() => void startShell(group)}
     />
@@ -1216,7 +1219,7 @@ export function useTaskWorkspace({
       );
     }
     if (terminal !== undefined && session.view === "terminal") {
-      const restartHint = bindingOf(config, "restart-session");
+      const restartHint = bindingOf(keymap, "restart-session");
       return (
         <TerminalView
           key={terminal.id}
@@ -1226,7 +1229,7 @@ export function useTaskWorkspace({
           autoFocus={focusGroup === group && (group === "main" ? mainVisible : companionVisible)}
           exitHint={
             `${describeSessionState(session).note ?? ""} ${
-              restartHint === null ? "" : `Press ${formatBinding(config, "restart-session")}.`
+              restartHint === null ? "" : `Press ${formatBinding(keymap, "restart-session")}.`
             }`.trim() || undefined
           }
         />

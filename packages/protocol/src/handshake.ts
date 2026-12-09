@@ -4,6 +4,9 @@ import { z } from "zod";
  * Bump when an older peer would misread a reply or fail to decode one: this number is wire
  * compatibility only. Optional functionality travels in `server.info.features` (tolerant reads,
  * capability-gated writes) and authority in a principal's scopes; neither changes this number.
+ *
+ * 29 is the final keybinding-related break: configuration ownership moved to raw `keys` overrides
+ * and the protocol no longer carries `ActionId` or the client defaults.
  */
 export const PROTOCOL_VERSION = 30;
 

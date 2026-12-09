@@ -152,8 +152,8 @@ function keyToCode(key: string, text: string): string {
   if (/^[a-z]$/.test(key)) return `Key${key.toUpperCase()}`;
   if (/^[0-9]$/.test(key)) return `Digit${key}`;
   if (/^f([1-9]|1[0-2])$/.test(key)) return key.toUpperCase();
-  const named = NAMED_CODES[key];
-  if (named) return named;
+  const named = Object.hasOwn(NAMED_CODES, key) ? NAMED_CODES[key] : undefined;
+  if (named !== undefined) return named;
   throw new Error(`unknown key "${key}" in "${text}"`);
 }
 

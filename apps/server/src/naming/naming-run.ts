@@ -1,20 +1,24 @@
-import type { EnvRef } from "@corral/protocol/config";
+import type { EnvEntry } from "@corral/protocol/config";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isExecutable } from "../agents/executable-lookup.ts";
-import { resolveEnvRefs } from "../agents/launch-env.ts";
+import { applyLaunchEnv, resolveLaunchEnv } from "../agents/launch-env.ts";
+import type { SecretReader } from "../secrets/secret-store.ts";
 import { ProcessFailure, runProcess } from "../process/run-process.ts";
 import { namingArgs, type NamingLaunch } from "./naming-command.ts";
 
 /** A naming request as the config resolved it. */
 export interface NamingRunRequest {
   launch: NamingLaunch;
-  /** The executable to spawn; a `[agents.<kind>].command` override, else the agent's name. */
+  /** The executable to spawn; a `agents.<kind>.command` override, else the agent's name. */
   command: string;
-  /** The profile's environment references, resolved as for a launch. */
-  env: readonly EnvRef[];
+  /** The profile's environment entries, resolved as for a launch. */
+  env: readonly EnvEntry[];
   profileId: string | null;
+  /** The store a `secretRef` reads, and the home a native root's leading `~` names. */
+  secrets: SecretReader;
+  home: string;
   timeoutMs: number;
   /** The whole template, prompt included. */
   prompt: string;
@@ -39,14 +43,24 @@ export async function runNaming(request: NamingRunRequest): Promise<NamingRun> {
   if (args === undefined)
     return { ok: false, reason: `${request.launch.kind} cannot run without saving a session` };
   let env: Record<string, string>;
+  let sensitiveValues: readonly string[] = [];
   try {
-    env = stringEnv({
-      ...process.env,
-      ...resolveEnvRefs(request.env, process.env, request.profileId),
-    });
+    const resolved = resolveLaunchEnv(
+      request.env,
+      process.env,
+      request.secrets,
+      request.profileId,
+      request.home,
+    );
+    sensitiveValues = resolved.sensitiveValues;
+    env = applyLaunchEnv(process.env, resolved).env;
   } catch (error) {
     return { ok: false, reason: messageOf(error) };
   }
+  const redact = (reason: string): string =>
+    sensitiveValues
+      .toSorted((left, right) => right.length - left.length)
+      .reduce((text, value) => text.replaceAll(value, "[redacted]"), reason);
   const command = request.command;
   if (!isExecutable(command, env["PATH"]))
     return { ok: false, reason: `no executable ${command} the server can run` };
@@ -54,12 +68,15 @@ export async function runNaming(request: NamingRunRequest): Promise<NamingRun> {
   try {
     cwd = await mkdtemp(join(tmpdir(), "corral-naming-"));
   } catch (error) {
-    return { ok: false, reason: `no temporary directory: ${messageOf(error)}` };
+    return { ok: false, reason: redact(`no temporary directory: ${messageOf(error)}`) };
   }
   try {
-    return await spawnNaming(command, args, { cwd, env, timeoutMs: request.timeoutMs });
+    // `spawnNaming` turns its own failures into `{ ok: false }` without running `redact`, so the
+    // failure reason must pass through here; the outer catch only covers a throw from the call.
+    const outcome = await spawnNaming(command, args, { cwd, env, timeoutMs: request.timeoutMs });
+    return outcome.ok ? outcome : { ok: false, reason: redact(outcome.reason) };
   } catch (error) {
-    return { ok: false, reason: messageOf(error) };
+    return { ok: false, reason: redact(messageOf(error)) };
   } finally {
     await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -113,12 +130,6 @@ async function spawnNaming(
 
 function seconds(milliseconds: number): string {
   return `${Math.max(1, Math.round(milliseconds / 1000))}s`;
-}
-
-function stringEnv(env: Record<string, string | undefined>): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-  );
 }
 
 function messageOf(error: unknown): string {

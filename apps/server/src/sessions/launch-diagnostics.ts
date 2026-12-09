@@ -1,4 +1,8 @@
-import { MissingEnvRefError, ReservedEnvRefError } from "../agents/launch-env.ts";
+import {
+  MissingEnvRefError,
+  MissingSecretRefError,
+  ReservedEnvRefError,
+} from "../agents/launch-env.ts";
 import { WorkspaceMissingError } from "../files/errors.ts";
 import {
   AgentDisabledError,
@@ -48,6 +52,11 @@ export function launchFailureReason(error: unknown): string {
       error.profileId === null ? "" : ` for profile ${error.profileId}`
     }`;
   }
+  if (error instanceof MissingSecretRefError) {
+    return `the server has no stored secret ${error.secretRef}${
+      error.profileId === null ? "" : ` for profile ${error.profileId}`
+    }`;
+  }
   if (error instanceof ReservedEnvRefError) {
     return "the saved launch sets a reserved environment variable";
   }
@@ -77,6 +86,7 @@ export function launchDiagnostic(error: unknown): string {
   if (error instanceof WorkspaceMissingError) return `${error.name}: ${error.message}`;
   if (
     error instanceof MissingEnvRefError ||
+    error instanceof MissingSecretRefError ||
     error instanceof ReservedEnvRefError ||
     error instanceof AgentDisabledError ||
     error instanceof AgentNotFoundError ||

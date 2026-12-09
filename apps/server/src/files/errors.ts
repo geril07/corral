@@ -88,7 +88,7 @@ export class FileUnreadableError extends Error {
   }
 }
 
-/** Nothing to run: no `[editor] command`, `$VISUAL` or `$EDITOR` on the server. */
+/** Nothing to run: no `editor.command`, `$VISUAL` or `$EDITOR` on the server. */
 export class EditorUnsetError extends Error {
   readonly reason: string;
   constructor(reason: string) {

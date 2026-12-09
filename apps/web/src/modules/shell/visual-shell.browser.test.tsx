@@ -1,4 +1,5 @@
 import type { ConnectionState } from "@corral/client/connection-state";
+import { resolveKeymap } from "@corral/client/resolve-keymap";
 import { defaultClientConfig } from "@corral/protocol/config";
 import type { Task } from "@corral/protocol/rpc";
 import { expect, test, vi } from "vite-plus/test";
@@ -618,7 +619,9 @@ const STATUS_CONFIG = {
   loaded: true,
   path: "",
   exists: false,
+  revision: "",
   config: defaultClientConfig("/tmp"),
+  keymap: resolveKeymap(defaultClientConfig("/tmp").keys, { host: "browser" }),
   profiles: [],
   agents: [],
   problems: [],

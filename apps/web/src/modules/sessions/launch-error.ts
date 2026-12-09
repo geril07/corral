@@ -59,6 +59,13 @@ export function describeLaunchError(error: unknown): string | undefined {
         ? `The server has no environment variable ${name} for profile "${profileId}".`
         : `The server has no environment variable ${name}.`;
     }
+    case "LAUNCH_SECRET_MISSING": {
+      const profileId = field(defined.data, "profileId");
+      const secretRef = String(field(defined.data, "secretRef"));
+      return typeof profileId === "string"
+        ? `The server has no stored secret ${secretRef} for profile "${profileId}".`
+        : `The server has no stored secret ${secretRef}.`;
+    }
     case "AGENT_DISABLED":
       return agentDisabled(String(field(defined.data, "kind")));
     case "LAUNCH_ENV_RESERVED":

@@ -55,6 +55,17 @@ export function resolveConfigDir(
   return `${configHome}/corral`;
 }
 
-export function configFilePath(configDir: string): string {
-  return `${configDir}/config.toml`;
+/** User settings, shared by every client of this server. */
+export function settingsFilePath(configDir: string): string {
+  return `${configDir}/settings.json`;
+}
+
+/** Model preferences, shared by every client of this server. */
+export function modelsFilePath(configDir: string): string {
+  return `${configDir}/models.json`;
+}
+
+/** Host-local secret material; never inside the config directory, so settings stay dotfiles-safe. */
+export function secretsDirPath(dataDir: string): string {
+  return `${dataDir}/secrets`;
 }

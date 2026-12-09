@@ -1,4 +1,4 @@
-import type { ActionId, ClientConfig } from "@corral/protocol/config";
+import type { ActionId, ResolvedKeymap } from "@corral/client/resolve-keymap";
 
 export type ActionGroup = "Sessions" | "Tasks" | "Projects" | "Navigation" | "General";
 
@@ -123,12 +123,12 @@ export const ACTION_GROUP_OF: Readonly<Record<ActionId, ActionGroup>> = {
 };
 
 /** The chord after the prefix, or `null` when the user unbound the action. */
-export function bindingOf(config: ClientConfig, action: ActionId): string | null {
-  return config.keys.bindings[action];
+export function bindingOf(keymap: ResolvedKeymap, action: ActionId): string | null {
+  return keymap.bindings[action];
 }
 
 /** `alt+a c`: the whole key press, in the config's own syntax. Unbound actions name no key. */
-export function formatBinding(config: ClientConfig, action: ActionId): string {
-  const binding = bindingOf(config, action);
-  return binding === null ? "unbound" : `${config.keys.prefix} ${binding}`;
+export function formatBinding(keymap: ResolvedKeymap, action: ActionId): string {
+  const binding = bindingOf(keymap, action);
+  return binding === null ? "unbound" : `${keymap.prefix} ${binding}`;
 }

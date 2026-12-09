@@ -1,35 +1,38 @@
+import { EMPTY_CONFIG_REVISION, defaultClientConfig } from "@corral/protocol/config";
 import {
   DEFAULT_BINDINGS,
-  defaultAgentSettings,
-  defaultClientConfig,
-  defaultEditorSetting,
-} from "@corral/protocol/config";
+  DEFAULT_DIRECT_BINDINGS,
+  DEFAULT_PREFIX,
+  resolveKeymap,
+} from "./resolve-keymap.ts";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, test, vi } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
 import { eventually, useServer } from "../test/server-fixture.ts";
 import { createConfigStore } from "./config-store.ts";
-import { createConfigKeymap } from "./prefix-keymap.ts";
-import type { ConnectionState } from "./connection-state.ts";
-import type { RpcConnection } from "./rpc-connection.ts";
-import { Store } from "./store.ts";
 
 const server = useServer();
 const configDir = () => process.env["CORRAL_CONFIG_DIR"] ?? "";
-const configFile = () => join(configDir(), "config.toml");
+const configFile = () => join(configDir(), "settings.json");
 
-async function writeConfig(text: string) {
+async function writeConfig(value: unknown) {
   await mkdir(configDir(), { recursive: true });
-  await writeFile(configFile(), text);
+  await writeFile(configFile(), JSON.stringify(value));
 }
+
+const defaults = (dataDir: string) => defaultClientConfig(dataDir);
+const defaultKeymap = (dataDir: string) =>
+  resolveKeymap(defaults(dataDir).keys, { host: "browser" });
 
 test("starts with the defaults, before the server has sent the config and without a file", async () => {
   const client = server.connect();
   expect(client.config.getSnapshot()).toEqual({
     loaded: false,
     path: "",
-    exists: undefined,
+    exists: false,
+    revision: "",
     config: defaultClientConfig(""),
+    keymap: resolveKeymap(defaultClientConfig("").keys, { host: "browser" }),
     profiles: [],
     agents: [],
     problems: [],
@@ -40,7 +43,9 @@ test("starts with the defaults, before the server has sent the config and withou
     loaded: true,
     path: configFile(),
     exists: false,
-    config: defaultClientConfig(server.dataDir),
+    revision: EMPTY_CONFIG_REVISION,
+    config: defaults(server.dataDir),
+    keymap: defaultKeymap(server.dataDir),
     profiles: [],
     agents: expect.any(Array),
     problems: [],
@@ -55,34 +60,47 @@ test("starts with the defaults, before the server has sent the config and withou
   ]);
 });
 
-test("a written config file changes the store", async () => {
+test("a written settings.json changes the store and its revision", async () => {
   const client = await server.connected();
   await eventually(() => expect(client.config.getSnapshot().loaded).toBe(true));
 
-  await writeConfig(
-    '[keys]\nprefix = "ctrl+b"\n\n[keys.bindings]\nnew-terminal = "a"\nnew-task = ""\n',
-  );
+  await writeConfig({
+    keys: {
+      prefix: "ctrl+b",
+      bindings: { "new-terminal": "a", "new-task": null },
+    },
+  });
 
   await eventually(() => {
     const state = client.config.getSnapshot();
     expect(state.config.keys.prefix).toBe("ctrl+b");
-    expect(state.config.keys.bindings["new-terminal"]).toBe("a");
-    expect(state.config.keys.bindings["new-task"]).toBeNull();
+    expect(state.keymap.prefix).toBe("ctrl+b");
+    expect(state.keymap.bindings["new-terminal"]).toBe("a");
+    expect(state.keymap.bindings["new-task"]).toBeNull();
     expect(state.exists).toBe(true);
+    expect(state.revision).toMatch(/^[0-9a-f]{64}$/);
     expect(state.problems).toEqual([]);
   });
 });
 
-test("problems from an invalid file arrive with the defaults kept", async () => {
+test("server and client problems arrive together, with the client's defaults kept", async () => {
   const client = await server.connected();
   await eventually(() => expect(client.config.getSnapshot().loaded).toBe(true));
 
-  await writeConfig('[keys.bindings]\nnew-terminal = "hyper+q"\n');
+  await writeConfig({
+    keys: { bindings: { "new-terminal": "hyper+q" } },
+    snooze: { presets: ["not a wake time"] },
+  });
 
   await eventually(() => {
     const state = client.config.getSnapshot();
-    expect(state.config.keys.bindings["new-terminal"]).toBe(DEFAULT_BINDINGS["new-terminal"]);
+    expect(state.keymap.bindings["new-terminal"]).toBe(DEFAULT_BINDINGS["new-terminal"]);
     expect(state.problems).toEqual([
+      {
+        severity: "error",
+        path: "snooze.presets.0",
+        message: expect.stringContaining("is not a wake time"),
+      },
       {
         severity: "error",
         path: "keys.bindings.new-terminal",
@@ -92,85 +110,74 @@ test("problems from an invalid file arrive with the defaults kept", async () => 
   });
 });
 
+test("browser-owned warnings depend on the client host", async () => {
+  const client = await server.connected();
+  const desktop = createConfigStore(client.connection, { host: "desktop" });
+  const touch = createConfigStore(client.connection, { host: "touch" });
+  try {
+    await eventually(() => expect(client.config.getSnapshot().loaded).toBe(true));
+    await writeConfig({
+      keys: {
+        bindings: { "new-terminal": "ctrl+w" },
+        direct: { "new-task": "mod+n" },
+      },
+    });
+
+    const keysAt = (host: "browser" | "desktop" | "touch") => {
+      const store = host === "browser" ? client.config : host === "desktop" ? desktop : touch;
+      return store
+        .getSnapshot()
+        .problems.filter((problem) => problem.path.startsWith("keys."))
+        .map(({ severity, path }) => `${severity} ${path}`)
+        .toSorted();
+    };
+
+    await eventually(() => {
+      expect(keysAt("browser")).toEqual([
+        "warning keys.bindings.new-terminal",
+        "warning keys.direct.new-task",
+      ]);
+      expect(keysAt("desktop")).toEqual([]);
+      expect(keysAt("touch")).toEqual([]);
+    });
+
+    // A broken entry is still an error everywhere: only the browser-owned warning is host-specific.
+    await writeConfig({
+      keys: {
+        bindings: { "new-terminal": "hyper+q" },
+        direct: { "new-task": "mod+n" },
+      },
+    });
+    await eventually(() => {
+      expect(keysAt("browser")).toEqual([
+        "error keys.bindings.new-terminal",
+        "warning keys.direct.new-task",
+      ]);
+      expect(keysAt("desktop")).toEqual(["error keys.bindings.new-terminal"]);
+      expect(keysAt("touch")).toEqual(["error keys.bindings.new-terminal"]);
+    });
+  } finally {
+    desktop.close();
+    touch.close();
+  }
+});
+
 test("deleting the file goes back to the defaults", async () => {
   const client = await server.connected();
   await eventually(() => expect(client.config.getSnapshot().loaded).toBe(true));
-  await writeConfig('[keys]\nprefix = "ctrl+b"\n');
-  await eventually(() => expect(client.config.getSnapshot().config.keys.prefix).toBe("ctrl+b"));
+  await writeConfig({ keys: { prefix: "ctrl+b" } });
+  await eventually(() => expect(client.config.getSnapshot().keymap.prefix).toBe("ctrl+b"));
 
   await rm(configFile());
 
   await eventually(() => {
     const state = client.config.getSnapshot();
-    expect(state.config).toEqual(defaultClientConfig(server.dataDir));
+    expect(state.config).toEqual(defaults(server.dataDir));
+    expect(state.keymap.prefix).toBe(DEFAULT_PREFIX);
+    expect(state.keymap.bindings).toEqual(DEFAULT_BINDINGS);
+    expect(state.keymap.direct).toEqual(DEFAULT_DIRECT_BINDINGS);
     expect(state.exists).toBe(false);
+    expect(state.revision).toBe(EMPTY_CONFIG_REVISION);
     expect(state.problems).toEqual([]);
   });
-});
-
-test("a pre-C5 config state gets the editor default, not undefined", async () => {
-  // What a C0–C4 daemon on protocol 10 puts on the wire: `agents` exists, `[editor]` does not.
-  // Without this the lane's editor fallback would read `undefined` and never reach `$VISUAL`.
-  const config = structuredClone(defaultClientConfig("/data"));
-  Reflect.deleteProperty(config, "editor");
-  const state = new Store<ConnectionState>({ status: "connected" });
-  const api = {
-    config: {
-      watch: async () =>
-        (async function* () {
-          yield { path: "/home/me/.config/corral/config.toml", config, profiles: [], problems: [] };
-        })(),
-    },
-  };
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a hand-built wire payload
-  const connection = { state, api } as unknown as RpcConnection;
-  const store = createConfigStore(connection);
-  try {
-    await vi.waitFor(() => expect(store.getSnapshot().loaded).toBe(true));
-    expect(store.getSnapshot().config.editor).toEqual(defaultEditorSetting());
-    // The daemon predates the field, so the store must not invent an existence fact.
-    expect(store.getSnapshot().exists).toBeUndefined();
-  } finally {
-    store.close();
-  }
-});
-
-test("a pre-B5 config state gets the agent defaults and the newer bindings", async () => {
-  // What a same-version daemon from before B5 puts on the wire: no `[agents]` table and an
-  // exhaustive bindings record without the actions this client added. Nothing parses ConfigState
-  // on the client, so the store has to fill the defaults the schema promises.
-  const config = structuredClone(defaultClientConfig("/data"));
-  Reflect.deleteProperty(config, "agents");
-  for (const action of ["abort-turn", "change-model", "change-reasoning"]) {
-    Reflect.deleteProperty(config.keys.bindings, action);
-  }
-  const wire = {
-    path: "/home/me/.config/corral/config.toml",
-    config,
-    profiles: [],
-    problems: [],
-  };
-  const state = new Store<ConnectionState>({ status: "connected" });
-  const api = {
-    config: {
-      watch: async () =>
-        (async function* () {
-          yield wire;
-        })(),
-    },
-  };
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a hand-built wire payload
-  const connection = { state, api } as unknown as RpcConnection;
-  const store = createConfigStore(connection);
-  try {
-    await vi.waitFor(() => expect(store.getSnapshot().loaded).toBe(true));
-    const snapshot = store.getSnapshot();
-    expect(snapshot.config.agents).toEqual(defaultAgentSettings());
-    expect(snapshot.config.keys.bindings["change-model"]).toBe(DEFAULT_BINDINGS["change-model"]);
-    expect(
-      createConfigKeymap(snapshot.config).bindings.some(({ action }) => action === "change-model"),
-    ).toBe(true);
-  } finally {
-    store.close();
-  }
 });
