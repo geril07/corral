@@ -59,6 +59,23 @@ import {
 
 type BranchCreatingPlan = Extract<WorktreePlan, { kind: "new-branch" | "track-remote" }>;
 
+/** The task's binding after a runtime worktree write; the caller's own cwd is not part of it. */
+export interface WorktreeBinding {
+  workspacePath: string;
+  branch: string | null;
+  changed: boolean;
+  ownsWorktree: boolean;
+}
+
+/**
+ * An agent may ask for the branch and its base, never for a path: a Corral-created worktree always
+ * lives under the configured root, where task removal can find and remove it.
+ */
+export interface CreateWorktreeInput {
+  branch?: string;
+  base?: string;
+}
+
 export interface WorktreeOperations {
   /** Creates the branch the plan needs; rejects when another process already created it. */
   createBranch(repo: string, plan: BranchCreatingPlan): Promise<void>;
@@ -219,16 +236,58 @@ export class TaskService implements ProjectTasks {
     );
   }
 
+  /**
+   * Creates a Corral-owned worktree for a task still in the project's main checkout. Plans and
+   * creates through the same pipeline as task creation, so a failure undoes only the branch and
+   * directory this attempt made.
+   */
+  createWorktree(
+    caller: { taskId: string; launchCwd: string; authorized(): boolean },
+    input: CreateWorktreeInput,
+  ): Promise<WorktreeBinding> {
+    return this.#workspaces.run(async () => {
+      if (!caller.authorized()) throw new GitError("the calling agent session is no longer active");
+      const task = this.get(caller.taskId);
+      if (task.projectId === null) throw new GitError("the task has no Git project");
+      const project = this.#project(task.projectId);
+      if (!(await this.#onMainCheckout(task, project)))
+        throw new GitError("the task already has a worktree");
+      const workspace = {
+        type: "new-branch" as const,
+        ...(input.branch === undefined ? {} : { branch: input.branch }),
+        ...(input.base === undefined ? {} : { baseBranch: input.base }),
+      };
+      const plan = await this.#planWorktree(workspace, project, task.title, undefined);
+      const path = this.#freeWorktreePath(project, plan.directory);
+      await mkdir(join(path, ".."), { recursive: true });
+      // The row does not own the pair until it is written: a failed create or a revoked credential
+      // leaves neither the branch nor the worktree behind.
+      let createdBranch = false;
+      try {
+        if (plan.kind !== "existing-branch") {
+          await this.#worktree.createBranch(project.path, plan);
+          createdBranch = true;
+        }
+        await this.#worktree.addWorktree(project.path, path, plan);
+        if (!caller.authorized())
+          throw new GitError("the calling agent session is no longer active");
+        if (!this.#store.bindWorktree(task.id, path, plan.branch, true))
+          throw new TaskNotFoundError(task.id);
+      } catch (error) {
+        await undoWorktree(project.path, path, plan, createdBranch);
+        throw error;
+      }
+      this.#changes.notify();
+      this.#workspaceChanged?.(task.id);
+      return { workspacePath: path, branch: plan.branch, changed: true, ownsWorktree: true };
+    });
+  }
+
   attachWorktree(
     caller: { taskId: string; launchCwd: string; authorized(): boolean },
     path: string,
     home: string,
-  ): Promise<{
-    workspacePath: string;
-    branch: string | null;
-    changed: boolean;
-    ownsWorktree: boolean;
-  }> {
+  ): Promise<WorktreeBinding> {
     return this.#workspaces.run(async () => {
       if (!caller.authorized()) throw new GitError("the calling agent session is no longer active");
       const task = this.get(caller.taskId);
@@ -246,16 +305,20 @@ export class TaskService implements ProjectTasks {
           changed: false,
           ownsWorktree: task.ownsWorktree,
         };
+      if (!(await this.#onMainCheckout(task, project)))
+        throw new GitError("the task already has a worktree");
 
-      const owned = this.#store
-        .list()
-        .filter((other) => other.id !== task.id && other.ownsWorktree);
-      const ownedPaths = await Promise.all(
-        owned.map(({ workspacePath }) => realpath(workspacePath).catch(() => undefined)),
+      // A worktree belongs to one task whether Corral made it or the user attached it earlier.
+      const otherPaths = await Promise.all(
+        this.#store
+          .list()
+          .filter((other) => other.id !== task.id)
+          .map(({ workspacePath }) => realpath(workspacePath).catch(() => undefined)),
       );
-      if (ownedPaths.includes(worktree.path)) throw new GitError("another task owns that worktree");
+      if (otherPaths.includes(worktree.path))
+        throw new GitError("another task already uses that worktree");
       if (!caller.authorized()) throw new GitError("the calling agent session is no longer active");
-      if (!this.#store.attachWorktree(task.id, worktree.path, worktree.branch))
+      if (!this.#store.bindWorktree(task.id, worktree.path, worktree.branch, false))
         throw new TaskNotFoundError(task.id);
       this.#changes.notify();
       this.#workspaceChanged?.(task.id);
@@ -573,6 +636,19 @@ export class TaskService implements ProjectTasks {
     }
     if (plan.kind === "new-branch") await requireCommit(project.path, plan.base);
     return plan;
+  }
+
+  /**
+   * A runtime binding starts from the project's main checkout only: a task already on a worktree
+   * (owned or attached) cannot be moved to a second one, because its earlier binding would be lost.
+   */
+  async #onMainCheckout(task: Task, project: Project): Promise<boolean> {
+    if (task.ownsWorktree) return false;
+    const [workspace, main] = await Promise.all([
+      realpath(task.workspacePath).catch(() => undefined),
+      realpath(project.path).catch(() => undefined),
+    ]);
+    return workspace !== undefined && workspace === main;
   }
 
   /**

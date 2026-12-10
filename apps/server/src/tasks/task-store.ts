@@ -65,12 +65,16 @@ export class TaskStore {
       );
   }
 
-  /** Whether the row was still there; a removal racing an attach leaves nothing to update. */
-  attachWorktree(id: string, path: string, branch: string | null): boolean {
+  /**
+   * Whether the row was still there; a removal racing a bind leaves nothing to update. The binding,
+   * its ownership and its revision move in one statement, because a client refuses writes against a
+   * revision that did not move with the path.
+   */
+  bindWorktree(id: string, path: string, branch: string | null, ownsWorktree: boolean): boolean {
     const result = this.#db
-      .prepare(`UPDATE tasks SET workspace_path = ?, branch = ?, owns_worktree = 0,
+      .prepare(`UPDATE tasks SET workspace_path = ?, branch = ?, owns_worktree = ?,
         workspace_revision = workspace_revision + 1 WHERE id = ?`)
-      .run(path, branch, id);
+      .run(path, branch, ownsWorktree ? 1 : 0, id);
     return result.changes > 0;
   }
 

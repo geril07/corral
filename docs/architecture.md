@@ -178,12 +178,15 @@ attach an existing worktree of the task's project: the task keeps that path and 
 out there for task-level Git reads and writes and for new sessions, while every stored session keeps
 the launch directory it started in, including across a restart. A resumed agent therefore continues
 its conversation where it was, never in the attached checkout, and an attached worktree stays
-external: the task does not own it and no removal, failure or sweep deletes it. Chat file references
-resolve, preview and open in their session's launch directory; a path missing there is missing,
-rather than being read from the task's new binding. Task Git writes and removal carry the workspace
-revision the client confirmed, so a workspace that moved on refuses the write instead of applying it
-elsewhere. The tool that attaches a worktree is scoped to the launch that received its credential;
-it cannot name another task, and its token dies with that launch. See
+external: the task does not own it and no removal, failure or sweep deletes it. A task still in the
+project's main checkout may instead create a Corral-owned worktree under the configured root
+(`corral_create_worktree`, `ownsWorktree = true`). Either way it binds at most one worktree at
+runtime, a worktree belongs to one task, and running sessions keep their `launchCwd`. Chat file
+references resolve, preview and open in their session's launch directory; a path missing there is
+missing, rather than being read from the task's new binding. Task Git writes and removal carry the
+workspace revision the client confirmed, so a workspace that moved on refuses the write instead of
+applying it elsewhere. The tools that attach or create a worktree are scoped to the launch that
+received its credential; they cannot name another task, and the token dies with that launch. See
 [`session-tools.ts`](../apps/server/src/mcp/session-tools.ts) and
 [`task-service.ts`](../apps/server/src/tasks/task-service.ts).
 

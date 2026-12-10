@@ -267,6 +267,10 @@ export function startServer(options: {
         if (taskService === undefined) throw new Error("tasks are not ready");
         return taskService.attachWorktree(...args);
       },
+      createWorktree: (...args) => {
+        if (taskService === undefined) throw new Error("tasks are not ready");
+        return taskService.createWorktree(...args);
+      },
     },
     dataDir,
     home,

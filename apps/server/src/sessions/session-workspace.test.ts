@@ -1,13 +1,21 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import { ConfigState } from "@corral/protocol/config";
-import { mkdir, readFile, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { useFakeAgents, type Launch } from "../../test/fake-agents.ts";
-import { runGit, writeFiles } from "../../test/git-repo.ts";
+import { initRepo, runGit, writeFiles } from "../../test/git-repo.ts";
 import { addTask } from "../../test/project-fixture.ts";
 import { launchesOf, sessionsOf } from "../../test/session-helpers.ts";
 import { useServer, within } from "../../test/server-fixture.ts";
+import { disabledNaming } from "../naming/naming.ts";
+import { ProjectStore } from "../projects/project-store.ts";
+import { openDatabase } from "../storage/database.ts";
+import { TaskService, type TaskSessions } from "../tasks/task-service.ts";
+import { defaultTaskSettings } from "../tasks/task-settings.ts";
+import { TaskStore } from "../tasks/task-store.ts";
 
 const server = useServer();
 const agents = useFakeAgents();
@@ -217,3 +225,77 @@ test("git writes confirmed for the old workspace are refused after an attach", a
   expect(runGit(worktree, "log", "-1", "--format=%s").trim()).toBe("feat: attached");
   expect(runGit(repo, "log", "-1", "--format=%s").trim()).toBe("login");
 });
+
+test("a session revoked while its worktree is being created leaves no branch or worktree", async () => {
+  const root = await mkdtemp(join(tmpdir(), "corral-create-auth-"));
+  let db: DatabaseSync | undefined;
+  try {
+    const dataDir = join(root, "data");
+    const repo = initRepo(join(root, "repo"));
+    db = openDatabase(dataDir);
+    const projects = new ProjectStore(db);
+    projects.insert({
+      id: "p",
+      name: "app",
+      path: repo,
+      defaultBaseBranch: "main",
+      pinnedAt: null,
+    });
+    const sessions: TaskSessions = {
+      hasRunningIn: () => false,
+      blockedIn: () => false,
+      removeAllIn: () => Promise.resolve(),
+      closeTerminalsIn: () => Promise.resolve(),
+      startPrimary: () => {
+        throw new Error("a creation without an agent starts no session");
+      },
+      hasChatDriver: () => false,
+    };
+    let authorized = true;
+    const tasks = new TaskService({
+      dataDir,
+      store: new TaskStore(db),
+      projects,
+      sessions,
+      settings: defaultTaskSettings({ dataDir }),
+      naming: disabledNaming(),
+      worktree: {
+        async addWorktree(repository, path, plan) {
+          runGit(repository, "worktree", "add", "--", path, plan.branch);
+          // The launch is gone after the worktree exists and before the row records it.
+          authorized = false;
+        },
+      },
+    });
+    const task = await tasks.create({
+      projectId: "p",
+      title: "Revoked",
+      workspace: { type: "main-worktree" },
+    });
+
+    await expect(
+      tasks.createWorktree(
+        { taskId: task.id, launchCwd: repo, authorized: () => authorized },
+        { branch: "revoked" },
+      ),
+    ).rejects.toThrow("no longer active");
+
+    expect(tasks.get(task.id)).toMatchObject({
+      workspacePath: repo,
+      workspaceRevision: 0,
+      ownsWorktree: false,
+    });
+    expect(runGit(repo, "branch", "--list", "revoked").trim()).toBe("");
+    expect(worktreePaths(repo)).toEqual([repo]);
+  } finally {
+    db?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+function worktreePaths(repo: string): string[] {
+  return runGit(repo, "worktree", "list", "--porcelain", "-z")
+    .split("\0")
+    .filter((field) => field.startsWith("worktree "))
+    .map((field) => field.slice("worktree ".length));
+}

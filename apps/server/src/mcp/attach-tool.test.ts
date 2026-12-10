@@ -1,5 +1,5 @@
 import type { Task } from "@corral/protocol/rpc";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { realpath, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
@@ -37,6 +37,18 @@ function callTool(
   path: string,
   extra: Record<string, unknown> = {},
 ): Promise<Answer> {
+  return callNamedTool(token, "corral_attach_worktree", { path, ...extra });
+}
+
+function callCreate(token: string, args: { branch?: string; base?: string }): Promise<Answer> {
+  return callNamedTool(token, "corral_create_worktree", args);
+}
+
+function callNamedTool(
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<Answer> {
   return fetch(mcpUrl(), {
     method: "POST",
     headers: {
@@ -48,7 +60,7 @@ function callTool(
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
-      params: { name: "corral_attach_worktree", arguments: { path, ...extra } },
+      params: { name, arguments: args },
     }),
   }).then(async (response) => {
     const text = await response.text();
@@ -94,11 +106,14 @@ test("an external worktree is bound while the agent keeps its launch directory",
 
   const answer = await callTool(token, worktree);
   expect(answer.status).toBe(200);
-  expect(JSON.parse(textOf(answer))).toMatchObject({
+  const payload = JSON.parse(textOf(answer));
+  expect(payload).toMatchObject({
     changed: true,
     branch: "fix-login",
     ownsWorktree: false,
+    sessionCwd: repo,
   });
+  expect(payload.note).toContain("did not change");
 
   const bound = (await tasksOf(api)).find((candidate) => candidate.id === task.id)!;
   expect(bound).toMatchObject({
@@ -133,6 +148,138 @@ test("an external worktree is bound while the agent keeps its launch directory",
   expect(runGit(repo, "worktree", "list")).toContain(await realpath(worktree));
   expect(runGit(worktree, "branch", "--show-current").trim()).toBe("fix-login");
   expect(project.id).toBe(bound.projectId);
+});
+
+test("an agent can create a Corral-owned worktree and removing the task cleans it up", async () => {
+  const { api, repo, task } = await addTask(server, "Create", "main-worktree");
+  const { session, token } = await startedClaude(task.id);
+
+  const created = JSON.parse(textOf(await callCreate(token, {})));
+  const path = join(server.dataDir, "worktrees", "app", "create");
+  expect(created).toMatchObject({
+    workspacePath: path,
+    branch: "create",
+    ownsWorktree: true,
+    changed: true,
+    sessionCwd: repo,
+  });
+  expect(created.note).toContain("did not change");
+
+  expect((await tasksOf(api)).find((each) => each.id === task.id)).toMatchObject({
+    workspacePath: path,
+    branch: "create",
+    ownsWorktree: true,
+    workspaceRevision: 1,
+  });
+  expect(runGit(repo, "worktree", "list")).toContain(path);
+  expect(runGit(repo, "branch", "--list", "create").trim()).not.toBe("");
+  // The running agent keeps its launch directory; a new terminal starts in the owned worktree.
+  expect((await sessionsOf(api)).find((each) => each.id === session.id)?.launchCwd).toBe(repo);
+  const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
+  expect((await api.terminals.list()).find((each) => each.id === shell.terminalId)?.cwd).toBe(path);
+
+  await api.tasks.remove({ id: task.id, workspaceRevision: 1 });
+  expect(existsSync(path)).toBe(false);
+  expect(runGit(repo, "worktree", "list")).not.toContain(path);
+});
+
+test("an agent can name the new branch and its base", async () => {
+  const { api, repo, task } = await addTask(server, "Base", "main-worktree");
+  runGit(repo, "branch", "release");
+  writeFiles(repo, { "later.txt": "later\n" });
+  runGit(repo, "add", "later.txt");
+  runGit(repo, "commit", "-m", "later");
+  const release = runGit(repo, "rev-parse", "release").trim();
+  const { token } = await startedClaude(task.id);
+
+  const created = JSON.parse(
+    textOf(await callCreate(token, { branch: "feature/from-release", base: "release" })),
+  );
+  expect(created).toMatchObject({
+    workspacePath: join(server.dataDir, "worktrees", "app", "feature-from-release"),
+    branch: "feature/from-release",
+    ownsWorktree: true,
+    changed: true,
+    sessionCwd: repo,
+  });
+  expect(runGit(repo, "rev-parse", "feature/from-release").trim()).toBe(release);
+  expect((await tasksOf(api)).find((each) => each.id === task.id)?.branch).toBe(
+    "feature/from-release",
+  );
+});
+
+test("an agent can name the new branch without a base", async () => {
+  const { repo, task } = await addTask(server, "Named", "main-worktree");
+  const { token } = await startedClaude(task.id);
+
+  const created = JSON.parse(textOf(await callCreate(token, { branch: "feature/named" })));
+  expect(created).toMatchObject({ branch: "feature/named", ownsWorktree: true, changed: true });
+  expect(runGit(repo, "branch", "--list", "feature/named").trim()).not.toBe("");
+});
+
+test("creating a worktree refuses a taken branch, an unknown base and a second worktree", async () => {
+  const { api, repo, task } = await addTask(server, "Refuse create", "main-worktree");
+  runGit(repo, "branch", "taken");
+  const { token } = await startedClaude(task.id);
+
+  const duplicate = await callCreate(token, { branch: "taken" });
+  expect(duplicate.body.result?.isError).toBe(true);
+  expect(textOf(duplicate)).toContain("already exists");
+
+  const badBase = await callCreate(token, { branch: "fresh", base: "no-such-base" });
+  expect(badBase.body.result?.isError).toBe(true);
+  expect(textOf(badBase)).toContain("not a branch or commit");
+  expect(runGit(repo, "branch", "--list", "fresh").trim()).toBe("");
+  expect((await tasksOf(api)).find((each) => each.id === task.id)?.workspaceRevision).toBe(0);
+
+  expect(JSON.parse(textOf(await callCreate(token, { branch: "first" }))).changed).toBe(true);
+  const second = await callCreate(token, { branch: "second" });
+  expect(second.body.result?.isError).toBe(true);
+  expect(textOf(second)).toContain("already has a worktree");
+  expect(runGit(repo, "branch", "--list", "second").trim()).toBe("");
+  expect((await tasksOf(api)).find((each) => each.id === task.id)?.workspaceRevision).toBe(1);
+});
+
+test("a task binds one worktree and a worktree belongs to one task", async () => {
+  const { api, project, repo, task } = await addTask(server, "One", "main-worktree");
+  const { token } = await startedClaude(task.id);
+  const first = join(server.scratchDir, "first-wt");
+  const second = join(server.scratchDir, "second-wt");
+  runGit(repo, "worktree", "add", "-b", "wt-first", first, "main");
+  runGit(repo, "worktree", "add", "-b", "wt-second", second, "main");
+  expect(JSON.parse(textOf(await callTool(token, first))).changed).toBe(true);
+
+  const anotherAttach = await callTool(token, second);
+  expect(anotherAttach.body.result?.isError).toBe(true);
+  expect(textOf(anotherAttach)).toContain("already has a worktree");
+  const afterAttach = await callCreate(token, { branch: "after-attach" });
+  expect(textOf(afterAttach)).toContain("already has a worktree");
+  expect(runGit(repo, "branch", "--list", "after-attach").trim()).toBe("");
+
+  // The worktree the first task uses is refused for a second task as well.
+  const other = await api.tasks.create({
+    projectId: project.id,
+    title: "Other",
+    workspace: { type: "main-worktree" },
+  });
+  await api.sessions.start({ taskId: other.id, kind: "claude", size: SIZE });
+  const otherToken = tokenOf((await launchesOf(agents, "claude", 2))[1]!);
+  const reused = await callTool(otherToken, first);
+  expect(reused.body.result?.isError).toBe(true);
+  expect(textOf(reused)).toContain("another task already uses");
+  expect((await tasksOf(api)).find((each) => each.id === other.id)?.workspaceRevision).toBe(0);
+});
+
+test("a task that owns its worktree cannot attach or create another", async () => {
+  const { repo, task } = await addTask(server, "Owned attach", "new-branch");
+  const { token } = await startedClaude(task.id);
+  const worktree = join(server.scratchDir, "owned-other");
+  runGit(repo, "worktree", "add", "-b", "owned-other", worktree, "main");
+
+  expect(textOf(await callTool(token, worktree))).toContain("already has a worktree");
+  expect(textOf(await callCreate(token, { branch: "owned-create" }))).toContain(
+    "already has a worktree",
+  );
 });
 
 test("repeating the same binding changes nothing", async () => {
@@ -222,7 +369,7 @@ test("another task's owned worktree cannot be attached, and the caller cannot na
   const { token } = await startedClaude(task.id);
 
   const refused = await callTool(token, other.workspacePath);
-  expect(textOf(refused)).toContain("another task owns");
+  expect(textOf(refused)).toContain("another task already uses");
   expect((await tasksOf(api)).find((each) => each.id === task.id)?.workspaceRevision).toBe(0);
 
   // The tool takes only a path; a task id smuggled in as an extra argument changes nothing.

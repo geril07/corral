@@ -7,14 +7,27 @@ import { join } from "node:path";
 import { z } from "zod";
 import { GitError } from "../git/git.ts";
 import { tokensEqual } from "../status/status-token.ts";
-import type { TaskService } from "../tasks/task-service.ts";
+import type { TaskService, WorktreeBinding } from "../tasks/task-service.ts";
 
 /** The one route the agents' tools use; it is not part of the client's capability-gated RPC. */
 export const MCP_PATH = "/mcp";
-/** The tool name an agent sees once a session's scope is attached. */
+/** The tool names an agent sees once a session's scope is attached. */
 export const ATTACH_WORKTREE_TOOL = "corral_attach_worktree";
+export const CREATE_WORKTREE_TOOL = "corral_create_worktree";
 const TOKEN_ENV = "CORRAL_MCP_TOKEN";
 const URL_ENV = "CORRAL_MCP_URL";
+/** The response says both what moved and that the running process did not. */
+const CWD_NOTE =
+  "Task changes, pull requests, and new terminals now use workspacePath. Your current process cwd did not change (still sessionCwd); run edits and git/test commands against workspacePath.";
+
+export interface WorktreeToolResult {
+  workspacePath: string;
+  branch: string | null;
+  ownsWorktree: boolean;
+  changed: boolean;
+  sessionCwd: string;
+  note: string;
+}
 
 /**
  * One launch's tool scope: the task and the directory the agent started in, both chosen by the
@@ -48,14 +61,14 @@ export interface SessionToolAccess {
 }
 
 /**
- * The server side of the agents' worktree tool: a stateless MCP endpoint authenticated by a
+ * The server side of the agents' worktree tools: a stateless MCP endpoint authenticated by a
  * per-launch token, never by the client access token and never by a URL parameter. A session's
  * identity comes from the registration `begin` wrote before the agent process started, so the
- * tool takes no task id and cannot reach another task. Nothing here writes Git: the attach is a
- * task binding, and the worktree stays external and unowned.
+ * tools take no task id and cannot reach another task. Creating a worktree writes Git through the
+ * task service; attaching only binds an existing one, which stays external and unowned.
  */
 export class AgentToolSessions implements SessionToolAccess {
-  readonly #tasks: Pick<TaskService, "attachWorktree">;
+  readonly #tasks: Pick<TaskService, "attachWorktree" | "createWorktree">;
   readonly #home: string;
   readonly #mcpUrl: () => string;
   readonly #claudeConfigDir: string;
@@ -63,7 +76,7 @@ export class AgentToolSessions implements SessionToolAccess {
   readonly #bySession = new Map<string, Access>();
 
   constructor(options: {
-    tasks: Pick<TaskService, "attachWorktree">;
+    tasks: Pick<TaskService, "attachWorktree" | "createWorktree">;
     dataDir: string;
     home: string;
     /** Resolved per launch; a start happens after the server listened. */
@@ -131,18 +144,40 @@ export class AgentToolSessions implements SessionToolAccess {
   }
 
   /** The attach the tool performs, re-checking the lease immediately before the binding is written. */
-  async attach(access: Access, path: string): Promise<unknown> {
-    const authorized = () => access.active && this.#byToken.get(access.token) === access;
-    const bound = await this.#tasks.attachWorktree(
-      { taskId: access.taskId, launchCwd: access.launchCwd, authorized },
-      path,
-      this.#home,
-    );
+  async attach(access: Access, path: string): Promise<WorktreeToolResult> {
+    const bound = await this.#tasks.attachWorktree(this.#caller(access), path, this.#home);
+    return this.#payload(access, bound);
+  }
+
+  /** The create the tool performs; the task service owns the authorization check before its write. */
+  async create(
+    access: Access,
+    input: { branch?: string; base?: string },
+  ): Promise<WorktreeToolResult> {
+    const bound = await this.#tasks.createWorktree(this.#caller(access), input);
+    return this.#payload(access, bound);
+  }
+
+  #caller(access: Access): {
+    taskId: string;
+    launchCwd: string;
+    authorized(): boolean;
+  } {
+    return {
+      taskId: access.taskId,
+      launchCwd: access.launchCwd,
+      authorized: () => access.active && this.#byToken.get(access.token) === access,
+    };
+  }
+
+  #payload(access: Access, bound: WorktreeBinding): WorktreeToolResult {
     return {
       workspacePath: bound.workspacePath,
       branch: bound.branch,
       ownsWorktree: bound.ownsWorktree,
       changed: bound.changed,
+      sessionCwd: access.launchCwd,
+      note: CWD_NOTE,
     };
   }
 
@@ -173,7 +208,7 @@ export class AgentToolSessions implements SessionToolAccess {
 /**
  * One stateless MCP request. Authorization is checked before any JSON-RPC parsing, and every
  * request builds its own server because no session state is kept between calls. `GET` (the
- * optional server-push stream) is refused: the attach tool sends no notifications.
+ * optional server-push stream) is refused: the tools send no notifications.
  */
 export async function handleMcpRequest(
   request: IncomingMessage,
@@ -201,10 +236,48 @@ export async function handleMcpRequest(
   }
   const server = new McpServer({ name: "corral", version: "1.0.0" });
   server.registerTool(
+    CREATE_WORKTREE_TOOL,
+    {
+      description:
+        "Create a Git worktree of this task's project under Corral's worktree root and use it for the task's changes and new terminals. The running agent's cwd does not change.",
+      inputSchema: {
+        branch: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("New branch name; generated from the task title when omitted"),
+        base: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Branch or commit to start from; the project's default base when omitted"),
+      },
+    },
+    async ({ branch, base }) => {
+      try {
+        const result = await tools.create(access, {
+          ...(branch === undefined ? {} : { branch }),
+          ...(base === undefined ? {} : { base }),
+        });
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: error instanceof GitError ? error.message : "could not create the worktree",
+            },
+          ],
+        };
+      }
+    },
+  );
+  server.registerTool(
     ATTACH_WORKTREE_TOOL,
     {
       description:
-        "Use an existing Git worktree of this task's project for the task's changes and new terminals. The running agent stays in its launch directory.",
+        "Use an existing Git worktree of this task's project for the task's changes and new terminals. The running agent's cwd does not change.",
       inputSchema: { path: z.string().min(1).describe("Absolute path, or ~/ and relative paths") },
     },
     async ({ path }) => {
