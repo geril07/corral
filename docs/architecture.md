@@ -54,6 +54,13 @@ poles and storage choices are separate.
 
 ## Terminal and chat
 
+Structured chat is the primary agent interface; terminal agents are a minimal, reliable PTY mode
+(launch, resume, status and native MCP wiring where supported) without feature parity with chat.
+Task-level capabilities—checkout lifecycle, Git changes, pull requests, issues and plain
+shells—apply equally to both. The
+[chat-primary decision](decisions/0004-chat-primary-and-task-boundaries.md) records the boundary
+and why live-PTY workarounds are avoided.
+
 The server ingests terminal output and agent status even with no client attached. Control uses
 typed RPC; terminal output uses a separate binary stream with credit-based backpressure. Browsers
 cannot apply receive backpressure to WebSockets, and terminal output must not block control
