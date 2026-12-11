@@ -3,6 +3,7 @@ import type {
   ModelInfo,
   Options,
   SDKMessage,
+  SDKSessionInfo,
   SDKUserMessage,
   SessionMessage,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -104,6 +105,28 @@ export class FakeClaudeSdk implements ClaudeSdk {
     this.historyCalls.push({ sessionId, dir: options?.dir });
     if (this.#historyFails) throw new Error("the transcript could not be read");
     return this.#history;
+  }
+
+  /** Metadata this fake's catalog advertises to import discovery. */
+  sessions: SDKSessionInfo[] = [];
+
+  async listSessions(options?: {
+    dir?: string;
+    limit?: number;
+    offset?: number;
+    includeWorktrees?: boolean;
+    includeProgrammatic?: boolean;
+  }): Promise<SDKSessionInfo[]> {
+    const offset = options?.offset ?? 0;
+    const limit = options?.limit ?? this.sessions.length;
+    return this.sessions.slice(offset, offset + limit);
+  }
+
+  async getSessionInfo(
+    sessionId: string,
+    _options?: { dir?: string },
+  ): Promise<SDKSessionInfo | undefined> {
+    return this.sessions.find((session) => session.sessionId === sessionId);
   }
 
   /** Makes later metadata reads fail, as an unavailable or signed-out CLI would. */

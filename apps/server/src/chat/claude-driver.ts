@@ -1,7 +1,9 @@
 import type { ChatAnswer, ChatModelRef, ChatModelSelection } from "@corral/protocol/chat";
 import type { AgentState, ChatSendMode } from "@corral/protocol/rpc";
 import {
+  getSessionInfo as sdkGetSessionInfo,
   getSessionMessages as sdkGetSessionMessages,
+  listSessions as sdkListSessions,
   query as sdkQuery,
   type CanUseTool,
   type EffortLevel,
@@ -9,6 +11,7 @@ import {
   type Options,
   type PermissionResult,
   type SDKMessage,
+  type SDKSessionInfo,
   type SDKUserMessage,
   type SessionMessage,
   type SpawnOptions,
@@ -71,12 +74,25 @@ export interface ClaudeSdkQuery extends AsyncIterable<SDKMessage> {
 export interface ClaudeSdk {
   query(params: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }): ClaudeSdkQuery;
   getSessionMessages(sessionId: string, options?: { dir?: string }): Promise<SessionMessage[]>;
+  listSessions(options?: {
+    dir?: string;
+    limit?: number;
+    offset?: number;
+    includeWorktrees?: boolean;
+    includeProgrammatic?: boolean;
+  }): Promise<SDKSessionInfo[]>;
+  getSessionInfo(
+    sessionId: string,
+    options?: { dir?: string },
+  ): Promise<SDKSessionInfo | undefined>;
 }
 
 /** The build's SDK, in the shape above. A test seam substitutes it; nothing else does. */
 export const CLAUDE_SDK: ClaudeSdk = {
   query: sdkQuery,
   getSessionMessages: sdkGetSessionMessages,
+  listSessions: sdkListSessions,
+  getSessionInfo: sdkGetSessionInfo,
 };
 
 type ClaudeUserMessage = SDKUserMessage["message"];

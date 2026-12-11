@@ -9,4 +9,5 @@ export const SERVER_FEATURES: readonly string[] = [
   "config.write.v1",
   "secrets.store.v1",
   "tasks.attachments.v1",
+  "sessions.import.v1",
 ];

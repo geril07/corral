@@ -210,6 +210,8 @@ export class SessionRuntime {
   readonly queue = new SerialQueue();
   readonly tools: Pick<AgentToolSessions, "begin" | "revoke" | "revokeAll"> | undefined;
   readonly delegation: DelegationManager | undefined;
+  /** True when an imported terminal session must resume its binding, never start fresh. */
+  importedSession: ((sessionId: string) => boolean) | undefined;
   shuttingDown = false;
 
   constructor(options: SessionRuntimeOptions) {

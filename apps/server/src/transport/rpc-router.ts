@@ -69,6 +69,15 @@ import {
   WorkspaceMissingError,
 } from "../files/errors.ts";
 import type { FilesService } from "../files/files-service.ts";
+import type { ImportService } from "../imports/import-service.ts";
+import {
+  ImportCandidateStaleError,
+  ImportHistoryUnreadableError,
+  ImportSessionUnresumableError,
+  ImportSourceBusyError,
+  ImportUnsupportedError,
+  ImportWorktreeInUseError,
+} from "../imports/errors.ts";
 import { GitError } from "../git/git.ts";
 import {
   InvalidIssueUrlError,
@@ -105,6 +114,7 @@ import {
   LaunchProfileUnknownError,
   LaunchSpawnError,
   LaunchViewUnsupportedError,
+  NativeSessionNotFoundError,
   SessionNotFoundError,
   TaskAgentExistsError,
   TerminalCloseFailedError,
@@ -159,6 +169,7 @@ export interface RpcServices {
   projects: ProjectService;
   tasks: TaskService;
   sessions: SessionService;
+  imports: ImportService;
   chat: ChatService;
   delegation?: DelegationManager;
   terminalChat: TerminalChatService;
@@ -192,6 +203,7 @@ const RPC_REQUIRED_SCOPES = {
   "projects.resolveIssue": "read",
   "projects.watch": "read",
   "tasks.create": "write",
+  "tasks.importSession": "write",
   "tasks.setState": "write",
   "tasks.snooze": "write",
   "tasks.unsnooze": "write",
@@ -200,6 +212,7 @@ const RPC_REQUIRED_SCOPES = {
   "tasks.markSeen": "write",
   "tasks.watch": "read",
   "sessions.start": "write",
+  "sessions.importCandidates": "write",
   "sessions.restart": "write",
   "sessions.stop": "write",
   "sessions.remove": "write",
@@ -354,8 +367,11 @@ function launchError(
     }) => Error;
     AGENT_DISABLED: (options: { data: { kind: AgentKind } }) => Error;
     LAUNCH_FAILED: (options: { data: { kind: SessionKind; message: string } }) => Error;
+    NATIVE_SESSION_NOT_FOUND?: (options: { data: { kind: AgentKind } }) => Error;
   },
 ): Error | undefined {
+  if (error instanceof NativeSessionNotFoundError)
+    return errors.NATIVE_SESSION_NOT_FOUND?.({ data: { kind: error.kind } });
   if (error instanceof LaunchProfileUnknownError)
     return errors.LAUNCH_PROFILE_UNKNOWN({ data: { id: error.id } });
   if (error instanceof LaunchProfileChangedError)
@@ -401,6 +417,41 @@ function launchError(
   return undefined;
 }
 
+function importError(
+  error: unknown,
+  errors: {
+    IMPORT_UNSUPPORTED: (options: { data: { kind: AgentKind; message: string } }) => Error;
+    IMPORT_CANDIDATE_STALE: (options: { data: { message: string } }) => Error;
+    NATIVE_SESSION_NOT_FOUND: (options: { data: { kind: AgentKind } }) => Error;
+    IMPORT_SESSION_UNRESUMABLE: (options: { data: { kind: AgentKind; message: string } }) => Error;
+    IMPORT_HISTORY_UNREADABLE: (options: { data: { kind: AgentKind; message: string } }) => Error;
+    IMPORT_SOURCE_BUSY: (options: { data: { kind: AgentKind } }) => Error;
+    IMPORT_WORKTREE_IN_USE: (options: { data: { taskId: string; taskTitle: string } }) => Error;
+  },
+): Error | undefined {
+  if (error instanceof ImportUnsupportedError)
+    return errors.IMPORT_UNSUPPORTED({ data: { kind: error.kind, message: error.message } });
+  if (error instanceof ImportCandidateStaleError)
+    return errors.IMPORT_CANDIDATE_STALE({ data: { message: error.message } });
+  if (error instanceof NativeSessionNotFoundError)
+    return errors.NATIVE_SESSION_NOT_FOUND({ data: { kind: error.kind } });
+  if (error instanceof ImportSessionUnresumableError)
+    return errors.IMPORT_SESSION_UNRESUMABLE({
+      data: { kind: error.kind, message: error.message },
+    });
+  if (error instanceof ImportHistoryUnreadableError)
+    return errors.IMPORT_HISTORY_UNREADABLE({
+      data: { kind: error.kind, message: error.message },
+    });
+  if (error instanceof ImportSourceBusyError)
+    return errors.IMPORT_SOURCE_BUSY({ data: { kind: error.kind } });
+  if (error instanceof ImportWorktreeInUseError)
+    return errors.IMPORT_WORKTREE_IN_USE({
+      data: { taskId: error.taskId, taskTitle: error.taskTitle },
+    });
+  return undefined;
+}
+
 /**
  * Maps the chat driver's refusals to the typed errors of the `chat.*` contract. Each procedure
  * declares only its own codes, so a constructor that the caller's contract lacks stays undefined
@@ -429,8 +480,11 @@ function chatError(
     STALE_EPOCH?: (options: { data: { message: string } }) => Error;
     CHAT_ATTACHMENT_UNKNOWN?: (options: { data: { id: string } }) => Error;
     CHAT_MESSAGE_EMPTY?: () => Error;
+    NATIVE_SESSION_NOT_FOUND?: (options: { data: { kind: AgentKind } }) => Error;
   },
 ): Error | undefined {
+  if (error instanceof NativeSessionNotFoundError)
+    return errors.NATIVE_SESSION_NOT_FOUND?.({ data: { kind: error.kind } });
   if (error instanceof ChatUnavailableError)
     return errors.CHAT_UNAVAILABLE?.({ data: { message: error.message, reason: error.reason } });
   if (error instanceof DelegationError)
@@ -524,6 +578,7 @@ export function createRpcRouter({
   projects,
   tasks,
   sessions,
+  imports,
   chat,
   delegation,
   terminalChat,
@@ -833,6 +888,16 @@ export function createRpcRouter({
           },
         ),
       ),
+      importSession: os.tasks.importSession.handler(({ input, errors }) =>
+        translating(
+          () => imports.importSession(input),
+          (error) => {
+            if (error instanceof ProjectNotFoundError)
+              return errors.PROJECT_NOT_FOUND({ data: { id: error.id } });
+            return importError(error, errors) ?? launchError(error, errors);
+          },
+        ),
+      ),
       setState: os.tasks.setState.handler(({ input, errors }) =>
         translating(
           () => tasks.setState(input.id, input.state),
@@ -936,6 +1001,16 @@ export function createRpcRouter({
                 data: { taskId: error.taskId, sessionId: error.sessionId },
               });
             return launchError(error, errors);
+          },
+        ),
+      ),
+      importCandidates: os.sessions.importCandidates.handler(({ input, errors }) =>
+        translating(
+          () => imports.listCandidates(input),
+          (error) => {
+            if (error instanceof ProjectNotFoundError)
+              return errors.PROJECT_NOT_FOUND({ data: { id: error.id } });
+            return importError(error, errors) ?? launchError(error, errors);
           },
         ),
       ),

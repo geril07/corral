@@ -302,6 +302,40 @@ export const MIGRATIONS: readonly Migration[] = [
       "CREATE UNIQUE INDEX tasks_by_creation_key ON tasks(creation_key) WHERE creation_key IS NOT NULL",
     );
   },
+  /**
+   * Native-session import. A task/session being prepared is hidden from every read model until
+   * the whole import commits, and a chat scope is hidden from global search until then too.
+   * The binding table is the atomic source reservation: one row per family, ACP identity, store
+   * and native id. Nullable ACP identity is folded into one empty value so the unique index also
+   * covers built-ins. Removing the session or task cascades the binding; settling or switching
+   * does not.
+   */
+  (db) => {
+    addColumn(db, "tasks", "pending_import", "INTEGER NOT NULL DEFAULT 0");
+    addColumn(db, "sessions", "pending_import", "INTEGER NOT NULL DEFAULT 0");
+    addColumn(db, "chat_scopes", "published", "INTEGER NOT NULL DEFAULT 1");
+    addColumn(db, "chat_runs", "imported", "INTEGER NOT NULL DEFAULT 0");
+    db.exec(`
+      CREATE TABLE import_bindings (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        run_id TEXT,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        acp_agent_id TEXT NOT NULL DEFAULT '',
+        store_key TEXT NOT NULL,
+        agent_session_id TEXT NOT NULL,
+        launch_cwd TEXT NOT NULL,
+        workspace_path TEXT NOT NULL,
+        view TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id)
+      ) STRICT;
+      CREATE UNIQUE INDEX import_bindings_source
+        ON import_bindings(kind, acp_agent_id, store_key, agent_session_id);
+      CREATE INDEX import_bindings_by_task ON import_bindings(task_id);
+    `);
+  },
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */
