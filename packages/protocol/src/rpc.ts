@@ -501,6 +501,12 @@ export const CreateTaskInput = z
   })
   .refine(
     (input) =>
+      input.attachmentIds === undefined ||
+      new Set(input.attachmentIds).size === input.attachmentIds.length,
+    { message: "attachment ids must be unique", path: ["attachmentIds"] },
+  )
+  .refine(
+    (input) =>
       input.title !== undefined ||
       input.source !== undefined ||
       (input.prompt !== undefined && input.prompt !== "") ||

@@ -115,7 +115,7 @@ and removes its disk-backed files under `<dataDir>/attachments/`. Chat attachmen
 downloaded over authenticated HTTP on the client listener (the same access-token or paired-device
 boundary as RPC), stored once per `sha256` under owner-only `0o700`/`0o600` paths, and carried as
 metadata-only `ChatAttachmentRef`s: `chat_items` never holds base64 bytes, and a blob is unlinked
-only when no remaining attachment row references it. A task created with files stages them before
+only when neither an attachment row nor a staged-upload row references it. A task created with files stages them before
 its session exists; the create mutation claims them to the new session inside the task mutation,
 and the launch prompt carries the file references, so text and files reach the agent as one first
 turn. A driver reads the confined blob at dispatch

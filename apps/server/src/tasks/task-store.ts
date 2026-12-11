@@ -40,10 +40,24 @@ export class TaskStore {
 
   /** Stores every field of the task, `primarySessionId` included; nothing is silently dropped. */
   insert(task: Task, creationKey?: string): void {
-    this.#db
+    this.#insert(task, creationKey, false);
+  }
+
+  /**
+   * Stores the task unless another create already recorded `creationKey`; returns whether this
+   * call wrote the row. The conflict is handled in SQL so concurrent creates never surface the
+   * unique index as an internal error.
+   */
+  insertIfAbsent(task: Task, creationKey: string): boolean {
+    return this.#insert(task, creationKey, true);
+  }
+
+  #insert(task: Task, creationKey: string | undefined, ignoreConflict: boolean): boolean {
+    const result = this.#db
       .prepare(
         `INSERT INTO tasks (id, project_id, title, title_source, source, prompt, primary_session_id, branch, workspace_path, workspace_revision, owns_worktree, state, seen_at, snoozed_until, snoozed_at, created_at, creation_key)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ${ignoreConflict ? "ON CONFLICT(creation_key) WHERE creation_key IS NOT NULL DO NOTHING" : ""}`,
       )
       .run(
         task.id,
@@ -64,6 +78,7 @@ export class TaskStore {
         task.createdAt,
         creationKey ?? null,
       );
+    return result.changes > 0;
   }
 
   /** The task a repeated create with the same staged files already produced, if any. */

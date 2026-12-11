@@ -353,6 +353,46 @@ test("deletes session attachment files on disk and rejects path traversal", () =
   db.close();
 });
 
+test("keeps a deduplicated blob that only a staged upload or another session still references", () => {
+  const db = openDatabase(dataDir);
+  seedSession(db, "sess-att");
+  seedSession(db, "sess-other");
+  const store = new SqliteChatTimelineStore(db, dataDir);
+  const attachmentsDir = join(dataDir, "attachments", "blobs");
+  mkdirSync(attachmentsDir, { recursive: true });
+
+  const shared = join(attachmentsDir, "shared");
+  const stagedOnly = join(attachmentsDir, "staged-only");
+  writeFileSync(shared, "shared-bytes");
+  writeFileSync(stagedOnly, "staged-bytes");
+
+  const insertAttachment = db.prepare(
+    `INSERT INTO chat_attachments (id, session_id, mime_type, filename, byte_size, sha256, rel_path, created_at)
+     VALUES (?, ?, 'image/png', 'img.png', 9, 'hash', ?, 1)`,
+  );
+  insertAttachment.run("att-shared", "sess-att", "blobs/shared");
+  insertAttachment.run("att-other", "sess-other", "blobs/shared");
+  const insertStaged = db.prepare(
+    `INSERT INTO chat_attachment_staging
+       (id, draft_id, owner_id, mime_type, filename, byte_size, sha256, rel_path, created_at, claimed_session_id)
+     VALUES (?, 'draft', 'owner', 'image/png', 'img.png', 9, 'hash', ?, 1, ?)`,
+  );
+  insertStaged.run("staged-shared", "blobs/shared", null);
+  insertStaged.run("staged-claimed", "blobs/staged-only", "sess-att");
+
+  store.deleteSessionAttachments("sess-att");
+
+  expect(existsSync(shared)).toBe(true);
+  expect(existsSync(stagedOnly)).toBe(false);
+  expect(
+    db
+      .prepare("SELECT id FROM chat_attachment_staging ORDER BY id")
+      .all()
+      .map((row) => row["id"]),
+  ).toEqual(["staged-shared"]);
+  db.close();
+});
+
 test("first import passes hasPersistedHistory=false; subsequent resume passes hasPersistedHistory=true and avoids duplicate replay", async () => {
   const db = openDatabase(dataDir);
   seedSession(db, "sess-import");

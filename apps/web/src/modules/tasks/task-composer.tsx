@@ -405,6 +405,16 @@ export function TaskComposer({
                     onClick={() => fileInput.current?.click()}
                   />
                 </>
+              ) : attachmentsSupported ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Attach files"
+                  aria-disabled="true"
+                >
+                  <Icon name="add" />
+                </Button>
               ) : (
                 <Hint content="The server does not support task attachments.">
                   <Button

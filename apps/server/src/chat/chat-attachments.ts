@@ -191,6 +191,19 @@ export class ChatAttachmentStore {
   }
 
   /**
+   * Every id must belong to this owner, claimed or not. A retried create uses this before it
+   * returns the task the first attempt recorded, so a wrong owner cannot reach that answer.
+   */
+  assertOwner(ownerId: string, ids: readonly string[]): void {
+    const find = this.#db.prepare(
+      `SELECT 1 AS present FROM chat_attachment_staging WHERE id = ? AND owner_id = ?`,
+    );
+    for (const id of ids) {
+      if (find.get(id, ownerId) === undefined) throw new ChatAttachmentUnknownError(id);
+    }
+  }
+
+  /**
    * Every id must be an unclaimed upload of this owner, or the first refusal names the id.
    * Validation completes before the caller changes task state.
    */

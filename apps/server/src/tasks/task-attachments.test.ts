@@ -133,6 +133,20 @@ test("a file-only project task starts one pi turn with the file and takes its ba
   ).toHaveLength(1);
 });
 
+test("an explicit title survives attachments and a file-only first turn", async () => {
+  const { project } = await addProject(server);
+  const api = await server.rpc();
+  const ref = await upload("draft-explicit-title", "notes.txt", "text/plain", "hello");
+  const task = await api.tasks.create({
+    projectId: project.id,
+    title: "Chosen title",
+    agent: { kind: "pi", view: "chat" },
+    attachmentIds: [ref.id],
+    workspace: { type: "main-worktree" },
+  });
+  expect(task).toMatchObject({ title: "Chosen title", titleSource: "user", prompt: null });
+});
+
 test("a mixed text, image and file first turn reaches pi with exactly those references", async () => {
   const { project } = await addProject(server);
   const api = await server.rpc();
@@ -219,6 +233,36 @@ test("another principal and an unknown id are refused before a task is recorded"
     workspace: { type: "main-worktree" },
   });
   expect(task.primarySessionId).not.toBeNull();
+});
+
+test("two concurrent creates with the same staged files return one recorded task", async () => {
+  const { project } = await addProject(server);
+  const api = await server.rpc();
+  const other = await connectRpc(server.url, server.accessToken);
+  const ref = await upload("draft-concurrent", "notes.txt", "text/plain", "hello");
+  const input = {
+    projectId: project.id,
+    agent: { kind: "pi" as const, view: "chat" as const },
+    attachmentIds: [ref.id],
+    workspace: { type: "main-worktree" as const },
+  };
+  const [first, second] = await Promise.all([
+    api.tasks.create(input),
+    other.api.tasks.create(input),
+  ]);
+  expect(second.id).toBe(first.id);
+  expect((await listTasks(api)).filter((task) => task.projectId === project.id)).toHaveLength(1);
+
+  const session = await sessionOf(api, first.id);
+  await waitForPrompt(session.agentSessionId!);
+  await expect
+    .poll(
+      async () =>
+        (await piCommands(session.agentSessionId!)).filter((entry) => entry.type === "prompt")
+          .length,
+      { timeout: 10_000 },
+    )
+    .toBe(1);
 });
 
 test("a repeated create with the same files returns the recorded task and sends no second prompt", async () => {
