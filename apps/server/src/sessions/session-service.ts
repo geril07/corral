@@ -13,6 +13,7 @@ import type {
 } from "@corral/protocol/rpc";
 import type { StatusReport } from "@corral/protocol/status-report";
 import type { ChatSubject } from "../chat/chat-errors.ts";
+import type { ProviderSwitchResult } from "../chat/turn-queue.ts";
 import type { TerminalChatTarget } from "../chat/terminal-chat.ts";
 import { forkChat, rewindChat } from "./chat-branch-coordinator.ts";
 import { chatSubject, promptSubject } from "./chat-launch.ts";
@@ -189,7 +190,10 @@ export class SessionService {
   }
 
   /** Executes a queued provider-switch boundary once the previous turn has settled. */
-  executeQueuedProviderSwitch(sessionId: string, entry: ChatQueuedMessage): Promise<void> {
+  executeQueuedProviderSwitch(
+    sessionId: string,
+    entry: ChatQueuedMessage,
+  ): Promise<ProviderSwitchResult> {
     return this.#runtime.queue.run(() =>
       executeQueuedProviderSwitch(this.#runtime, sessionId, entry),
     );

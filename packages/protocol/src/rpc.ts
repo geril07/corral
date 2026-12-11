@@ -776,6 +776,13 @@ export const ChatRetrySwitchInput = z.object({
 });
 export type ChatRetrySwitchInput = z.infer<typeof ChatRetrySwitchInput>;
 
+/** Stages a target for the next message (`null` clears it); it never switches on its own. */
+export const ChatStageSwitchInput = z.object({
+  sessionId: SessionId,
+  target: ChatSwitchTarget.nullable(),
+});
+export type ChatStageSwitchInput = z.infer<typeof ChatStageSwitchInput>;
+
 export const ChatCancelQueuedInput = z.object({
   sessionId: SessionId,
   /** The `id` of a queued entry in the session's `queue`. */
@@ -1485,6 +1492,14 @@ export const contract = {
     refreshModels: authenticated
       .errors({ ...sessionNotFound, ...chatUnavailable })
       .input(z.object({ sessionId: SessionId }))
+      .output(z.void()),
+    /**
+     * Stages a provider switch for the composer's next message, or clears it. The target is
+     * durable and changes no running turn or applied choice; only a send acts on it.
+     */
+    stageSwitch: authenticated
+      .errors({ ...sessionNotFound, ...chatUnavailable })
+      .input(ChatStageSwitchInput)
       .output(z.void()),
     /**
      * Reopens the session's live provider driver, refreshing its skills, MCPs, login and model

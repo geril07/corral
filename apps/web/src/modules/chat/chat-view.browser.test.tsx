@@ -728,7 +728,19 @@ test("a variant-refused ordinary send keeps the edited draft and shows its own u
         state: {
           ...IDLE_CHAT,
           selection,
-          queue: [{ id: "attempt", text: "Keep these words", selection, status: "undelivered" }],
+          queue: [
+            {
+              id: "attempt",
+              text: "Keep these words",
+              selection: {
+                ...selection,
+                kind: "opencode",
+                profileId: null,
+                profileRevision: null,
+              },
+              status: "undelivered",
+            },
+          ],
         },
       },
     },
@@ -1126,8 +1138,28 @@ test.each(["unconfirmed", "unavailable"] as const)(
         state: {
           ...IDLE_CHAT,
           queue: [
-            { id: "failed", text: "my message", selection, status: "undelivered" },
-            { id: "uncertain", text: "other message", selection, status: "uncertain" },
+            {
+              id: "failed",
+              text: "my message",
+              selection: {
+                ...selection,
+                kind: "opencode",
+                profileId: null,
+                profileRevision: null,
+              },
+              status: "undelivered",
+            },
+            {
+              id: "uncertain",
+              text: "other message",
+              selection: {
+                ...selection,
+                kind: "opencode",
+                profileId: null,
+                profileRevision: null,
+              },
+              status: "uncertain",
+            },
           ],
         },
       }),

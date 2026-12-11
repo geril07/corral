@@ -58,7 +58,7 @@ import {
   type ChatTimelineStore,
 } from "./chat-timeline-store.ts";
 import { ChatTimeline } from "./timeline.ts";
-import { TurnQueue } from "./turn-queue.ts";
+import { TurnQueue, type ProviderSwitchResult } from "./turn-queue.ts";
 import { recordWriter, releasePreviousWriter, releaseWriter, writerPath } from "./writer-claim.ts";
 import { SerialQueue } from "../tasks/serial-queue.ts";
 
@@ -115,7 +115,10 @@ export interface ChatServiceOptions {
   /** Invoked after `chat.setModel` updates the session's model so the session projection stays in sync. */
   onModelChanged?: (sessionId: string, model: ChatModelRef) => void;
   /** Invoked when a queued provider-switch entry reaches the head of `chat_queue`. */
-  onProviderSwitch?: (sessionId: string, entry: ChatQueuedMessage) => void | Promise<void>;
+  onProviderSwitch?: (
+    sessionId: string,
+    entry: ChatQueuedMessage,
+  ) => ProviderSwitchResult | Promise<ProviderSwitchResult>;
 }
 
 /**
@@ -233,7 +236,10 @@ export class ChatService {
   }
 
   setProviderSwitchHandler(
-    handler: (sessionId: string, entry: ChatQueuedMessage) => void | Promise<void>,
+    handler: (
+      sessionId: string,
+      entry: ChatQueuedMessage,
+    ) => ProviderSwitchResult | Promise<ProviderSwitchResult>,
   ): void {
     this.#turns.setProviderSwitchHandler(handler);
   }
@@ -270,6 +276,16 @@ export class ChatService {
   clearSelection(sessionId: string): void {
     this.#selections.cancelInitialSelection(sessionId);
     this.#choices.clearSelection(sessionId);
+  }
+
+  /** Clears a staged provider target once a switch owned it (or the user discarded it). */
+  clearStagedSwitch(sessionId: string): void {
+    this.#choices.clearStagedSwitch(sessionId);
+  }
+
+  /** Removes a queued row already handed to a provider cutover, before its frontend is replaced. */
+  transferQueued(sessionId: string, id: string): void {
+    this.#turns.transferQueued(sessionId, id);
   }
 
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {
@@ -849,6 +865,13 @@ export class ChatService {
       if (driver.refreshModels === undefined)
         throw new ChatUnavailableError("This agent cannot refresh its model list.", "no-driver");
       await driver.refreshModels();
+    });
+  }
+
+  /** Stages the composer's next-message provider target durably; it never switches by itself. */
+  async stageSwitch(subject: ChatSubject, target: ChatSwitchTarget | null): Promise<void> {
+    await this.#mutate(subject, async (driver) => {
+      this.#turns.stageSwitch(subject.sessionId, driver, target);
     });
   }
 

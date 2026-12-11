@@ -4,11 +4,13 @@ import type {
   ChatQueuedMessage,
   ChatQueueStatus,
   ChatRememberedChoice,
+  ChatTurnChoice,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import {
   ChatModelSelection as SelectionSchema,
   ChatSwitchTarget as SwitchTargetSchema,
+  ChatTurnChoice as TurnChoiceSchema,
   ChatVariantChoice as VariantSchema,
 } from "@corral/protocol/chat";
 import { modelKey, modelScopeKey } from "@corral/protocol/models";
@@ -69,6 +71,28 @@ export class SqliteChatChoices implements ChatChoiceStore {
 
   clearSelection(sessionId: string): void {
     this.#db.prepare("DELETE FROM chat_session_selections WHERE session_id = ?").run(sessionId);
+  }
+
+  stagedSwitch(sessionId: string): ChatTurnChoice | null {
+    const row = this.#db
+      .prepare("SELECT target FROM chat_staged_switches WHERE session_id = ?")
+      .get(sessionId);
+    if (typeof row?.["target"] !== "string") return null;
+    return parseJson(row["target"], (value) => TurnChoiceSchema.safeParse(value));
+  }
+
+  setStagedSwitch(sessionId: string, target: ChatTurnChoice): void {
+    this.#db
+      .prepare(
+        `INSERT INTO chat_staged_switches (session_id, target, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET target = excluded.target,
+           updated_at = excluded.updated_at`,
+      )
+      .run(sessionId, JSON.stringify(target), Date.now());
+  }
+
+  clearStagedSwitch(sessionId: string): void {
+    this.#db.prepare("DELETE FROM chat_staged_switches WHERE session_id = ?").run(sessionId);
   }
 
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {
@@ -132,7 +156,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
       if (id === undefined || text === undefined) return [];
       const selection =
         typeof row["selection"] === "string"
-          ? parseJson(row["selection"], (value) => SelectionSchema.safeParse(value))
+          ? parseJson(row["selection"], (value) => TurnChoiceSchema.safeParse(value))
           : null;
       const switchTarget =
         typeof row["switch_target"] === "string"

@@ -37,6 +37,21 @@ export interface StagedProviderSwitch {
   readonly target: ChatSwitchTarget;
 }
 
+/** A staged target restored from server state, before config can supply a display name. */
+export function stagedSwitchOf(target: ChatSwitchTarget): StagedProviderSwitch {
+  const key =
+    target.profileId !== null
+      ? `profile:${target.profileId}:${target.profileRevision ?? ""}`
+      : target.acpAgentId != null
+        ? `acp:${target.acpAgentId}`
+        : `native:${target.kind}`;
+  return {
+    key,
+    label: target.model?.id ?? target.acpAgentId ?? target.kind,
+    target,
+  };
+}
+
 export interface ChatChoiceDialogProps {
   store: ChatStore;
   kind: "model" | "reasoning";
@@ -103,6 +118,8 @@ export function ChatChoiceDialog({
 }: ChatChoiceDialogProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const state = snapshot.state;
+  const effectiveStaged =
+    stagedSwitch ?? (state.stagedSwitch == null ? null : stagedSwitchOf(state.stagedSwitch));
   const current: LaunchSelection = {
     kind: agent,
     model: launch?.model ?? "",
@@ -146,7 +163,10 @@ export function ChatChoiceDialog({
   const chosenEntry =
     reported === undefined
       ? undefined
-      : state.models.find((model) => chatModelKey(model) === reported);
+      : state.models.find((model) => chatModelKey(model) === reported && model.stale !== true);
+  // A selected model absent from a successful list is unconfirmed, not removed: plugins may still
+  // be settling. A retained row marked stale is visible but is not that confirmation.
+  const unconfirmedModel = selection !== null && chosenEntry === undefined && !sameModel;
   const chosenLevelsFromCatalog =
     state.modelsStatus === "ready" &&
     chosenEntry?.reasoningLevels !== undefined &&
@@ -179,7 +199,7 @@ export function ChatChoiceDialog({
   const chooseInstance = (key: string) => {
     if (key === currentKey) {
       onStageSwitch?.(null);
-      if (stagedSwitch !== null) onClose();
+      if (effectiveStaged !== null) onClose();
       return;
     }
     const option = options.find((candidate) => launchKey(candidate) === key);
@@ -199,10 +219,12 @@ export function ChatChoiceDialog({
       target: {
         kind: option.kind,
         profileId: option.profile?.id ?? null,
+        profileRevision: option.profile?.revision ?? null,
         ...(option.acpAgent === null || option.acpAgent === undefined
           ? {}
           : { acpAgentId: option.acpAgent.id }),
-        ...(modelRef === null ? {} : { model: modelRef }),
+        model: modelRef,
+        level: null,
       },
     });
     onClose();
@@ -225,10 +247,18 @@ export function ChatChoiceDialog({
     key: chatModelKey(model),
     name: model.name,
     provider: model.provider ?? undefined,
-    detail: model.id === model.name ? undefined : model.id,
+    detail:
+      model.stale === true
+        ? "Not in the latest live list"
+        : model.id === model.name
+          ? undefined
+          : model.id,
     current: chatModelKey(model) === reported,
     disabled:
-      !modelSwitchSupported || state.modelsStatus === "error" || state.modelsStatus === "loading",
+      model.stale === true ||
+      !modelSwitchSupported ||
+      state.modelsStatus === "error" ||
+      state.modelsStatus === "loading",
     favorite: favorite(model),
     levels: choiceOf(model),
   }));
@@ -247,16 +277,23 @@ export function ChatChoiceDialog({
       key: reported,
       name: chosenName ?? reported,
       provider: chosen.provider ?? undefined,
-      detail: chosenEntry === undefined ? "Current" : "Current · hidden by filter",
+      detail: unconfirmedModel
+        ? "Current · not confirmed"
+        : chosenEntry === undefined
+          ? "Current"
+          : "Current · hidden by filter",
       current: true,
       disabled: true,
       favorite: favorite(chosen),
       levels: choiceOf(chosenEntry),
     });
   // The levels are the selected model's, not the running one's: a queued or next-turn model may be
-  // different, and offering the other model's levels would be a choice it cannot take.
+  // different, and offering the other model's levels would be a choice it cannot take. An
+  // unconfirmed model has no reported levels: the native Default is not a prediction for it.
   const levels = variantsSupported
-    ? choiceOf(currentEntry)
+    ? unconfirmedModel
+      ? []
+      : choiceOf(currentEntry)
     : (currentEntry?.reasoningLevels ??
       (reported !== undefined && state.model !== null && reported === chatModelKey(state.model)
         ? state.reasoningLevels
@@ -326,7 +363,9 @@ export function ChatChoiceDialog({
       if (selection?.variant !== undefined) return variantChoiceKey(selection.variant);
       // An untouched selection leaves the native variant alone only on the same model; another
       // model starts from its own Default and has no prediction to show here.
-      return selection !== null && !sameModel ? undefined : variantChoiceKey(state.variant);
+      return unconfirmedModel || (selection !== null && !sameModel)
+        ? undefined
+        : variantChoiceKey(state.variant);
     }
     return selection === null
       ? state.reasoning
@@ -392,7 +431,7 @@ export function ChatChoiceDialog({
       restoreFocus="composer"
       focus={kind === "model" ? "search" : "thinking"}
       instances={instances}
-      instance={stagedSwitch?.key ?? currentKey}
+      instance={effectiveStaged?.key ?? currentKey}
       onInstance={chooseInstance}
       models={models}
       onModel={chooseModel}
@@ -401,10 +440,12 @@ export function ChatChoiceDialog({
           ? "Could not load the model list."
           : state.modelsStatus === "loading"
             ? "Loading models…"
-            : capabilitiesStatus
+            : unconfirmedModel
+              ? "The selected model has not been confirmed by the running agent. Refresh or choose another model."
+              : capabilitiesStatus
       }
       onRetryModels={
-        state.modelsStatus === "error" && onRefreshModels !== undefined
+        (state.modelsStatus === "error" || unconfirmedModel) && onRefreshModels !== undefined
           ? () =>
               void apply(async () => {
                 try {

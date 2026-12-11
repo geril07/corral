@@ -48,6 +48,7 @@ import {
 } from "./chat-attachments.tsx";
 import { variantChoiceKey, variantChoiceLabel } from "../../common/chat-variants.ts";
 import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
+import { stagedSwitchOf } from "./chat-choice-dialog.tsx";
 import { ChatContextMeter } from "./chat-context.tsx";
 import { ChatFocusContext } from "./chat-focus.ts";
 import { ChatSubagentView, SubagentPill } from "./chat-subagents.tsx";
@@ -248,6 +249,11 @@ export function ChatView({
   attachments: attachmentApi,
 }: ChatViewProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  // The server's durable staged target is the source of truth; the prop is an optimistic copy
+  // while a stage RPC is in flight, so a reload restores the same target.
+  const effectiveStaged =
+    stagedSwitch ??
+    (snapshot.state.stagedSwitch == null ? null : stagedSwitchOf(snapshot.state.stagedSwitch));
   /**
    * A search jump first loads the page that holds the hit, then hands the timeline an item to
    * reveal; doing the two in order keeps the scroll target in `rows` when it runs.
@@ -536,7 +542,7 @@ export function ChatView({
     if (
       mode === "steer" &&
       steerDiffers &&
-      stagedSwitch === null &&
+      effectiveStaged === null &&
       options.bypassSteerCheck !== true
     ) {
       setSteerChoice(selectionSignature);
@@ -547,9 +553,9 @@ export function ChatView({
     setSending(true);
     setFailure(undefined);
     try {
-      if (stagedSwitch !== null && onSwitchProvider !== undefined) {
+      if (effectiveStaged !== null && onSwitchProvider !== undefined) {
         await onSwitchProvider(
-          stagedSwitch.target,
+          effectiveStaged.target,
           text,
           working ? "follow-up" : "prompt",
           attachmentIds,
@@ -798,17 +804,19 @@ export function ChatView({
               </div>
             )}
             {hints}
-            {stagedSwitch !== null && (
+            {effectiveStaged !== null && (
               <div
                 role="status"
                 aria-label="Staged provider switch"
                 className="flex items-center gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground"
               >
-                <AgentIcon kind={stagedSwitch.target.kind} size="chrome" />
+                <AgentIcon kind={effectiveStaged.target.kind} size="chrome" />
                 <span className="min-w-0 truncate">
                   Next turn:{" "}
-                  <span className="font-medium text-foreground">{stagedSwitch.label}</span>
-                  {stagedSwitch.target.model != null ? ` / ${stagedSwitch.target.model.id}` : ""}
+                  <span className="font-medium text-foreground">{effectiveStaged.label}</span>
+                  {effectiveStaged.target.model != null
+                    ? ` / ${effectiveStaged.target.model.id}`
+                    : ""}
                 </span>
                 {onCancelStagedSwitch !== undefined && (
                   <span className="ml-auto">

@@ -478,6 +478,7 @@ const labelsOf = (value: unknown) =>
     .map((session) => [session.id, session.label ?? null]);
 
 test("a label names a session on every client, and clearing it brings the natural label back", async () => {
+  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Named");
   const first = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   const second = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
