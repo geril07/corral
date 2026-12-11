@@ -185,3 +185,161 @@ test("a running subagent shows a card and pill; its drill-in streams, pages back
     .element(page.getByRole("button", { name: "Back to main chat" }))
     .not.toBeInTheDocument();
 });
+
+test("a corral_managed subagent shows attention badge on pill, enables interactive composer, Stop button and user-request approval, and closes on Escape", async () => {
+  const managed: ChatSubagentDescriptor = {
+    id: "managed-1",
+    parentSubagentId: null,
+    origin: "corral_managed",
+    kind: "pi",
+    runId: null,
+    toolCallId: null,
+    title: "Pi Worker",
+    subtitle: "corral/subagent/managed-1",
+    status: "running",
+    cwd: "/tmp/worktrees/subagents/managed-1",
+    branch: "corral/subagent/managed-1",
+    pendingRequestCount: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  const main = new Store<ChatStoreSnapshot>(mainSnapshot([managed]));
+  const childState = new Store<ChatStoreSnapshot>({
+    loaded: true,
+    live: true,
+    epoch: "managed-child",
+    sequence: 0,
+    state: { ...IDLE_CHAT, turn: "working" },
+    items: [
+      { kind: "user-message", id: "u-child-1", text: "Refactor parser" },
+      {
+        kind: "user-request",
+        id: "req-1",
+        request: "confirm",
+        title: "Approve file write?",
+        body: null,
+        options: [],
+        placeholder: null,
+        prefill: null,
+        expiresAt: null,
+        status: "pending",
+      },
+    ],
+    hasOlder: false,
+    oldestSeq: 1,
+    loadingOlder: false,
+    failure: null,
+    subagents: [],
+  });
+
+  const onSendSubagent = vi.fn<
+    (subagentId: string, text: string, mode: "prompt" | "steer" | "follow-up") => Promise<void>
+  >(async () => {});
+  const onAbortSubagent = vi.fn<(subagentId: string) => Promise<void>>(async () => {});
+  const onRespondSubagent = vi.fn<
+    (subagentId: string, requestId: string, value: unknown) => Promise<void>
+  >(async (_subagentId, requestId, value) => {
+    childState.set({
+      ...childState.getSnapshot(),
+      items: childState
+        .getSnapshot()
+        .items.map((item) =>
+          item.kind === "user-request" && item.id === requestId
+            ? { ...item, status: "answered", answer: value as boolean }
+            : item,
+        ),
+    });
+    main.set({
+      ...main.getSnapshot(),
+      subagents: [{ ...managed, pendingRequestCount: 0 }],
+    });
+  });
+
+  function ManagedHarness() {
+    const [memory] = useState(() => chatTranscriptStore());
+    const [open, setOpen] = useState<string | null>(null);
+    return (
+      <ChatView
+        store={{
+          subscribe: main.subscribe,
+          getSnapshot: main.getSnapshot,
+          setWatching: () => {},
+          loadOlder: async () => {},
+          close: () => {},
+        }}
+        memory={memory}
+        draft=""
+        onDraftChange={() => {}}
+        agent="claude"
+        followUp={true}
+        canChooseAgent={false}
+        files={NO_FILES}
+        aborting={false}
+        onSend={async () => {}}
+        onAbort={async () => {}}
+        onRespond={async () => {}}
+        onChangeModel={() => {}}
+        onChangeReasoning={() => {}}
+        subagentId={open}
+        subagentStore={{
+          subscribe: childState.subscribe,
+          getSnapshot: childState.getSnapshot,
+          setWatching: () => {},
+          loadOlder: async () => {},
+          close: () => {},
+        }}
+        onOpenSubagent={setOpen}
+        onCloseSubagent={() => setOpen(null)}
+        onSendSubagent={onSendSubagent}
+        onAbortSubagent={onAbortSubagent}
+        onRespondSubagent={onRespondSubagent}
+      />
+    );
+  }
+
+  await render(
+    <div className="h-screen w-full">
+      <ManagedHarness />
+    </div>,
+  );
+
+  // Floating pill shows the waiting attention badge.
+  const pill = page.getByRole("button", { name: "Subagents, 1 waiting" });
+  await expect.element(pill).toBeInTheDocument();
+  await expect.element(page.getByText("1 waiting")).toBeInTheDocument();
+
+  // Open the corral_managed subagent from the pill popover.
+  await pill.click();
+  await page.getByRole("button", { name: "Pi Worker, Blocked" }).click();
+
+  // Header shows branch badge; composer, Stop button, and interactive user-request are visible.
+  await expect.element(page.getByText("corral/subagent/managed-1")).toBeInTheDocument();
+  await expect.element(page.getByText("Approve file write?")).toBeInTheDocument();
+  const composer = page.getByRole("textbox", { name: "Message" });
+  await expect.element(composer).toBeInTheDocument();
+
+  // Answer the pending user-request.
+  await page.getByRole("radio", { name: "Yes" }).click();
+  await vi.waitFor(() =>
+    expect(onRespondSubagent).toHaveBeenCalledWith("managed-1", "req-1", true),
+  );
+
+  // Send a corrective prompt via the composer.
+  await composer.fill("Keep strict types");
+  await page.getByRole("button", { name: "Steer" }).click();
+  await vi.waitFor(() =>
+    expect(onSendSubagent).toHaveBeenCalledWith("managed-1", "Keep strict types", "steer"),
+  );
+
+  // With empty draft while running, Stop button calls onAbortSubagent.
+  const stopButton = page.getByRole("button", { name: "Stop" });
+  await expect.element(stopButton).toBeInTheDocument();
+  await stopButton.click();
+  await vi.waitFor(() => expect(onAbortSubagent).toHaveBeenCalledWith("managed-1"));
+
+  // Escape returns to main chat and the attention badge on the pill is cleared.
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("button", { name: "Subagents" })).toBeInTheDocument();
+  await expect.element(page.getByText("1 waiting")).not.toBeInTheDocument();
+});

@@ -20,6 +20,7 @@ import {
   type PublicDomainStore,
 } from "../auth/public-domains.ts";
 import type { ChatService } from "../chat/chat-service.ts";
+import { DelegationError, type DelegationManager } from "../chat/delegation-manager.ts";
 import type { TerminalChatService } from "../chat/terminal-chat.ts";
 import { TerminalChatRefusalError } from "../chat/terminal-chat.ts";
 import {
@@ -155,6 +156,7 @@ export interface RpcServices {
   tasks: TaskService;
   sessions: SessionService;
   chat: ChatService;
+  delegation?: DelegationManager;
   terminalChat: TerminalChatService;
   changes: ChangesService;
   terminals: TerminalRegistry;
@@ -419,6 +421,8 @@ function chatError(
 ): Error | undefined {
   if (error instanceof ChatUnavailableError)
     return errors.CHAT_UNAVAILABLE?.({ data: { message: error.message, reason: error.reason } });
+  if (error instanceof DelegationError)
+    return errors.CHAT_UNAVAILABLE?.({ data: { message: error.message, reason: "exited" } });
   if (error instanceof ChatTurnActiveError)
     return errors.TURN_ACTIVE?.({ data: { message: error.message } });
   if (error instanceof ChatRequestUnknownError)
@@ -504,6 +508,7 @@ export function createRpcRouter({
   tasks,
   sessions,
   chat,
+  delegation,
   terminalChat,
   changes,
   terminals,
@@ -1006,6 +1011,14 @@ export function createRpcRouter({
           async () => {
             const subject = await sessions.resumeChatForSend(input.sessionId);
             if (!subject) throw new SessionNotFoundError(input.sessionId);
+            if (input.subagentId !== undefined) {
+              if (delegation === undefined) {
+                throw new ChatUnavailableError("subagent delegation is unavailable", "no-driver");
+              }
+              return delegation.message(input.sessionId, input.subagentId, input.text, {
+                mode: input.mode,
+              });
+            }
             return chat.send(subject, input.text, input.mode);
           },
           (error) =>
@@ -1032,7 +1045,15 @@ export function createRpcRouter({
           async () => {
             const subject = sessions.chatSubject(input.sessionId);
             if (!subject) throw new SessionNotFoundError(input.sessionId);
+            if (input.subagentId !== undefined) {
+              if (delegation === undefined) {
+                throw new ChatUnavailableError("subagent delegation is unavailable", "no-driver");
+              }
+              await delegation.cancel(input.sessionId, input.subagentId);
+              return;
+            }
             await chat.abort(subject);
+            await delegation?.stopAllForSession(input.sessionId);
           },
           (error) =>
             error instanceof SessionNotFoundError
@@ -1045,6 +1066,13 @@ export function createRpcRouter({
           () => {
             const subject = sessions.chatSubject(input.sessionId);
             if (!subject) throw new SessionNotFoundError(input.sessionId);
+            if (input.subagentId !== undefined) {
+              if (delegation === undefined) {
+                throw new ChatUnavailableError("subagent delegation is unavailable", "no-driver");
+              }
+              delegation.respond(input.sessionId, input.subagentId, input.requestId, input.value);
+              return;
+            }
             chat.respond(subject, input.requestId, input.value);
           },
           (error) =>

@@ -178,6 +178,39 @@ export class ChatService {
     return this.#runs;
   }
 
+  get timelines(): ChatTimelineStore {
+    return this.#timelines;
+  }
+
+  get timeouts(): ChatTimeouts {
+    return this.#timeouts;
+  }
+
+  get chatDir(): string {
+    return this.#chatDir;
+  }
+
+  driverRegistration(kind: AgentKind): ChatDriverRegistration | undefined {
+    return this.#registry[kind];
+  }
+
+  subagentHost(sessionId: string): ChatSubagentHost | undefined {
+    return this.#subagents.get(sessionId);
+  }
+
+  /**
+   * Enqueues a coalesced subagent completion message into a live parent session's durable queue.
+   * Starts a turn immediately when the parent is idle/settled, or delivers at the next turn
+   * boundary when working. Returns `null` when the parent has no live frontend.
+   */
+  enqueueSubagentCompletion(sessionId: string, text: string): Promise<string | null> {
+    const driver = this.#drivers.get(sessionId);
+    if (driver === undefined || driver.closed) return Promise.resolve(null);
+    return this.#serialize(sessionId, driver, async () =>
+      this.#turns.enqueue(sessionId, driver, text),
+    );
+  }
+
   setModelChangedHandler(handler: (sessionId: string, model: ChatModelRef) => void): void {
     this.#onModelChanged = handler;
   }

@@ -19,6 +19,7 @@ import { homedir } from "node:os";
 import type { CodexSessionWatch } from "../agents/codex-sessions.ts";
 import { applyLaunchEnv, resolveLaunchEnv } from "../agents/launch-env.ts";
 import type { ChatService } from "../chat/chat-service.ts";
+import type { DelegationManager } from "../chat/delegation-manager.ts";
 import type { OpenCodeServerAddress, OpenCodeServers } from "../chat/opencode-server.ts";
 import type { OpenCodeTerminalActivity } from "../chat/opencode-terminal-activity.ts";
 import type { OpenCodeTuiIdentity } from "../chat/opencode-tui-identity.ts";
@@ -155,6 +156,8 @@ export interface SessionRuntimeOptions {
   taskEvents: SessionTasks;
   /** The launch-scoped agent tool registry; absent in a build without the tool. */
   tools?: Pick<AgentToolSessions, "begin" | "revoke" | "revokeAll">;
+  /** Corral-managed subagent orchestrator for cascade stop, status aggregation, and cleanup. */
+  delegation?: DelegationManager;
 }
 
 /**
@@ -199,6 +202,7 @@ export class SessionRuntime {
   // Starting, stopping and removing wait for processes; one at a time keeps a session's steps in order.
   readonly queue = new SerialQueue();
   readonly tools: Pick<AgentToolSessions, "begin" | "revoke" | "revokeAll"> | undefined;
+  readonly delegation: DelegationManager | undefined;
   shuttingDown = false;
 
   constructor(options: SessionRuntimeOptions) {
@@ -216,6 +220,7 @@ export class SessionRuntime {
     this.secrets = options.secrets;
     this.home = options.home ?? homedir();
     this.tools = options.tools;
+    this.delegation = options.delegation;
     this.modelCatalog = options.modelCatalog;
   }
 
@@ -231,12 +236,37 @@ export class SessionRuntime {
     return task;
   }
 
+  /**
+   * Effective session status incorporating live Corral-managed subagent activity: a child waiting
+   * on a `user-request` surfaces as `blocked`, and any running child keeps the task `working`.
+   */
+  effectiveStatus(id: string): AgentStatus | null {
+    const base = this.statuses.get(id) ?? null;
+    const activity = this.delegation?.sessionActivity(id);
+    if (activity === undefined) return base;
+    if (activity.pendingRequestCount > 0 && base?.state !== "blocked") {
+      return {
+        state: "blocked",
+        kind: "question",
+        message: "Subagent awaiting input",
+        updatedAt: base?.updatedAt ?? Date.now(),
+      };
+    }
+    if (activity.runningCount > 0 && base?.state !== "working" && base?.state !== "blocked") {
+      return {
+        state: "working",
+        updatedAt: base?.updatedAt ?? Date.now(),
+      };
+    }
+    return base;
+  }
+
   withTerminal(stored: StoredSession): Session {
     const live = this.live.get(stored.id);
     return {
       ...stored,
       terminalId: live?.terminalId ?? null,
-      status: this.statuses.get(stored.id) ?? null,
+      status: this.effectiveStatus(stored.id),
       launchError: this.launchErrors.get(stored.id) ?? null,
     };
   }
@@ -497,6 +527,7 @@ export class SessionRuntime {
         await this.openCodeServers.release(openCodeOwner("chat", sessionId));
       }
       if (!live.chat && !this.terminalAlive(sessionId)) {
+        await this.delegation?.stopAllForSession(sessionId);
         if (live.terminalId === null) this.live.delete(sessionId);
         this.settle(sessionId);
       }
@@ -510,6 +541,7 @@ export class SessionRuntime {
     // The process is about to be gone; its credential must not outlive it, even when no live
     // record is left (a failed launch can have registered one).
     this.tools?.revoke(id);
+    await this.delegation?.stopAllForSession(id);
     const live = this.live.get(id);
     if (!live) return;
     if (live.chat) {

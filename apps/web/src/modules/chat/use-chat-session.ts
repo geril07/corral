@@ -40,6 +40,9 @@ export interface ChatSessionHandle {
   subagentStore: ChatStore | undefined;
   openSubagent: (id: string) => void;
   closeSubagent: () => void;
+  sendSubagent: (subagentId: string, text: string, mode: ChatSendMode) => Promise<void>;
+  abortSubagent: (subagentId: string) => Promise<void>;
+  respondSubagent: (subagentId: string, requestId: string, value: ChatAnswer) => Promise<void>;
 }
 
 /**
@@ -127,6 +130,37 @@ export function useChatSession(
     },
     [client, sessionId],
   );
+  const sendSubagent = useCallback(
+    async (targetSubagentId: string, text: string, mode: ChatSendMode) => {
+      if (sessionId === undefined) return;
+      await client.connection.api.chat.send({
+        sessionId,
+        subagentId: targetSubagentId,
+        text,
+        mode,
+      });
+    },
+    [client, sessionId],
+  );
+  const abortSubagent = useCallback(
+    async (targetSubagentId: string) => {
+      if (sessionId === undefined) return;
+      await client.connection.api.chat.abort({ sessionId, subagentId: targetSubagentId });
+    },
+    [client, sessionId],
+  );
+  const respondSubagent = useCallback(
+    async (targetSubagentId: string, requestId: string, value: ChatAnswer) => {
+      if (sessionId === undefined) return;
+      await client.connection.api.chat.respond({
+        sessionId,
+        subagentId: targetSubagentId,
+        requestId,
+        value,
+      });
+    },
+    [client, sessionId],
+  );
   const setModel = useCallback(
     async (
       model: ChatModelRef,
@@ -188,6 +222,9 @@ export function useChatSession(
         subagentStore,
         openSubagent: setSubagentId,
         closeSubagent: () => setSubagentId(null),
+        sendSubagent,
+        abortSubagent,
+        respondSubagent,
       };
 }
 

@@ -186,6 +186,64 @@ export class ModelCatalogService {
       this.#inflight.delete(key);
     }
   }
+
+  /**
+   * Returns the in-memory or disk-cached catalog for `input` without spawning a discovery probe.
+   * Used by `corral_list_agents` so listing available targets never blocks on native CLIs.
+   */
+  cached(input: ModelCatalogInput): ModelCatalog | undefined {
+    if (this.#closed) return undefined;
+    const state = this.#config.state();
+    const profile =
+      input.scope.profileId === null
+        ? undefined
+        : state.profiles.find(
+            (p) => p.id === input.scope.profileId && p.agent === input.scope.kind,
+          );
+    if (input.scope.profileId !== null && !profile) return undefined;
+    if (!state.config.agents[input.scope.kind].enabled.value) return undefined;
+    if (profile?.enabled === false) return undefined;
+    const task = input.context.taskId ? this.#tasks.get(input.context.taskId) : undefined;
+    const project = input.context.projectId
+      ? this.#projects.get(input.context.projectId)
+      : undefined;
+    if ((input.context.taskId && !task) || (input.context.projectId && !project)) return undefined;
+    const cwd = task?.workspacePath ?? project?.path ?? homedir();
+    let env: Record<string, string>;
+    let command: string;
+    let args: string[];
+    try {
+      const instance = profile === undefined ? undefined : this.#config.resolveInstance(profile.id);
+      if (
+        profile !== undefined &&
+        (instance === undefined || instance.agent !== profile.agent || !instance.enabled)
+      )
+        return undefined;
+      args = instance?.args ?? [];
+      command = instance?.command ?? agentCommand(state.config, input.scope.kind);
+      env = Object.fromEntries(
+        Object.entries(instance?.env ?? process.env).filter(
+          (pair): pair is [string, string] =>
+            pair[1] !== undefined && !pair[0].startsWith("CORRAL_"),
+        ),
+      );
+    } catch {
+      return undefined;
+    }
+    const key = createHash("sha256")
+      .update(
+        JSON.stringify([
+          modelScopeKey(input.scope),
+          profile?.revision,
+          command,
+          args,
+          cwd,
+          Object.entries(env).toSorted(([a], [b]) => a.localeCompare(b)),
+        ]),
+      )
+      .digest("hex");
+    return this.#cache.get(key)?.catalog ?? this.#readDisk(key);
+  }
   async #read(
     key: string,
     launch: CatalogLaunch,

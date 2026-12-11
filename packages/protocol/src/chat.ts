@@ -467,6 +467,12 @@ export const ChatSubagentDescriptor = z.object({
   title: z.string().min(1).nullable(),
   subtitle: z.string().min(1).nullable(),
   status: z.enum(["running", "completed", "failed", "canceled"]),
+  /** Working directory of a Corral-managed subagent (its isolated worktree or the shared workspace). */
+  cwd: z.string().min(1).nullable().optional(),
+  /** Git branch of an isolated Corral-managed subagent worktree, or `null` when shared. */
+  branch: z.string().min(1).nullable().optional(),
+  /** Count of pending `user-request` items awaiting user input in this child scope. */
+  pendingRequestCount: z.number().int().nonnegative().optional(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 });

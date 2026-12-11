@@ -674,6 +674,8 @@ export type ChatHistoryOutput = z.infer<typeof ChatHistoryOutput>;
 
 export const ChatSendInput = z.object({
   sessionId: SessionId,
+  /** Target Corral-managed subagent scope; omitted targets the session's main timeline. */
+  subagentId: z.string().min(1).optional(),
   text: z.string().trim().min(1),
   /** `prompt` starts a turn, `steer` joins the running one, `follow-up` queues a later turn. */
   mode: ChatSendMode,
@@ -717,6 +719,8 @@ export type TerminalChatSendInput = z.infer<typeof TerminalChatSendInput>;
 
 export const ChatRespondInput = z.object({
   sessionId: SessionId,
+  /** Target Corral-managed subagent scope; omitted targets the session's main timeline. */
+  subagentId: z.string().min(1).optional(),
   /** The `id` of the `user-request` item to answer. */
   requestId: ChatItemId,
   /** A string for `input`, `editor` and `select`, a boolean for `confirm`, `null` to dismiss. */
@@ -1350,7 +1354,7 @@ export const contract = {
     /** Stops the turn the agent is working on. The session stays usable. */
     abort: authenticated
       .errors({ ...sessionNotFound, ...chatUnavailable })
-      .input(z.object({ sessionId: SessionId }))
+      .input(z.object({ sessionId: SessionId, subagentId: z.string().min(1).optional() }))
       .output(z.void()),
     /** Answers a user request the agent waits on; `null` dismisses it. */
     respond: authenticated

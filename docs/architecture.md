@@ -77,7 +77,18 @@ shell terminals; attempting to start a second independent agent session on the s
 `epoch` and monotonic `next_seq` replacing the former `sequence-floor.ts` files. A provider-native
 subagent is a child `chat_scopes` row (`origin = 'provider_native'`, descriptor on the row) with its
 own items, registered by the driver that reports it; it never adds a `sessions` row, its parent
-scope cascades on deletion, and `chat.subagents` reads the tree without launching a driver. Switching providers
+scope cascades on deletion, and `chat.subagents` reads the tree without launching a driver. A
+Corral-managed cross-provider subagent ([`delegation-manager.ts`](../apps/server/src/chat/delegation-manager.ts))
+is spawned by a live structured chat parent through session-scoped `/mcp` tools (`corral_list_agents`,
+`corral_delegate`, `corral_subagent_status`, `corral_subagent_message`, `corral_subagent_cancel`) into
+a child `chat_scopes` row (`origin = 'corral_managed'`) paired with a `chat_subagent_runs` row—never
+an extra `sessions` row. Delegation is strictly depth 1 (child MCP tokens never receive delegation
+tools, and cross-session IDs are indistinguishable from missing). Optional `isolation: "worktree"`
+branches from the task workspace's current `HEAD` under `<worktreeRoot>/subagents/<subagentId>`
+(refused for non-Git scratch tasks); task or session removal deletes subagent worktree directories
+while preserving their Git branches. Parent stop, abort, exit, or deletion cascade-stops all running
+children, live children keep the task `Working` (or `Blocked` when awaiting a `user-request`), and
+`notifyOnFinish` coalesces completions into the parent's `chat_queue`. Switching providers
 inside a structured chat (`chat.switchProvider`) stages the target provider until the next message
 (or queues behind a working turn in `chat_queue`), preflights the target before stopping the live
 driver, ends the prior `chat_runs` row, inserts `ordinal + 1` under the same `session_id`, appends a

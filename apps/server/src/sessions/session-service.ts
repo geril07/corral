@@ -109,6 +109,8 @@ export class SessionService {
       // Read before the delete: the foreign key takes the reference away with the row.
       const wasPrimary = this.#runtime.tasks.get(stored.taskId)?.primarySessionId === id;
       await this.#runtime.halt(id);
+      // Clean up isolated subagent worktrees (preserving Git branches) and attachments before CASCADE.
+      await this.#runtime.delegation?.cleanupWorktreesForSession(id);
       // Forget before deleting the session row so `chat_attachments` paths are read before CASCADE.
       this.#runtime.chat.forget(id);
       this.#runtime.store.delete(id);
@@ -234,6 +236,11 @@ export class SessionService {
       .some((stored) => taskIds.has(stored.taskId) && stored.state === "running");
   }
 
+  /** Republishes session statuses when a Corral-managed subagent starts, finishes, or blocks. */
+  notifySessionActivity(): void {
+    this.#runtime.changes.notify();
+  }
+
   blockedIn(taskIds: ReadonlySet<string>): boolean {
     return this.#runtime.store
       .list()
@@ -241,7 +248,7 @@ export class SessionService {
         (stored) =>
           taskIds.has(stored.taskId) &&
           stored.state === "running" &&
-          this.#runtime.statuses.get(stored.id)?.state === "blocked",
+          this.#runtime.effectiveStatus(stored.id)?.state === "blocked",
       );
   }
 
@@ -251,6 +258,8 @@ export class SessionService {
       for (const stored of doomed) {
         // oxlint-disable-next-line no-await-in-loop -- processes are stopped one after the other
         await this.#runtime.halt(stored.id);
+        // oxlint-disable-next-line no-await-in-loop -- worktree removal serializes per repo
+        await this.#runtime.delegation?.cleanupWorktreesForSession(stored.id);
         // Forget before deleting the session row so `chat_attachments` paths are read before CASCADE.
         this.#runtime.chat.forget(stored.id);
         this.#runtime.store.delete(stored.id);
@@ -288,6 +297,7 @@ export class SessionService {
     await this.#runtime.queue.run(async () => undefined);
     this.#runtime.shuttingDown = true;
     this.#runtime.tools?.revokeAll();
+    await this.#runtime.delegation?.closeAll();
     for (const live of this.#runtime.live.values()) live.openCodeActivity?.close();
     // Closing stdin is pi's orderly shutdown; a child that outlives the server is killed with its
     // group, so no chat frontend keeps writing a session file after this server is gone.

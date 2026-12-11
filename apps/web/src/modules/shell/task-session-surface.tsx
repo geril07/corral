@@ -173,6 +173,9 @@ export function TaskSessionSurface({
         subagentStore={chat.subagentStore}
         onOpenSubagent={chat.openSubagent}
         onCloseSubagent={chat.closeSubagent}
+        onSendSubagent={chat.sendSubagent}
+        onAbortSubagent={chat.abortSubagent}
+        onRespondSubagent={chat.respondSubagent}
       />
     );
   }

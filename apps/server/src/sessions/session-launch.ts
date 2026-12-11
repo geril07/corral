@@ -494,7 +494,9 @@ export async function launchFrontend(
     stored.kind === "claude" ||
     stored.kind === "codex" ||
     ((stored.kind === "antigravity" || stored.kind === "acp") && stored.view === "chat")
-      ? runtime.tools?.begin(stored.id, stored.taskId, stored.launchCwd)
+      ? runtime.tools?.begin(stored.id, stored.taskId, stored.launchCwd, {
+          delegationAllowed: stored.view === "chat",
+        })
       : undefined;
   if (toolAccess !== undefined) Object.assign(env, toolAccess.env);
   // One resume decision for both legs: how the frontend opens the conversation, decided by the

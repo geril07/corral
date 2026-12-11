@@ -149,6 +149,13 @@ export interface ChatViewProps {
   subagentStore?: ChatStore | undefined;
   onOpenSubagent?: ((id: string) => void) | undefined;
   onCloseSubagent?: (() => void) | undefined;
+  onSendSubagent?:
+    | ((subagentId: string, text: string, mode: ChatSendMode) => Promise<void>)
+    | undefined;
+  onAbortSubagent?: ((subagentId: string) => Promise<void>) | undefined;
+  onRespondSubagent?:
+    | ((subagentId: string, requestId: string, value: ChatAnswer) => Promise<void>)
+    | undefined;
 }
 
 /**
@@ -190,6 +197,9 @@ export function ChatView({
   subagentStore,
   onOpenSubagent,
   onCloseSubagent,
+  onSendSubagent,
+  onAbortSubagent,
+  onRespondSubagent,
 }: ChatViewProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   // The composer is the next turn's choice; an answer and the running turn keep the model they
@@ -556,6 +566,9 @@ export function ChatView({
         store={subagentStore}
         files={files}
         onBack={onCloseSubagent}
+        onSend={onSendSubagent}
+        onAbort={onAbortSubagent}
+        onRespond={onRespondSubagent}
       />
     );
   }

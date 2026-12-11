@@ -13,8 +13,10 @@ import { z } from "zod";
  * and switch targets; an older peer cannot decode a custom ACP agent.
  * 37 adds child-scope `subagents` to snapshots and events, `chat.subagents`, and `subagentId` on
  * `chat.watch`: an older peer cannot decode them.
+ * 38 adds optional `cwd`, `branch`, and `pendingRequestCount` on `ChatSubagentDescriptor`, and
+ * optional `subagentId` on `chat.send`, `chat.abort`, and `chat.respond`.
  */
-export const PROTOCOL_VERSION = 37;
+export const PROTOCOL_VERSION = 38;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

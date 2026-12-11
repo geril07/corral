@@ -37,10 +37,12 @@ import { WsTicketStore, type WsTicketTarget } from "../auth/ws-tickets.ts";
 import { ModelPreferencesStore } from "../models/model-preferences.ts";
 import { ModelCatalogService } from "../models/model-catalog.ts";
 import { ChatService } from "../chat/chat-service.ts";
+import { DelegationManager } from "../chat/delegation-manager.ts";
 import type { ChatDriverRegistry, ChatTimeouts } from "../chat/chat-driver.ts";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
 import { SqliteChatChoices } from "../chat/sqlite-chat-choices.ts";
 import { SqliteChatRunStore } from "../chat/chat-runs.ts";
+import { SqliteChatSubagentRunStore } from "../chat/subagent-runs.ts";
 import { SqliteChatTimelineStore } from "../chat/chat-timeline-store.ts";
 import { ChangesService } from "../changes/changes-service.ts";
 import { PullRequestStore } from "../changes/pull-request-store.ts";
@@ -122,6 +124,7 @@ export function startServer(options: {
   chat?: Partial<ChatTimeouts> & {
     writerWaitMs?: number;
     boundaryWaitMs?: number;
+    subagentCoalesceMs?: number;
     drivers?: ChatDriverRegistry;
   };
   /** `gh`/`glab` deadline for the Changes tab's pull-request calls; tests shorten it. */
@@ -200,7 +203,7 @@ export function startServer(options: {
       ? {}
       : { pullRequestTimeoutMs: options.pullRequestTimeoutMs }),
   });
-  const { drivers: chatDrivers, ...chatTimeouts } = options.chat ?? {};
+  const { drivers: chatDrivers, subagentCoalesceMs, ...chatTimeouts } = options.chat ?? {};
   const chat = new ChatService({
     dataDir,
     // The session's choice, thinking memory and queue are server state: they outlive a restart
@@ -246,6 +249,8 @@ export function startServer(options: {
   // Known once the agent listener is bound, which is before any session starts.
   let agentOrigin = "";
   let taskService: TaskService | undefined;
+  let delegationManager: DelegationManager | undefined;
+  const taskSettings = options.settings ?? configTaskSettings(config, { home });
   const sessionTools = new AgentToolSessions({
     // Defined below, like `tasks` in the session service; a call arrives only after startup.
     tasks: {
@@ -265,10 +270,54 @@ export function startServer(options: {
         sessionStore.get(sessionId)?.view === "chat" && chat.hasPersistedTimeline(sessionId),
       read: (sessionId, query) => chat.readHistoryItems(sessionId, query),
     },
+    // Only live structured chat parent sessions advertise delegation tools (depth = 1).
+    delegation: {
+      available: (sessionId) =>
+        sessionStore.get(sessionId)?.view === "chat" && chat.hasLiveFrontend(sessionId),
+      listAgents: (sessionId) => {
+        if (delegationManager === undefined) throw new Error("delegation is not ready");
+        return delegationManager.listAgents(sessionId);
+      },
+      delegate: (sessionId, input) => {
+        if (delegationManager === undefined) throw new Error("delegation is not ready");
+        return delegationManager.delegate(sessionId, input);
+      },
+      status: (sessionId, subagentId) => {
+        if (delegationManager === undefined) throw new Error("delegation is not ready");
+        return delegationManager.status(sessionId, subagentId);
+      },
+      message: async (sessionId, subagentId, prompt) => {
+        if (delegationManager === undefined) throw new Error("delegation is not ready");
+        await delegationManager.message(sessionId, subagentId, prompt, { requireIdle: true });
+        return { subagentId, status: "running" as const };
+      },
+      cancel: async (sessionId, subagentId) => {
+        if (delegationManager === undefined) throw new Error("delegation is not ready");
+        await delegationManager.cancel(sessionId, subagentId);
+        return { subagentId, status: "canceled" as const };
+      },
+    },
     dataDir,
     home,
     mcpUrl: () => (agentOrigin === "" ? "" : `${agentOrigin}${MCP_PATH}`),
   });
+  const delegation = new DelegationManager({
+    chat,
+    runs: new SqliteChatSubagentRunStore(database),
+    sessions: sessionStore,
+    tasks: taskStore,
+    projects: projectStore,
+    config,
+    secrets,
+    home,
+    openCodeServers,
+    taskSettings,
+    modelCatalog,
+    modelPreferences,
+    tools: sessionTools,
+    ...(subagentCoalesceMs === undefined ? {} : { coalesceWindowMs: subagentCoalesceMs }),
+  });
+  delegationManager = delegation;
   const sessions = new SessionService({
     store: sessionStore,
     tasks: taskStore,
@@ -289,7 +338,9 @@ export function startServer(options: {
       taskActivated: (taskId) => tasks.taskActivated(taskId),
     },
     tools: sessionTools,
+    delegation,
   });
+  delegation.setSessionActivityHandler(() => sessions.notifySessionActivity());
   chat.setModelChangedHandler((sessionId, model) =>
     sessions.recordChatModelChange(sessionId, model),
   );
@@ -302,7 +353,7 @@ export function startServer(options: {
     projects: projectStore,
     sessions,
     // A0's config supplies the worktree root, branch prefix and slug mode; tests may pass their own.
-    settings: options.settings ?? configTaskSettings(config, { home }),
+    settings: taskSettings,
     // `naming` and its profiles, read on every create so an edit applies without a restart.
     naming: configNaming(config, secrets, home),
     workspaces,
@@ -334,6 +385,7 @@ export function startServer(options: {
       tasks,
       sessions,
       chat,
+      delegation,
       terminalChat,
       changes,
       terminals,

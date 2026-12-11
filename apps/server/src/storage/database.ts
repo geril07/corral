@@ -181,6 +181,25 @@ export const MIGRATIONS: readonly Migration[] = [
     addColumn(db, "sessions", "acp_agent_id", "TEXT");
     addColumn(db, "chat_runs", "acp_agent_id", "TEXT");
   },
+  /** Corral-managed subagent runs: launch metadata, worktree binding and auto-delivery state. */
+  `CREATE TABLE IF NOT EXISTS chat_subagent_runs (
+     subagent_id TEXT PRIMARY KEY,
+     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+     kind TEXT NOT NULL,
+     profile_id TEXT,
+     acp_agent_id TEXT,
+     model TEXT,
+     provider TEXT,
+     agent_session_id TEXT,
+     launch_spec TEXT NOT NULL,
+     cwd TEXT NOT NULL,
+     worktree_path TEXT,
+     branch TEXT,
+     notify_on_finish INTEGER NOT NULL DEFAULT 1,
+     created_at INTEGER NOT NULL,
+     ended_at INTEGER
+   ) STRICT;
+   CREATE INDEX IF NOT EXISTS chat_subagent_runs_by_session ON chat_subagent_runs(session_id);`,
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */

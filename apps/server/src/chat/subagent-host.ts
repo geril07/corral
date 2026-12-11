@@ -13,6 +13,9 @@ export interface ChatSubagentInput {
   title?: string | null;
   subtitle?: string | null;
   status?: ChatSubagentDescriptor["status"];
+  cwd?: string | null;
+  branch?: string | null;
+  pendingRequestCount?: number;
   createdAt?: number;
 }
 
@@ -80,6 +83,21 @@ export class SqliteChatSubagentHost implements ChatSubagentHost {
       title: input.title ?? existing?.title ?? null,
       subtitle: input.subtitle ?? existing?.subtitle ?? null,
       status: input.status ?? existing?.status ?? "running",
+      ...(input.cwd !== undefined
+        ? { cwd: input.cwd }
+        : existing?.cwd !== undefined
+          ? { cwd: existing.cwd }
+          : {}),
+      ...(input.branch !== undefined
+        ? { branch: input.branch }
+        : existing?.branch !== undefined
+          ? { branch: existing.branch }
+          : {}),
+      ...(input.pendingRequestCount !== undefined
+        ? { pendingRequestCount: input.pendingRequestCount }
+        : existing?.pendingRequestCount !== undefined
+          ? { pendingRequestCount: existing.pendingRequestCount }
+          : {}),
       createdAt: existing?.createdAt ?? input.createdAt ?? now,
       updatedAt: now,
     };

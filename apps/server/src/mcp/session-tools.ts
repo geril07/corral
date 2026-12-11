@@ -1,3 +1,4 @@
+import { AcpAgentId, AgentKind } from "@corral/protocol/config";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { randomBytes } from "node:crypto";
@@ -5,6 +6,12 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
+import type {
+  DelegatableAgentEntry,
+  DelegateInput,
+  DelegateResult,
+  SubagentStatusResult,
+} from "../chat/delegation-manager.ts";
 import {
   READ_HISTORY_MAX_CHARS,
   renderChatHistoryRead,
@@ -25,6 +32,11 @@ export const MCP_PATH = "/mcp";
 /** The tool names an agent sees once a session's scope is attached. */
 export const ATTACH_WORKTREE_TOOL = "corral_attach_worktree";
 export const CREATE_WORKTREE_TOOL = "corral_create_worktree";
+export const LIST_AGENTS_TOOL = "corral_list_agents";
+export const DELEGATE_TOOL = "corral_delegate";
+export const SUBAGENT_STATUS_TOOL = "corral_subagent_status";
+export const SUBAGENT_MESSAGE_TOOL = "corral_subagent_message";
+export const SUBAGENT_CANCEL_TOOL = "corral_subagent_cancel";
 const TOKEN_ENV = "CORRAL_MCP_TOKEN";
 const URL_ENV = "CORRAL_MCP_URL";
 /** The response says both what moved and that the running process did not. */
@@ -52,6 +64,7 @@ interface Access {
   launchCwd: string;
   token: string;
   active: boolean;
+  delegationAllowed: boolean;
 }
 
 export interface SessionToolAccess {
@@ -63,12 +76,31 @@ export interface SessionToolAccess {
     sessionId: string,
     taskId: string,
     launchCwd: string,
+    options?: { delegationAllowed?: boolean },
   ): {
     env: Record<string, string>;
     /** Claude's CLI takes its MCP servers as a file; the file names the token's env variable. */
     claudeArgs: string[];
   };
   revoke(sessionId: string): void;
+}
+
+/** Cross-provider delegation tools scoped to a live structured chat parent session (depth = 1). */
+export interface SessionDelegationAccess {
+  /** True only for live structured chat parent sessions; never terminal sessions or child subagents. */
+  available(sessionId: string): boolean;
+  listAgents(sessionId: string): { agents: DelegatableAgentEntry[] };
+  delegate(sessionId: string, input: DelegateInput): Promise<DelegateResult>;
+  status(sessionId: string, subagentId: string): SubagentStatusResult;
+  message(
+    sessionId: string,
+    subagentId: string,
+    prompt: string,
+  ): Promise<{ subagentId: string; status: "running" }>;
+  cancel(
+    sessionId: string,
+    subagentId: string,
+  ): Promise<{ subagentId: string; status: "canceled" }>;
 }
 
 /**
@@ -93,6 +125,7 @@ export interface SessionHistoryAccess {
 export class AgentToolSessions implements SessionToolAccess {
   readonly #tasks: Pick<TaskService, "attachWorktree" | "createWorktree">;
   readonly #history: SessionHistoryAccess | undefined;
+  readonly #delegation: SessionDelegationAccess | undefined;
   readonly #home: string;
   readonly #mcpUrl: () => string;
   readonly #claudeConfigDir: string;
@@ -103,6 +136,8 @@ export class AgentToolSessions implements SessionToolAccess {
     tasks: Pick<TaskService, "attachWorktree" | "createWorktree">;
     /** The chat timeline behind `corral_read_history`; omitted when the build has none. */
     history?: SessionHistoryAccess | undefined;
+    /** Cross-provider delegation tools for live structured chat parent sessions. */
+    delegation?: SessionDelegationAccess | undefined;
     dataDir: string;
     home: string;
     /** Resolved per launch; a start happens after the server listened. */
@@ -110,6 +145,7 @@ export class AgentToolSessions implements SessionToolAccess {
   }) {
     this.#tasks = options.tasks;
     this.#history = options.history;
+    this.#delegation = options.delegation;
     this.#home = options.home;
     this.#mcpUrl = options.mcpUrl;
     this.#claudeConfigDir = join(options.dataDir, "mcp");
@@ -119,13 +155,20 @@ export class AgentToolSessions implements SessionToolAccess {
     sessionId: string,
     taskId: string,
     launchCwd: string,
+    options?: { delegationAllowed?: boolean },
   ): { env: Record<string, string>; claudeArgs: string[] } {
     const url = this.#mcpUrl();
     if (url === "") throw new Error("the MCP endpoint is not listening");
+    const delegationAllowed = options?.delegationAllowed !== false;
     // A second leg of a live session must keep the credential the running process already has;
     // only a launch after a stop registers anew.
     const current = this.#bySession.get(sessionId);
-    if (current?.active === true && current.taskId === taskId && current.launchCwd === launchCwd)
+    if (
+      current?.active === true &&
+      current.taskId === taskId &&
+      current.launchCwd === launchCwd &&
+      current.delegationAllowed === delegationAllowed
+    )
       return {
         env: { [TOKEN_ENV]: current.token, [URL_ENV]: url },
         claudeArgs: ["--mcp-config", this.#claudeConfigPath(sessionId)],
@@ -137,6 +180,7 @@ export class AgentToolSessions implements SessionToolAccess {
       launchCwd,
       token: randomBytes(32).toString("base64url"),
       active: true,
+      delegationAllowed,
     };
     this.#byToken.set(access.token, access);
     this.#bySession.set(sessionId, access);
@@ -188,6 +232,56 @@ export class AgentToolSessions implements SessionToolAccess {
   /** Whether this launch may be shown and may call `corral_read_history` at all. */
   readsHistory(access: Access): boolean {
     return access.active && this.#history?.available(access.sessionId) === true;
+  }
+
+  /** Whether this launch may see and invoke Corral delegation tools (depth = 1, chat parents only). */
+  delegates(access: Access): boolean {
+    return (
+      access.active &&
+      access.delegationAllowed &&
+      this.#delegation?.available(access.sessionId) === true
+    );
+  }
+
+  #assertDelegation(access: Access): SessionDelegationAccess {
+    if (!access.active || this.#byToken.get(access.token) !== access) {
+      throw new Error("the calling agent session is no longer active");
+    }
+    if (
+      !access.delegationAllowed ||
+      this.#delegation === undefined ||
+      !this.#delegation.available(access.sessionId)
+    ) {
+      throw new Error("delegation is not available for this session");
+    }
+    return this.#delegation;
+  }
+
+  listAgents(access: Access): { agents: DelegatableAgentEntry[] } {
+    return this.#assertDelegation(access).listAgents(access.sessionId);
+  }
+
+  delegate(access: Access, input: DelegateInput): Promise<DelegateResult> {
+    return this.#assertDelegation(access).delegate(access.sessionId, input);
+  }
+
+  subagentStatus(access: Access, subagentId: string): SubagentStatusResult {
+    return this.#assertDelegation(access).status(access.sessionId, subagentId);
+  }
+
+  subagentMessage(
+    access: Access,
+    subagentId: string,
+    prompt: string,
+  ): Promise<{ subagentId: string; status: "running" }> {
+    return this.#assertDelegation(access).message(access.sessionId, subagentId, prompt);
+  }
+
+  subagentCancel(
+    access: Access,
+    subagentId: string,
+  ): Promise<{ subagentId: string; status: "canceled" }> {
+    return this.#assertDelegation(access).cancel(access.sessionId, subagentId);
   }
 
   /**
@@ -416,6 +510,157 @@ export async function handleMcpRequest(
               {
                 type: "text",
                 text: error instanceof Error ? error.message : "could not read the chat history",
+              },
+            ],
+          };
+        }
+      },
+    );
+  }
+  if (tools.delegates(access)) {
+    server.registerTool(
+      LIST_AGENTS_TOOL,
+      {
+        description:
+          "List configured chat-capable providers, launch profiles, custom local ACP agents, and visible models available for delegation.",
+        inputSchema: {},
+      },
+      async () => {
+        try {
+          return {
+            content: [{ type: "text", text: JSON.stringify(tools.listAgents(access)) }],
+          };
+        } catch (error) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: error instanceof Error ? error.message : "could not list delegatable agents",
+              },
+            ],
+          };
+        }
+      },
+    );
+    server.registerTool(
+      DELEGATE_TOOL,
+      {
+        description:
+          "Start a Corral-managed subagent asynchronously on any configured chat-capable provider, profile, or custom ACP agent, optionally isolated in its own Git worktree.",
+        inputSchema: {
+          prompt: z.string().min(1).describe("Task prompt for the subagent"),
+          title: z.string().min(1).optional().describe("Short display title for the subagent"),
+          kind: AgentKind.describe("Target agent kind"),
+          profileId: z.string().min(1).optional().describe("Optional launch profile id"),
+          acpAgentId: AcpAgentId.optional().describe(
+            "Custom ACP agent id (required when kind is 'acp')",
+          ),
+          model: z.string().min(1).optional().describe("Optional model override"),
+          level: z.string().min(1).optional().describe("Optional thinking/reasoning level"),
+          variant: z.string().min(1).optional().describe("Optional OpenCode variant"),
+          isolation: z
+            .enum(["shared", "worktree"])
+            .optional()
+            .describe("Workspace isolation: 'shared' (default) or 'worktree'"),
+          notifyOnFinish: z
+            .boolean()
+            .optional()
+            .describe("Automatically notify this parent chat when finished (default true)"),
+        },
+      },
+      async (input) => {
+        try {
+          const result = await tools.delegate(access, input);
+          return { content: [{ type: "text", text: JSON.stringify(result) }] };
+        } catch (error) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: error instanceof Error ? error.message : "could not start subagent",
+              },
+            ],
+          };
+        }
+      },
+    );
+    server.registerTool(
+      SUBAGENT_STATUS_TOOL,
+      {
+        description:
+          "Check the status, workspace metadata, and latest reply of a Corral-managed subagent spawned by this session.",
+        inputSchema: {
+          subagentId: z.string().min(1).describe("Subagent id returned by corral_delegate"),
+        },
+      },
+      async ({ subagentId }) => {
+        try {
+          return {
+            content: [
+              { type: "text", text: JSON.stringify(tools.subagentStatus(access, subagentId)) },
+            ],
+          };
+        } catch (error) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: error instanceof Error ? error.message : "could not read subagent status",
+              },
+            ],
+          };
+        }
+      },
+    );
+    server.registerTool(
+      SUBAGENT_MESSAGE_TOOL,
+      {
+        description:
+          "Send a follow-up prompt to an existing idle/settled Corral-managed subagent of this session (resuming its native session if stopped).",
+        inputSchema: {
+          subagentId: z.string().min(1).describe("Subagent id returned by corral_delegate"),
+          prompt: z.string().min(1).describe("Follow-up prompt to send"),
+        },
+      },
+      async ({ subagentId, prompt }) => {
+        try {
+          const result = await tools.subagentMessage(access, subagentId, prompt);
+          return { content: [{ type: "text", text: JSON.stringify(result) }] };
+        } catch (error) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: error instanceof Error ? error.message : "could not message subagent",
+              },
+            ],
+          };
+        }
+      },
+    );
+    server.registerTool(
+      SUBAGENT_CANCEL_TOOL,
+      {
+        description: "Cancel and stop a running Corral-managed subagent of this session.",
+        inputSchema: {
+          subagentId: z.string().min(1).describe("Subagent id returned by corral_delegate"),
+        },
+      },
+      async ({ subagentId }) => {
+        try {
+          const result = await tools.subagentCancel(access, subagentId);
+          return { content: [{ type: "text", text: JSON.stringify(result) }] };
+        } catch (error) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: error instanceof Error ? error.message : "could not cancel subagent",
               },
             ],
           };
