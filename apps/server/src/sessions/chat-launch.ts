@@ -60,6 +60,9 @@ export async function launchChat(
           launchSpec: spec,
         });
   const runId = explicitRunId ?? activeRun?.id ?? null;
+  // An imported active run must resume the recorded native conversation. A later switch, rewind
+  // or fork creates a new run with `imported = false`, so strictness does not leak across it.
+  const strictResume = activeRun?.imported === true;
   const command = spec.command;
   env["CORRAL_STATUS_URL"] = runtime.statusUrl(stored.id);
   env["CORRAL_STATUS_TOKEN"] = statusToken;
@@ -119,6 +122,7 @@ export async function launchChat(
       runId,
       // The decision `launchFrontend` already made for this launch, shared with the terminal leg.
       how: resume ? "resume" : "start",
+      strictResume,
       prompt,
       ...(attachmentIds === undefined ? {} : { attachments: attachmentIds }),
       ...(server === undefined ? {} : { server }),

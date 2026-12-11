@@ -21,7 +21,7 @@ export class TaskStore {
 
   list(): Task[] {
     return this.#db
-      .prepare(`SELECT ${COLUMNS} FROM tasks ORDER BY rowid`)
+      .prepare(`SELECT ${COLUMNS} FROM tasks WHERE pending_import = 0 ORDER BY rowid`)
       .all()
       .map((row) => Row.parse(row));
   }
@@ -149,6 +149,16 @@ export class TaskStore {
     this.#db
       .prepare("UPDATE tasks SET snoozed_until = NULL, snoozed_at = NULL WHERE id = ?")
       .run(id);
+  }
+
+  /** Makes a privately prepared import visible to every read model. */
+  publishImport(id: string): boolean {
+    return this.#db.prepare("UPDATE tasks SET pending_import = 0 WHERE id = ?").run(id).changes > 0;
+  }
+
+  /** Drops every import that was still preparing when the previous server stopped. */
+  discardPendingImports(): number {
+    return Number(this.#db.prepare("DELETE FROM tasks WHERE pending_import = 1").run().changes);
   }
 
   delete(id: string): void {

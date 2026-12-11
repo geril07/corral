@@ -15,7 +15,7 @@
 // the session; `hold-later` holds its second read (a driver's model re-read) until
 // `session-read-gate` is removed.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "../../test/json.ts";
 
@@ -133,6 +133,21 @@ export function runFakeOpenCodeServer(options: {
       return parsed;
     } catch {
       return undefined;
+    }
+  };
+
+  /** Sessions a test or an earlier server process wrote to the state directory. */
+  const loadAll = (): void => {
+    if (options.stateDir === undefined) return;
+    let names: string[];
+    try {
+      names = readdirSync(options.stateDir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      load(name.slice(0, -".json".length));
     }
   };
 
@@ -560,6 +575,7 @@ export function runFakeOpenCodeServer(options: {
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/session") {
+        loadAll();
         const parentID = url.searchParams.get("parentID");
         const data = [...sessions.values()]
           .filter((each) => parentID === null || each.parentID === parentID)

@@ -79,6 +79,11 @@ export interface ChatLaunchRequest {
   runId?: string | null | undefined;
   /** A new conversation under the id, or the recorded one resumed. */
   how: "start" | "resume";
+  /**
+   * The recorded conversation must exist. An imported run sets this so a missing native session is
+   * a refusal, never a silent fresh conversation.
+   */
+  strictResume?: boolean | undefined;
   /** A candidate first prompt; only a launch that finds no conversation hands it over. */
   prompt: string | null;
   /** Ids already claimed to this session; the first turn carries them, never a resume. */
@@ -101,7 +106,7 @@ export interface ChatLaunchRequest {
  */
 export type ChatLaunchFacts = Pick<
   ChatLaunchRequest,
-  "model" | "provider" | "agentSessionId" | "how"
+  "model" | "provider" | "agentSessionId" | "how" | "strictResume"
 >;
 
 /**
@@ -167,6 +172,8 @@ export interface ChatDriverLaunch {
   expectedModel?: ChatModelRef | undefined;
   /** The conversation this frontend opens, new or resumed (`Options.sessionId`/`resume`). */
   how: "start" | "resume";
+  /** True when the recorded native conversation must exist; an imported run sets it. */
+  strictResume?: boolean | undefined;
   /**
    * True when the session's root scope in SQLite already has persisted items. On ordinary resume
    * the driver skips importing native history (and skips re-sending the initial task prompt) so

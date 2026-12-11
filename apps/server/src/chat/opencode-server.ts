@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { messageOf } from "./chat-errors.ts";
 import { recordWriter, releasePreviousWriter, releaseWriter, writerPath } from "./writer-claim.ts";
 
@@ -69,6 +70,8 @@ export class OpenCodeServers {
   #running: RunningServer | undefined;
   #starting: Promise<RunningServer> | undefined;
   #stopping: Promise<void> | undefined;
+  /** The launch environment the live server was started with; a second store is refused. */
+  #identity: string | undefined;
 
   constructor(options: OpenCodeServersOptions) {
     this.#recordPath = writerPath(`${options.dataDir}/chat`, RECORD_NAME);
@@ -93,7 +96,14 @@ export class OpenCodeServers {
    * so a stop that races an exit cannot kill a server another leg still uses.
    */
   async acquire(owner: string, launch: OpenCodeServerLaunch): Promise<OpenCodeServerAddress> {
+    const identity = openCodeStoreIdentity(launch.env);
+    if (this.#identity !== undefined && this.#identity !== identity) {
+      throw new Error(
+        "the shared opencode server was started with another store; restart it before importing from this profile",
+      );
+    }
     const running = await this.#ensure(launch);
+    this.#identity ??= identity;
     if (this.#running === running) {
       this.#owners.set(owner, launch.onExit === undefined ? {} : { onExit: launch.onExit });
     }
@@ -228,6 +238,7 @@ export class OpenCodeServers {
   #onServerGone(running: RunningServer, reason: string): void {
     if (this.#running !== running) return;
     this.#running = undefined;
+    this.#identity = undefined;
     releaseWriter(this.#recordPath);
     const attachments = [...this.#owners.values()];
     this.#owners.clear();
@@ -254,6 +265,30 @@ export class OpenCodeServers {
     this.#stopping = stopping;
     return stopping;
   }
+}
+
+/**
+ * The store/config footprint one `opencode serve` is bound to. The server is shared by every leg
+ * of this Corral run and keeps the first client's environment; a second profile pointing at
+ * another config or data root must not silently cross stores.
+ */
+export function openCodeStoreIdentity(env: Record<string, string>): string {
+  const hash = createHash("sha256");
+  for (const name of [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_CONFIG_CONTENT",
+  ]) {
+    hash
+      .update(name)
+      .update("=")
+      .update(env[name] ?? "")
+      .update("\0");
+  }
+  return hash.digest("hex");
 }
 
 /** SIGTERM its process group, wait to the deadline, then SIGKILL; never throws for a gone child. */

@@ -77,10 +77,13 @@ test.skipIf(!installed("claude"))(
 );
 
 test.skipIf(!installed("pi"))(
-  "pi takes --session-id <id> that creates the session when missing",
+  "pi opens an existing session with --session and creates one with --session-id",
   async () => {
-    expect(await help("pi")).toMatch(
-      /--session-id <id>\s+Use exact project session ID, creating it if missing/,
+    const text = await help("pi");
+    // Import continuation must not take the create-if-missing form.
+    expect(text).toMatch(/--session <path\|id>\s+Open a session by file path or full\/partial ID/);
+    expect(text).toMatch(
+      /--session-id <id>\s+Use the current directory's existing session with the ID, creating it otherwise/,
     );
   },
 );

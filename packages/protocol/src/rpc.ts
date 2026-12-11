@@ -539,6 +539,75 @@ export const ResolveIssueInput = z.object({
 });
 export type ResolveIssueInput = z.infer<typeof ResolveIssueInput>;
 
+/**
+ * One native agent store and profile whose conversations may be imported. A built-in source names
+ * an optional profile; the server resolves the profile's executable and environment. A local ACP
+ * entry is its own launch choice and names no profile.
+ */
+export const ImportSource = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("claude"), profileId: z.string().min(1).optional() }),
+  z.strictObject({ kind: z.literal("opencode"), profileId: z.string().min(1).optional() }),
+  z.strictObject({ kind: z.literal("pi"), profileId: z.string().min(1).optional() }),
+  z.strictObject({ kind: z.literal("antigravity"), profileId: z.string().min(1).optional() }),
+  z.strictObject({ kind: z.literal("codex"), profileId: z.string().min(1).optional() }),
+  z.strictObject({ kind: z.literal("acp"), acpAgentId: AcpAgentId }),
+]);
+export type ImportSource = z.infer<typeof ImportSource>;
+
+/** Whether one discovered conversation can become a task, without opening it. */
+export const ImportAvailability = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("available") }),
+  z.object({ status: z.literal("existing"), taskId: TaskId, taskTitle: z.string() }),
+  z.object({ status: z.literal("worktree-in-use"), taskId: TaskId, taskTitle: z.string() }),
+  z.object({ status: z.literal("busy") }),
+]);
+export type ImportAvailability = z.infer<typeof ImportAvailability>;
+
+/** One metadata-only row of `sessions.importCandidates`. */
+export const ImportCandidate = z.object({
+  /** Opaque, server-issued; re-resolved and validated again at import time. */
+  candidateKey: z.string().min(1),
+  agentSessionId: z.string().min(1),
+  title: z.string(),
+  /** The original working directory; the task keeps the checkout root and resumes here. */
+  launchCwd: z.string(),
+  /** The Git checkout root the task binds. */
+  workspacePath: z.string(),
+  branch: z.string().nullable(),
+  /** Epoch milliseconds, or `null` for a store that carries no usable time. */
+  updatedAt: z.number().int().nullable(),
+  view: SessionView,
+  availability: ImportAvailability,
+});
+export type ImportCandidate = z.infer<typeof ImportCandidate>;
+
+export const ImportCandidatesInput = z.object({
+  projectId: ProjectId,
+  source: ImportSource,
+  /** Opaque; belongs to one project and source. */
+  cursor: z.string().min(1).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+  /** Metadata search (title, branch, path or native id); never transcript bodies. */
+  query: z.string().trim().max(200).optional(),
+});
+export type ImportCandidatesInput = z.infer<typeof ImportCandidatesInput>;
+
+export const ImportCandidatesOutput = z.object({
+  candidates: z.array(ImportCandidate),
+  nextCursor: z.string().nullable(),
+  /** The source returned only a bounded window and earlier conversations are not listed. */
+  truncated: z.boolean(),
+});
+export type ImportCandidatesOutput = z.infer<typeof ImportCandidatesOutput>;
+
+/** One import request; the candidate key carries the conversation and launch facts. */
+export const ImportSessionInput = z.object({
+  projectId: ProjectId,
+  source: ImportSource,
+  candidateKey: z.string().min(1),
+});
+export type ImportSessionInput = z.infer<typeof ImportSessionInput>;
+
 export { AgentKind } from "./config.ts";
 export const SessionKind = z.enum(["shell", ...AgentKind.options]);
 export type SessionKind = z.infer<typeof SessionKind>;
@@ -641,6 +710,13 @@ export const Session = z.object({
   launchError: z.string().nullable(),
 });
 export type Session = z.infer<typeof Session>;
+
+export const ImportSessionOutput = z.object({
+  status: z.enum(["created", "existing"]),
+  task: Task,
+  session: Session,
+});
+export type ImportSessionOutput = z.infer<typeof ImportSessionOutput>;
 
 /** How `chat.send` treats a message. */
 export const ChatSendMode = z.enum(["prompt", "steer", "follow-up"]);
@@ -960,8 +1036,13 @@ const badRequest = { BAD_REQUEST: { data: z.object({ message: z.string() }) } };
 const terminalChatRefused = {
   TERMINAL_CHAT_REFUSED: { data: z.object({ message: z.string(), uncertain: z.boolean() }) },
 };
+/** The recorded native conversation of an imported session is gone. */
+const nativeSessionNotFound = {
+  NATIVE_SESSION_NOT_FOUND: { data: z.object({ kind: AgentKind }) },
+};
 /** A launch was refused before anything was spawned; `name` is a profile id or an env variable name, never a value. */
 const launchRefused = {
+  ...nativeSessionNotFound,
   LAUNCH_PROFILE_UNKNOWN: { data: z.object({ id: z.string() }) },
   LAUNCH_PROFILE_CHANGED: { data: z.object({ id: z.string() }) },
   LAUNCH_PROFILE_REVISION_UNSUPPORTED: {},
@@ -984,6 +1065,25 @@ const launchRefused = {
 };
 /** Git refused or failed; `message` is git's own stderr, meant for the user. */
 const gitFailed = { GIT_FAILED: { data: z.object({ message: z.string() }) } };
+/**
+ * Native-session import refusals. They are distinct from Corral's own `SESSION_NOT_FOUND`: a
+ * native conversation can be missing while its Corral task and saved history still exist.
+ */
+const importRefused = {
+  ...nativeSessionNotFound,
+  /** The build or the configured source cannot discover or resume a conversation. */
+  IMPORT_UNSUPPORTED: { data: z.object({ kind: AgentKind, message: z.string() }) },
+  /** The candidate key expired or its source/project revision moved; refresh the list. */
+  IMPORT_CANDIDATE_STALE: { data: z.object({ message: z.string() }) },
+  /** The native conversation exists but this source cannot resume it. */
+  IMPORT_SESSION_UNRESUMABLE: { data: z.object({ kind: AgentKind, message: z.string() }) },
+  /** The native replay could not be read completely or produced no visible history. */
+  IMPORT_HISTORY_UNREADABLE: { data: z.object({ kind: AgentKind, message: z.string() }) },
+  /** The source is already being written by another process known to Corral. */
+  IMPORT_SOURCE_BUSY: { data: z.object({ kind: AgentKind }) },
+  /** A different task already binds this linked worktree. */
+  IMPORT_WORKTREE_IN_USE: { data: z.object({ taskId: TaskId, taskTitle: z.string() }) },
+};
 /**
  * Why a write from the Changes tab was refused before or instead of reaching git or the CLI. Every
  * one names what the user confirmed and what the server found, so the dialog can show both.
@@ -1338,6 +1438,21 @@ export const contract = {
       .errors(taskNotFound)
       .input(z.object({ id: TaskId }))
       .output(Task),
+    /**
+     * Creates one active task with one stopped primary session in the project's main checkout or
+     * a registered linked worktree, from a conversation discovered by `sessions.importCandidates`.
+     * The server owns the path, title, command and model; the client repeats only the project,
+     * source and opaque candidate key. A source already represented in Corral resolves to its
+     * existing task (`status: "existing"`).
+     */
+    importSession: authenticated
+      .errors({
+        ...projectNotFound,
+        ...importRefused,
+        ...launchRefused,
+      })
+      .input(ImportSessionInput)
+      .output(ImportSessionOutput),
     /** Yields all tasks of every project now and after every change. */
     watch: authenticated.output(eventIterator(z.array(Task))),
   },
@@ -1411,6 +1526,20 @@ export const contract = {
       .errors(sessionNotFound)
       .input(z.object({ id: SessionId, label: Label.nullable() }))
       .output(Session),
+    /**
+     * Lists metadata for conversations of exactly one selected source (agent and profile/ACP
+     * entry), newest first, with an opaque cursor for older pages. It runs no prompt and creates
+     * nothing. A candidate key is re-resolved and validated by `tasks.importSession`.
+     */
+    importCandidates: authenticated
+      .errors({
+        ...projectNotFound,
+        ...importRefused,
+        ...launchRefused,
+        ...badRequest,
+      })
+      .input(ImportCandidatesInput)
+      .output(ImportCandidatesOutput),
     /** Yields all sessions now and after every change. */
     watch: authenticated.output(eventIterator(z.array(Session))),
   },
@@ -1481,6 +1610,7 @@ export const contract = {
       .errors({
         ...sessionNotFound,
         ...chatUnavailable,
+        ...nativeSessionNotFound,
         ...chatAttachmentUnknown,
         ...chatMessageEmpty,
         CHAT_MODEL_UNSUPPORTED: { data: z.object({ model: ChatModelRef }) },
@@ -1542,7 +1672,12 @@ export const contract = {
      * untouched. A working turn is refused with `TURN_ACTIVE` rather than aborted.
      */
     reload: authenticated
-      .errors({ ...sessionNotFound, ...chatUnavailable, ...chatTurnActive })
+      .errors({
+        ...sessionNotFound,
+        ...chatUnavailable,
+        ...chatTurnActive,
+        ...nativeSessionNotFound,
+      })
       .input(z.object({ sessionId: SessionId }))
       .output(ChatReloadOutput),
     /** Sets the session's reasoning level for later turns, on the selected model. */

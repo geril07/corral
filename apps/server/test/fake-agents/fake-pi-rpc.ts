@@ -40,7 +40,8 @@ import { isRecord } from "../../src/chat/pi-record.ts";
  * resumes the same conversation exactly as pi's own session store would.
  */
 export function startFakePiRpc(argv: readonly string[]): void {
-  const sessionId = argValue(argv, "--session-id") ?? `fake-${process.pid}`;
+  const sessionId =
+    argValue(argv, "--session-id") ?? argValue(argv, "--session") ?? `fake-${process.pid}`;
   const home = process.env["FAKE_PI_RPC_HOME"] ?? join(tmpdir(), "fake-pi-rpc");
   const safeSessionId = sessionId.replace(/[^A-Za-z0-9._-]/g, "_");
   const journalPath = join(home, `${safeSessionId}.json`);
