@@ -235,6 +235,29 @@ test("another principal and an unknown id are refused before a task is recorded"
   expect(task.primarySessionId).not.toBeNull();
 });
 
+test("a wrong owner cannot receive the task recorded for the first owner", async () => {
+  const { project } = await addProject(server);
+  const owner = await connectRpc(server.url, "owner-a");
+  const other = await connectRpc(server.url, "owner-b");
+  const ref = await upload("draft-owner-idempotent", "notes.txt", "text/plain", "hello", "owner-a");
+  const input = {
+    projectId: project.id,
+    agent: { kind: "pi" as const, view: "chat" as const },
+    attachmentIds: [ref.id],
+    workspace: { type: "main-worktree" as const },
+  };
+  const recorded = await owner.api.tasks.create(input);
+
+  await expect(other.api.tasks.create(input)).rejects.toMatchObject({
+    code: "CHAT_ATTACHMENT_UNKNOWN",
+    data: { id: ref.id },
+  });
+  expect(
+    (await listTasks(await server.rpc())).filter((task) => task.projectId === project.id),
+  ).toHaveLength(1);
+  expect(recorded.primarySessionId).not.toBeNull();
+});
+
 test("two concurrent creates with the same staged files return one recorded task", async () => {
   const { project } = await addProject(server);
   const api = await server.rpc();

@@ -363,8 +363,10 @@ test("keeps a deduplicated blob that only a staged upload or another session sti
 
   const shared = join(attachmentsDir, "shared");
   const stagedOnly = join(attachmentsDir, "staged-only");
+  const deletedAndStaged = join(attachmentsDir, "deleted-and-staged");
   writeFileSync(shared, "shared-bytes");
   writeFileSync(stagedOnly, "staged-bytes");
+  writeFileSync(deletedAndStaged, "deleted-and-staged-bytes");
 
   const insertAttachment = db.prepare(
     `INSERT INTO chat_attachments (id, session_id, mime_type, filename, byte_size, sha256, rel_path, created_at)
@@ -372,24 +374,27 @@ test("keeps a deduplicated blob that only a staged upload or another session sti
   );
   insertAttachment.run("att-shared", "sess-att", "blobs/shared");
   insertAttachment.run("att-other", "sess-other", "blobs/shared");
+  insertAttachment.run("att-deleted-staged", "sess-att", "blobs/deleted-and-staged");
   const insertStaged = db.prepare(
     `INSERT INTO chat_attachment_staging
        (id, draft_id, owner_id, mime_type, filename, byte_size, sha256, rel_path, created_at, claimed_session_id)
      VALUES (?, 'draft', 'owner', 'image/png', 'img.png', 9, 'hash', ?, 1, ?)`,
   );
   insertStaged.run("staged-shared", "blobs/shared", null);
+  insertStaged.run("staged-deleted", "blobs/deleted-and-staged", null);
   insertStaged.run("staged-claimed", "blobs/staged-only", "sess-att");
 
   store.deleteSessionAttachments("sess-att");
 
   expect(existsSync(shared)).toBe(true);
+  expect(existsSync(deletedAndStaged)).toBe(true);
   expect(existsSync(stagedOnly)).toBe(false);
   expect(
     db
       .prepare("SELECT id FROM chat_attachment_staging ORDER BY id")
       .all()
       .map((row) => row["id"]),
-  ).toEqual(["staged-shared"]);
+  ).toEqual(["staged-deleted", "staged-shared"]);
   db.close();
 });
 
