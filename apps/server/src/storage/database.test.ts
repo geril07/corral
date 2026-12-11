@@ -15,9 +15,36 @@ beforeEach(async () => {
 });
 afterEach(() => rm(dataDir, { recursive: true, force: true }));
 
-test("a new database gets every migration and survives being opened again with its data", () => {
+test("a new database initializes the v1 baseline schema and survives being opened again with its data", () => {
   const first = openDatabase(join(dataDir, "nested", "data"));
-  expect(schemaVersion(first)).toBe(MIGRATIONS.length);
+  expect(MIGRATIONS).toHaveLength(1);
+  expect(schemaVersion(first)).toBe(1);
+  expect(
+    first
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .all()
+      .map((row) => row["name"]),
+  ).toEqual([
+    "chat_queue",
+    "chat_session_selections",
+    "chat_thinking_memory",
+    "paired_devices",
+    "projects",
+    "public_domains",
+    "pull_requests",
+    "server_meta",
+    "session_launch_specs",
+    "sessions",
+    "tasks",
+  ]);
+  expect(
+    first
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      )
+      .all()
+      .map((row) => row["name"]),
+  ).toEqual(["chat_queue_by_session", "sessions_by_task", "tasks_by_project"]);
   first.exec(
     "INSERT INTO projects (id, name, path, default_base_branch) VALUES ('p', 'n', '/n', 'main')",
   );
@@ -25,7 +52,7 @@ test("a new database gets every migration and survives being opened again with i
 
   const second = openDatabase(join(dataDir, "nested", "data"));
   expect(second.prepare("SELECT id FROM projects").all()).toEqual([{ id: "p" }]);
-  expect(schemaVersion(second)).toBe(MIGRATIONS.length);
+  expect(schemaVersion(second)).toBe(1);
   second.close();
 });
 
@@ -34,27 +61,6 @@ test("the data directory and database are owner-only", () => {
   const db = openDatabase(directory);
   expect(statSync(directory).mode & 0o777).toBe(0o700);
   expect(statSync(join(directory, DATABASE_FILE)).mode & 0o777).toBe(0o600);
-  db.close();
-});
-
-test("a session row from before launch directories keeps its task's workspace as its own", () => {
-  const db = new DatabaseSync(":memory:");
-  migrate(db, MIGRATIONS.slice(0, 2));
-  db.exec(`
-    INSERT INTO projects (id, name, path, default_base_branch) VALUES ('p', 'n', '/n', 'main');
-    INSERT INTO tasks (id, project_id, title, branch, workspace_path, owns_worktree, state, created_at)
-      VALUES ('t', 'p', 'title', 'branch', '/work/t', 1, 'active', 1);
-    INSERT INTO sessions (id, task_id, kind, agent_session_id, state, created_at)
-      VALUES ('s', 't', 'claude', 'conversation', 'running', 2);
-  `);
-  migrate(db, MIGRATIONS);
-
-  expect(db.prepare("SELECT launch_cwd AS launchCwd FROM sessions WHERE id = 's'").get()).toEqual({
-    launchCwd: "/work/t",
-  });
-  expect(
-    db.prepare("SELECT workspace_revision AS revision FROM tasks WHERE id = 't'").get(),
-  ).toEqual({ revision: 0 });
   db.close();
 });
 
@@ -79,122 +85,6 @@ test("a failing migration changes nothing and leaves the version where it was", 
 
   expect(schemaVersion(db)).toBe(1);
   expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'b'").all()).toEqual([]);
-});
-
-test("a database from before chat choices gains their tables and keeps its rows", () => {
-  const db = new DatabaseSync(":memory:");
-  // The schema a released server wrote: the first two steps, with the user's data in it.
-  migrate(db, MIGRATIONS.slice(0, 2));
-  db.exec(
-    "INSERT INTO projects (id, name, path, default_base_branch) VALUES ('p', 'n', '/n', 'main')",
-  );
-
-  migrate(db, MIGRATIONS);
-
-  expect(schemaVersion(db)).toBe(MIGRATIONS.length);
-  expect(db.prepare("SELECT id FROM projects").all()).toEqual([{ id: "p" }]);
-  expect(
-    db
-      .prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'chat_%' ORDER BY name",
-      )
-      .all(),
-  ).toEqual([
-    { name: "chat_queue" },
-    { name: "chat_session_selections" },
-    { name: "chat_thinking_memory" },
-  ]);
-  db.close();
-});
-
-test("a version-3 database with launch directories gains the chat tables without moving a launch", () => {
-  const db = new DatabaseSync(":memory:");
-  // The shipped version 3: launch directories and workspace revisions, no chat tables yet.
-  migrate(db, MIGRATIONS.slice(0, 3));
-  db.exec(`
-    INSERT INTO projects (id, name, path, default_base_branch) VALUES ('p', 'n', '/n', 'main');
-    INSERT INTO tasks (id, project_id, title, branch, workspace_path, owns_worktree, state, created_at)
-      VALUES ('t', 'p', 'title', 'branch', '/work/t', 1, 'active', 1);
-    INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at)
-      VALUES ('s', 't', '/attached/session', 'claude', 'conversation', 'running', 2);
-  `);
-
-  migrate(db, MIGRATIONS);
-
-  expect(schemaVersion(db)).toBe(MIGRATIONS.length);
-  expect(db.prepare("SELECT launch_cwd AS launchCwd FROM sessions WHERE id = 's'").get()).toEqual({
-    launchCwd: "/attached/session",
-  });
-  expect(
-    db
-      .prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'chat_%' ORDER BY name",
-      )
-      .all(),
-  ).toEqual([
-    { name: "chat_queue" },
-    { name: "chat_session_selections" },
-    { name: "chat_thinking_memory" },
-  ]);
-  db.close();
-});
-
-test("a version-3 database from the chat branch gains launch data and keeps its queued turn", () => {
-  const db = new DatabaseSync(":memory:");
-  // The model-choice branch's version 3: the chat tables, before launch directories existed.
-  const chatTables = `CREATE TABLE IF NOT EXISTS chat_session_selections (
-      session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-      selection TEXT NOT NULL,
-      updated_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS chat_thinking_memory (
-      scope TEXT NOT NULL,
-      model TEXT NOT NULL,
-      level TEXT NOT NULL,
-      updated_at INTEGER NOT NULL,
-      PRIMARY KEY (scope, model)
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS chat_queue (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-      text TEXT NOT NULL,
-      selection TEXT,
-      status TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS chat_queue_by_session ON chat_queue(session_id);`;
-  migrate(db, [MIGRATIONS[0]!, MIGRATIONS[1]!, chatTables]);
-  db.exec(`
-    INSERT INTO projects (id, name, path, default_base_branch) VALUES ('p', 'n', '/n', 'main');
-    INSERT INTO tasks (id, project_id, title, branch, workspace_path, owns_worktree, state, created_at)
-      VALUES ('t', 'p', 'title', 'branch', '/work/t', 1, 'active', 1);
-    INSERT INTO sessions (id, task_id, kind, agent_session_id, state, created_at)
-      VALUES ('s', 't', 'pi', 'conversation', 'running', 2);
-    INSERT INTO chat_queue (id, session_id, text, status, created_at)
-      VALUES ('q', 's', 'queued before the upgrade', 'queued', 3);
-    INSERT INTO chat_thinking_memory (scope, model, level, updated_at)
-      VALUES ('s', 'm', 'high', 4);
-  `);
-
-  migrate(db, MIGRATIONS);
-
-  expect(schemaVersion(db)).toBe(MIGRATIONS.length);
-  expect(db.prepare("SELECT launch_cwd AS launchCwd FROM sessions WHERE id = 's'").get()).toEqual({
-    launchCwd: "/work/t",
-  });
-  expect(
-    db.prepare("SELECT workspace_revision AS revision FROM tasks WHERE id = 't'").get(),
-  ).toEqual({ revision: 0 });
-  expect(db.prepare("SELECT id, text, status FROM chat_queue WHERE id = 'q'").get()).toEqual({
-    id: "q",
-    text: "queued before the upgrade",
-    status: "queued",
-  });
-  // A draft row had no native confirmation; the upgrade marks it so instead of applying it.
-  expect(
-    db.prepare("SELECT level, confirmed FROM chat_thinking_memory WHERE scope = 's'").get(),
-  ).toEqual({ level: "high", confirmed: 0 });
-  db.close();
 });
 
 test("a database from a newer server is refused", () => {
@@ -381,31 +271,5 @@ test("private launch data is stored beside the session, never in its public colu
 
   sessions.delete("s");
   expect(sessions.privateLaunch("s")).toBeUndefined();
-  db.close();
-});
-
-test("the migration scrubs a legacy literalEnv key from stored launch specs and leaves the rest", () => {
-  const db = new DatabaseSync(":memory:");
-  migrate(db, MIGRATIONS.slice(0, -1));
-  db.exec("PRAGMA foreign_keys = OFF;");
-  db.exec(`
-    INSERT INTO session_launch_specs (session_id, spec) VALUES
-      ('legacy', '{"instanceId":"one","command":"/opt/pi","args":["--x"],"literalEnv":[{"targetName":"TOKEN","value":"sk-legacy-sentinel"}]}'),
-      ('clean', '{"instanceId":null,"command":"/bin/pi","args":[]}'),
-      ('broken', 'not json');
-  `);
-
-  migrate(db, MIGRATIONS);
-
-  const specs = db
-    .prepare("SELECT session_id, spec FROM session_launch_specs ORDER BY session_id")
-    .all()
-    .map((row) => [row["session_id"], row["spec"]]);
-  expect(specs).toEqual([
-    ["broken", "not json"],
-    ["clean", '{"instanceId":null,"command":"/bin/pi","args":[]}'],
-    ["legacy", '{"instanceId":"one","command":"/opt/pi","args":["--x"]}'],
-  ]);
-  expect(JSON.stringify(specs)).not.toContain("sk-legacy-sentinel");
   db.close();
 });

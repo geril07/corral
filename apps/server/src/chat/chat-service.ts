@@ -1,56 +1,35 @@
 import type {
+  ChatAnswer,
   ChatDriverCapabilities,
-  ChatItem,
   ChatModelRef,
   ChatModelSelection,
-  ChatQueuedMessage,
-  ChatQueueStatus,
   ChatRememberedChoice,
-  ChatSelectionIssue,
-  ChatSessionState,
   ChatStreamMessage,
-  ChatTurnState,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import { rmSync } from "node:fs";
 import { AgentKind, type ChatSendMode } from "@corral/protocol/rpc";
-import { chatVariantMessageFailure, type ChatAnswer } from "@corral/protocol/chat";
-import { modelKey, modelScopeKey } from "@corral/protocol/models";
 import { CHAT_DRIVER_REGISTRY } from "./chat-drivers.ts";
-import {
-  MemoryChatChoices,
-  sameModelRef,
-  selectionKey,
-  variantKey,
-  type ChatChoiceScope,
-  type ChatChoiceStore,
-} from "./chat-choices.ts";
+import { MemoryChatChoices, type ChatChoiceScope, type ChatChoiceStore } from "./chat-choices.ts";
 import type {
   ChatDriver,
   ChatDriverRegistration,
   ChatDriverRegistry,
   ChatLaunchRequest,
-  ChatSendReceipt,
   ChatTimeouts,
   ChatWriterClaim,
 } from "./chat-driver.ts";
 import {
-  ChatChoiceChangedError,
   ChatLaunchError,
-  ChatModelLevelError,
-  ChatModelUnsupportedError,
-  ChatReasoningUnsupportedError,
-  ChatRefusalError,
   ChatUnavailableError,
-  ChatVariantUnconfirmedError,
-  ChatVariantUnsupportedError,
   messageOf,
   type ChatSubject,
 } from "./chat-errors.ts";
+import { ChatSelectionManager } from "./chat-selection.ts";
 import { floorPath, raiseFloor, reserveFloor } from "./sequence-floor.ts";
 import { ChatTimeline } from "./timeline.ts";
+import { TurnQueue } from "./turn-queue.ts";
 import { recordWriter, releasePreviousWriter, releaseWriter, writerPath } from "./writer-claim.ts";
-import { newId } from "../storage/ids.ts";
 import { SerialQueue } from "../tasks/serial-queue.ts";
 
 /**
@@ -91,72 +70,6 @@ export interface ChatServiceOptions {
 }
 
 /**
- * What the service holds for one live frontend beside the driver: the session's next-turn choice,
- * its queue, and the turn facts the boundary logic needs. It is removed with the frontend.
- */
-interface TurnControl {
-  driver: ChatDriver;
-  sessionId: string;
-  /** The agent and profile a thinking level is remembered under; fixed for the session. */
-  scope: ChatChoiceScope;
-  selection: ChatModelSelection | null;
-  /** The part of `selection` the live driver has not confirmed; never persisted. */
-  selectionIssue: ChatSelectionIssue | null;
-  queue: ChatQueuedMessage[];
-  /** The driver has reported a model or a list; nothing can be applied before that. */
-  ready: boolean;
-  /** The turn state the boundary observer last saw. */
-  lastTurn: ChatTurnState;
-  /** The levels and models last seen, so a fresh report re-tries a skipped choice. */
-  offerSignature: string;
-  /** A fresh report must also retry a choice refused during discovery. */
-  offerLoading: boolean;
-  /** A boundary pass is queued or running; another request coalesces into one more pass. */
-  driveQueued: boolean;
-  /** A boundary arrived while a pass was running; one more pass follows it. */
-  driveAgain: boolean;
-  /**
-   * The queued entry handed to the driver whose delivery the agent has not answered yet, or null
-   * when no attempt is in flight. The next entry is not handed over before this is: a turn's
-   * settled boundary can arrive while the attempt that opened it is still unconfirmed, and starting
-   * the next one then could run it ahead of a message that may never have reached the agent.
-   */
-  attempt: DispatchAttempt | null;
-  /** The last token handed to an attempt; a late answer is matched against the current one. */
-  attemptToken: number;
-  initialPending: boolean;
-  resumed: boolean;
-  initialModel: string | null;
-  initialProvider: string | null;
-  expectedModel: ChatModelRef | undefined;
-  server: ChatLaunchRequest["server"];
-  orderedTurnBoundaries: boolean;
-  recoveryQueued: boolean;
-  recoveryAgain: boolean;
-  /** The selection this launch already tried and failed to apply, so it is not retried in a loop. */
-  failedSelection: string | null;
-  unsubscribe: () => void;
-}
-
-/**
- * One queued delivery the service is waiting on. The receipt answers long after the pass that sent
- * it released the session queue, and a stop, an abort or a newer attempt may have ended this one in
- * between; the token is what keeps a late answer from being read as the current attempt's.
- */
-interface DispatchAttempt {
-  /** The queue row this attempt is for. */
-  id: string;
-  token: number;
-  delivery: "pending" | "accepted" | "unknown";
-  sawWorking: boolean;
-  settled: boolean;
-  nativeBoundary: "none" | "pending" | "settled" | "aborted";
-  /** The driver's own whole-turn answer while `nativeBoundary` waits on it. */
-  boundary: Promise<"settled" | "aborted"> | null;
-  failed: boolean;
-}
-
-/**
  * The chat frontends of one server run, addressed by session id. There is at most one per session
  * by construction: a launch claims its session id *before* its first await, so two concurrent
  * launches cannot both pass the "is one running?" check, and the session service serialises its
@@ -164,8 +77,6 @@ interface DispatchAttempt {
  */
 export class ChatService {
   readonly #drivers = new Map<string, ChatDriver>();
-  readonly #turns = new Map<string, TurnControl>();
-  readonly #unknownModelWrites = new Map<string, NonNullable<ChatLaunchRequest["server"]>>();
   readonly #mutations = new WeakMap<ChatDriver, SerialQueue>();
   /**
    * The drivers this service can start, by agent kind. Production passes the build's registry;
@@ -178,7 +89,6 @@ export class ChatService {
    * of racing the first to `spawn`.
    */
   readonly #launching = new Map<string, Promise<void>>();
-
   /**
    * How the last frontend of a session ended during this run: a reason string when it crashed or
    * was failed, null when the server stopped it. It is what `chat.watch` reports, so a client that
@@ -188,32 +98,29 @@ export class ChatService {
   readonly #chatDir: string;
   readonly #timeouts: ChatTimeouts;
   readonly #writerWaitMs: number;
-  readonly #boundaryWaitMs: number;
-  readonly #choices: ChatChoiceStore;
-  readonly #memoryEpochs = new Map<string, number>();
-  /**
-   * An explicit level whose native confirmation has not arrived yet, by session. It is written to
-   * the shared memory only when the live driver confirms the same choice; a refusal, a catalog
-   * check, a remembered level or a newer memory write never produces one.
-   */
-  readonly #pendingMemory = new Map<
-    string,
-    { scope: ChatChoiceScope; selection: ChatModelSelection; epoch: number }
-  >();
+  readonly #selections: ChatSelectionManager;
+  readonly #turns: TurnQueue;
   readonly #onWorkspaceChange: ((sessionId: string) => void) | undefined;
 
   constructor(options: ChatServiceOptions) {
     this.#chatDir = `${options.dataDir}/chat`;
     this.#registry = options.drivers ?? CHAT_DRIVER_REGISTRY;
-    this.#choices = options.choices ?? new MemoryChatChoices();
+    const choices = options.choices ?? new MemoryChatChoices();
     this.#timeouts = {
       dialogTimeoutMs: options.timeouts?.dialogTimeoutMs ?? DIALOG_TIMEOUT_MS,
       readyTimeoutMs: options.timeouts?.readyTimeoutMs ?? READY_TIMEOUT_MS,
       exitGraceMs: options.timeouts?.exitGraceMs ?? EXIT_GRACE_MS,
     };
     this.#writerWaitMs = options.timeouts?.writerWaitMs ?? 3000;
-    this.#boundaryWaitMs = options.timeouts?.boundaryWaitMs ?? BOUNDARY_WAIT_MS;
     this.#onWorkspaceChange = options.onWorkspaceChange;
+    this.#selections = new ChatSelectionManager(choices);
+    this.#turns = new TurnQueue({
+      choices,
+      selections: this.#selections,
+      boundaryWaitMs: options.timeouts?.boundaryWaitMs ?? BOUNDARY_WAIT_MS,
+      serialize: (sessionId, driver, job) => this.#serialize(sessionId, driver, job),
+      isCurrentDriver: (sessionId, driver) => this.#drivers.get(sessionId) === driver,
+    });
   }
 
   /** What `chat.capabilities` answers: one declared capability record per driver in this build. */
@@ -238,94 +145,27 @@ export class ChatService {
     selection: ChatModelSelection,
     remember: boolean,
   ): void {
-    this.#choices.setSelection(sessionId, selection);
-    if (!remember) return;
-    // pi, Claude and OpenCode remember only after the live driver confirms the value.
-    if ((scope.kind === "pi" || scope.kind === "claude") && selection.level !== null) {
-      this.#armPendingMemory(scope, sessionId, selection);
-      return;
-    }
-    if (scope.kind === "opencode" && selection.variant !== undefined)
-      this.#armPendingMemory(scope, sessionId, selection);
+    this.#selections.initializeSelection(sessionId, scope, selection, remember);
   }
 
   cancelInitialSelection(sessionId: string): void {
-    this.#pendingMemory.delete(sessionId);
+    this.#selections.cancelInitialSelection(sessionId);
   }
 
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {
-    return this.#choices.rememberedLevel(scope, model);
+    return this.#selections.rememberedLevel(scope, model);
   }
 
   rememberLevel(scope: ChatChoiceScope, model: ChatModelRef, level: string): void {
-    this.#choices.rememberLevel(scope, model, level);
-    this.#bumpMemoryEpoch(scope, model);
+    this.#selections.rememberLevel(scope, model, level);
   }
 
-  rememberedChoice(scope: ChatChoiceScope, model: ChatModelRef) {
-    return this.#choices.rememberedChoice(scope, model);
+  rememberedChoice(scope: ChatChoiceScope, model: ChatModelRef): ChatRememberedChoice {
+    return this.#selections.rememberedChoice(scope, model);
   }
 
   rememberVariant(scope: ChatChoiceScope, model: ChatModelRef, variant: ChatVariantChoice): void {
-    this.#choices.rememberVariant(scope, model, variant);
-    this.#bumpMemoryEpoch(scope, model);
-  }
-
-  #bumpMemoryEpoch(scope: ChatChoiceScope, model: ChatModelRef): void {
-    const key = `${modelScopeKey(scope)}\n${modelKey(model)}`;
-    this.#memoryEpochs.set(key, (this.#memoryEpochs.get(key) ?? 0) + 1);
-  }
-
-  #armPendingMemory(
-    scope: ChatChoiceScope,
-    sessionId: string,
-    selection: ChatModelSelection,
-  ): void {
-    this.#pendingMemory.set(sessionId, {
-      scope,
-      selection,
-      epoch: this.#memoryEpoch(scope, selection.model),
-    });
-  }
-
-  #memoryEpoch(scope: ChatChoiceScope, model: ChatModelRef): number {
-    return this.#memoryEpochs.get(`${modelScopeKey(scope)}\n${modelKey(model)}`) ?? 0;
-  }
-
-  /**
-   * Arms a memory write for an explicit choice that the driver will actually apply and read back.
-   * A driver that only validates against a catalog (`prepareSelection`) has no native confirmation,
-   * so its explicit level is not armed and never replaces the scoped memory.
-   */
-  #pendingMemoryFor(
-    control: TurnControl,
-    driver: ChatDriver,
-    selection: ChatModelSelection,
-    explicit: boolean,
-  ): void {
-    if (!explicit) return;
-    if (selection.level === null && selection.variant === undefined) return;
-    // A driver that only validates against a catalog has no native confirmation to wait for.
-    if (driver.prepareSelection !== undefined && control.scope.kind !== "opencode") return;
-    this.#armPendingMemory(control.scope, control.sessionId, selection);
-  }
-
-  #confirmMemory(control: TurnControl, selection: ChatModelSelection): void {
-    const pending = this.#pendingMemory.get(control.sessionId);
-    if (
-      pending === undefined ||
-      selectionKey(pending.selection) !== selectionKey(selection) ||
-      (pending.selection.level === null && pending.selection.variant === undefined)
-    )
-      return;
-    this.#pendingMemory.delete(control.sessionId);
-    // Another client's confirmed choice landed while this one waited for the native answer; the
-    // stale confirmation must not replace it.
-    if (this.#memoryEpoch(pending.scope, selection.model) !== pending.epoch) return;
-    if (pending.selection.variant !== undefined)
-      this.rememberVariant(pending.scope, selection.model, pending.selection.variant);
-    else if (pending.selection.level !== null)
-      this.rememberLevel(pending.scope, selection.model, pending.selection.level);
+    this.#selections.rememberVariant(scope, model, variant);
   }
 
   /**
@@ -385,15 +225,8 @@ export class ChatService {
     /** Every way out of a frontend, including a driver that threw where it promised `onExit`. */
     const exit = (reason: string | null) => {
       if (this.#drivers.get(sessionId) === driver) this.#drivers.delete(sessionId);
-      this.cancelInitialSelection(sessionId);
-      const control = this.#turns.get(sessionId);
-      if (control !== undefined && control.driver === driver) {
-        control.unsubscribe();
-        this.#turns.delete(sessionId);
-        // Nothing was sent after the frontend went away; the queue must not look runnable on the
-        // next launch. Persisting is enough here: no watcher is left to show an item to.
-        this.#haltQueue(control, { surface: false });
-      }
+      this.#selections.cancelInitialSelection(sessionId);
+      this.#turns.detach(sessionId, driver);
       raiseFloor(floor, timeline.sequence + 1);
       this.#lastExit.set(sessionId, reason);
       request.onExit(reason);
@@ -403,7 +236,7 @@ export class ChatService {
       timeline,
       onModelWriteUnknown: () => {
         if (request.kind === "opencode" && request.server !== undefined)
-          this.#unknownModelWrites.set(sessionId, request.server);
+          this.#selections.markModelWriteUnknown(sessionId, request.server);
       },
       command: request.command,
       args: [
@@ -419,14 +252,13 @@ export class ChatService {
       env: request.env,
       how: request.how,
       prompt: request.prompt,
-      sendInitialPrompt: (text) => this.#initialPrompt(sessionId, text),
+      sendInitialPrompt: (text) => this.#turns.handleInitialPrompt(sessionId, text),
       onSelectionApplied: (selection) => {
-        const control = this.#turns.get(sessionId);
-        if (control !== undefined && control.driver === driver)
-          this.#confirmMemory(control, selection);
+        if (this.#turns.hasLiveControl(sessionId, driver))
+          this.#selections.confirmMemory(sessionId, selection);
       },
       onRecoveryOpportunity: () => {
-        if (this.#drivers.get(sessionId) === driver) this.#scheduleRecovery(sessionId);
+        if (this.#drivers.get(sessionId) === driver) this.#turns.scheduleRecovery(sessionId);
       },
       model: request.model,
       ...(request.expectedModel === undefined ? {} : { expectedModel: request.expectedModel }),
@@ -449,7 +281,10 @@ export class ChatService {
     try {
       // The persisted choice and queue are part of the snapshot before the driver's first event,
       // so a client that connects during the rebuild already sees them.
-      this.#startTurns(driver, request, timeline);
+      this.#turns.attach(driver, request, timeline, {
+        requiresPreparationSignal: registration.requiresPreparationSignal === true,
+        orderedTurnBoundaries: registration.orderedTurnBoundaries === true,
+      });
       driver.start();
     } catch (error) {
       // A driver that throws instead of reporting through `onExit` is treated as one that exited:
@@ -544,112 +379,29 @@ export class ChatService {
    * one.
    */
   send(subject: ChatSubject, text: string, mode: ChatSendMode): Promise<string> {
-    if (mode === "follow-up") return this.#enqueue(subject, text);
+    if (mode === "follow-up") {
+      return this.#mutate(subject, async (driver) =>
+        this.#turns.enqueue(subject.sessionId, driver, text),
+      );
+    }
     if (mode === "steer") {
       const driver = this.#frontend(subject);
       return Promise.resolve(driver.send(text, mode).id);
     }
-    return this.#mutate(subject, async (driver) => {
-      const control = this.#control(subject.sessionId, driver);
-      if (
-        control.scope.kind === "opencode" &&
-        control.server !== undefined &&
-        this.#unknownModelWrites.get(control.sessionId) === control.server
-      )
-        throw new ChatUnavailableError(
-          "The outcome of a model switch is unknown.",
-          "turn-unconfirmed",
-        );
-      // A settled turn may be published before the boundary pass that releases its attempt; the
-      // prompt a client sends in that window is the next turn, not a second writer.
-      if (mode === "prompt") await this.#settleFinishedTurn(control);
-      if (mode === "prompt" && !this.#blocked(control) && driver.state.turn !== "working") {
-        const head = control.queue.find((entry) => entry.status === "queued");
-        if (head !== undefined) await this.#runQueued(control, head);
-      }
-      if (mode === "prompt" && (this.#blocked(control) || driver.state.turn === "working"))
-        throw turnUnconfirmed();
-      if (mode === "prompt" && control.queue.some((entry) => entry.status === "queued"))
-        throw turnUnconfirmed();
-      if (mode === "prompt" && driver.state.turn !== "working") {
-        let issue: ChatSelectionIssue | null;
-        try {
-          issue = await this.#applySelection(control, control.selection, {
-            strict: false,
-            forDispatch: true,
-          });
-        } catch (error) {
-          if (error instanceof ChatVariantUnconfirmedError)
-            this.#recordVariantRefusal(control, text, error.variant, "unconfirmed");
-          throw error;
-        }
-        // A skipped level or variant is not a reason to deliver the words on whatever the agent
-        // happens to have: the user asked for this one, and the state says it cannot be applied.
-        if (issue !== null) {
-          if (issue.variant !== undefined)
-            this.#recordVariantRefusal(control, text, issue.variant, issue.reason);
-          throw issueError(issue);
-        }
-        if (this.#blocked(control) || driver.timeline.state.turn === "working")
-          throw turnUnconfirmed();
-      }
-      if (mode !== "prompt") return driver.send(text, mode).id;
-      // A prompt with no Corral choice runs on the native model; capturing the driver's current
-      // state would send it back as Corral's own override.
-      const nativeOnly = control.selection === null && control.scope.kind === "opencode";
-      const entry = this.#createEntry(control, text, nativeOnly ? { selection: null } : {});
-      return this.#dispatch(control, entry);
-    });
+    return this.#mutate(subject, (driver) =>
+      this.#turns.sendPrompt(subject.sessionId, driver, text),
+    );
   }
 
-  /**
-   * The turn a driver has reported settled, released before a prompt is judged. The timeline
-   * publishes `settled` when the agent says it is done, which can precede the driver's own
-   * whole-turn answer, and the attempt that opened the turn is released only once that answer
-   * names the boundary. A prompt sent in between would see the finished turn's attempt and be
-   * refused as a second writer. Only an accepted receipt is waited on: an unconfirmed delivery is
-   * not something a later prompt may assume away. The wait is bounded, so a boundary that never
-   * answers leaves the attempt in place and the caller's refusal stands. An entry queued before
-   * this prompt starts first, which then refuses this prompt as the second writer.
-   */
-  async #settleFinishedTurn(control: TurnControl): Promise<void> {
-    const attempt = control.attempt;
-    if (attempt === null || attempt.delivery !== "accepted") return;
-    if (control.driver.state.turn === "working") return;
-    if (attempt.nativeBoundary === "pending" && attempt.boundary !== null)
-      await Promise.race([attempt.boundary, delay(this.#boundaryWaitMs)]);
-    if (!this.#releaseBoundaryAttempt(control)) return;
-    if (this.#blocked(control) || control.driver.timeline.state.turn === "working") return;
-    const head = control.queue.find((entry) => entry.status === "queued");
-    if (head === undefined) return;
-    try {
-      await this.#runQueued(control, head);
-    } catch {
-      // The queued message's own failure is surfaced by `#dispatch`; this prompt is then judged
-      // on the queue as it stands.
-    }
-  }
-
-  /**
-   * Takes one message the server has not handed to the driver out of the durable queue. A row
-   * whose attempt started may already have reached the agent, so it stays and reports `null`; a
-   * steer is the driver's, not this queue, and is never addressable here.
-   */
   cancelQueued(subject: ChatSubject, id: string): Promise<{ text: string | null }> {
-    return this.#mutate(subject, async (driver) => {
-      const control = this.#control(subject.sessionId, driver);
-      const entry = control.queue.find((candidate) => candidate.id === id);
-      if (entry === undefined || entry.status !== "queued" || control.attempt?.id === id)
-        return { text: null };
-      this.#removeQueued(control, id);
-      return { text: entry.text };
-    });
+    return this.#mutate(subject, async (driver) =>
+      this.#turns.cancelQueued(subject.sessionId, driver, id),
+    );
   }
 
   async abort(subject: ChatSubject): Promise<void> {
     const driver = this.#frontend(subject);
-    const control = this.#control(subject.sessionId, driver);
-    this.#haltQueue(control, { surface: true, preserveAttempt: true });
+    this.#turns.abort(subject.sessionId, driver);
     await driver.abort();
   }
 
@@ -657,12 +409,6 @@ export class ChatService {
     this.#frontend(subject).respond(requestId, value);
   }
 
-  /**
-   * Chooses the model of the session's later turns. While a turn runs, nothing is sent to the
-   * driver: the running turn keeps its model and this one is applied when the turn ends. With no
-   * explicit level, the level last chosen for this agent, profile and model is used when the
-   * driver currently offers it; the memory survives even when it does not.
-   */
   async setModel(
     subject: ChatSubject,
     model: ChatModelRef,
@@ -672,53 +418,16 @@ export class ChatService {
   ): Promise<void> {
     await this.#mutate(subject, async (driver) => {
       const registration = subject.kind === "shell" ? undefined : this.#registry[subject.kind];
-      if (registration === undefined || !registration.capabilities.modelSwitch)
-        throw new ChatModelUnsupportedError(
-          model,
-          `the ${subject.kind} agent does not switch models in this build`,
-        );
-      if (
-        driver.prepareSelection === undefined &&
-        driver.state.models.length > 0 &&
-        !driver.state.models.some((candidate) => sameModelRef(candidate, model))
-      )
-        throw new ChatModelUnsupportedError(model, `the ${subject.kind} agent does not offer it`);
-      const control = this.#control(subject.sessionId, driver);
-      const memory = this.#choices.rememberedChoice(control.scope, model);
-      if (expectedMemory !== undefined && !sameRemembered(expectedMemory, memory))
-        throw new ChatChoiceChangedError();
-      const explicit = level !== undefined || variant !== undefined;
-      const selection: ChatModelSelection = {
+      const context = this.#turns.selectionContext(subject.sessionId, driver);
+      await this.#selections.setModel(
+        context,
+        registration,
+        subject.kind,
         model,
-        level: level ?? (variant === undefined ? memory.level : null),
-        ...(variant !== undefined
-          ? { variant }
-          : memory.variant !== null
-            ? { variant: memory.variant }
-            : {}),
-      };
-      // pi, Claude and OpenCode arm a write that only a native confirmation accepts.
-      this.cancelInitialSelection(subject.sessionId);
-      this.#pendingMemoryFor(control, driver, selection, explicit);
-      if (explicit && driver.prepareSelection !== undefined)
-        await driver.prepareSelection(selection, { forDispatch: false });
-      if (control.selection === null || selectionKey(control.selection) !== selectionKey(selection))
-        control.selectionIssue = null;
-      control.selection = selection;
-      control.failedSelection = null;
-      this.#choices.setSelection(subject.sessionId, selection);
-      this.#publish(control);
-      if (driver.state.turn === "working" || this.#blocked(control)) {
-        // Nothing reaches the driver under a running turn; a level already known to be gone is
-        // still refused now, rather than discovered only when the queue or a prompt is blocked.
-        if (explicit && driver.prepareSelection === undefined) {
-          if (level !== undefined) this.#refuseLevelOffline(control, model, level);
-          if (variant !== undefined) this.#refuseVariantOffline(control, model, variant);
-        }
-        return;
-      }
-      const issue = await this.#applySelection(control, selection, { strict: explicit });
-      if (explicit && issue !== null) throw issueError(issue);
+        level,
+        variant,
+        expectedMemory,
+      );
     });
   }
 
@@ -730,43 +439,11 @@ export class ChatService {
     });
   }
 
-  /** Chooses the reasoning level of the selected model for the session's later turns. */
   async setReasoning(subject: ChatSubject, level: string): Promise<void> {
     await this.#mutate(subject, async (driver) => {
       const registration = subject.kind === "shell" ? undefined : this.#registry[subject.kind];
-      if (registration === undefined || !registration.capabilities.reasoningLevels)
-        throw new ChatReasoningUnsupportedError(
-          level,
-          `the ${subject.kind} agent has no reasoning levels in this build`,
-        );
-      const control = this.#control(subject.sessionId, driver);
-      const model = control.selection?.model ?? driver.state.model;
-      if (model === null)
-        throw new ChatReasoningUnsupportedError(
-          level,
-          "the session has no model to set a level on",
-        );
-      const selection: ChatModelSelection = {
-        model: { provider: model.provider, id: model.id },
-        level,
-      };
-      this.cancelInitialSelection(subject.sessionId);
-      this.#pendingMemoryFor(control, driver, selection, true);
-      if (driver.prepareSelection !== undefined)
-        await driver.prepareSelection(selection, { forDispatch: false });
-      if (control.selection === null || selectionKey(control.selection) !== selectionKey(selection))
-        control.selectionIssue = null;
-      control.selection = selection;
-      control.failedSelection = null;
-      this.#choices.setSelection(subject.sessionId, selection);
-      this.#publish(control);
-      if (driver.state.turn === "working" || this.#blocked(control)) {
-        if (driver.prepareSelection === undefined)
-          this.#refuseLevelOffline(control, selection.model, level);
-        return;
-      }
-      const issue = await this.#applySelection(control, selection, { strict: true });
-      if (issue !== null) throw issueError(issue);
+      const context = this.#turns.selectionContext(subject.sessionId, driver);
+      await this.#selections.setReasoning(context, registration, subject.kind, level);
     });
   }
 
@@ -784,941 +461,18 @@ export class ChatService {
     });
   }
 
-  /**
-   * The choice and queue a frontend starts with. The queue is published before the first event so
-   * a client that attaches during the rebuild sees the same server truth as one that was there.
-   */
-  #startTurns(driver: ChatDriver, request: ChatLaunchRequest, timeline: ChatTimeline): TurnControl {
-    const queue = this.#choices.queue(request.sessionId).map((entry) => {
-      const status =
-        entry.status === "uncertain-idle"
-          ? "uncertain"
-          : entry.status === "accepted-idle"
-            ? "boundary-unknown"
-            : entry.status;
-      if (status !== entry.status)
-        this.#choices.setQueueStatus(request.sessionId, entry.id, status);
-      return Object.assign({}, entry, { status });
-    });
-    const control: TurnControl = {
-      driver,
-      sessionId: request.sessionId,
-      scope: { kind: request.kind, profileId: request.profileId ?? null },
-      selection: this.#choices.selection(request.sessionId),
-      selectionIssue: null,
-      queue,
-      ready: false,
-      lastTurn: driver.state.turn,
-      offerSignature: offerSignatureOf(driver.state),
-      offerLoading: false,
-      driveQueued: false,
-      driveAgain: false,
-      attempt: null,
-      attemptToken: 0,
-      initialPending:
-        request.prompt !== null || this.#registry[request.kind]?.requiresPreparationSignal === true,
-      resumed: request.how === "resume",
-      initialModel: request.model,
-      initialProvider: request.provider,
-      expectedModel: request.expectedModel,
-      server: request.server,
-      orderedTurnBoundaries: this.#registry[request.kind]?.orderedTurnBoundaries === true,
-      recoveryQueued: false,
-      recoveryAgain: false,
-      failedSelection: null,
-      unsubscribe: () => undefined,
-    };
-    this.#turns.set(request.sessionId, control);
-    // A fresh session has nothing to publish; writing the empty defaults would be an event that
-    // says nothing and would move the timeline off its reserved start before the driver starts.
-    if (control.selection !== null || control.queue.length > 0) {
-      this.#publish(control);
-      this.#surfaceStopped(control);
-    }
-    control.unsubscribe = timeline.observeState((state) => this.#observed(control, state));
-    return control;
-  }
-
-  #control(sessionId: string, driver: ChatDriver): TurnControl {
-    const control = this.#turns.get(sessionId);
-    if (control === undefined || control.driver !== driver)
-      throw new ChatUnavailableError("the chat frontend was replaced", "exited");
-    return control;
-  }
-
-  /**
-   * Writes the server-owned part of the state. The driver's own `model`/`reasoning` stay its
-   * confirmed facts; this is only the later-turn choice and the queue. A closed timeline takes no
-   * more events: the frontend is gone and the next launch publishes from the store.
-   */
-  #publish(control: TurnControl): void {
-    if (control.driver.timeline.closed) return;
-    control.driver.timeline.setState({
-      selection: control.selection,
-      selectionIssue: control.selectionIssue,
-      queue: control.queue.filter((entry) => entry.status !== "completed"),
-      followUp: control.queue
-        .filter((entry) => entry.status === "queued")
-        .map((entry) => entry.text),
-    });
-  }
-
-  /**
-   * The turn boundary. A settled turn is the only one that runs the queue; a stopped, aborted or
-   * failed turn leaves its queued messages unsent, because the turn they were waiting for is not
-   * the one that would have run them. The driver's first model report is the other moment: it is
-   * when the stored selection can be applied and when messages a previous run left unsent are
-   * shown.
-   */
-  #observed(control: TurnControl, state: ChatSessionState): void {
-    const previous = control.lastTurn;
-    control.lastTurn = state.turn;
-    const attempt = control.attempt;
-    if (attempt !== null) {
-      if (state.turn === "error") attempt.failed = true;
-      if (state.turn === "working") attempt.sawWorking = true;
-      if (attempt.sawWorking && previous === "working" && state.turn === "settled") {
-        attempt.settled = true;
-      }
-    }
-    if (!control.ready && (state.models.length > 0 || state.model !== null)) {
-      control.ready = true;
-      if (state.turn !== "working") this.#scheduleDrive(control);
-    }
-    // Loading is not a new offer: counting it would make selection validation start another
-    // refresh indefinitely. A completed refresh still retries a choice refused while it loaded.
-    if (state.modelsStatus === "loading" || state.reasoningStatus === "loading") {
-      control.offerLoading = true;
-    } else {
-      const offer = offerSignatureOf(state);
-      const retryUnconfirmed =
-        control.offerLoading && control.selectionIssue?.reason === "unconfirmed";
-      control.offerLoading = false;
-      if (offer !== control.offerSignature || retryUnconfirmed) {
-        control.offerSignature = offer;
-        control.failedSelection = null;
-        if (control.ready && state.turn !== "working") this.#scheduleDrive(control);
-      }
-    }
-    if (previous !== "working" || state.turn === "working") return;
-    if (state.turn === "settled") this.#scheduleDrive(control);
-    else if (attempt?.nativeBoundary !== "pending") this.#haltQueue(control, { surface: true });
-  }
-
-  #scheduleDrive(control: TurnControl): void {
-    if (control.driveQueued) {
-      control.driveAgain = true;
-      return;
-    }
-    control.driveQueued = true;
-    void this.#serialize(control, () => this.#drive(control))
-      .catch((error: unknown) => {
-        if (control.driver.closed) return;
-        this.#surfaceError(
-          control,
-          "chat:selection",
-          `The next turn could not start: ${messageOf(error)}`,
-        );
-      })
-      .finally(() => {
-        control.driveQueued = false;
-        if (!control.driveAgain) return;
-        control.driveAgain = false;
-        this.#scheduleDrive(control);
-      });
-  }
-
   /** The same serial queue as a client mutation, so a boundary cannot race a send or a choice. */
-  #serialize<T>(control: TurnControl, job: () => Promise<T>): Promise<T> {
-    let queue = this.#mutations.get(control.driver);
+  #serialize<T>(sessionId: string, driver: ChatDriver, job: () => Promise<T>): Promise<T> {
+    let queue = this.#mutations.get(driver);
     if (!queue) {
       queue = new SerialQueue();
-      this.#mutations.set(control.driver, queue);
+      this.#mutations.set(driver, queue);
     }
     return queue.run(async () => {
-      if (this.#drivers.get(control.sessionId) !== control.driver || control.driver.closed)
+      if (this.#drivers.get(sessionId) !== driver || driver.closed)
         throw new ChatUnavailableError("the chat frontend was replaced", "exited");
       return job();
     });
-  }
-
-  /** A receipt and a turn boundary are independent: neither alone releases a later turn. */
-  async #drive(control: TurnControl): Promise<void> {
-    const driver = control.driver;
-    this.#releaseBoundaryAttempt(control);
-    if (driver.closed || driver.state.turn === "working" || this.#blocked(control)) return;
-    const head = control.queue.find((entry) => entry.status === "queued");
-    if (head !== undefined) {
-      await this.#runQueued(control, head);
-      return;
-    }
-    const selection = control.selection;
-    if (selection === null) return;
-    const key = selectionKey(selection);
-    if (control.failedSelection === key) return;
-    try {
-      const issue = await this.#applySelection(control, selection, { strict: false });
-      if (issue === null) {
-        control.failedSelection = null;
-        return;
-      }
-      // Nothing is sent at a boundary with no message; the state carries the reason and a send
-      // refuses until the level is chosen again or a fresh report offers it.
-      control.failedSelection = key;
-    } catch (error) {
-      control.failedSelection = key;
-      if (driver.closed) return;
-      this.#surfaceError(
-        control,
-        "chat:selection",
-        `The selected model or thinking level could not be applied: ${messageOf(error)}`,
-      );
-    }
-  }
-
-  /**
-   * Ends the attempt a turn boundary proves is finished, and says whether it did. `false` means
-   * the evidence is not there yet: the receipt is unconfirmed, or the driver's whole-turn answer
-   * has not arrived, and its message may still be the writer of a turn that is not over.
-   */
-  #releaseBoundaryAttempt(control: TurnControl): boolean {
-    const attempt = control.attempt;
-    if (
-      attempt === null ||
-      attempt.delivery !== "accepted" ||
-      !(
-        (control.orderedTurnBoundaries && attempt.settled) ||
-        attempt.nativeBoundary === "settled" ||
-        attempt.nativeBoundary === "aborted"
-      )
-    )
-      return false;
-    this.#settleAttempt(control, attempt);
-    if (attempt.id === initialId(control.sessionId))
-      this.#setQueueStatus(control, attempt.id, "completed");
-    else this.#removeQueued(control, attempt.id);
-    if (attempt.nativeBoundary === "aborted" || attempt.failed)
-      this.#haltQueue(control, { surface: true });
-    return true;
-  }
-
-  async #runQueued(control: TurnControl, entry: ChatQueuedMessage): Promise<void> {
-    const driver = control.driver;
-    let issue: ChatSelectionIssue | null;
-    try {
-      issue = await this.#applySelection(control, entry.selection, {
-        strict: false,
-        forDispatch: true,
-      });
-    } catch (error) {
-      this.#setQueueStatus(control, entry.id, "undelivered");
-      this.#haltQueue(control, {
-        surface: true,
-        reason: `the queued turn could not start: ${messageOf(error)}`,
-      });
-      this.#surfaceQueued(
-        control,
-        entry.id,
-        `the queued turn could not start: ${messageOf(error)}`,
-      );
-      if (error instanceof ChatVariantUnconfirmedError)
-        this.#surfaceVariantFailure(control, entry.id, error.variant, "unconfirmed");
-      return;
-    }
-    if (issue !== null) {
-      // The captured level is part of what the user queued; substituting another one would run
-      // words they did not choose on it.
-      this.#setQueueStatus(control, entry.id, "undelivered");
-      this.#haltQueue(control, { surface: true, reason: mentionOf(issue) });
-      this.#surfaceQueued(control, entry.id, mentionOf(issue));
-      if (issue.variant !== undefined)
-        this.#surfaceVariantFailure(control, entry.id, issue.variant, issue.reason);
-      return;
-    }
-    if (this.#blocked(control) || driver.state.turn === "working") return;
-    if (driver.closed || this.#drivers.get(control.sessionId) !== driver) {
-      // The send was never attempted, so this is not an uncertain delivery.
-      this.#setQueueStatus(control, entry.id, "undelivered");
-      return;
-    }
-    this.#dispatch(control, entry);
-  }
-
-  #dispatch(control: TurnControl, entry: ChatQueuedMessage): string {
-    const driver = control.driver;
-    this.#setQueueStatus(control, entry.id, "sending");
-    const attempt: DispatchAttempt = {
-      id: entry.id,
-      token: ++control.attemptToken,
-      delivery: "pending",
-      sawWorking: false,
-      settled: false,
-      nativeBoundary: "none",
-      boundary: null,
-      failed: false,
-    };
-    control.attempt = attempt;
-    // The guard must exist before `send`: some drivers report working synchronously.
-    let receipt: ChatSendReceipt;
-    try {
-      receipt = driver.send(entry.text, "prompt", entry.selection);
-    } catch (error) {
-      this.#settleAttempt(control, attempt);
-      this.#setQueueStatus(control, entry.id, "undelivered");
-      this.#surfaceQueued(control, entry.id, `the message could not be sent: ${messageOf(error)}`);
-      // Certainly unsent, so the entries behind it are still runnable.
-      if (!driver.closed) this.#scheduleDrive(control);
-      throw error;
-    }
-    if (receipt.boundary !== undefined) {
-      attempt.nativeBoundary = "pending";
-      attempt.boundary = receipt.boundary;
-      void receipt.boundary.then((boundary) => {
-        if (this.#turns.get(control.sessionId) !== control || control.attempt !== attempt) return;
-        // A correlated native boundary names this prompt and proves delivery even if its transport
-        // receipt was lost. Never infer the same from an uncorrelated session state.
-        if (attempt.delivery === "unknown") {
-          attempt.delivery = "accepted";
-          this.#setQueueStatus(control, attempt.id, "accepted");
-          control.driver.timeline.put({
-            kind: "notice",
-            id: `chat:queue:${attempt.id}`,
-            text: "The agent later confirmed this message and its turn boundary.",
-          });
-        }
-        attempt.nativeBoundary = boundary;
-        this.#scheduleDrive(control);
-      });
-    }
-    // Waiting here would prevent a steer or a later selection from reaching the service.
-    void receipt.outcome.then(
-      (failure) => {
-        if (
-          failure instanceof ChatRefusalError &&
-          this.#turns.get(control.sessionId) !== control &&
-          this.#choices
-            .queue(control.sessionId)
-            .some((candidate) => candidate.id === attempt.id && candidate.status === "uncertain")
-        ) {
-          const current = this.#turns.get(control.sessionId);
-          if (current === undefined)
-            this.#choices.setQueueStatus(control.sessionId, attempt.id, "undelivered");
-          else this.#setQueueStatus(current, attempt.id, "undelivered");
-        }
-        this.#queuedOutcome(control, attempt, failure);
-      },
-      (error: unknown) => {
-        this.#queuedOutcome(
-          control,
-          attempt,
-          error instanceof Error ? error : new Error("The message outcome is unknown."),
-        );
-      },
-    );
-    return receipt.id;
-  }
-
-  /**
-   * Ends the attempt if it is still the current one, and says whether it was. A receipt carries its
-   * own attempt, not only a row id: an answer for an attempt a stop, an abort or a newer dispatch
-   * already ended must leave the newer attempt's guard alone.
-   */
-  #settleAttempt(control: TurnControl, attempt: DispatchAttempt): boolean {
-    if (control.attempt?.token !== attempt.token) return false;
-    control.attempt = null;
-    return true;
-  }
-
-  /**
-   * Applies one queued attempt's delivery outcome after the pass that sent it released the queue.
-   * An attempt a stop, abort or exit already ended keeps its status: a late answer cannot turn an
-   * uncertain attempt into a sent one, nor surface a second failure beside the one already shown.
-   */
-  #queuedOutcome(control: TurnControl, attempt: DispatchAttempt, failure: Error | null): void {
-    if (this.#turns.get(control.sessionId) !== control) return;
-    if (control.attempt?.token !== attempt.token) return;
-    const entry = control.queue.find((candidate) => candidate.id === attempt.id);
-    if (entry === undefined || entry.status !== "sending") return;
-    if (failure === null) {
-      // The driver reported the agent took the message. That is at-most-once from Corral's side: a
-      // crash after this point cannot be told apart from a turn the agent ran, so it is never
-      // resent.
-      attempt.delivery = "accepted";
-      const status =
-        control.orderedTurnBoundaries || attempt.nativeBoundary !== "none"
-          ? "accepted"
-          : "boundary-unverified";
-      this.#setQueueStatus(control, attempt.id, status);
-      if (status === "boundary-unverified") this.#surfaceQueued(control, attempt.id);
-      if (!control.driver.closed) this.#scheduleDrive(control);
-      return;
-    }
-    if (attempt.nativeBoundary === "settled" || attempt.nativeBoundary === "aborted") {
-      attempt.delivery = "accepted";
-      this.#setQueueStatus(control, attempt.id, "accepted");
-      if (!control.driver.closed) this.#scheduleDrive(control);
-      return;
-    }
-    // A typed refusal is the agent saying no; anything else may already have reached it. Neither
-    // is resent, and the text stays in the queue.
-    const status: ChatQueueStatus =
-      failure instanceof ChatRefusalError ? "undelivered" : "uncertain";
-    if (status === "undelivered") this.#settleAttempt(control, attempt);
-    else attempt.delivery = "unknown";
-    this.#setQueueStatus(control, attempt.id, status);
-    this.#surfaceQueued(control, attempt.id, `the message was not accepted: ${messageOf(failure)}`);
-    if (status === "undelivered" && !control.driver.closed) this.#scheduleDrive(control);
-  }
-
-  #blocked(control: TurnControl): boolean {
-    return (
-      control.initialPending ||
-      control.attempt !== null ||
-      (control.scope.kind === "opencode" &&
-        control.server !== undefined &&
-        this.#unknownModelWrites.get(control.sessionId) === control.server) ||
-      control.queue.some(
-        (entry) =>
-          entry.status === "uncertain" ||
-          entry.status === "boundary-unknown" ||
-          entry.status === "boundary-unverified",
-      )
-    );
-  }
-
-  /**
-   * What a new prompt or queued row captures: the session's explicit choice, or the model the live
-   * frontend confirmed.
-   */
-  #entrySelection(control: TurnControl): ChatModelSelection | null {
-    if (control.selection !== null) return control.selection;
-    return appliedSelection(control.driver);
-  }
-
-  #createEntry(
-    control: TurnControl,
-    text: string,
-    options: {
-      id?: string;
-      first?: boolean;
-      selection?: ChatModelSelection | null;
-      status?: "queued" | "undelivered";
-    } = {},
-  ): ChatQueuedMessage {
-    const entry: ChatQueuedMessage = {
-      id: options.id ?? `queued:${newId()}`,
-      text,
-      selection:
-        options.selection === undefined ? this.#entrySelection(control) : options.selection,
-      status: options.status ?? "queued",
-    };
-    if (options.first === true) this.#choices.enqueueFirst(control.sessionId, entry);
-    else this.#choices.enqueue(control.sessionId, entry);
-    control.queue = options.first === true ? [entry, ...control.queue] : [...control.queue, entry];
-    this.#publish(control);
-    return entry;
-  }
-
-  #initialPrompt(sessionId: string, text: string | null): void {
-    const control = this.#turns.get(sessionId);
-    if (control === undefined || !control.initialPending) return;
-    void this.#serialize(control, async () => {
-      await this.#recoverIdle(control);
-      if (
-        !control.resumed &&
-        control.expectedModel !== undefined &&
-        control.selection === null &&
-        !sameModelRef(control.driver.state.model, control.expectedModel)
-      ) {
-        control.initialPending = false;
-        control.selection = { model: control.expectedModel, level: null };
-        this.#choices.setSelection(sessionId, control.selection);
-        this.#publish(control);
-        if (text !== null) {
-          const entry = this.#createEntry(control, text, {
-            id: initialId(sessionId),
-            first: true,
-          });
-          this.#setQueueStatus(control, entry.id, "undelivered");
-          this.#surfaceQueued(control, entry.id, "the selected model was not confirmed");
-        } else {
-          this.#surfaceError(
-            control,
-            "chat:initial-model",
-            "The selected model was not confirmed. Choose a model and thinking level before sending.",
-          );
-        }
-        return;
-      }
-      this.#restoreInitialLevel(control);
-      control.initialPending = false;
-      if (text === null) {
-        this.#scheduleDrive(control);
-        return;
-      }
-      // Only a prompt this chat frontend already recorded is withheld. A resume alone is not
-      // evidence of delivery: no entry here means the prompt never got through.
-      if (control.queue.some((entry) => entry.id === initialId(sessionId))) {
-        this.#surfaceError(
-          control,
-          "chat:initial-prompt",
-          `The initial prompt was not sent again because its earlier delivery cannot be ruled out: ${text}`,
-        );
-        this.#scheduleDrive(control);
-        return;
-      }
-      if (control.scope.kind === "opencode") {
-        // A newly configured native launch is not a Chat model choice. Capturing the reported
-        // native model as one would make dispatch depend on a catalog and could overwrite a later
-        // native variant. Stored selections and explicit launch choices still require validation.
-        const nativeLaunch =
-          !control.resumed && control.expectedModel === undefined && control.selection === null;
-        this.#createEntry(control, text, {
-          id: initialId(sessionId),
-          first: true,
-          ...(nativeLaunch ? { selection: null } : {}),
-        });
-        this.#scheduleDrive(control);
-        return;
-      }
-      if (this.#blocked(control) || control.driver.state.turn === "working") {
-        this.#surfaceError(
-          control,
-          "chat:initial-prompt",
-          `The initial prompt was not sent because an earlier turn is unconfirmed: ${text}`,
-        );
-        return;
-      }
-      const issue = await this.#applySelection(control, control.selection, {
-        strict: false,
-        forDispatch: true,
-      });
-      if (issue !== null) throw issueError(issue);
-      if (this.#blocked(control) || control.driver.timeline.state.turn === "working")
-        throw turnUnconfirmed();
-      this.#dispatch(control, this.#createEntry(control, text, { id: initialId(sessionId) }));
-    }).catch((error: unknown) => {
-      this.#surfaceError(
-        control,
-        "chat:initial-prompt",
-        `The initial prompt was not sent: ${text} (${messageOf(error)})`,
-      );
-    });
-  }
-
-  #restoreInitialLevel(control: TurnControl): void {
-    if (
-      control.resumed ||
-      (control.scope.kind !== "pi" && control.scope.kind !== "claude") ||
-      control.selection !== null
-    )
-      return;
-    const state = control.driver.state;
-    const candidates =
-      control.initialModel === null
-        ? state.model === null
-          ? []
-          : [state.model]
-        : state.models.filter(
-            (model) =>
-              (control.initialProvider === null || model.provider === control.initialProvider) &&
-              (model.id === control.initialModel ||
-                `${model.provider}/${model.id}` === control.initialModel),
-          );
-    if (candidates.length !== 1) return;
-    const model = candidates[0]!;
-    const level = this.#choices.rememberedLevel(control.scope, model);
-    if (level === null || this.#levelOffer(control.driver, model, level) !== "offered") return;
-    const selection = { model: { provider: model.provider, id: model.id }, level };
-    control.selection = selection;
-    this.#choices.setSelection(control.sessionId, selection);
-    this.#publish(control);
-  }
-
-  #scheduleRecovery(sessionId: string): void {
-    const control = this.#turns.get(sessionId);
-    if (control === undefined || !control.resumed || control.driver.recoverIdle === undefined)
-      return;
-    if (control.recoveryQueued) {
-      control.recoveryAgain = true;
-      return;
-    }
-    control.recoveryQueued = true;
-    void this.#serialize(control, async () => {
-      await this.#recoverIdle(control);
-      if (!control.initialPending) this.#scheduleDrive(control);
-    })
-      .catch(() => undefined)
-      .finally(() => {
-        control.recoveryQueued = false;
-        if (!control.recoveryAgain) return;
-        control.recoveryAgain = false;
-        this.#scheduleRecovery(sessionId);
-      });
-  }
-
-  async #recoverIdle(control: TurnControl): Promise<void> {
-    if (
-      !control.resumed ||
-      control.attempt !== null ||
-      control.driver.recoverIdle === undefined ||
-      !control.queue.some(
-        (entry) =>
-          entry.status === "uncertain" ||
-          entry.status === "boundary-unknown" ||
-          entry.status === "boundary-unverified",
-      ) ||
-      !(await control.driver.recoverIdle()) ||
-      control.driver.closed
-    )
-      return;
-    for (const entry of control.queue) {
-      if (entry.status === "uncertain") this.#setQueueStatus(control, entry.id, "uncertain-idle");
-      else if (entry.status === "boundary-unknown" || entry.status === "boundary-unverified")
-        this.#setQueueStatus(control, entry.id, "accepted-idle");
-      else continue;
-      this.#surfaceQueued(control, entry.id);
-    }
-  }
-
-  /**
-   * Applies a model and level to the live driver and reports the level it could not confirm.
-   * `strict` is the caller's own explicit choice: its level is attempted and a refusal is reported
-   * even though the model may already have changed. A deferred or remembered level is only applied
-   * when a fresh report offers it; a skipped level stays in the selection and in the memory, is
-   * never substituted, and is returned as the issue the caller must decide about.
-   */
-  async #applySelection(
-    control: TurnControl,
-    selection: ChatModelSelection | null,
-    options: { strict: boolean; forDispatch?: boolean },
-  ): Promise<ChatSelectionIssue | null> {
-    if (selection === null) {
-      if (control.selection === null) this.#setSelectionIssue(control, null);
-      return null;
-    }
-    const driver = control.driver;
-    if (driver.closed) throw new ChatUnavailableError("the chat frontend was stopped", "exited");
-    // A queued entry may capture another model and level than the composer's selection; its
-    // failure must not be published as the composer's issue.
-    const records =
-      control.selection !== null && selectionKey(control.selection) === selectionKey(selection);
-    const record = (issue: ChatSelectionIssue | null) => {
-      if (records) this.#setSelectionIssue(control, issue);
-    };
-    if (driver.prepareSelection !== undefined) {
-      try {
-        await driver.prepareSelection(selection, { forDispatch: options.forDispatch === true });
-        record(null);
-        return null;
-      } catch (error) {
-        if (error instanceof ChatReasoningUnsupportedError && selection.level !== null) {
-          const issue: ChatSelectionIssue = { level: selection.level, reason: "unavailable" };
-          record(issue);
-          if (!options.strict) return issue;
-        }
-        if (
-          error instanceof ChatVariantUnsupportedError &&
-          selection.variant !== undefined &&
-          selection.variant.kind === "named"
-        ) {
-          const issue: ChatSelectionIssue = {
-            variant: selection.variant.name,
-            reason: "unavailable",
-          };
-          record(issue);
-          if (!options.strict) return issue;
-        }
-        if (error instanceof ChatUnavailableError) {
-          if (selection.level !== null) record({ level: selection.level, reason: "unconfirmed" });
-          else if (selection.variant?.kind === "named")
-            record({ variant: selection.variant.name, reason: "unconfirmed" });
-        }
-        throw error;
-      }
-    }
-    if (selection.variant !== undefined) {
-      const name = selection.variant.kind === "default" ? "Default" : selection.variant.name;
-      record({ variant: name, reason: "unavailable" });
-      throw new ChatVariantUnsupportedError(
-        name,
-        `the ${control.scope.kind} agent does not change variants in this build`,
-      );
-    }
-    const switched = !sameModelRef(driver.state.model, selection.model);
-    const { level } = selection;
-    if (level !== null) driver.timeline.setState({ modelSelectionPending: true });
-    try {
-      if (switched) await driver.setModel(selection.model);
-      if (driver.closed) throw new ChatUnavailableError("the chat frontend was stopped", "exited");
-      if (!sameModelRef(driver.state.model, selection.model))
-        throw new ChatModelUnsupportedError(
-          selection.model,
-          "the selected model was not confirmed",
-        );
-      if (level === null) {
-        // An absent choice is not a request to reset the agent's current setting.
-        record(null);
-        return null;
-      }
-      const offer = this.#levelOffer(driver, selection.model, level);
-      if (!options.strict && offer !== "offered") {
-        const issue: ChatSelectionIssue = {
-          level,
-          reason: offer === "removed" ? "unavailable" : "unconfirmed",
-        };
-        record(issue);
-        return issue;
-      }
-      try {
-        if (driver.closed)
-          throw new ChatUnavailableError("the chat frontend was stopped", "exited");
-        if (driver.state.reasoning !== level) await driver.setReasoning(level);
-      } catch (error) {
-        // The model switch was accepted; only its level was refused. A failed switch stays a
-        // failure of the model, not a partial result.
-        record({ level, reason: "unavailable" });
-        if (switched) throw new ChatModelLevelError(selection.model, level);
-        throw error;
-      }
-      if (driver.closed) throw new ChatUnavailableError("the chat frontend was stopped", "exited");
-      // A driver that answers without moving the level did not apply it; claiming otherwise would
-      // be the silent deliver-on-another-level case this state exists to prevent.
-      if (driver.state.reasoning !== level) {
-        const issue: ChatSelectionIssue = { level, reason: "unavailable" };
-        record(issue);
-        throw new ChatReasoningUnsupportedError(level, mentionOf(issue));
-      }
-      this.#confirmMemory(control, selection);
-      record(null);
-      return null;
-    } finally {
-      if (level !== null && !driver.closed)
-        driver.timeline.setState({ modelSelectionPending: false });
-    }
-  }
-
-  /**
-   * Whether the live report offers the level. Freshness is checked before the level's presence: a
-   * list that is still loading or whose refresh failed is not a fresh report, so a cached level
-   * still in it is no evidence the model takes it — and a failure is not evidence of removal
-   * either. Only a fresh list decides `offered`/`removed`. A driver with no separate level query
-   * leaves the status unset; its model report is the one it has.
-   *
-   * Another model's list is the catalog's report, not the live query the running model has, and a
-   * switch re-reads it before the level is applied, so it decides only whether to try.
-   */
-  #levelOffer(driver: ChatDriver, model: ChatModelRef, level: string): LevelOffer {
-    const status = driver.state.reasoningStatus;
-    if (status === "loading" || status === "error") return "unconfirmed";
-    if (sameModelRef(driver.state.model, model)) {
-      return driver.state.reasoningLevels.includes(level) ? "offered" : "removed";
-    }
-    const levels = driver.state.models.find((candidate) =>
-      sameModelRef(candidate, model),
-    )?.reasoningLevels;
-    if (levels === undefined) return "unconfirmed";
-    return levels.includes(level) ? "offered" : "removed";
-  }
-
-  /** Records the unconfirmed part of the selection; publishing only when it changed. */
-  #setSelectionIssue(control: TurnControl, issue: ChatSelectionIssue | null): void {
-    const current = control.selectionIssue;
-    if (
-      current?.level === issue?.level &&
-      current?.variant === issue?.variant &&
-      current?.reason === issue?.reason
-    )
-      return;
-    control.selectionIssue = issue;
-    this.#publish(control);
-  }
-
-  /**
-   * Refuses an explicit level while a turn runs: nothing can be attempted under it, and a level the
-   * current report does not offer would otherwise wait silently for a boundary that cannot apply
-   * it.
-   */
-  #refuseLevelOffline(control: TurnControl, model: ChatModelRef, level: string): void {
-    const offer = this.#levelOffer(control.driver, model, level);
-    if (offer === "offered") return;
-    const issue: ChatSelectionIssue = {
-      level,
-      reason: offer === "removed" ? "unavailable" : "unconfirmed",
-    };
-    this.#setSelectionIssue(control, issue);
-    throw new ChatReasoningUnsupportedError(level, mentionOf(issue));
-  }
-
-  #refuseVariantOffline(
-    control: TurnControl,
-    model: ChatModelRef,
-    variant: ChatVariantChoice,
-  ): void {
-    const name = variant.kind === "default" ? "Default" : variant.name;
-    const entry = control.driver.state.models.find((candidate) => sameModelRef(candidate, model));
-    const offered = variant.kind === "default" || entry?.variants?.includes(variant.name) === true;
-    if (offered) return;
-    const issue: ChatSelectionIssue = {
-      variant: name,
-      reason: entry?.variants === undefined ? "unconfirmed" : "unavailable",
-    };
-    this.#setSelectionIssue(control, issue);
-    throw new ChatVariantUnsupportedError(name, mentionOf(issue));
-  }
-
-  #enqueue(subject: ChatSubject, text: string): Promise<string> {
-    return this.#mutate(subject, async (driver) => {
-      const control = this.#control(subject.sessionId, driver);
-      // The queue stores the choice the message is meant to run on. A level the live driver has
-      // not confirmed is not that choice, so the message is refused instead of being queued with a
-      // value that would have to be substituted later.
-      if (control.selectionIssue !== null) throw issueError(control.selectionIssue);
-      const message: ChatQueuedMessage = {
-        id: `queued:${newId()}`,
-        text,
-        selection: this.#entrySelection(control),
-        status: "queued",
-      };
-      this.#choices.enqueue(subject.sessionId, message);
-      control.queue = [...control.queue, message];
-      this.#publish(control);
-      // An idle frontend has no turn to wait for: this entry is the next turn and starts now.
-      // A working one waits for the settled boundary.
-      if (driver.state.turn !== "working") this.#scheduleDrive(control);
-      return message.id;
-    });
-  }
-
-  #setQueueStatus(control: TurnControl, id: string, status: ChatQueueStatus): void {
-    this.#choices.setQueueStatus(control.sessionId, id, status);
-    control.queue = control.queue.map((entry) => (entry.id === id ? { ...entry, status } : entry));
-    this.#publish(control);
-  }
-
-  #removeQueued(control: TurnControl, id: string): void {
-    this.#choices.removeQueued(control.sessionId, id);
-    control.queue = control.queue.filter((entry) => entry.id !== id);
-    this.#publish(control);
-  }
-
-  /**
-   * Ends every queued turn this frontend will not run: a stop, an abort, a failed turn, or a queue
-   * entry whose model or level could not be applied. Nothing is deleted, so the text and its
-   * captured selection survive for the user; nothing is retried, so a duplicate send cannot happen.
-   * A `sending` entry is one whose attempt already left the server, so it becomes `uncertain`.
-   */
-  #haltQueue(
-    control: TurnControl,
-    options: { surface: boolean; reason?: string; preserveAttempt?: boolean },
-  ): void {
-    // Whatever attempt was in flight is ended by this halt: its answer, arriving later, belongs to
-    // an attempt the queue no longer waits on and must not release a newer one.
-    const preserved = options.preserveAttempt ? control.attempt?.id : undefined;
-    if (!options.preserveAttempt) control.attempt = null;
-    const halted = control.queue.filter(
-      (entry) =>
-        entry.id !== preserved &&
-        (entry.status === "queued" || entry.status === "sending" || entry.status === "accepted"),
-    );
-    if (halted.length === 0) return;
-    control.queue = control.queue.map((entry) => {
-      if (entry.id === preserved) return entry;
-      if (entry.status === "queued") return { ...entry, status: "undelivered" };
-      if (entry.status === "sending") return { ...entry, status: "uncertain" };
-      if (entry.status === "accepted") return { ...entry, status: "boundary-unknown" };
-      return entry;
-    });
-    for (const entry of control.queue) {
-      if (!halted.some((pending) => pending.id === entry.id)) continue;
-      this.#choices.setQueueStatus(control.sessionId, entry.id, entry.status);
-    }
-    this.#publish(control);
-    if (!options.surface) return;
-    for (const entry of control.queue) {
-      if (halted.some((pending) => pending.id === entry.id))
-        this.#surfaceEntry(control, entry, options.reason);
-    }
-  }
-
-  /** A message a previous run left unsent is shown once the rebuilt transcript is there. */
-  #surfaceStopped(control: TurnControl): void {
-    for (const entry of control.queue) {
-      if (
-        entry.status === "undelivered" ||
-        entry.status === "uncertain" ||
-        entry.status === "boundary-unknown" ||
-        entry.status === "boundary-unverified" ||
-        entry.status === "uncertain-idle" ||
-        entry.status === "accepted-idle"
-      )
-        this.#surfaceEntry(control, entry);
-    }
-  }
-
-  /** Surfaces one queue entry by id, after a status change that the caller already made. */
-  #surfaceQueued(control: TurnControl, id: string, reason?: string): void {
-    const entry = control.queue.find((candidate) => candidate.id === id);
-    if (entry !== undefined) this.#surfaceEntry(control, entry, reason);
-  }
-
-  #surfaceVariantFailure(
-    control: TurnControl,
-    id: string,
-    variant: string,
-    reason: "unconfirmed" | "unavailable",
-  ): void {
-    if (control.driver.timeline.closed) return;
-    control.driver.timeline.put({
-      kind: "error",
-      id: `chat:queue:${id}`,
-      text: chatVariantMessageFailure(variant, reason),
-    });
-  }
-
-  #recordVariantRefusal(
-    control: TurnControl,
-    text: string,
-    variant: string,
-    reason: "unconfirmed" | "unavailable",
-  ): void {
-    const selection = control.selection;
-    if (
-      control.scope.kind !== "opencode" ||
-      selection?.variant?.kind !== "named" ||
-      selection.variant.name !== variant ||
-      control.driver.closed ||
-      this.#drivers.get(control.sessionId) !== control.driver
-    )
-      return;
-    const entry = this.#createEntry(control, text, { selection, status: "undelivered" });
-    this.#surfaceVariantFailure(control, entry.id, variant, reason);
-  }
-
-  #surfaceEntry(control: TurnControl, entry: ChatQueuedMessage, reason?: string): void {
-    if (control.driver.timeline.closed) return;
-    const recovery =
-      control.scope.kind === "pi"
-        ? " Stop and restart this session to check the reopened agent; this interrupts running work."
-        : "";
-    const text =
-      entry.status === "uncertain"
-        ? `This message may have reached the agent and was not sent again. Later turns are paused because its outcome is unknown.${recovery} ${entry.text}`
-        : entry.status === "uncertain-idle"
-          ? `The reopened agent reported idle. This message may have reached it and was not sent again; its outcome is unknown, and work it started may still have effects: ${entry.text}`
-          : entry.status === "accepted-idle"
-            ? `The reopened agent reported idle. This message was accepted, but how its earlier turn ended is unknown; work it started may still have effects: ${entry.text}`
-            : entry.status === "boundary-unknown"
-              ? `This message was accepted, but its turn boundary is unknown. Later turns are paused.${recovery} ${entry.text}`
-              : entry.status === "boundary-unverified"
-                ? `This message was accepted, but this agent's turn boundary cannot currently be confirmed. Later turns are paused.${recovery} ${entry.text}`
-                : `This queued message was not sent: ${entry.text}${reason === undefined ? "" : ` (${reason})`}`;
-    control.driver.timeline.put({ kind: "error", id: `chat:queue:${entry.id}`, text });
-  }
-
-  #surfaceError(control: TurnControl, id: string, text: string): void {
-    if (control.driver.timeline.closed) return;
-    control.driver.timeline.put({ kind: "error", id, text } satisfies ChatItem);
   }
 
   /**
@@ -1748,7 +502,7 @@ export class ChatService {
     throw new ChatUnavailableError(
       subject.state === "running"
         ? "the chat frontend is not running"
-        : "the chat frontend is not started; start the session to open it",
+        : "the chat frontend is not started; start the session to open it again",
       subject.state === "running" ? "exited" : "not-started",
     );
   }
@@ -1757,69 +511,4 @@ export class ChatService {
 /** A timer that cannot keep the process alive on its own; the work it bounds can. */
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, Math.max(1, ms)).unref());
-}
-
-function turnUnconfirmed(): ChatUnavailableError {
-  return new ChatUnavailableError(
-    "A previous turn may still be running or a native terminal is attached. Later turns are paused until the boundary can be confirmed.",
-    "turn-unconfirmed",
-  );
-}
-
-function initialId(sessionId: string): string {
-  return `initial:${sessionId}`;
-}
-
-/** What a live report says about one level: offered, freshly gone, or not yet confirmed. */
-type LevelOffer = "offered" | "removed" | "unconfirmed";
-
-/** The user-facing explanation of a selection part the live driver has not confirmed. */
-function mentionOf(issue: ChatSelectionIssue): string {
-  if (issue.variant !== undefined)
-    return issue.reason === "unavailable"
-      ? `the model no longer offers the variant "${issue.variant}"`
-      : `the variant "${issue.variant}" has not been confirmed by the running model`;
-  return issue.reason === "unavailable"
-    ? `the model no longer offers the thinking level "${issue.level}"`
-    : `the thinking level "${issue.level}" has not been confirmed by the running model`;
-}
-
-function issueError(issue: ChatSelectionIssue): Error {
-  if (issue.variant !== undefined)
-    return new ChatVariantUnsupportedError(issue.variant, mentionOf(issue));
-  return new ChatReasoningUnsupportedError(issue.level ?? "", mentionOf(issue));
-}
-
-function sameRemembered(left: ChatRememberedChoice, right: ChatRememberedChoice): boolean {
-  return left.level === right.level && variantKey(left.variant) === variantKey(right.variant);
-}
-
-/** The model and level reports whose change may make a skipped selection applicable again. */
-function offerSignatureOf(state: ChatSessionState): string {
-  const models = state.models
-    .map(
-      (model) =>
-        `${model.provider ?? ""}/${model.id}:${(model.reasoningLevels ?? []).join(",")}:${(model.variants ?? []).join(",")}`,
-    )
-    .join("|");
-  return [
-    state.model === null ? "" : `${state.model.provider ?? ""}/${state.model.id}`,
-    state.reasoningStatus ?? "",
-    state.reasoningLevels.join(","),
-    models,
-  ].join("#");
-}
-
-/**
- * The choice a queued message captures when the session has not made one: what the running
- * frontend has confirmed. `null` when the agent has reported no model, which is not a claim that
- * it runs one of Corral's.
- */
-function appliedSelection(driver: ChatDriver): ChatModelSelection | null {
-  const model = driver.state.model;
-  if (model === null) return null;
-  return {
-    model: { provider: model.provider, id: model.id },
-    level: driver.state.reasoning,
-  };
 }

@@ -1,0 +1,179 @@
+import { expect, test } from "vite-plus/test";
+import { MemoryChatChoices } from "./chat-choices.ts";
+import type { ChatDriver, ChatLaunchRequest, ChatSendReceipt } from "./chat-driver.ts";
+import { ChatSelectionManager } from "./chat-selection.ts";
+import { ChatTimeline } from "./timeline.ts";
+import { TurnQueue } from "./turn-queue.ts";
+import { SerialQueue } from "../tasks/serial-queue.ts";
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+function launchRequest(overrides: Partial<ChatLaunchRequest> = {}): ChatLaunchRequest {
+  return {
+    sessionId: "s1",
+    kind: "pi",
+    command: "pi",
+    cwd: "/tmp",
+    env: {},
+    model: null,
+    provider: null,
+    agentSessionId: "agent-1",
+    how: "start",
+    prompt: null,
+    onStatus: () => undefined,
+    onExit: () => undefined,
+    ...overrides,
+  };
+}
+
+function createHarness() {
+  const choices = new MemoryChatChoices();
+  const selections = new ChatSelectionManager(choices);
+  const serial = new SerialQueue();
+  let currentDriver: ChatDriver | undefined;
+  const queue = new TurnQueue({
+    choices,
+    selections,
+    boundaryWaitMs: 50,
+    serialize: (_sessionId, _driver, job) => serial.run(job),
+    isCurrentDriver: (_sessionId, driver) => currentDriver === driver,
+  });
+
+  const makeDriver = (
+    overrides: {
+      send?: (text: string) => ChatSendReceipt;
+      recoverIdle?: () => Promise<boolean>;
+    } = {},
+  ): ChatDriver => {
+    const timeline = new ChatTimeline();
+    const driver: ChatDriver = {
+      sessionId: "s1",
+      timeline,
+      get state() {
+        return timeline.state;
+      },
+      closed: false,
+      start: () => undefined,
+      stop: async () => undefined,
+      send: (text) => overrides.send?.(text) ?? { id: "m1", outcome: Promise.resolve(null) },
+      abort: async () => undefined,
+      respond: () => undefined,
+      setModel: async (model) => {
+        timeline.setState({ model: { provider: model.provider, id: model.id, name: model.id } });
+      },
+      setReasoning: async (level) => {
+        timeline.setState({ reasoning: level });
+      },
+      ...(overrides.recoverIdle ? { recoverIdle: overrides.recoverIdle } : {}),
+    };
+    currentDriver = driver;
+    return driver;
+  };
+
+  return { choices, selections, queue, makeDriver };
+}
+
+test("follow-ups wait for a settled boundary, dispatch in order, and remove completed rows", async () => {
+  const { choices, queue, makeDriver } = createHarness();
+  const sent: string[] = [];
+  const driver = makeDriver({
+    send: (text) => {
+      sent.push(text);
+      return { id: `m-${sent.length}`, outcome: Promise.resolve(null) };
+    },
+  });
+  queue.attach(driver, launchRequest(), driver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  driver.timeline.setState({
+    turn: "working",
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+
+  const firstId = queue.enqueue("s1", driver, "first follow-up");
+  const secondId = queue.enqueue("s1", driver, "second follow-up");
+  expect(sent).toEqual([]);
+  expect(queue.cancelQueued("s1", driver, secondId)).toEqual({ text: "second follow-up" });
+
+  // Settling the running turn dispatches the remaining queued message.
+  driver.timeline.setState({ turn: "settled" });
+  await expect.poll(() => sent).toEqual(["first follow-up"]);
+
+  // An in-flight entry cannot be cancelled once dispatched.
+  expect(queue.cancelQueued("s1", driver, firstId)).toEqual({ text: null });
+
+  // Completing the queued turn removes it from the durable queue.
+  driver.timeline.setState({ turn: "working" });
+  driver.timeline.setState({ turn: "settled" });
+  await expect.poll(() => choices.queue("s1")).toEqual([]);
+});
+
+test("detaching with an in-flight attempt marks it uncertain until resumed idle recovery clears it", async () => {
+  const { choices, queue, makeDriver } = createHarness();
+  const receipt = deferred<Error | null>();
+  const firstDriver = makeDriver({
+    send: () => ({ id: "m1", outcome: receipt.promise }),
+  });
+  queue.attach(firstDriver, launchRequest(), firstDriver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  firstDriver.timeline.setState({
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+
+  await queue.sendPrompt("s1", firstDriver, "in-flight prompt");
+  queue.detach("s1", firstDriver);
+  expect(choices.queue("s1").map((entry) => entry.status)).toEqual(["uncertain"]);
+
+  // On resume, later prompts stay blocked until recoverIdle confirms the reopened agent is idle.
+  let idle = false;
+  const resumedDriver = makeDriver({ recoverIdle: async () => idle });
+  queue.attach(resumedDriver, launchRequest({ how: "resume" }), resumedDriver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  await expect(queue.sendPrompt("s1", resumedDriver, "blocked")).rejects.toThrow(/paused/);
+
+  idle = true;
+  queue.scheduleRecovery("s1");
+  await expect
+    .poll(() => choices.queue("s1").map((entry) => entry.status))
+    .toEqual(["uncertain-idle"]);
+});
+
+test("a correlated native boundary proves delivery even after an unknown transport failure", async () => {
+  const { choices, queue, makeDriver } = createHarness();
+  const outcome = deferred<Error | null>();
+  const boundary = deferred<"settled" | "aborted">();
+  const driver = makeDriver({
+    send: () => ({ id: "m1", outcome: outcome.promise, boundary: boundary.promise }),
+  });
+  queue.attach(driver, launchRequest(), driver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: false,
+  });
+  driver.timeline.setState({
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+
+  await queue.sendPrompt("s1", driver, "prompt with lost receipt");
+  outcome.resolve(new Error("socket dropped"));
+  await expect.poll(() => choices.queue("s1").map((entry) => entry.status)).toEqual(["uncertain"]);
+
+  // The native boundary correlates to this prompt, confirming delivery and releasing the queue.
+  boundary.resolve("settled");
+  await expect.poll(() => choices.queue("s1")).toEqual([]);
+});
