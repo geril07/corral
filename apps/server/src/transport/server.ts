@@ -43,6 +43,7 @@ import {
   DEFAULT_CHAT_ATTACHMENT_LIMITS,
   type ChatAttachmentLimits,
 } from "../chat/chat-attachments.ts";
+import { ChatMaintenance, type ChatMaintenanceOptions } from "../chat/chat-maintenance.ts";
 import { DelegationManager } from "../chat/delegation-manager.ts";
 import type { ChatDriverRegistry, ChatTimeouts } from "../chat/chat-driver.ts";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
@@ -143,6 +144,8 @@ export function startServer(options: {
   pairRateLimit?: PairRateLimitOptions;
   /** Server-side upload caps; tests shrink them, production runs the defaults. */
   attachmentLimits?: Partial<ChatAttachmentLimits>;
+  /** Chat retention and SQLite maintenance; tests shorten the windows and interval. */
+  chatMaintenance?: Partial<Omit<ChatMaintenanceOptions, "dataDir" | "db">>;
   /**
    * Cross-origin access for the attachment routes. The browser test harness renders the app on
    * its own origin; production clients are served by this server and need no CORS. It never
@@ -234,6 +237,13 @@ export function startServer(options: {
     ...(options.chat === undefined ? {} : { timeouts: chatTimeouts }),
     ...(chatDrivers === undefined ? {} : { drivers: chatDrivers }),
     onWorkspaceChange: (sessionId) => changes.workspaceChanged(sessionId),
+  });
+  const chatMaintenance = new ChatMaintenance({
+    dataDir,
+    db: database,
+    // A live frontend may still hold the scope whose pre-rewind epoch it is showing.
+    retainScope: (scope) => chat.hasLiveFrontend(scope.sessionId),
+    ...options.chatMaintenance,
   });
   // One `opencode serve` for this run: both legs of an OpenCode session attach to it, so its
   // lifetime is the session service's, not one driver's (C1).
@@ -608,6 +618,7 @@ export function startServer(options: {
   let closing: Promise<void> | undefined;
   async function shutDown() {
     clearInterval(heartbeat);
+    chatMaintenance.close();
     config.close();
     modelPreferences.close();
     terminateAll(wss.clients);
@@ -627,6 +638,7 @@ export function startServer(options: {
       if (settled) return;
       settled = true;
       clearInterval(heartbeat);
+      chatMaintenance.close();
       config.close();
       modelPreferences.close();
       terminateAll(wss.clients);
@@ -652,6 +664,7 @@ export function startServer(options: {
       settled = true;
       agentOrigin = `http://127.0.0.1:${agentPort}`;
       sessions.restore();
+      chatMaintenance.start();
       resolve({
         url: `ws://${loopbackHost(options.host)}:${clientPort}`,
         agentUrl: agentOrigin,

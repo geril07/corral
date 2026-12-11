@@ -116,7 +116,10 @@ downloaded over authenticated HTTP on the client listener (the same access-token
 boundary as RPC), stored once per `sha256` under owner-only `0o700`/`0o600` paths, and carried as
 metadata-only `ChatAttachmentRef`s: `chat_items` never holds base64 bytes, and a blob is unlinked
 only when no remaining attachment row references it. A driver reads the confined blob at dispatch
-and forwards it in its provider's native form. A task's initial prompt must not
+and forwards it in its provider's native form. On startup and on a low-frequency timer the server
+garbage-collects attachment files no row references after a grace window and retired rewind rows
+past retention, and runs passive WAL checkpointing and FTS optimization so neither the database nor
+the blob directory grows without bound. A task's initial prompt must not
 be repeated on resume, which could cause the agent to redo work.
 `chat.search` reads an FTS5 index of the active user, assistant and tool rows, kept in sync with
 inserts, replacements and retirements and removed with its scope; `chat.fork` copies the active
