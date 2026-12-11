@@ -122,15 +122,15 @@ async function sendPrompt(seeded: Seeded, text: string): Promise<void> {
   await waitSettled(api, seeded.primary.id);
 }
 
-test("chat search jumps to a matching transcript row and highlights it", async () => {
+test("the one sidebar search jumps to a matching transcript row and highlights it", async () => {
   const seeded = await seedChat("Alpha");
   await sendPrompt(seeded, "zebrasearch first prompt");
   await sendPrompt(seeded, "zebrasearch second prompt");
   await renderApp(newClient(), [seeded.href]);
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
 
-  await page.getByRole("button", { name: /Search chats/ }).click();
-  const search = page.getByRole("combobox", { name: "Search chats" });
+  await page.getByRole("button", { name: "Search tasks and messages" }).click();
+  const search = page.getByRole("combobox", { name: "Search tasks and messages" });
   await expect.poll(() => document.activeElement === search.element()).toBe(true);
   await search.fill("zebrasearch first");
   await page.getByRole("option", { name: /zebrasearch first prompt/ }).click();
