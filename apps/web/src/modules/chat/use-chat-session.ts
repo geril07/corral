@@ -31,20 +31,29 @@ export interface ChatSessionHandle {
 }
 
 /**
- * Opens the chat store of the selected session while it is a running chat view, and closes it when
- * the selection changes. Nothing is opened for a stopped session: its pane is the stopped-session
- * view, and the store would only record a `CHAT_UNAVAILABLE(exited)` failure nobody reads.
+ * Opens the chat store of the selected chat session regardless of whether it is running or
+ * stopped, and closes it when the selection changes. While running it streams via `chat.watch`;
+ * while stopped or exited it loads persisted history via `chat.history` with zero provider
+ * launches, and switches seamlessly to live streaming if the session resumes.
  */
 export function useChatSession(
   client: CorralClient,
   session: Session | undefined,
 ): ChatSessionHandle | undefined {
-  const sessionId =
-    session?.view === "chat" && session.state === "running" ? session.id : undefined;
+  const sessionId = session?.view === "chat" && session.kind !== "shell" ? session.id : undefined;
+  const running = session?.state === "running";
+  const initialRunning = useRef(running);
+  initialRunning.current = running;
   const store = useMemo(
-    () => (sessionId === undefined ? undefined : client.openChat(sessionId)),
+    () =>
+      sessionId === undefined
+        ? undefined
+        : client.openChat(sessionId, { watch: initialRunning.current }),
     [client, sessionId],
   );
+  useEffect(() => {
+    store?.setWatching(running);
+  }, [store, running]);
   useEffect(() => () => store?.close(), [store]);
   const [pendingAborts, setPendingAborts] = useState<ReadonlySet<string>>(() => new Set());
   const abortPending = useRef(new Set<string>());

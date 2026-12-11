@@ -4,7 +4,7 @@ import type {
   ChatSessionState,
   ChatStreamMessage,
 } from "@corral/protocol/chat";
-import type { ChatUnavailableReason } from "@corral/protocol/rpc";
+import type { ChatHistoryOutput, ChatUnavailableReason } from "@corral/protocol/rpc";
 
 /** Why a chat stream stopped, when it did; `code` is the RPC error code or a client-side one. */
 export interface ChatFailure {
@@ -15,23 +15,32 @@ export interface ChatFailure {
   reason?: ChatUnavailableReason;
 }
 
-/** What a chat store holds: the session state, the timeline, and the sequence both are at. */
+/** What a chat store holds: the session state, the loaded items, pagination state, and stream cursor. */
 export interface ChatStoreSnapshot {
-  /** False until the first snapshot has been applied; the rest is empty until then. */
+  /** False until the first snapshot or history page has been applied; the rest is empty until then. */
   loaded: boolean;
-  /** The last sequence applied; `null` before the first snapshot. */
+  /** Scope generation token from the server; `null` before the first load. */
+  epoch: string | null;
+  /** The last live stream sequence applied; `null` before the first live snapshot. */
   sequence: number | null;
   state: ChatSessionState;
   items: readonly ChatItem[];
+  /** Whether older persisted items exist before `oldestSeq`. */
+  hasOlder: boolean;
+  /** Lowest persisted `seq` currently loaded, or `null` when empty. */
+  oldestSeq: number | null;
+  /** True while a backward `chat.history` fetch is in flight. */
+  loadingOlder: boolean;
   /** Why the last watch stopped, so a frozen view can say so; cleared when a watch is accepted or a message applies. */
   failure: ChatFailure | null;
-  /** True only after a message from the current watch attempt arrived; a reconnecting view is not live. */
+  /** True only after a message from the current watch attempt arrived; a reconnecting or cold view is not live. */
   live: boolean;
 }
 
 /** The chat of a session before anything has arrived: idle, no items. */
 export const initialChatSnapshot: ChatStoreSnapshot = {
   loaded: false,
+  epoch: null,
   sequence: null,
   state: {
     turn: "idle",
@@ -47,6 +56,9 @@ export const initialChatSnapshot: ChatStoreSnapshot = {
     context: null,
   },
   items: [],
+  hasOlder: false,
+  oldestSeq: null,
+  loadingOlder: false,
   failure: null,
   live: false,
 };
@@ -55,17 +67,90 @@ export const initialChatSnapshot: ChatStoreSnapshot = {
 export type ChatApply = { type: "applied"; snapshot: ChatStoreSnapshot } | { type: "resync" };
 
 /**
- * Applies one message of `chat.watch`. A snapshot replaces everything; an event must be the next
- * sequence, or the client cannot know what it missed and must ask for a snapshot again.
+ * Applies a `chat.history` page to the store snapshot.
+ * - `initial`: cold-open load of the latest tail page.
+ * - `older`: backward pagination prepend before `oldestSeq`, deduplicated by `item.id`.
+ */
+export function applyChatHistoryPage(
+  current: ChatStoreSnapshot,
+  page: ChatHistoryOutput,
+  mode: "initial" | "older",
+): ChatStoreSnapshot {
+  const pageItems = page.items.map((entry) => entry.item);
+  if (mode === "initial" || (current.epoch !== null && current.epoch !== page.epoch)) {
+    return {
+      ...current,
+      loaded: true,
+      epoch: page.epoch,
+      items: pageItems,
+      hasOlder: page.hasOlder,
+      oldestSeq: page.oldestSeq,
+      loadingOlder: false,
+      failure: null,
+    };
+  }
+  const existingIds = new Set(current.items.map((item) => item.id));
+  const prepended = pageItems.filter((item) => !existingIds.has(item.id));
+  const nextOldest =
+    page.oldestSeq === null
+      ? current.oldestSeq
+      : current.oldestSeq === null
+        ? page.oldestSeq
+        : Math.min(page.oldestSeq, current.oldestSeq);
+  return {
+    ...current,
+    loaded: true,
+    epoch: page.epoch,
+    items: prepended.length === 0 ? current.items : [...prepended, ...current.items],
+    hasOlder: page.hasOlder,
+    oldestSeq: nextOldest,
+    loadingOlder: false,
+    failure: null,
+  };
+}
+
+/**
+ * Applies one message of `chat.watch`. A snapshot replaces the tail (preserving any older pages
+ * already loaded within the same epoch); an event must be the next sequence, or the client cannot
+ * know what it missed and must ask for a snapshot again.
  */
 export function applyChatMessage(
   current: ChatStoreSnapshot,
   message: ChatStreamMessage,
 ): ChatApply {
   if (message.type === "snapshot") {
+    const snap = message.snapshot;
+    const tailItems = snap.items.map((entry) => entry.item);
+    const sameEpochWithOlder =
+      current.epoch === snap.epoch &&
+      current.oldestSeq !== null &&
+      snap.oldestSeq !== null &&
+      current.oldestSeq < snap.oldestSeq &&
+      current.items.length > 0;
+    let items: readonly ChatItem[] = tailItems;
+    let hasOlder = snap.hasOlder;
+    let oldestSeq = snap.oldestSeq;
+    if (sameEpochWithOlder) {
+      const tailIds = new Set(tailItems.map((item) => item.id));
+      const olderKept = current.items.filter((item) => !tailIds.has(item.id));
+      items = [...olderKept, ...tailItems];
+      hasOlder = current.hasOlder;
+      oldestSeq = current.oldestSeq;
+    }
     return {
       type: "applied",
-      snapshot: { loaded: true, failure: null, live: current.live, ...message.snapshot },
+      snapshot: {
+        loaded: true,
+        epoch: snap.epoch,
+        sequence: snap.sequence,
+        state: snap.state,
+        items,
+        hasOlder,
+        oldestSeq,
+        loadingOlder: current.loadingOlder,
+        failure: null,
+        live: current.live,
+      },
     };
   }
   if (!current.loaded || current.sequence === null || message.sequence !== current.sequence + 1) {
@@ -77,9 +162,9 @@ export function applyChatMessage(
     : {
         type: "applied",
         snapshot: {
+          ...current,
           loaded: true,
           failure: null,
-          live: current.live,
           sequence: message.sequence,
           state: applied.state,
           items: applied.items,

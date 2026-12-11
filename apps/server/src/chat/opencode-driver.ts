@@ -615,17 +615,23 @@ export class OpenCodeDriver implements ChatDriver {
         model: recordField(data, "model"),
         time: recordField(data, "time"),
       });
-      const [history, catalog] = await Promise.all([this.#history(session), this.#modelCatalog()]);
-      const list = history.messages;
+      const skipHistory = this.#request.hasPersistedHistory === true;
+      const [history, catalog] = await Promise.all([
+        skipHistory ? Promise.resolve(undefined) : this.#history(session),
+        this.#modelCatalog(),
+      ]);
+      const list = history?.messages ?? [];
       this.#projection.setModelWindows(catalog.windows);
       if (catalog.models.length > 0) this.timeline.setState({ models: catalog.models });
-      this.#projection.loadHistory(list);
-      if (history.truncated) {
-        this.timeline.put({
-          kind: "notice",
-          id: "notice:opencode-history",
-          text: "Earlier messages were not loaded: opencode did not finish returning the conversation history.",
-        });
+      if (!skipHistory && history !== undefined) {
+        this.#projection.loadHistory(list);
+        if (history.truncated) {
+          this.timeline.put({
+            kind: "notice",
+            id: "notice:opencode-history",
+            text: "Earlier messages were not loaded: opencode did not finish returning the conversation history.",
+          });
+        }
       }
       const permissions = await this.#json(
         "GET",
@@ -637,7 +643,10 @@ export class OpenCodeDriver implements ChatDriver {
       if (!this.#hydrated) this.#hydrated = true;
       this.#clearReadyTimer();
       this.#ready.resolve();
-      const last = lastIdleOf(list);
+      const last = skipHistory ? undefined : lastIdleOf(list);
+      if (skipHistory && this.timeline.state.turn === "idle") {
+        this.timeline.setState({ turn: "settled" });
+      }
       if (last === "failed") this.#report({ state: "error" });
       else if (last === "interrupted") this.#report({ state: "idle" });
       else if (isBusy(this.timeline.state.turn)) this.#report({ state: "working" });
@@ -659,11 +668,11 @@ export class OpenCodeDriver implements ChatDriver {
     if (this.#promptSent) return;
     this.#promptSent = true;
     const prompt = this.#request.prompt;
-    if (prompt === null) {
+    if (prompt === null || this.#request.hasPersistedHistory === true) {
       this.#request.sendInitialPrompt?.(null);
       return;
     }
-    if (this.timeline.snapshot().items.some((item) => item.kind === "user-message")) {
+    if (this.timeline.snapshot().items.some(({ item }) => item.kind === "user-message")) {
       this.#request.sendInitialPrompt?.(null);
       return;
     }

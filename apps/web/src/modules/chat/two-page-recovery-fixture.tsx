@@ -14,9 +14,13 @@ export function mountTwoPageFixture(element: HTMLElement, beforeReserve?: () => 
   const state = new Store<ChatStoreSnapshot>({
     loaded: true,
     live: true,
+    epoch: "test",
     sequence: 0,
     state: { ...IDLE_CHAT, terminalBinding: "A", externalInputRequired: false },
     items: [],
+    hasOlder: false,
+    oldestSeq: null,
+    loadingOlder: false,
     failure: null,
   });
   let count = 0;

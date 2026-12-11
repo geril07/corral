@@ -19,7 +19,7 @@ import { AGENTS } from "../agents/agents.ts";
 import { codexMcpArgs } from "../agents/codex.ts";
 import { openCodeServerArgs } from "../agents/opencode.ts";
 import type { ChatService } from "../chat/chat-service.ts";
-import { ChatLaunchError, type ChatSubject } from "../chat/chat-errors.ts";
+import { ChatLaunchError, ChatUnavailableError, type ChatSubject } from "../chat/chat-errors.ts";
 import type { OpenCodeServerAddress, OpenCodeServers } from "../chat/opencode-server.ts";
 import { OpenCodeTerminalActivity } from "../chat/opencode-terminal-activity.ts";
 import { OpenCodeTuiIdentity } from "../chat/opencode-tui-identity.ts";
@@ -579,10 +579,11 @@ export class SessionService {
       // Read before the delete: the foreign key takes the reference away with the row.
       const wasPrimary = this.#tasks.get(stored.taskId)?.primarySessionId === id;
       await this.#halt(id);
+      // Forget before deleting the session row so `chat_attachments` paths are read before CASCADE.
+      this.#chat.forget(id);
       this.#store.delete(id);
       this.#statuses.delete(id);
       this.#launchErrors.delete(id);
-      this.#chat.forget(id);
       this.#changes.notify();
       if (wasPrimary) this.#taskEvents.primarySessionRemoved();
     });
@@ -624,6 +625,67 @@ export class SessionService {
       view: stored.view,
       state: stored.state,
     };
+  }
+
+  /**
+   * Ensures a chat session has a live frontend ready to accept `chat.send`: if the session is
+   * `stopped` or `unresumable` (exited), transparently resumes it and waits for preparation before
+   * returning the running subject.
+   */
+  resumeChatForSend(id: string): Promise<ChatSubject | undefined> {
+    return this.#queue.run(async () => {
+      const stored = this.#store.get(id);
+      if (stored === undefined) return undefined;
+      this.#activate(stored.taskId);
+      if (stored.view !== "chat" || stored.kind === "shell") {
+        return {
+          sessionId: stored.id,
+          kind: stored.kind,
+          view: stored.view,
+          state: stored.state,
+        };
+      }
+      if (stored.state !== "running" || !this.#chat.hasLiveFrontend(id)) {
+        const previous = this.#live.get(id);
+        const exitedTerminal = previous?.terminalId ?? null;
+        if (previous?.chat) {
+          await this.#chat.stop(id);
+          await this.#openCodeServers.release(openCodeOwner("chat", id));
+        }
+        try {
+          await this.#launch(stored, { cols: 80, rows: 24 }, "resume", null);
+        } catch (error) {
+          const reason = launchFailureReason(error);
+          this.#tools?.revoke(stored.id);
+          this.#launchErrors.set(id, reason);
+          this.#changes.notify();
+          throw new ChatUnavailableError(reason, "exited");
+        }
+        if (exitedTerminal !== null) await this.#terminals.close(exitedTerminal);
+        this.#store.setState(id, "running");
+        this.#changes.notify();
+        try {
+          await this.#chat.waitReady(id);
+        } catch (error) {
+          throw new ChatUnavailableError(
+            error instanceof Error ? error.message : String(error),
+            "exited",
+          );
+        }
+        return {
+          sessionId: stored.id,
+          kind: stored.kind,
+          view: stored.view,
+          state: "running",
+        };
+      }
+      return {
+        sessionId: stored.id,
+        kind: stored.kind,
+        view: stored.view,
+        state: stored.state,
+      };
+    });
   }
 
   /** An agent's HTTP status report. Only the launch that got the token can report, and only while its process runs. */
@@ -765,10 +827,11 @@ export class SessionService {
       for (const stored of doomed) {
         // oxlint-disable-next-line no-await-in-loop -- processes are stopped one after the other
         await this.#halt(stored.id);
+        // Forget before deleting the session row so `chat_attachments` paths are read before CASCADE.
+        this.#chat.forget(stored.id);
         this.#store.delete(stored.id);
         this.#statuses.delete(stored.id);
         this.#launchErrors.delete(stored.id);
-        this.#chat.forget(stored.id);
       }
       if (doomed.length > 0) this.#changes.notify();
     });

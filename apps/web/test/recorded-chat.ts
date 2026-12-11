@@ -36,13 +36,17 @@ export function recorded(
   events: readonly ChatEvent[],
   snapshot: { state?: ChatSessionState; items?: ChatItem[] } = {},
 ): ChatStreamMessage[] {
+  const items = snapshot.items ?? [];
   return [
     {
       type: "snapshot",
       snapshot: {
+        epoch: "recorded",
         sequence: 0,
         state: snapshot.state ?? IDLE_CHAT,
-        items: snapshot.items ?? [],
+        items: items.map((item, index) => ({ seq: index + 1, item })),
+        hasOlder: false,
+        oldestSeq: items.length > 0 ? 1 : null,
       },
     },
     ...events.map((each, index) => event(index + 1, each)),

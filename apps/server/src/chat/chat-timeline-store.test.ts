@@ -1,0 +1,418 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ChatItem } from "@corral/protocol/chat";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
+import { openDatabase } from "../storage/database.ts";
+import {
+  DEFAULT_ITEM_BUDGET_BYTES,
+  enforceItemBudget,
+  TOOL_CALL_BUDGET_BYTES,
+} from "./chat-budget.ts";
+import { ChatService } from "./chat-service.ts";
+import type { ChatDriver, ChatDriverRegistration, ChatDriverStart } from "./chat-driver.ts";
+import { resolveAttachmentPath, SqliteChatTimelineStore } from "./chat-timeline-store.ts";
+import { ChatTimeline, HOT_TAIL_LIMIT } from "./timeline.ts";
+
+let dataDir: string;
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), "corral-timeline-store-"));
+});
+
+afterEach(() => rm(dataDir, { recursive: true, force: true }));
+
+function seedSession(db: ReturnType<typeof openDatabase>, sessionId: string): void {
+  db.exec(
+    `INSERT OR IGNORE INTO projects (id, name, path, default_base_branch)
+       VALUES ('proj-1', 'Project', '/tmp/proj-1', 'main');
+     INSERT OR IGNORE INTO tasks (id, project_id, title, branch, workspace_path, owns_worktree, state, created_at)
+       VALUES ('task-1', 'proj-1', 'Task', 'main', '/tmp/proj-1', 0, 'active', 1);`,
+  );
+  db.prepare(
+    `INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at, label, launch_spec, view)
+     VALUES (?, 'task-1', '/tmp/proj-1', 'pi', 'agent-1', 'stopped', 1, NULL, NULL, 'chat')`,
+  ).run(sessionId);
+}
+
+test("persists all ChatItem kinds, updates in place without duplicating seq, and cold-opens with zero driver starts", () => {
+  const db1 = openDatabase(dataDir);
+  seedSession(db1, "sess-1");
+  const store1 = new SqliteChatTimelineStore(db1, dataDir);
+  const scope = store1.getOrCreateRootScope("sess-1");
+  const timeline = new ChatTimeline({ scopeId: scope.id, epoch: scope.epoch, store: store1 });
+
+  const items: ChatItem[] = [
+    {
+      kind: "user-message",
+      id: "u1",
+      text: "Hello",
+      attachments: [{ id: "att-1", mimeType: "image/png", filename: "a.png", byteSize: 42 }],
+    },
+    { kind: "reasoning", id: "r1", text: "Thinking...", streaming: true },
+    {
+      kind: "tool-call",
+      id: "t1",
+      name: "edit",
+      arguments: '{"path":"a.ts"}',
+      status: "running",
+      output: null,
+      diff: null,
+    },
+    {
+      kind: "user-request",
+      id: "q1",
+      request: "confirm",
+      title: "Continue?",
+      body: "Proceed with edit",
+      options: [],
+      placeholder: null,
+      prefill: null,
+      expiresAt: null,
+      status: "pending",
+    },
+    { kind: "assistant-message", id: "a1", text: "Part 1", streaming: true },
+    { kind: "notice", id: "n1", text: "Compacted" },
+    { kind: "error", id: "e1", text: "Minor warning" },
+  ];
+  for (const item of items) timeline.put(item);
+
+  // In-place updates must preserve original `seq`.
+  timeline.put({
+    kind: "tool-call",
+    id: "t1",
+    name: "edit",
+    arguments: '{"path":"a.ts"}',
+    status: "done",
+    output: "ok",
+    diff: { path: "a.ts", text: "--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-x\n+y\n" },
+  });
+  timeline.put({
+    kind: "user-request",
+    id: "q1",
+    request: "confirm",
+    title: "Continue?",
+    body: "Proceed with edit",
+    options: [],
+    placeholder: null,
+    prefill: null,
+    expiresAt: null,
+    status: "answered",
+    answer: true,
+  });
+  timeline.appendText("a1", " + Part 2");
+  timeline.put({ kind: "assistant-message", id: "a1", text: "Part 1 + Part 2", streaming: false });
+  timeline.close();
+  db1.close();
+
+  // Restart SQLite + ChatService and cold-open via `chat.history` with zero driver launches.
+  let driverStarts = 0;
+  const db2 = openDatabase(dataDir);
+  const store2 = new SqliteChatTimelineStore(db2, dataDir);
+  const service = new ChatService({
+    dataDir,
+    timelines: store2,
+    drivers: {
+      pi: {
+        capabilities: {
+          steer: false,
+          followUp: false,
+          approvals: false,
+          modelSwitch: false,
+          reasoningLevels: false,
+        },
+        args: () => [],
+        create: () => {
+          driverStarts += 1;
+          throw new Error("driver must not start on cold open");
+        },
+      },
+    },
+  });
+
+  const page = service.history({
+    sessionId: "sess-1",
+    kind: "pi",
+    view: "chat",
+    state: "stopped",
+  });
+  expect(driverStarts).toBe(0);
+  expect(service.hasLiveFrontend("sess-1")).toBe(false);
+  expect(page.epoch).toBe(scope.epoch);
+  expect(page.hasOlder).toBe(false);
+  expect(page.oldestSeq).toBe(1);
+  expect(page.newestSeq).toBe(7);
+  expect(page.items.map((e) => [e.seq, e.item.id, e.item.kind])).toEqual([
+    [1, "u1", "user-message"],
+    [2, "r1", "reasoning"],
+    [3, "t1", "tool-call"],
+    [4, "q1", "user-request"],
+    [5, "a1", "assistant-message"],
+    [6, "n1", "notice"],
+    [7, "e1", "error"],
+  ]);
+  expect(page.items[2]!.item).toMatchObject({ status: "done", output: "ok" });
+  expect(page.items[3]!.item).toMatchObject({ status: "answered", answer: true });
+  expect(page.items[4]!.item).toMatchObject({ text: "Part 1 + Part 2", streaming: false });
+  db2.close();
+});
+
+test("enforces 64 KiB tool-call and 256 KiB general item budgets idempotently", () => {
+  const bigTool: ChatItem = {
+    kind: "tool-call",
+    id: "tool-big",
+    name: "bash",
+    arguments: '{"cmd":"cat big.log"}',
+    status: "done",
+    output: "A".repeat(120 * 1024),
+    diff: { path: "big.ts", text: "B".repeat(90 * 1024) },
+  };
+  const onceTool = enforceItemBudget(bigTool);
+  const twiceTool = enforceItemBudget(onceTool);
+  expect(twiceTool).toEqual(onceTool);
+  expect(onceTool.kind).toBe("tool-call");
+  if (onceTool.kind !== "tool-call") throw new Error("expected tool-call");
+  // Short arguments field stays intact while oversized output/diff are truncated.
+  expect(onceTool.arguments).toBe('{"cmd":"cat big.log"}');
+  expect(onceTool.output).toContain("…[truncated ");
+  expect(onceTool.diff?.text).toContain("…[truncated ");
+  const total =
+    Buffer.byteLength(onceTool.arguments, "utf8") +
+    Buffer.byteLength(onceTool.output ?? "", "utf8") +
+    Buffer.byteLength(onceTool.diff?.text ?? "", "utf8");
+  expect(total).toBeLessThanOrEqual(TOOL_CALL_BUDGET_BYTES);
+
+  const bigAssistant: ChatItem = {
+    kind: "assistant-message",
+    id: "a-big",
+    text: "🚀".repeat(100 * 1024), // 400 KiB of 4-byte UTF-8 emoji
+    streaming: false,
+  };
+  const onceMsg = enforceItemBudget(bigAssistant);
+  const twiceMsg = enforceItemBudget(onceMsg);
+  expect(twiceMsg).toEqual(onceMsg);
+  expect(onceMsg.kind).toBe("assistant-message");
+  if (onceMsg.kind !== "assistant-message") throw new Error("expected assistant-message");
+  expect(onceMsg.text).toContain("…[truncated ");
+  expect(Buffer.byteLength(onceMsg.text, "utf8")).toBeLessThanOrEqual(DEFAULT_ITEM_BUDGET_BYTES);
+});
+
+test("pages cleanly through 215 items via beforeSeq and excludes retired rows", () => {
+  const db = openDatabase(dataDir);
+  seedSession(db, "sess-page");
+  const store = new SqliteChatTimelineStore(db, dataDir);
+  const scope = store.getOrCreateRootScope("sess-page");
+
+  for (let i = 1; i <= 215; i += 1) {
+    store.putItem(scope.id, { kind: "user-message", id: `m-${i}`, text: `Message ${i}` });
+  }
+  // Retire seq 100..110 to verify the partial index and retirement filter.
+  db.prepare(
+    "UPDATE chat_items SET retired_by = 216 WHERE scope_id = ? AND seq BETWEEN 100 AND 110",
+  ).run(scope.id);
+
+  const collected: number[] = [];
+  let beforeSeq: number | undefined;
+  let pages = 0;
+  while (true) {
+    const page = store.history("sess-page", { beforeSeq, limit: 50 });
+    pages += 1;
+    expect(page.items.length).toBeLessThanOrEqual(50);
+    // Chronological order within each page.
+    for (let i = 1; i < page.items.length; i += 1) {
+      expect(page.items[i]!.seq).toBeGreaterThan(page.items[i - 1]!.seq);
+    }
+    expect(page.items.length).toBeGreaterThan(0);
+    expect(page.oldestSeq).toBe(page.items[0]!.seq);
+    expect(page.newestSeq).toBe(page.items[page.items.length - 1]!.seq);
+    collected.unshift(...page.items.map((e) => e.seq));
+    if (!page.hasOlder) break;
+    beforeSeq = page.oldestSeq!;
+  }
+
+  expect(pages).toBe(5);
+  expect(collected).toHaveLength(204);
+  expect(collected.some((seq) => seq >= 100 && seq <= 110)).toBe(false);
+  expect(collected[0]).toBe(1);
+  expect(collected[collected.length - 1]).toBe(215);
+  db.close();
+});
+
+test("bounds resident RAM to HOT_TAIL_LIMIT, flushes throttled deltas on close, and resnapshots on epoch mismatch", async () => {
+  const db = openDatabase(dataDir);
+  seedSession(db, "sess-ram");
+  const store = new SqliteChatTimelineStore(db, dataDir);
+  const scope = store.getOrCreateRootScope("sess-ram");
+  const timeline = new ChatTimeline({
+    scopeId: scope.id,
+    epoch: scope.epoch,
+    store,
+    flushIntervalMs: 60_000,
+  });
+
+  for (let i = 1; i <= HOT_TAIL_LIMIT + 35; i += 1) {
+    timeline.put({ kind: "user-message", id: `u-${i}`, text: `Turn ${i}` });
+  }
+  expect(timeline.residentCount).toBe(HOT_TAIL_LIMIT);
+  const snap = timeline.snapshot();
+  expect(snap.items).toHaveLength(50);
+  expect(snap.hasOlder).toBe(true);
+  expect(snap.oldestSeq).toBe(HOT_TAIL_LIMIT + 35 - 49);
+
+  // Epoch mismatch forces a fresh snapshot even when `after` is valid.
+  expect(timeline.eventsAfter(snap.sequence, scope.epoch)).toEqual([]);
+  expect(timeline.eventsAfter(snap.sequence, "wrong-epoch")).toBeUndefined();
+
+  // Streaming deltas stay in RAM until flush/close (with 60s throttle timer).
+  timeline.put({ kind: "assistant-message", id: "stream-1", text: "Hel", streaming: true });
+  timeline.appendText("stream-1", "lo world");
+  // Before flush, SQLite still holds "Hel".
+  const beforeFlush = store.history("sess-ram", { limit: 1 });
+  expect(beforeFlush.items[0]!.item).toMatchObject({ id: "stream-1", text: "Hel" });
+
+  // Closing flushes immediately.
+  timeline.close();
+  const afterClose = store.history("sess-ram", { limit: 1 });
+  expect(afterClose.items[0]!.item).toMatchObject({ id: "stream-1", text: "Hello world" });
+  db.close();
+});
+
+test("deletes session attachment files on disk and rejects path traversal", () => {
+  const db = openDatabase(dataDir);
+  seedSession(db, "sess-att");
+  const store = new SqliteChatTimelineStore(db, dataDir);
+
+  const attachmentsDir = join(dataDir, "attachments");
+  const validDir = join(attachmentsDir, "sess-att");
+  mkdirSync(validDir, { recursive: true });
+  const validFile = join(validDir, "img.png");
+  writeFileSync(validFile, "png-bytes");
+
+  const outsideFile = join(dataDir, "secret.txt");
+  writeFileSync(outsideFile, "do-not-delete");
+
+  expect(resolveAttachmentPath(attachmentsDir, "sess-att/img.png")).toBe(validFile);
+  expect(resolveAttachmentPath(attachmentsDir, "../secret.txt")).toBeNull();
+  expect(resolveAttachmentPath(attachmentsDir, "/etc/passwd")).toBeNull();
+  expect(resolveAttachmentPath(attachmentsDir, "a\0b")).toBeNull();
+
+  const insert = db.prepare(
+    `INSERT INTO chat_attachments (id, session_id, mime_type, filename, byte_size, sha256, rel_path, created_at)
+     VALUES (?, 'sess-att', 'image/png', 'img.png', 9, 'hash', ?, 1)`,
+  );
+  insert.run("att-ok", "sess-att/img.png");
+  insert.run("att-escape", "../secret.txt");
+
+  store.deleteSessionAttachments("sess-att");
+
+  expect(existsSync(validFile)).toBe(false);
+  expect(existsSync(outsideFile)).toBe(true);
+  expect(db.prepare("SELECT * FROM chat_attachments WHERE session_id = 'sess-att'").all()).toEqual(
+    [],
+  );
+  db.close();
+});
+
+test("first import passes hasPersistedHistory=false; subsequent resume passes hasPersistedHistory=true and avoids duplicate replay", async () => {
+  const db = openDatabase(dataDir);
+  seedSession(db, "sess-import");
+  const store = new SqliteChatTimelineStore(db, dataDir);
+  const seenFlags: boolean[] = [];
+
+  const registration: ChatDriverRegistration = {
+    capabilities: {
+      steer: false,
+      followUp: false,
+      approvals: false,
+      modelSwitch: false,
+      reasoningLevels: false,
+    },
+    args: () => [],
+    create: (launch: ChatDriverStart): ChatDriver => {
+      seenFlags.push(launch.hasPersistedHistory === true);
+      let closed = false;
+      return {
+        sessionId: launch.sessionId,
+        timeline: launch.timeline,
+        get state() {
+          return launch.timeline.state;
+        },
+        get closed() {
+          return closed;
+        },
+        start() {
+          if (!launch.hasPersistedHistory) {
+            launch.timeline.put({ kind: "user-message", id: "native-1", text: "Imported once" });
+            launch.timeline.put({
+              kind: "assistant-message",
+              id: "native-2",
+              text: "Reply once",
+              streaming: false,
+            });
+          }
+        },
+        stop: async () => {
+          if (closed) return;
+          closed = true;
+          launch.onExit(null);
+        },
+        send: (text) => {
+          const id = `live-${Date.now()}`;
+          launch.timeline.put({ kind: "user-message", id, text });
+          return { id, outcome: Promise.resolve(null) };
+        },
+        abort: async () => {},
+        respond: () => {},
+        setModel: async () => {},
+        setReasoning: async () => {},
+      };
+    },
+  };
+
+  const service = new ChatService({
+    dataDir,
+    timelines: store,
+    drivers: { pi: registration },
+  });
+
+  await service.launch({
+    sessionId: "sess-import",
+    kind: "pi",
+    command: "pi",
+    cwd: dataDir,
+    env: {},
+    model: null,
+    provider: null,
+    agentSessionId: "agent-1",
+    how: "resume",
+    prompt: null,
+    onStatus: () => {},
+    onExit: () => {},
+  });
+  expect(seenFlags).toEqual([false]);
+  expect(store.history("sess-import").items).toHaveLength(2);
+
+  await service.stop("sess-import");
+  expect(service.hasLiveFrontend("sess-import")).toBe(false);
+
+  // Resume again: persisted rows exist, so `hasPersistedHistory` is true and no duplicate import runs.
+  await service.launch({
+    sessionId: "sess-import",
+    kind: "pi",
+    command: "pi",
+    cwd: dataDir,
+    env: {},
+    model: null,
+    provider: null,
+    agentSessionId: "agent-1",
+    how: "resume",
+    prompt: null,
+    onStatus: () => {},
+    onExit: () => {},
+  });
+  expect(seenFlags).toEqual([false, true]);
+  expect(store.history("sess-import").items).toHaveLength(2);
+  await service.closeAll();
+  db.close();
+});

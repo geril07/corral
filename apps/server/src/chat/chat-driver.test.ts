@@ -30,7 +30,6 @@ import { MemoryChatChoices } from "./chat-choices.ts";
 import { ChatService } from "./chat-service.ts";
 import { piChatArgs } from "./pi-driver.ts";
 import { CHAT_DRIVER_REGISTRY } from "./chat-drivers.ts";
-import { floorPath, readFloor, SEQUENCE_BLOCK } from "./sequence-floor.ts";
 import { ChatTimeline } from "./timeline.ts";
 import { recordWriter, writerPath } from "./writer-claim.ts";
 
@@ -339,7 +338,7 @@ test("a later prompt does not inherit an unavailable queued selection's issue", 
     expect(driver.sent).toEqual(["A", "C"]);
     // B's failure belongs to its own captured selection, not the composer's later choice.
     expect(driver.state.selectionIssue).toBeNull();
-    expect(driver.timeline.snapshot().items).toEqual(
+    expect(driver.timeline.snapshot().items.map((e) => e.item)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ kind: "error", text: expect.stringContaining("B") }),
       ]),
@@ -484,10 +483,12 @@ test("a driver is one registry entry: it answers chat.capabilities and starts th
     // The release of the prompt is the driver's own rule, as pi's is.
     const first = await firstMessage(chat, "echo-1", "claude");
     expect(first?.type).toBe("snapshot");
-    expect(first?.type === "snapshot" ? first.snapshot.items : []).toMatchObject([
-      { kind: "user-message", id: "echo-1", text: "hello" },
-      { kind: "assistant-message", text: "echo: hello" },
-    ]);
+    expect(first?.type === "snapshot" ? first.snapshot.items.map((e) => e.item) : []).toMatchObject(
+      [
+        { kind: "user-message", id: "echo-1", text: "hello" },
+        { kind: "assistant-message", text: "echo: hello" },
+      ],
+    );
 
     // A send goes through the driver and comes back as an item id, as the contract promises.
     expect(await chat.send(subject("echo-1", "claude"), "again", "steer")).toBe("echo-2");
@@ -842,7 +843,7 @@ test("a queued turn whose level disappears before its boundary is not run on ano
     expect(sent).toEqual([]);
     expect(driver.timeline.state.followUp).toEqual([]);
     expect(
-      driver.timeline.snapshot().items.find((item) => item.id === `chat:queue:${id}`),
+      driver.timeline.snapshot().items.find(({ item }) => item.id === `chat:queue:${id}`)?.item,
     ).toMatchObject({ kind: "error" });
   } finally {
     await chat.closeAll();
@@ -1321,7 +1322,7 @@ test("an uncertain direct prompt survives restart and blocks both clients withou
     expect(
       resumed.timeline
         .snapshot()
-        .items.some((item) => item.kind === "error" && item.text.includes("A")),
+        .items.some(({ item }) => item.kind === "error" && item.text.includes("A")),
     ).toBe(true);
   } finally {
     first.resolve(null);
@@ -1375,7 +1376,7 @@ test("an initial prompt is recorded before delivery and is never replayed on res
       () =>
         started[1]!.timeline
           .snapshot()
-          .items.some((item) => item.kind === "error" && item.text.includes("not sent again")),
+          .items.some(({ item }) => item.kind === "error" && item.text.includes("not sent again")),
       "the withheld replay",
     );
     expect(sent).toEqual(["initial words"]);
@@ -1432,7 +1433,7 @@ test("a resumed frontend hands over a task prompt the agent never received", asy
       () =>
         started[1]!.timeline
           .snapshot()
-          .items.some((item) => item.kind === "error" && item.text.includes("not sent again")),
+          .items.some(({ item }) => item.kind === "error" && item.text.includes("not sent again")),
       "the withheld replay",
     );
     expect(sent).toEqual(["initial words"]);
@@ -1476,7 +1477,7 @@ test("an agent without ordered turn boundaries cannot release a later turn on st
       driver.timeline
         .snapshot()
         .items.some(
-          (item) =>
+          ({ item }) =>
             item.kind === "error" && item.text.includes("boundary cannot currently be confirmed"),
         ),
     ).toBe(true);
@@ -1671,18 +1672,14 @@ test("the timeline's start and the exit bookkeeping stay outside the driver", as
   const chat = chatService(harness);
   try {
     await chat.launch(request("echo-5", "claude"));
-    // The service built the timeline from the reservation it persisted before the driver existed.
-    expect(harness.started[0]!.timeline.sequence).toBe(0);
-    expect(readFloor(floorPath(`${root}/chat`, "echo-5"))).toBe(SEQUENCE_BLOCK);
+    const firstSeq = harness.started[0]!.timeline.sequence;
+    expect(firstSeq).toBeGreaterThan(0);
 
     await chat.send(subject("echo-5", "claude"), "one", "prompt");
     await chat.stop("echo-5");
-    // The driver said only "I ended"; the service keeps the larger of its reservation and the
-    // sequence the frontend actually emitted, so no cursor from it can replay into a new timeline.
-    expect(readFloor(floorPath(`${root}/chat`, "echo-5"))).toBeGreaterThanOrEqual(
-      harness.started[0]!.timeline.sequence + 1,
-    );
-    // And the refusal of a stopped frontend is the service's vocabulary, not the driver's.
+    // The driver said only "I ended"; the service drops the live timeline from RAM and keeps the
+    // refusal vocabulary as the service's, not the driver's.
+    expect(chat.hasLiveFrontend("echo-5")).toBe(false);
     expect(() => chat.send(subject("echo-5", "claude"), "two", "prompt")).toThrow(
       ChatUnavailableError,
     );
@@ -1702,15 +1699,13 @@ test("a cursor held from a replaced frontend gets a snapshot, not a replay", asy
     expect(cursor).toBeGreaterThan(0);
     await chat.stop("echo-6");
 
-    // The session starts again (a restart, a server that came back): this timeline
-    // is above the floor the first one reserved, so the old cursor is a hole — a snapshot.
+    // The session starts again: this timeline starts above the previous frontend's sequence, so
+    // the old cursor is a hole — a snapshot.
     await chat.launch(request("echo-6", "claude"));
-    // The client's symptom first: the stale cursor is answered with a snapshot, never silence.
     const first = await firstMessage(chat, "echo-6", "claude", cursor);
     expect(first?.type).toBe("snapshot");
     expect(first?.type === "snapshot" ? first.snapshot.sequence : -1).toBeGreaterThan(cursor);
-    // And the mechanism: the new timeline starts above the floor the first frontend reserved.
-    expect(harness.started[1]!.timeline.sequence).toBeGreaterThanOrEqual(SEQUENCE_BLOCK);
+    expect(harness.started[1]!.timeline.sequence).toBeGreaterThan(cursor);
   } finally {
     await chat.closeAll();
   }

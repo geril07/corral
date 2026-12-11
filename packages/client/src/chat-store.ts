@@ -1,6 +1,12 @@
 import type { ChatStreamMessage } from "@corral/protocol/chat";
-import type { ChatWatchInput, SessionId } from "@corral/protocol/rpc";
+import type {
+  ChatHistoryInput,
+  ChatHistoryOutput,
+  ChatWatchInput,
+  SessionId,
+} from "@corral/protocol/rpc";
 import {
+  applyChatHistoryPage,
   applyChatMessage,
   initialChatSnapshot,
   type ChatFailure,
@@ -12,17 +18,31 @@ import { Store, type ReadableStore } from "./store.ts";
 
 /**
  * What a chat store needs from the client's connection. `CorralClient` builds it from the RPC
- * connection; a test can drive a stream without a server, which is how the sequencing rules are
- * proved until B1 implements `chat.watch`.
+ * connection; a test can drive a stream without a server.
  */
 export interface ChatSource {
   /** The connection the store follows: it watches while connected and asks again when it returns. */
   readonly state: ReadableStore<ConnectionState>;
-  /** `chat.watch`; `after` is the last sequence the store applied. The signal ends the stream. */
+  /** `chat.watch`; `after` and `epoch` resume the stream. The signal ends the stream. */
   watch(input: ChatWatchInput, signal?: AbortSignal): Promise<AsyncIterable<ChatStreamMessage>>;
+  /** `chat.history`; fetches persisted pages for cold open and backward pagination. */
+  history?(input: ChatHistoryInput): Promise<ChatHistoryOutput>;
+}
+
+export interface ChatStoreOptions {
+  /**
+   * Whether the store should open a live `chat.watch` stream (default `true`). Set `false` for a
+   * stopped/exited chat session so it loads persisted history via `chat.history` with zero provider
+   * launches, then call `setWatching(true)` if the session resumes.
+   */
+  watch?: boolean | undefined;
 }
 
 export interface ChatStore extends ReadableStore<ChatStoreSnapshot> {
+  /** Switches between live `chat.watch` streaming and cold `chat.history` viewing without unmounting. */
+  setWatching(watching: boolean): void;
+  /** Loads the next older page of persisted history before `oldestSeq`, if any. */
+  loadOlder(): Promise<void>;
   close(): void;
 }
 
@@ -36,21 +56,72 @@ type WatchOutcome =
   | { type: "hole" };
 
 /**
- * Follows one session's chat: applies the snapshot and the sequenced events, and after a dropped
- * connection asks for the events it missed (`after`) instead of starting over. A hole in the
- * sequence, or an event that does not fit the timeline, makes it watch once more without `after`,
- * which the server answers with a fresh snapshot.
- *
- * A stream that ends cleanly is not the end of the chat: the server may end it, so the store
- * watches again once immediately. If that attempt also ends, fails or stays out of sequence, the
- * store records `failure` and waits for the next connection change; it never retries in a loop.
+ * Follows one session's chat: in live mode it applies the tail snapshot and sequenced events (and
+ * reconnects with `after` + `epoch`); in cold mode it loads the latest persisted page via
+ * `chat.history` without starting a provider. Both modes support backward pagination via `loadOlder`.
  */
-export function createChatStore(source: ChatSource, sessionId: SessionId): ChatStore {
+export function createChatStore(
+  source: ChatSource,
+  sessionId: SessionId,
+  options?: ChatStoreOptions,
+): ChatStore {
   const store = new Store<ChatStoreSnapshot>(initialChatSnapshot);
-  /** The follow allowed to write; a reconnect or `close` replaces it and earlier ones go quiet. */
+  let watching = options?.watch ?? true;
+  let closed = false;
+  /** The follow allowed to write; a reconnect, mode switch, or `close` replaces it. */
   let following: object | undefined;
   /** The in-flight watch; dropping the token is not enough, the iterator must be cancelled too. */
   let activeWatch: AbortController | undefined;
+  let historyLoadInFlight: Promise<void> | undefined;
+  let olderLoadInFlight: Promise<void> | undefined;
+
+  async function loadInitialHistory(): Promise<void> {
+    if (closed || source.history === undefined || historyLoadInFlight !== undefined) return;
+    let run!: Promise<void>;
+    run = (async () => {
+      try {
+        const page = await source.history!({ sessionId });
+        if (closed) return;
+        // If live mode took over while this cold fetch was in flight, do not clobber live state.
+        if (watching && store.getSnapshot().live) return;
+        store.set(applyChatHistoryPage(store.getSnapshot(), page, "initial"));
+      } catch (error) {
+        if (closed || watching) return;
+        const failure = failureOf(error);
+        console.error("chat.history failed", failure);
+        store.set({ ...store.getSnapshot(), failure, live: false });
+      } finally {
+        if (historyLoadInFlight === run) historyLoadInFlight = undefined;
+      }
+    })();
+    historyLoadInFlight = run;
+    await run;
+  }
+
+  async function loadOlder(): Promise<void> {
+    if (closed || source.history === undefined) return;
+    if (olderLoadInFlight !== undefined) return olderLoadInFlight;
+    const snap = store.getSnapshot();
+    if (!snap.hasOlder || snap.oldestSeq === null) return;
+    const beforeSeq = snap.oldestSeq;
+    store.set({ ...snap, loadingOlder: true });
+    let run!: Promise<void>;
+    run = (async () => {
+      try {
+        const page = await source.history!({ sessionId, beforeSeq });
+        if (closed) return;
+        store.set(applyChatHistoryPage(store.getSnapshot(), page, "older"));
+      } catch (error) {
+        if (closed) return;
+        console.error("chat.history (older) failed", error);
+        store.set({ ...store.getSnapshot(), loadingOlder: false });
+      } finally {
+        if (olderLoadInFlight === run) olderLoadInFlight = undefined;
+      }
+    })();
+    olderLoadInFlight = run;
+    await run;
+  }
 
   async function follow(token: object): Promise<void> {
     try {
@@ -74,9 +145,15 @@ export function createChatStore(source: ChatSource, sessionId: SessionId): ChatS
 
   /** One `chat.watch` call; `resyncing` says `after` was already omitted to ask for a snapshot. */
   async function watchOnce(token: object, resyncing: boolean): Promise<WatchOutcome> {
-    const { sequence } = store.getSnapshot();
+    const { sequence, epoch } = store.getSnapshot();
     const input: ChatWatchInput =
-      resyncing || sequence === null ? { sessionId } : { sessionId, after: sequence };
+      resyncing || sequence === null
+        ? { sessionId }
+        : {
+            sessionId,
+            after: sequence,
+            ...(epoch === null ? {} : { epoch }),
+          };
     const controller = new AbortController();
     activeWatch = controller;
     store.set({ ...store.getSnapshot(), live: false });
@@ -128,12 +205,22 @@ export function createChatStore(source: ChatSource, sessionId: SessionId): ChatS
   };
 
   const sync = () => {
+    if (closed) return;
     const connected = source.state.getSnapshot().status === "connected";
-    if (connected && !following) {
-      following = {};
-      void follow(following);
-    } else if (!connected) {
+    if (!connected) {
       stopFollowing();
+      return;
+    }
+    if (watching) {
+      if (!following) {
+        following = {};
+        void follow(following);
+      }
+    } else {
+      stopFollowing();
+      if (!store.getSnapshot().loaded) {
+        void loadInitialHistory();
+      }
     }
   };
   const unsubscribe = source.state.subscribe(sync);
@@ -142,7 +229,17 @@ export function createChatStore(source: ChatSource, sessionId: SessionId): ChatS
   return {
     subscribe: store.subscribe,
     getSnapshot: store.getSnapshot,
+    setWatching: (next: boolean) => {
+      if (closed || watching === next) return;
+      watching = next;
+      if (!next && store.getSnapshot().failure !== null) {
+        store.set({ ...store.getSnapshot(), failure: null });
+      }
+      sync();
+    },
+    loadOlder,
     close: () => {
+      closed = true;
       unsubscribe();
       stopFollowing();
     },

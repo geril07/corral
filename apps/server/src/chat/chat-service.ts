@@ -7,8 +7,7 @@ import type {
   ChatStreamMessage,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
-import { rmSync } from "node:fs";
-import { AgentKind, type ChatSendMode } from "@corral/protocol/rpc";
+import { AgentKind, type ChatHistoryOutput, type ChatSendMode } from "@corral/protocol/rpc";
 import { CHAT_DRIVER_REGISTRY } from "./chat-drivers.ts";
 import { MemoryChatChoices, type ChatChoiceScope, type ChatChoiceStore } from "./chat-choices.ts";
 import type {
@@ -26,7 +25,11 @@ import {
   type ChatSubject,
 } from "./chat-errors.ts";
 import { ChatSelectionManager } from "./chat-selection.ts";
-import { floorPath, raiseFloor, reserveFloor } from "./sequence-floor.ts";
+import {
+  MemoryChatTimelineStore,
+  type ChatHistoryQuery,
+  type ChatTimelineStore,
+} from "./chat-timeline-store.ts";
 import { ChatTimeline } from "./timeline.ts";
 import { TurnQueue } from "./turn-queue.ts";
 import { recordWriter, releasePreviousWriter, releaseWriter, writerPath } from "./writer-claim.ts";
@@ -63,6 +66,11 @@ export interface ChatServiceOptions {
    */
   choices?: ChatChoiceStore;
   /**
+   * Durable storage for projected chat timelines and attachment cleanup. Production passes
+   * `SqliteChatTimelineStore`; bare tests default to `MemoryChatTimelineStore`.
+   */
+  timelines?: ChatTimelineStore;
+  /**
    * A chat frontend put an item that may have changed its workspace: a tool call. The changes read
    * model recomputes that session's task from it; the server wires this to `ChangesService`.
    */
@@ -95,9 +103,12 @@ export class ChatService {
    * connects after the stream ended learns how it ended instead of watching nothing.
    */
   readonly #lastExit = new Map<string, string | null>();
+  /** Per-session floor ensuring a restarted live stream's sequence never collides with a prior one. */
+  readonly #minSequenceStart = new Map<string, number>();
   readonly #chatDir: string;
   readonly #timeouts: ChatTimeouts;
   readonly #writerWaitMs: number;
+  readonly #timelines: ChatTimelineStore;
   readonly #selections: ChatSelectionManager;
   readonly #turns: TurnQueue;
   readonly #onWorkspaceChange: ((sessionId: string) => void) | undefined;
@@ -106,6 +117,7 @@ export class ChatService {
     this.#chatDir = `${options.dataDir}/chat`;
     this.#registry = options.drivers ?? CHAT_DRIVER_REGISTRY;
     const choices = options.choices ?? new MemoryChatChoices();
+    this.#timelines = options.timelines ?? new MemoryChatTimelineStore();
     this.#timeouts = {
       dialogTimeoutMs: options.timeouts?.dialogTimeoutMs ?? DIALOG_TIMEOUT_MS,
       readyTimeoutMs: options.timeouts?.readyTimeoutMs ?? READY_TIMEOUT_MS,
@@ -207,12 +219,17 @@ export class ChatService {
     const { sessionId } = request;
     const claimPath = writerPath(this.#chatDir, sessionId);
     await releasePreviousWriter(claimPath, { waitMs: this.#writerWaitMs });
-    // Reserved before the spawn and persisted, so a cursor from any earlier frontend — including
-    // one a crashed server left behind — is below this timeline's start and gets a snapshot. The
-    // timeline is built here rather than by the driver: a driver that chose its own start would
-    // silently replay a stale cursor instead of snapshotting (a second frontend of one session).
-    const floor = floorPath(this.#chatDir, sessionId);
-    const timeline = new ChatTimeline(reserveFloor(floor));
+    const scope = this.#timelines.getOrCreateRootScope(sessionId);
+    const hasPersistedHistory = this.#timelines.hasPersistedItems(sessionId);
+    const prevMin = this.#minSequenceStart.get(sessionId) ?? 0;
+    const startAt = Math.max(prevMin, scope.nextSeq, Date.now());
+    this.#minSequenceStart.set(sessionId, startAt + 1);
+    const timeline = new ChatTimeline({
+      startAt,
+      epoch: scope.epoch,
+      scopeId: scope.id,
+      store: this.#timelines,
+    });
     // The changes read model listens here rather than on a repository watcher: a tool call is the
     // one signal the server has that an agent touched its workspace (a terminal agent has none).
     timeline.observeItems((item) => {
@@ -227,7 +244,11 @@ export class ChatService {
       if (this.#drivers.get(sessionId) === driver) this.#drivers.delete(sessionId);
       this.#selections.cancelInitialSelection(sessionId);
       this.#turns.detach(sessionId, driver);
-      raiseFloor(floor, timeline.sequence + 1);
+      timeline.close();
+      this.#minSequenceStart.set(
+        sessionId,
+        Math.max(this.#minSequenceStart.get(sessionId) ?? 0, timeline.sequence + 1),
+      );
       this.#lastExit.set(sessionId, reason);
       request.onExit(reason);
     };
@@ -251,6 +272,7 @@ export class ChatService {
       cwd: request.cwd,
       env: request.env,
       how: request.how,
+      hasPersistedHistory,
       prompt: request.prompt,
       sendInitialPrompt: (text) => this.#turns.handleInitialPrompt(sessionId, text),
       onSelectionApplied: (selection) => {
@@ -269,9 +291,9 @@ export class ChatService {
       onStatus: (status) => request.onStatus(status),
       onExit: exit,
     });
-    // A driver that streams into its own timeline would put a stale cursor back on the floor.
+    // A driver that streams into its own timeline would bypass persistence and epoch tracking.
     if (driver.timeline !== timeline) {
-      raiseFloor(floor, timeline.sequence + 1);
+      timeline.close();
       throw new ChatLaunchError(
         `the ${request.kind} chat driver did not use the timeline it was given`,
       );
@@ -306,12 +328,45 @@ export class ChatService {
   }
 
   /**
-   * Forgets a removed session's persisted sequence floor and exit state. The writer record belongs
-   * to the live child and is gone once it stopped.
+   * Forgets a removed session's exit state, sequence floor, and disk-backed attachments. Call
+   * before deleting the `sessions` row so `chat_attachments` paths are still readable prior to
+   * `ON DELETE CASCADE`.
    */
   forget(sessionId: string): void {
     this.#lastExit.delete(sessionId);
-    rmSync(floorPath(this.#chatDir, sessionId), { force: true });
+    this.#minSequenceStart.delete(sessionId);
+    this.#timelines.deleteSessionAttachments(sessionId);
+  }
+
+  /** Whether a live chat frontend is currently resident in memory for this session. */
+  hasLiveFrontend(sessionId: string): boolean {
+    const driver = this.#drivers.get(sessionId);
+    return driver !== undefined && !driver.closed;
+  }
+
+  /** Waits for a live chat frontend's initial preparation (state/models/history) to finish. */
+  async waitReady(sessionId: string): Promise<void> {
+    const driver = this.#drivers.get(sessionId);
+    if (driver === undefined || driver.closed) return;
+    await driver.whenReady?.();
+  }
+
+  /**
+   * `chat.history`: returns one chronological page of persisted active items for any chat session
+   * (`running`, `stopped`, or `exited`) without starting a provider process.
+   */
+  history(subject: ChatSubject, query?: ChatHistoryQuery): ChatHistoryOutput {
+    if (subject.kind === "shell" || this.#registry[subject.kind] === undefined) {
+      const agent = subject.kind === "shell" ? "a shell" : `the ${subject.kind} agent`;
+      throw new ChatUnavailableError(`${agent} has no chat driver`, "no-driver");
+    }
+    if (subject.view !== "chat") {
+      throw new ChatUnavailableError("this session runs in a terminal, not in chat", "no-driver");
+    }
+    // Flush any throttled streaming deltas from a live frontend before reading SQLite.
+    const live = this.#drivers.get(subject.sessionId);
+    if (live !== undefined && !live.closed) live.timeline.flush();
+    return this.#timelines.history(subject.sessionId, query);
   }
 
   /** Stops every frontend; the server is shutting down and cleans up after itself. */
@@ -321,16 +376,16 @@ export class ChatService {
   }
 
   /**
-   * `chat.watch`: the snapshot and events of a session's frontend. A cursor below the timeline's
-   * start — from the frontend this one replaced — is a hole, so the client gets a snapshot; that
-   * holds for every watcher and across a server restart because the start is persisted.
+   * `chat.watch`: the tail snapshot and live events of a session's frontend. A mismatched `epoch`
+   * or an `after` cursor outside the replay window is answered with a fresh tail snapshot.
    */
   watch(
     subject: ChatSubject,
     after: number | undefined,
     signal: AbortSignal | undefined,
+    epoch?: string,
   ): AsyncGenerator<ChatStreamMessage> {
-    return this.#frontend(subject).timeline.watch(after, signal);
+    return this.#frontend(subject).timeline.watch(after, signal, epoch);
   }
 
   /**

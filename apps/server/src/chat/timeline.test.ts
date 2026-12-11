@@ -125,8 +125,8 @@ test("a replacement keeps its place and the snapshot stays authoritative", () =>
   timeline.appendText("a", " two");
   timeline.put({ kind: "assistant-message", id: "a", text: "one two", streaming: false });
   expect(timeline.snapshot().items).toEqual([
-    { kind: "assistant-message", id: "a", text: "one two", streaming: false },
-    { kind: "user-message", id: "u", text: "after" },
+    { seq: 1, item: { kind: "assistant-message", id: "a", text: "one two", streaming: false } },
+    { seq: 2, item: { kind: "user-message", id: "u", text: "after" } },
   ]);
 });
 

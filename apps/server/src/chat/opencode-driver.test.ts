@@ -40,7 +40,7 @@ async function harness(
     cwd: root,
     env: processEnv(),
   });
-  const timeline = new ChatTimeline(0);
+  const timeline = new ChatTimeline({ startAt: 0, hotTailLimit: 500, snapshotTailLimit: 500 });
   const statuses: string[] = [];
   let resolveExit: (reason: string | null) => void = noop;
   const exited = new Promise<string | null>((resolve) => (resolveExit = resolve));
@@ -164,13 +164,12 @@ async function until(
 }
 
 function items(timeline: ChatTimeline) {
-  return timeline.snapshot().items;
+  return timeline.snapshot().items.map((entry) => entry.item);
 }
 
 function textOf(timeline: ChatTimeline): string {
-  return timeline
-    .snapshot()
-    .items.flatMap((item) => (item.kind === "assistant-message" ? [item.text] : []))
+  return items(timeline)
+    .flatMap((item) => (item.kind === "assistant-message" ? [item.text] : []))
     .join("");
 }
 
@@ -901,15 +900,18 @@ test(
         await seedMessages(server, sessionId, count);
         await driver.stop();
 
-        const rebuilt = new ChatTimeline(0);
+        const rebuilt = new ChatTimeline({
+          startAt: 0,
+          hotTailLimit: 500,
+          snapshotTailLimit: 500,
+        });
         const statuses: string[] = [];
         const second = driverOn(server, sessionId, { timeline: rebuilt, statuses });
         second.start();
         await second.whenReady();
         await until(() => statuses.length > 0, `the rebuilt ${count}-message transcript`);
-        const users = rebuilt
-          .snapshot()
-          .items.filter((item) => item.kind === "user-message")
+        const users = items(rebuilt)
+          .filter((item) => item.kind === "user-message")
           .map((item) => item.text);
         expect(users, `${count} messages`).toEqual(
           Array.from({ length: count }, (_, index) => `user ${index}`),
@@ -923,9 +925,8 @@ test(
         third.start();
         await third.whenReady();
         expect(
-          reconnected
-            .snapshot()
-            .items.filter((item) => item.kind === "user-message")
+          items(reconnected)
+            .filter((item) => item.kind === "user-message")
             .map((item) => item.text)
             .at(-1),
         ).toBe(`user ${count - 1}`);
@@ -985,9 +986,7 @@ test(
       second.start();
       await expect(second.whenReady()).rejects.toThrow("could not be read");
       // A failed page ends hydration instead of presenting the first page as the transcript.
-      expect(rebuilt.snapshot().items.filter((item) => item.kind === "user-message")).toHaveLength(
-        0,
-      );
+      expect(items(rebuilt).filter((item) => item.kind === "user-message")).toHaveLength(0);
       await second.stop();
     } finally {
       await servers.closeAll();
@@ -1094,7 +1093,7 @@ test("a second frontend on a session that already has a user message sends no pr
     restarted.start();
     await until(() => second.state.turn === "settled", "the rebuilt turn");
     expect(await prompts()).toHaveLength(1);
-    expect(second.snapshot().items.filter((item) => item.kind === "user-message")).toHaveLength(1);
+    expect(items(second).filter((item) => item.kind === "user-message")).toHaveLength(1);
     await restarted.stop();
   } finally {
     await servers.closeAll();
@@ -1152,9 +1151,8 @@ test("a prompt the other frontend types appears as its user message, with the id
     second.start();
     await until(() => rebuilt.state.turn === "settled", "the rebuilt transcript");
     expect(
-      rebuilt
-        .snapshot()
-        .items.filter((item) => item.kind === "user-message")
+      items(rebuilt)
+        .filter((item) => item.kind === "user-message")
         .map((item) => [item.id, item.text]),
     ).toEqual([[`user:${messageId}`, "from the terminal"]]);
     await second.stop();

@@ -25,7 +25,10 @@ test("a new database initializes the v1 baseline schema and survives being opene
       .all()
       .map((row) => row["name"]),
   ).toEqual([
+    "chat_attachments",
+    "chat_items",
     "chat_queue",
+    "chat_scopes",
     "chat_session_selections",
     "chat_thinking_memory",
     "paired_devices",
@@ -44,7 +47,15 @@ test("a new database initializes the v1 baseline schema and survives being opene
       )
       .all()
       .map((row) => row["name"]),
-  ).toEqual(["chat_queue_by_session", "sessions_by_task", "tasks_by_project"]);
+  ).toEqual([
+    "chat_attachments_by_session",
+    "chat_items_active",
+    "chat_queue_by_session",
+    "chat_scopes_child",
+    "chat_scopes_root",
+    "sessions_by_task",
+    "tasks_by_project",
+  ]);
   first.exec(
     "INSERT INTO projects (id, name, path, default_base_branch) VALUES ('p', 'n', '/n', 'main')",
   );

@@ -85,6 +85,8 @@ export class PiProjection {
     this.#timeline = timeline;
     this.#now = options.now;
     this.#dialogTimeoutMs = options.dialogTimeoutMs;
+    // Seed from the persisted sequence floor so resumed runs never collide with stored item ids.
+    this.#nextId = Math.max(0, timeline.nextSeq - 1);
   }
 
   /** The item ids of the requests pi still waits on, oldest first. */
@@ -685,7 +687,7 @@ export class PiProjection {
   }
 
   #stopStreaming(): void {
-    for (const item of this.#timeline.snapshot().items) {
+    for (const { item } of this.#timeline.snapshot().items) {
       if ((item.kind === "assistant-message" || item.kind === "reasoning") && item.streaming) {
         this.#timeline.put({ ...item, streaming: false });
       }

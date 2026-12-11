@@ -1308,7 +1308,7 @@ test("a prompt with an agent seeds the title and starts its primary chat by defa
       const message = next.value;
       const items =
         message.type === "snapshot"
-          ? message.snapshot.items
+          ? message.snapshot.items.map((entry) => entry.item)
           : message.type === "event" && message.event.type === "item"
             ? [message.event.item]
             : [];

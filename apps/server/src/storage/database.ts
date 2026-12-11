@@ -96,6 +96,48 @@ export const MIGRATIONS: readonly Migration[] = [
      created_at INTEGER NOT NULL
    ) STRICT;
    CREATE INDEX chat_queue_by_session ON chat_queue(session_id);
+   CREATE TABLE chat_scopes (
+     id INTEGER PRIMARY KEY,
+     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+     subagent_id TEXT,
+     origin TEXT,
+     epoch TEXT NOT NULL,
+     next_seq INTEGER NOT NULL,
+     descriptor TEXT,
+     updated_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE UNIQUE INDEX chat_scopes_root
+     ON chat_scopes(session_id) WHERE subagent_id IS NULL;
+   CREATE UNIQUE INDEX chat_scopes_child
+     ON chat_scopes(session_id, subagent_id) WHERE subagent_id IS NOT NULL;
+   CREATE TABLE chat_items (
+     scope_id INTEGER NOT NULL REFERENCES chat_scopes(id) ON DELETE CASCADE,
+     seq INTEGER NOT NULL,
+     item_id TEXT NOT NULL,
+     run_id TEXT,
+     kind TEXT NOT NULL,
+     native_id TEXT,
+     retired_by INTEGER,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL,
+     payload TEXT NOT NULL,
+     PRIMARY KEY (scope_id, seq),
+     UNIQUE (scope_id, item_id)
+   ) STRICT;
+   CREATE INDEX chat_items_active
+     ON chat_items(scope_id, seq) WHERE retired_by IS NULL;
+   CREATE TABLE chat_attachments (
+     id TEXT PRIMARY KEY,
+     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+     mime_type TEXT NOT NULL,
+     filename TEXT,
+     byte_size INTEGER NOT NULL,
+     sha256 TEXT NOT NULL,
+     rel_path TEXT NOT NULL,
+     created_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE INDEX chat_attachments_by_session
+     ON chat_attachments(session_id);
    CREATE TABLE server_meta (
      key TEXT PRIMARY KEY,
      value TEXT NOT NULL

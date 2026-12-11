@@ -2082,7 +2082,10 @@ test("coming back to a session that was at the end resumes the end follow", asyn
 test("a remembered row that no longer exists reopens near where it was", async () => {
   const snapshot = longChat(160)[0];
   if (snapshot?.type !== "snapshot") throw new Error("longChat does not start with a snapshot");
-  const rows = chatRows({ items: snapshot.snapshot.items, turn: "working" });
+  const rows = chatRows({
+    items: snapshot.snapshot.items.map((entry) => entry.item),
+    turn: "working",
+  });
   const expected = rows[30]?.key;
   expect(expected).toBeDefined();
 

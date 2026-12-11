@@ -195,6 +195,7 @@ const RPC_REQUIRED_SCOPES = {
   "sessions.setLabel": "write",
   "sessions.watch": "read",
   "chat.capabilities": "read",
+  "chat.history": "read",
   "chat.watch": "read",
   "chat.send": "write",
   "chat.abort": "write",
@@ -939,18 +940,35 @@ export function createRpcRouter({
       // decides by agent kind; a session without a live frontend gets `CHAT_UNAVAILABLE` with the
       // reason a client can act on, never an ended iterator.
       capabilities: os.chat.capabilities.handler(() => ({ drivers: chat.capabilities() })),
+      history: os.chat.history.handler(({ input, errors }) =>
+        translating(
+          () => {
+            const subject = sessions.chatSubject(input.sessionId);
+            if (!subject) throw new SessionNotFoundError(input.sessionId);
+            return chat.history(subject, {
+              subagentId: input.subagentId,
+              beforeSeq: input.beforeSeq,
+              limit: input.limit,
+            });
+          },
+          (error) =>
+            error instanceof SessionNotFoundError
+              ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
+              : chatError(error, errors),
+        ),
+      ),
       watch: os.chat.watch.handler(({ input, errors, signal }) => {
         const subject = sessions.chatSubject(input.sessionId);
         if (!subject) throw errors.SESSION_NOT_FOUND({ data: { id: input.sessionId } });
         return translating(
-          () => chat.watch(subject, input.after, signal),
+          () => chat.watch(subject, input.after, signal, input.epoch),
           (error) => chatError(error, errors),
         );
       }),
       send: os.chat.send.handler(({ input, errors }) =>
         translating(
-          () => {
-            const subject = sessions.promptSubject(input.sessionId);
+          async () => {
+            const subject = await sessions.resumeChatForSend(input.sessionId);
             if (!subject) throw new SessionNotFoundError(input.sessionId);
             return chat.send(subject, input.text, input.mode);
           },

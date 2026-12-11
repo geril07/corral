@@ -82,13 +82,23 @@ function streamingChatStore(items: readonly ChatItem[]): {
   const state = new Store<ChatStoreSnapshot>({
     loaded: true,
     live: true,
+    epoch: "test",
     sequence: 0,
     state: IDLE_CHAT,
     items: [...items],
+    hasOlder: false,
+    oldestSeq: items.length > 0 ? 1 : null,
+    loadingOlder: false,
     failure: null,
   });
   return {
-    store: { subscribe: state.subscribe, getSnapshot: state.getSnapshot, close: () => {} },
+    store: {
+      subscribe: state.subscribe,
+      getSnapshot: state.getSnapshot,
+      setWatching: () => {},
+      loadOlder: () => Promise.resolve(),
+      close: () => {},
+    },
     append: (delta) => {
       const snapshot = state.getSnapshot();
       const last = snapshot.items.at(-1);

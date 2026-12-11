@@ -1,10 +1,14 @@
+import { randomUUID } from "node:crypto";
 import type {
   ChatEvent,
   ChatItem,
+  ChatSequencedItem,
   ChatSessionState,
   ChatSnapshot,
   ChatStreamMessage,
 } from "@corral/protocol/chat";
+import { enforceItemBudget } from "./chat-budget.ts";
+import type { ChatItemWriteMeta, ChatTimelineStore } from "./chat-timeline-store.ts";
 
 /** The state before anything has happened: idle, no model reported yet. */
 export function emptyChatState(): ChatSessionState {
@@ -26,46 +30,91 @@ export function emptyChatState(): ChatSessionState {
 }
 
 /**
- * How many events a client may miss and still be caught up by `chat.watch({ after })`. Beyond
- * this the server answers with a fresh snapshot, which the contract allows at any time; keeping
- * the whole event log would grow with the conversation for no gain.
+ * How many events a client may miss and still be caught up by `chat.watch({ after, epoch })`.
+ * Beyond this the server answers with a fresh tail snapshot.
  */
 export const MAX_REPLAYED_EVENTS = 512;
 
+/** Maximum items retained in RAM for a live `ChatTimeline`; older items live in SQLite. */
+export const HOT_TAIL_LIMIT = 100;
+
+/** Default number of items included in a `ChatSnapshot` tail page. */
+export const SNAPSHOT_TAIL_LIMIT = 50;
+
+/** Throttle interval for flushing streaming text deltas to SQLite. */
+export const STREAM_FLUSH_INTERVAL_MS = 500;
+
+export interface ChatTimelineOptions {
+  startAt?: number | undefined;
+  epoch?: string | undefined;
+  scopeId?: number | undefined;
+  store?: ChatTimelineStore | undefined;
+  hotTailLimit?: number | undefined;
+  snapshotTailLimit?: number | undefined;
+  flushIntervalMs?: number | undefined;
+  now?: (() => number) | undefined;
+}
+
 /**
- * One session's chat as the server streams it: the timeline, the session-level state and the
- * sequence both are at. The pi projection writes items, deltas and state here; `watch` reads them.
- * Sequence numbers are per session, contiguous and start at 1 (the chat contract's rule).
+ * One live session's chat as the server streams it: a bounded hot tail of items, the session-level
+ * state, and the live event replay ring. When backed by a `ChatTimelineStore`, every item is
+ * persisted to SQLite (with streaming text deltas batched on a ~500 ms throttle and flushed
+ * immediately on settle, turn end, or close) while older items are evicted from RAM.
  */
 export class ChatTimeline {
-  /**
-   * The sequence the timeline starts at. A server restart rebuilds a session's chat from pi, and a
-   * client keeps the cursor it had before; replaying a cursor from the timeline this one replaced
-   * would apply events to a stale item list (and duplicate a rebuilt transcript whose item ids are
-   * new). `after` below `startAt` is therefore a hole, answered with a snapshot. The chat service
-   * persists a reserved start for every launch (`sequence-floor.ts`), so the guarantee survives a
-   * crash and covers every watcher, not just the first.
-   */
   readonly #startAt: number;
+  readonly #epoch: string;
+  readonly #scopeId: number | undefined;
+  readonly #store: ChatTimelineStore | undefined;
+  readonly #hotTailLimit: number;
+  readonly #snapshotTailLimit: number;
+  readonly #flushIntervalMs: number;
   #sequence: number;
+  #localNextSeq = 1;
   #state: ChatSessionState = emptyChatState();
-  #items: ChatItem[] = [];
+  #entries: ChatSequencedItem[] = [];
   #indexById = new Map<string, number>();
+  #hasEvicted = false;
   #events: { sequence: number; event: ChatEvent }[] = [];
   #listeners = new Set<() => void>();
   /** Observers of every item put, outside the streaming watch: who else needs to know it happened. */
   #itemObservers = new Set<(item: ChatItem) => void>();
   /** Observers of the session state, for the turn boundary the chat service drives. */
   #stateObservers = new Set<(state: ChatSessionState) => void>();
+  /** Streaming item ids with unflushed text deltas waiting for the throttle timer. */
+  #dirtyIds = new Set<string>();
+  #flushTimer: ReturnType<typeof setTimeout> | undefined;
   /** The clock the turn's start and end are stamped with; injectable so a test can pin it. */
   readonly #now: () => number;
   #closed = false;
 
-  constructor(startAt = 0, now: () => number = Date.now) {
+  constructor(startAtOrOptions: number | ChatTimelineOptions = 0, now: () => number = Date.now) {
+    const options: ChatTimelineOptions =
+      typeof startAtOrOptions === "number" ? { startAt: startAtOrOptions, now } : startAtOrOptions;
+    const startAt = options.startAt ?? 0;
     if (!Number.isInteger(startAt) || startAt < 0) throw new Error(`bad chat start ${startAt}`);
     this.#startAt = startAt;
     this.#sequence = startAt;
-    this.#now = now;
+    this.#epoch = options.epoch ?? randomUUID();
+    this.#scopeId = options.scopeId;
+    this.#store = options.store;
+    this.#hotTailLimit = Math.max(1, options.hotTailLimit ?? HOT_TAIL_LIMIT);
+    this.#snapshotTailLimit = Math.max(1, options.snapshotTailLimit ?? SNAPSHOT_TAIL_LIMIT);
+    this.#flushIntervalMs = Math.max(1, options.flushIntervalMs ?? STREAM_FLUSH_INTERVAL_MS);
+    this.#now = options.now ?? now;
+
+    if (this.#store !== undefined && this.#scopeId !== undefined) {
+      const tail = this.#store.tail(this.#scopeId, this.#hotTailLimit);
+      this.#entries = tail.items;
+      this.#hasEvicted = tail.hasOlder;
+      for (let i = 0; i < this.#entries.length; i += 1) {
+        this.#indexById.set(this.#entries[i]!.item.id, i);
+      }
+    }
+  }
+
+  get epoch(): string {
+    return this.#epoch;
   }
 
   get sequence(): number {
@@ -80,27 +129,79 @@ export class ChatTimeline {
     return this.#closed;
   }
 
-  /** The item with this id, or undefined. */
+  /** Next monotonic `seq` that will be assigned to a newly inserted item in this scope. */
+  get nextSeq(): number {
+    if (this.#store !== undefined && this.#scopeId !== undefined) {
+      const last = this.#entries[this.#entries.length - 1];
+      return Math.max(this.#localNextSeq, (last?.seq ?? 0) + 1);
+    }
+    return this.#localNextSeq;
+  }
+
+  /** Number of items currently resident in the in-memory hot tail window. */
+  get residentCount(): number {
+    return this.#entries.length;
+  }
+
+  /** The item with this id in the hot tail window, or undefined. */
   item(id: string): ChatItem | undefined {
     const index = this.#indexById.get(id);
-    return index === undefined ? undefined : this.#items[index];
+    return index === undefined ? undefined : this.#entries[index]?.item;
   }
 
   snapshot(): ChatSnapshot {
-    return { sequence: this.#sequence, state: { ...this.#state }, items: [...this.#items] };
+    const tailItems =
+      this.#entries.length > this.#snapshotTailLimit
+        ? this.#entries.slice(this.#entries.length - this.#snapshotTailLimit)
+        : [...this.#entries];
+    const oldestSeq = tailItems[0]?.seq ?? null;
+    const hasOlder =
+      this.#entries.length > tailItems.length ||
+      this.#hasEvicted ||
+      (oldestSeq !== null &&
+        this.#store !== undefined &&
+        this.#scopeId !== undefined &&
+        this.#store.hasOlderThan(this.#scopeId, oldestSeq));
+    return {
+      epoch: this.#epoch,
+      sequence: this.#sequence,
+      state: { ...this.#state },
+      items: tailItems,
+      hasOlder,
+      oldestSeq,
+    };
   }
 
-  /** Appends an item, or replaces the one with the same id in place, and streams it. */
-  put(item: ChatItem): void {
-    const index = this.#indexById.get(item.id);
-    if (index === undefined) {
-      this.#indexById.set(item.id, this.#items.length);
-      this.#items = [...this.#items, item];
+  /** Appends an item, or replaces the one with the same id in place, persists it, and streams it. */
+  put(item: ChatItem, meta?: ChatItemWriteMeta): void {
+    const budgeted = enforceItemBudget(item);
+    let storedItem = budgeted;
+    let seq: number;
+
+    if (this.#store !== undefined && this.#scopeId !== undefined) {
+      this.#dirtyIds.delete(budgeted.id);
+      const written = this.#store.putItem(this.#scopeId, budgeted, meta);
+      seq = written.seq;
+      storedItem = written.item;
     } else {
-      this.#items = this.#items.with(index, item);
+      const existingIndex = this.#indexById.get(budgeted.id);
+      if (existingIndex !== undefined) {
+        seq = this.#entries[existingIndex]!.seq;
+      } else {
+        seq = this.#localNextSeq++;
+      }
     }
-    for (const observer of this.#itemObservers) observer(item);
-    this.#emit({ type: "item", item });
+
+    const index = this.#indexById.get(storedItem.id);
+    if (index === undefined) {
+      this.#indexById.set(storedItem.id, this.#entries.length);
+      this.#entries = [...this.#entries, { seq, item: storedItem }];
+      this.#evictHotTail();
+    } else {
+      this.#entries = this.#entries.with(index, { seq, item: storedItem });
+    }
+    for (const observer of this.#itemObservers) observer(storedItem);
+    this.#emit({ type: "item", item: storedItem });
   }
 
   /**
@@ -123,19 +224,32 @@ export class ChatTimeline {
   }
 
   /**
-   * Appends streamed text: the snapshot's item grows as well, so a client that arrives mid-stream
-   * gets the text so far and still receives the increment as a delta.
+   * Appends streamed text: the hot tail grows in RAM immediately and fans out as a delta while
+   * SQLite writes are batched on a ~500 ms throttle.
    */
   appendText(itemId: string, text: string): void {
     if (text === "") return;
     const index = this.#indexById.get(itemId);
-    const item = index === undefined ? undefined : this.#items[index];
+    const entry = index === undefined ? undefined : this.#entries[index];
+    const item = entry?.item;
     if (
       index !== undefined &&
+      entry !== undefined &&
       item !== undefined &&
       (item.kind === "assistant-message" || item.kind === "reasoning")
     ) {
-      this.#items = this.#items.with(index, { ...item, text: item.text + text });
+      const appended = item.text + text;
+      const budgeted = enforceItemBudget({ ...item, text: appended });
+      this.#entries = this.#entries.with(index, { seq: entry.seq, item: budgeted });
+      if (this.#store !== undefined && this.#scopeId !== undefined) {
+        this.#dirtyIds.add(itemId);
+        this.#scheduleFlush();
+      }
+      if (budgeted.kind === item.kind && budgeted.text !== appended) {
+        // The item hit its size budget: send the truncated item so clients match the persisted form.
+        this.#emit({ type: "item", item: budgeted });
+        return;
+      }
     }
     this.#emit({ type: "delta", itemId, text });
   }
@@ -154,44 +268,65 @@ export class ChatTimeline {
       } else if (this.#state.turn === "working") {
         next.turnEndedAt = this.#now();
       }
+      if (patch.turn === "settled" || patch.turn === "aborted" || patch.turn === "error") {
+        this.flush();
+      }
     }
     this.#state = next;
     for (const observer of this.#stateObservers) observer(this.#state);
     this.#emit({ type: "state", state: { ...this.#state } });
   }
 
+  /** Immediately flushes any throttled streaming text updates to SQLite. */
+  flush(): void {
+    if (this.#flushTimer !== undefined) {
+      clearTimeout(this.#flushTimer);
+      this.#flushTimer = undefined;
+    }
+    if (this.#store === undefined || this.#scopeId === undefined || this.#dirtyIds.size === 0) {
+      this.#dirtyIds.clear();
+      return;
+    }
+    for (const id of this.#dirtyIds) {
+      const index = this.#indexById.get(id);
+      if (index === undefined) continue;
+      const entry = this.#entries[index];
+      if (entry === undefined) continue;
+      this.#store.updateItemPayload(this.#scopeId, entry.item);
+    }
+    this.#dirtyIds.clear();
+  }
+
   /** The events after `after`, or undefined when they are gone and only a snapshot can help. */
-  eventsAfter(after: number): { sequence: number; event: ChatEvent }[] | undefined {
+  eventsAfter(after: number, epoch?: string): { sequence: number; event: ChatEvent }[] | undefined {
+    if (epoch !== undefined && epoch !== this.#epoch) return undefined;
     if (!Number.isInteger(after) || after < 0 || after > this.#sequence) return undefined;
-    // A cursor from the timeline this one replaced: no event of this timeline is newer than it by
-    // definition, so only a snapshot can put the client on this timeline's items.
     if (after < this.#startAt) return undefined;
     const oldest = this.#events[0]?.sequence;
     if (oldest !== undefined && after + 1 < oldest) return undefined;
     return this.#events.filter((entry) => entry.sequence > after);
   }
 
-  /** Ends every watch once the events that are already there have been delivered. */
+  /** Flushes pending writes and ends every watch once existing events have been delivered. */
   close(): void {
     if (this.#closed) return;
+    this.flush();
     this.#closed = true;
     this.#notify();
   }
 
   /**
-   * `chat.watch`: a snapshot when `after` is absent or no longer replayable, else the missed
-   * events, then every later event. Ends after the last event when the session's frontend is
-   * closed and the server still serves the events; the client then gets the refusal that says so.
+   * `chat.watch`: a tail snapshot when `after` is absent, `epoch` mismatches, or events are no
+   * longer replayable; else the missed events, then every later event.
    */
   async *watch(
     after: number | undefined,
     signal: AbortSignal | undefined,
+    epoch?: string,
   ): AsyncGenerator<ChatStreamMessage> {
     let cursor = after;
-    const replay = cursor === undefined ? undefined : this.eventsAfter(cursor);
+    const replay = cursor === undefined ? undefined : this.eventsAfter(cursor, epoch);
     if (cursor === undefined || replay === undefined) {
-      // Take the snapshot and the cursor together: an event emitted between the two yields would
-      // otherwise be skipped by the client that is about to receive the snapshot without it.
       const snapshot = this.snapshot();
       cursor = snapshot.sequence;
       yield { type: "snapshot", snapshot };
@@ -232,6 +367,35 @@ export class ChatTimeline {
       this.#listeners.delete(listener);
       signal?.removeEventListener("abort", onAbort);
     }
+  }
+
+  #evictHotTail(): void {
+    if (this.#entries.length <= this.#hotTailLimit) return;
+    const drop = this.#entries.length - this.#hotTailLimit;
+    // Flush any dirty item that is about to leave the hot tail so its latest text is durable.
+    if (this.#store !== undefined && this.#scopeId !== undefined && this.#dirtyIds.size > 0) {
+      for (let i = 0; i < drop; i += 1) {
+        const evicted = this.#entries[i]!;
+        if (this.#dirtyIds.delete(evicted.item.id)) {
+          this.#store.updateItemPayload(this.#scopeId, evicted.item);
+        }
+      }
+    }
+    this.#entries = this.#entries.slice(drop);
+    this.#hasEvicted = true;
+    this.#indexById.clear();
+    for (let i = 0; i < this.#entries.length; i += 1) {
+      this.#indexById.set(this.#entries[i]!.item.id, i);
+    }
+  }
+
+  #scheduleFlush(): void {
+    if (this.#flushTimer !== undefined) return;
+    this.#flushTimer = setTimeout(() => {
+      this.#flushTimer = undefined;
+      this.flush();
+    }, this.#flushIntervalMs);
+    this.#flushTimer.unref();
   }
 
   #emit(event: ChatEvent): void {

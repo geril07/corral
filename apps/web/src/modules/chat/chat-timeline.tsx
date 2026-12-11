@@ -49,6 +49,12 @@ export interface ChatTimelineProps {
   onAway: (away: number | null) => void;
   /** That control's action; the view owns the list, so it owns the way back to the end. */
   scrollToEnd?: Ref<ChatTimelineScroll> | undefined;
+  /** Whether older persisted items exist above the currently loaded window. */
+  hasOlder?: boolean | undefined;
+  /** True while an older page fetch is in flight. */
+  loadingOlder?: boolean | undefined;
+  /** Loads the next older page of persisted items when scrolled near the top. */
+  onLoadOlder?: (() => Promise<void> | void) | undefined;
 }
 
 export interface ChatTimelineLocalRow {
@@ -71,6 +77,9 @@ export interface ChatTimelineScroll {
 function atEnd(node: HTMLElement): boolean {
   return node.scrollTop + node.clientHeight >= node.scrollHeight - 2;
 }
+
+/** Distance from the top edge at which backward pagination fetches the next older page. */
+const LOAD_OLDER_THRESHOLD_PX = 160;
 
 /**
  * The virtualized timeline (`@legendapp/list`): only the rows in and around the viewport are in
@@ -99,6 +108,9 @@ export function ChatTimeline({
   onFailure,
   onAway,
   scrollToEnd,
+  hasOlder = false,
+  loadingOlder = false,
+  onLoadOlder,
 }: ChatTimelineProps) {
   const rows = useMemo(
     (): TimelineRow[] => [
@@ -123,6 +135,13 @@ export function ChatTimeline({
   }, [follow]);
   /** A disclosure in flight moves the view on purpose; growth must not drag it back. */
   const disclosureRef = useRef(false);
+  /** Anchor captured right before prepending older history so the viewport stays put. */
+  const prependAnchorRef = useRef<{
+    firstKey: string;
+    scrollHeight: number;
+    scrollTop: number;
+    itemCount: number;
+  } | null>(null);
   const [revealedRequest, setRevealedRequest] = useState<string>();
   /**
    * The item count the view held when it left the end. What the control above the composer counts
@@ -186,9 +205,57 @@ export function ChatTimeline({
       (row) => row.getBoundingClientRect().bottom > box.top + 1,
     );
     const key = reading?.dataset["rowKey"];
-    if (key === undefined) return;
-    memory.remember({ key, index: rows.findIndex((row) => row.key === key) }, following);
-  }, [memory, rows, scrollNode, setFollowing]);
+    if (key !== undefined) {
+      memory.remember({ key, index: rows.findIndex((row) => row.key === key) }, following);
+    }
+    if (
+      hasOlder &&
+      !loadingOlder &&
+      onLoadOlder !== undefined &&
+      !following &&
+      node.scrollHeight > node.clientHeight &&
+      node.scrollTop <= LOAD_OLDER_THRESHOLD_PX
+    ) {
+      const firstKey = rows[0]?.key;
+      if (firstKey !== undefined) {
+        prependAnchorRef.current = {
+          firstKey,
+          scrollHeight: node.scrollHeight,
+          scrollTop: node.scrollTop,
+          itemCount: itemCount.current,
+        };
+      }
+      void onLoadOlder();
+    }
+  }, [hasOlder, loadingOlder, memory, onLoadOlder, rows, scrollNode, setFollowing]);
+
+  // Preserve the visual scroll anchor when older pages are prepended above the viewport.
+  useLayoutEffect(() => {
+    const anchor = prependAnchorRef.current;
+    if (anchor === null) return;
+    if (rows.length === 0 || rows[0]?.key === anchor.firstKey) return;
+    const anchorIndex = rows.findIndex((row) => row.key === anchor.firstKey);
+    if (anchorIndex <= 0) {
+      prependAnchorRef.current = null;
+      return;
+    }
+    prependAnchorRef.current = null;
+    const prependedItems = Math.max(0, items.length - anchor.itemCount);
+    if (prependedItems > 0) {
+      setLeftAt((current) => (current === null ? null : current + prependedItems));
+    }
+    const adjust = () => {
+      const node = scrollNode();
+      if (node === null) return;
+      const delta = node.scrollHeight - anchor.scrollHeight;
+      if (delta > 0) {
+        node.scrollTop = anchor.scrollTop + delta;
+      }
+    };
+    adjust();
+    const frame = requestAnimationFrame(adjust);
+    return () => cancelAnimationFrame(frame);
+  }, [items.length, rows, scrollNode]);
 
   const away = follow || leftAt === null ? null : Math.max(0, items.length - leftAt);
   useEffect(() => {

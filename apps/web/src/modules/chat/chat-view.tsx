@@ -535,6 +535,9 @@ export function ChatView({
               onFailure={setFailure}
               onAway={setAway}
               scrollToEnd={timeline}
+              hasOlder={snapshot.hasOlder}
+              loadingOlder={snapshot.loadingOlder}
+              onLoadOlder={() => void store.loadOlder()}
             />
           </ChatFocusContext.Provider>
         </div>

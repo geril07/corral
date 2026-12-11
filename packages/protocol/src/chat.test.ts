@@ -17,11 +17,14 @@ const idle = {
   context: null,
 } as const;
 
-test("a snapshot carries the whole timeline and the session state", () => {
+test("a snapshot carries the tail page, epoch, pagination metadata and the session state", () => {
   const message = ChatStreamMessage.parse({
     type: "snapshot",
     snapshot: {
+      epoch: "epoch-1",
       sequence: 3,
+      hasOlder: true,
+      oldestSeq: 1,
       state: {
         turn: "working",
         turnStartedAt: 1_700_000_000_000,
@@ -36,33 +39,49 @@ test("a snapshot carries the whole timeline and the session state", () => {
         context: { usedTokens: 45_000, maxTokens: 200_000 },
       },
       items: [
-        { kind: "user-message", id: "u1", text: "Fix it" },
-        assistant,
-        { kind: "reasoning", id: "r1", text: "Think", streaming: true },
         {
-          kind: "tool-call",
-          id: "t1",
-          name: "edit",
-          arguments: '{"path":"a.ts"}',
-          status: "done",
-          output: "edited",
-          diff: { path: "a.ts", text: "--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a\n+b\n" },
+          seq: 1,
+          item: {
+            kind: "user-message",
+            id: "u1",
+            text: "Fix it",
+            attachments: [
+              { id: "att-1", mimeType: "image/png", filename: "shot.png", byteSize: 1024 },
+            ],
+          },
+        },
+        { seq: 2, item: assistant },
+        { seq: 3, item: { kind: "reasoning", id: "r1", text: "Think", streaming: true } },
+        {
+          seq: 4,
+          item: {
+            kind: "tool-call",
+            id: "t1",
+            name: "edit",
+            arguments: '{"path":"a.ts"}',
+            status: "done",
+            output: "edited",
+            diff: { path: "a.ts", text: "--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a\n+b\n" },
+          },
         },
         {
-          kind: "user-request",
-          id: "q1",
-          request: "confirm",
-          title: "Run the migration?",
-          body: "It writes to the local database.",
-          options: [],
-          placeholder: null,
-          prefill: null,
-          expiresAt: 1_700_000_000_000,
-          status: "answered",
-          answer: true,
+          seq: 5,
+          item: {
+            kind: "user-request",
+            id: "q1",
+            request: "confirm",
+            title: "Run the migration?",
+            body: "It writes to the local database.",
+            options: [],
+            placeholder: null,
+            prefill: null,
+            expiresAt: 1_700_000_000_000,
+            status: "answered",
+            answer: true,
+          },
         },
-        { kind: "notice", id: "n1", text: "compacted" },
-        { kind: "error", id: "e1", text: "The provider refused the key." },
+        { seq: 6, item: { kind: "notice", id: "n1", text: "compacted" } },
+        { seq: 7, item: { kind: "error", id: "e1", text: "The provider refused the key." } },
       ],
     },
   });
@@ -117,7 +136,14 @@ test("a sequence must be a hole-free nonnegative integer where the stream needs 
   expect(
     ChatStreamMessage.safeParse({
       type: "snapshot",
-      snapshot: { sequence: -1, state: idle, items: [] },
+      snapshot: {
+        epoch: "epoch-1",
+        sequence: -1,
+        state: idle,
+        items: [],
+        hasOlder: false,
+        oldestSeq: null,
+      },
     }).success,
   ).toBe(false);
 });

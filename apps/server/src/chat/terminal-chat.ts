@@ -334,9 +334,12 @@ function noticeSnapshot(message: string): ChatStreamMessage {
   return {
     type: "snapshot",
     snapshot: {
+      epoch: "terminal-chat",
       sequence: 0,
       state: { ...emptyChatState(), terminalBinding: null },
-      items: [item],
+      items: [{ seq: 1, item }],
+      hasOlder: false,
+      oldestSeq: 1,
     },
   };
 }
@@ -351,9 +354,12 @@ function loadingSnapshot(): ChatStreamMessage {
   return {
     type: "snapshot",
     snapshot: {
+      epoch: "terminal-chat",
       sequence: 0,
       state: { ...emptyChatState(), terminalBinding: null },
-      items: [item],
+      items: [{ seq: 1, item }],
+      hasOlder: false,
+      oldestSeq: 1,
     },
   };
 }

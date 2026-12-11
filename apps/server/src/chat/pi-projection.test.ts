@@ -6,6 +6,10 @@ import { ChatTimeline } from "./timeline.ts";
 const NOW = 1_700_000_000_000;
 const DIALOG_TIMEOUT = 60_000;
 
+function itemsOf(timeline: ChatTimeline) {
+  return timeline.snapshot().items.map((entry) => entry.item);
+}
+
 function projection() {
   const timeline = new ChatTimeline();
   const created = new PiProjection(timeline, {
@@ -79,10 +83,10 @@ test("a turn becomes items: user message, streamed answer, tool call with a unif
   expect(actions).toEqual([{ type: "status", state: "working" }]);
   expect(timeline.state.turn).toBe("working");
 
-  const assistant = timeline.snapshot().items.find((item) => item.kind === "assistant-message");
+  const assistant = itemsOf(timeline).find((item) => item.kind === "assistant-message");
   expect(assistant).toMatchObject({ text: "Here is the answer.", streaming: true });
 
-  const tool = timeline.snapshot().items.find((item) => item.kind === "tool-call");
+  const tool = itemsOf(timeline).find((item) => item.kind === "tool-call");
   expect(tool).toMatchObject({ id: "tool-call_1", name: "edit", status: "running", arguments: "" });
 
   apply(
@@ -121,7 +125,7 @@ test("a turn becomes items: user message, streamed answer, tool call with a unif
     { type: "agent_settled", aborted: false },
   );
 
-  expect(timeline.snapshot().items.filter((item) => item.kind === "tool-call")).toEqual([
+  expect(itemsOf(timeline).filter((item) => item.kind === "tool-call")).toEqual([
     {
       kind: "tool-call",
       id: "tool-call_1",
@@ -136,7 +140,7 @@ test("a turn becomes items: user message, streamed answer, tool call with a unif
       },
     },
   ]);
-  const messages = timeline.snapshot().items.filter((item) => item.kind === "assistant-message");
+  const messages = itemsOf(timeline).filter((item) => item.kind === "assistant-message");
   expect(messages).toEqual([
     {
       kind: "assistant-message",
@@ -172,7 +176,7 @@ test("the authoritative message_end replaces what the deltas streamed", () => {
       },
     },
   );
-  expect(timeline.snapshot().items).toEqual([
+  expect(itemsOf(timeline)).toEqual([
     { kind: "assistant-message", id: expect.any(String), text: "final", streaming: false },
   ]);
 });
@@ -215,7 +219,7 @@ test("each live answer takes the model its own message reports, never the sessio
     [{ id: "c-3", provider: "gamma", contextWindow: 1_000 }],
     [],
   );
-  const messages = timeline.snapshot().items.filter((item) => item.kind === "assistant-message");
+  const messages = itemsOf(timeline).filter((item) => item.kind === "assistant-message");
   expect(messages[0]?.model).toEqual({ provider: "alpha", id: "a-1" });
   expect(messages[1]?.model).toEqual({ provider: "beta", id: "b-2" });
   expect(messages[2] !== undefined && "model" in messages[2]).toBe(false);
@@ -340,11 +344,9 @@ test("a request still pending when the run settles is expired, and nothing is le
   expect(actions).toContainEqual({ type: "dialog-closed", itemId: "request-ui-4" });
   expect(timeline.item("request-ui-4")).toMatchObject({ status: "expired" });
   expect(created.pendingRequests).toEqual([]);
-  expect(timeline.snapshot().items.find((item) => item.kind === "assistant-message")).toMatchObject(
-    {
-      streaming: false,
-    },
-  );
+  expect(itemsOf(timeline).find((item) => item.kind === "assistant-message")).toMatchObject({
+    streaming: false,
+  });
 });
 
 test("an aborted run reports idle instead of done", () => {
@@ -364,7 +366,7 @@ test("a provider error is an error item and the error status", () => {
   });
   expect(actions).toEqual([{ type: "status", state: "error" }]);
   expect(timeline.state.turn).toBe("error");
-  expect(timeline.snapshot().items).toEqual([
+  expect(itemsOf(timeline)).toEqual([
     { kind: "error", id: expect.any(String), text: "529 overloaded" },
   ]);
 });
@@ -393,7 +395,7 @@ test("history is rebuilt from pi's own messages, with tool results and their dif
     { role: "user", content: [{ type: "text", text: "thanks" }] },
   ]);
 
-  expect(timeline.snapshot().items).toEqual([
+  expect(itemsOf(timeline)).toEqual([
     { kind: "user-message", id: "h-1", text: "edit notes.txt" },
     { kind: "assistant-message", id: "h-2-c0", text: "Doing it.", streaming: false },
     {
@@ -479,7 +481,7 @@ test("unknown and malformed fields are ignored instead of throwing", () => {
       { type: "tool_execution_end", toolCallId: 7 },
     ),
   ).toEqual([]);
-  expect(timeline.snapshot().items).toEqual([]);
+  expect(itemsOf(timeline)).toEqual([]);
 });
 
 test("an assistant message's usage becomes the context reading, against the model's own window", () => {

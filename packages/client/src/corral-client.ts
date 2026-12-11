@@ -6,7 +6,7 @@ import {
   createChatCapabilitiesStore,
   type ChatCapabilitiesStore,
 } from "./chat-capabilities-store.ts";
-import { createChatStore, type ChatStore } from "./chat-store.ts";
+import { createChatStore, type ChatStore, type ChatStoreOptions } from "./chat-store.ts";
 import { createChangesStore, type ChangesStore } from "./changes-store.ts";
 import type { Backoff, CreateSocket } from "./reconnecting-socket.ts";
 import { createConfigStore, type ConfigStore } from "./config-store.ts";
@@ -60,7 +60,7 @@ export interface CorralClient {
   /** Tear down live/stalled RPC and terminal sockets and reconnect them immediately. */
   forceReconnect(): void;
   /** Follows one session's chat until the caller closes the returned store. */
-  openChat(sessionId: SessionId): ChatStore;
+  openChat(sessionId: SessionId, options?: ChatStoreOptions): ChatStore;
   /** Follows the conversation shown by a running OpenCode terminal, read-only and identity-bound. */
   openTerminalChat(sessionId: SessionId): ChatStore;
   close(): void;
@@ -116,14 +116,16 @@ export function createCorralClient(options: CorralClientOptions): CorralClient {
       connection.forceReconnect();
       for (const stream of streams) stream.forceReconnect();
     },
-    openChat: (sessionId) =>
+    openChat: (sessionId, chatOptions) =>
       createChatStore(
         {
           state: connection.state,
           watch: (input, signal) =>
             connection.api.chat.watch(input, signal === undefined ? undefined : { signal }),
+          history: (input) => connection.api.chat.history(input),
         },
         sessionId,
+        chatOptions,
       ),
     openTerminalChat: (sessionId) =>
       createChatStore(

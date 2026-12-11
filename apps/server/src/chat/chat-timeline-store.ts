@@ -1,0 +1,468 @@
+import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { ChatItem, type ChatSequencedItem } from "@corral/protocol/chat";
+import {
+  CHAT_HISTORY_DEFAULT_LIMIT,
+  CHAT_HISTORY_MAX_LIMIT,
+  type ChatHistoryOutput,
+} from "@corral/protocol/rpc";
+import { enforceItemBudget } from "./chat-budget.ts";
+
+/** One scope row in `chat_scopes` (root chat when `subagentId` is `null`). */
+export interface ChatScopeRecord {
+  readonly id: number;
+  readonly sessionId: string;
+  readonly subagentId: string | null;
+  readonly origin: "provider_native" | "corral_managed" | null;
+  readonly epoch: string;
+  readonly nextSeq: number;
+  readonly descriptor: string | null;
+  readonly updatedAt: number;
+}
+
+/** Optional provider metadata persisted beside an item for future reconciliation and run segments. */
+export interface ChatItemWriteMeta {
+  readonly runId?: string | null;
+  readonly nativeId?: string | null;
+}
+
+export interface ChatItemWriteResult {
+  readonly seq: number;
+  readonly item: ChatItem;
+  readonly inserted: boolean;
+}
+
+export interface ChatHistoryQuery {
+  readonly subagentId?: string | undefined;
+  readonly beforeSeq?: number | undefined;
+  readonly limit?: number | undefined;
+}
+
+export interface ChatTailPage {
+  readonly items: ChatSequencedItem[];
+  readonly hasOlder: boolean;
+  readonly oldestSeq: number | null;
+  readonly newestSeq: number | null;
+}
+
+/**
+ * Durable storage for projected chat timelines, scopes, and disk-backed attachment cleanup.
+ * Production passes `SqliteChatTimelineStore`; bare unit tests may use `MemoryChatTimelineStore`.
+ */
+export interface ChatTimelineStore {
+  getOrCreateRootScope(sessionId: string): ChatScopeRecord;
+  getScope(sessionId: string, subagentId?: string): ChatScopeRecord | undefined;
+  hasPersistedItems(sessionId: string, subagentId?: string): boolean;
+  putItem(scopeId: number, item: ChatItem, meta?: ChatItemWriteMeta): ChatItemWriteResult;
+  updateItemPayload(scopeId: number, item: ChatItem): ChatItem;
+  tail(scopeId: number, limit: number): ChatTailPage;
+  hasOlderThan(scopeId: number, seq: number): boolean;
+  history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput;
+  deleteSessionAttachments(sessionId: string): void;
+}
+
+const EMPTY_EPOCH = "empty";
+
+/**
+ * Resolves `relPath` strictly inside `attachmentsDir`, returning `null` if `relPath` attempts
+ * path traversal, is absolute, or contains null bytes.
+ */
+export function resolveAttachmentPath(attachmentsDir: string, relPath: string): string | null {
+  if (relPath.length === 0 || relPath.includes("\0") || isAbsolute(relPath)) return null;
+  const root = resolve(attachmentsDir);
+  const candidate = resolve(root, relPath);
+  const rel = relative(root, candidate);
+  if (rel.length === 0 || rel.startsWith("..") || isAbsolute(rel)) return null;
+  return candidate;
+}
+
+function clampLimit(limit: number | undefined): number {
+  if (limit === undefined) return CHAT_HISTORY_DEFAULT_LIMIT;
+  return Math.min(CHAT_HISTORY_MAX_LIMIT, Math.max(1, Math.floor(limit)));
+}
+
+function parseStoredItem(payload: string): ChatItem {
+  return ChatItem.parse(JSON.parse(payload));
+}
+
+function scopeFromRow(row: Record<string, unknown>): ChatScopeRecord {
+  const origin = row["origin"];
+  const subagentId = row["subagent_id"];
+  const descriptor = row["descriptor"];
+  return {
+    id: Number(row["id"]),
+    sessionId: String(row["session_id"]),
+    subagentId: typeof subagentId === "string" ? subagentId : null,
+    origin: origin === "provider_native" || origin === "corral_managed" ? origin : null,
+    epoch: String(row["epoch"]),
+    nextSeq: Number(row["next_seq"]),
+    descriptor: typeof descriptor === "string" ? descriptor : null,
+    updatedAt: Number(row["updated_at"]),
+  };
+}
+
+/** SQLite-backed timeline store operating on `chat_scopes`, `chat_items`, and `chat_attachments`. */
+export class SqliteChatTimelineStore implements ChatTimelineStore {
+  readonly #db: DatabaseSync;
+  readonly #attachmentsDir: string;
+  readonly #now: () => number;
+
+  readonly #selectRootScope: StatementSync;
+  readonly #selectChildScope: StatementSync;
+  readonly #insertRootScope: StatementSync;
+  readonly #selectScopeNextSeq: StatementSync;
+  readonly #bumpScopeNextSeq: StatementSync;
+  readonly #selectItemSeq: StatementSync;
+  readonly #insertItem: StatementSync;
+  readonly #updateItem: StatementSync;
+  readonly #updateItemPayload: StatementSync;
+  readonly #selectAnyActive: StatementSync;
+  readonly #selectOlderExists: StatementSync;
+  readonly #selectTail: StatementSync;
+  readonly #selectBefore: StatementSync;
+  readonly #selectAttachmentPaths: StatementSync;
+  readonly #deleteAttachmentRows: StatementSync;
+
+  constructor(db: DatabaseSync, dataDir: string, now: () => number = Date.now) {
+    this.#db = db;
+    this.#attachmentsDir = join(dataDir, "attachments");
+    this.#now = now;
+
+    this.#selectRootScope = db.prepare(
+      `SELECT id, session_id, subagent_id, origin, epoch, next_seq, descriptor, updated_at
+         FROM chat_scopes
+        WHERE session_id = ? AND subagent_id IS NULL`,
+    );
+    this.#selectChildScope = db.prepare(
+      `SELECT id, session_id, subagent_id, origin, epoch, next_seq, descriptor, updated_at
+         FROM chat_scopes
+        WHERE session_id = ? AND subagent_id = ?`,
+    );
+    this.#insertRootScope = db.prepare(
+      `INSERT INTO chat_scopes (session_id, subagent_id, origin, epoch, next_seq, descriptor, updated_at)
+       VALUES (?, NULL, NULL, ?, 1, NULL, ?)`,
+    );
+    this.#selectScopeNextSeq = db.prepare(`SELECT next_seq FROM chat_scopes WHERE id = ?`);
+    this.#bumpScopeNextSeq = db.prepare(
+      `UPDATE chat_scopes SET next_seq = ?, updated_at = ? WHERE id = ?`,
+    );
+    this.#selectItemSeq = db.prepare(
+      `SELECT seq FROM chat_items WHERE scope_id = ? AND item_id = ?`,
+    );
+    this.#insertItem = db.prepare(
+      `INSERT INTO chat_items
+         (scope_id, seq, item_id, run_id, kind, native_id, retired_by, created_at, updated_at, payload)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+    );
+    this.#updateItem = db.prepare(
+      `UPDATE chat_items
+          SET kind = ?,
+              payload = ?,
+              updated_at = ?,
+              run_id = COALESCE(?, run_id),
+              native_id = COALESCE(?, native_id)
+        WHERE scope_id = ? AND item_id = ?`,
+    );
+    this.#updateItemPayload = db.prepare(
+      `UPDATE chat_items SET payload = ?, updated_at = ? WHERE scope_id = ? AND item_id = ?`,
+    );
+    this.#selectAnyActive = db.prepare(
+      `SELECT 1 AS present FROM chat_items WHERE scope_id = ? AND retired_by IS NULL LIMIT 1`,
+    );
+    this.#selectOlderExists = db.prepare(
+      `SELECT 1 AS present FROM chat_items WHERE scope_id = ? AND retired_by IS NULL AND seq < ? LIMIT 1`,
+    );
+    this.#selectTail = db.prepare(
+      `SELECT seq, payload
+         FROM chat_items
+        WHERE scope_id = ? AND retired_by IS NULL
+        ORDER BY seq DESC
+        LIMIT ?`,
+    );
+    this.#selectBefore = db.prepare(
+      `SELECT seq, payload
+         FROM chat_items
+        WHERE scope_id = ? AND retired_by IS NULL AND seq < ?
+        ORDER BY seq DESC
+        LIMIT ?`,
+    );
+    this.#selectAttachmentPaths = db.prepare(
+      `SELECT rel_path FROM chat_attachments WHERE session_id = ?`,
+    );
+    this.#deleteAttachmentRows = db.prepare(`DELETE FROM chat_attachments WHERE session_id = ?`);
+  }
+
+  getScope(sessionId: string, subagentId?: string): ChatScopeRecord | undefined {
+    const row =
+      subagentId === undefined
+        ? this.#selectRootScope.get(sessionId)
+        : this.#selectChildScope.get(sessionId, subagentId);
+    return row === undefined ? undefined : scopeFromRow(row);
+  }
+
+  getOrCreateRootScope(sessionId: string): ChatScopeRecord {
+    const existing = this.getScope(sessionId);
+    if (existing !== undefined) return existing;
+    const now = this.#now();
+    const epoch = randomUUID();
+    this.#insertRootScope.run(sessionId, epoch, now);
+    const created = this.getScope(sessionId);
+    if (created === undefined) {
+      throw new Error(`failed to read created chat scope for session ${sessionId}`);
+    }
+    return created;
+  }
+
+  hasPersistedItems(sessionId: string, subagentId?: string): boolean {
+    const scope = this.getScope(sessionId, subagentId);
+    if (scope === undefined) return false;
+    return this.#selectAnyActive.get(scope.id) !== undefined;
+  }
+
+  putItem(scopeId: number, item: ChatItem, meta?: ChatItemWriteMeta): ChatItemWriteResult {
+    const budgeted = enforceItemBudget(item);
+    const payload = JSON.stringify(budgeted);
+    const now = this.#now();
+    const runId = meta?.runId ?? null;
+    const nativeId = meta?.nativeId ?? null;
+
+    const existing = this.#selectItemSeq.get(scopeId, budgeted.id);
+    if (existing !== undefined) {
+      this.#updateItem.run(budgeted.kind, payload, now, runId, nativeId, scopeId, budgeted.id);
+      return { seq: Number(existing["seq"]), item: budgeted, inserted: false };
+    }
+
+    this.#db.exec("BEGIN");
+    try {
+      const scopeRow = this.#selectScopeNextSeq.get(scopeId);
+      if (scopeRow === undefined) {
+        throw new Error(`chat scope ${scopeId} does not exist`);
+      }
+      const seq = Number(scopeRow["next_seq"]);
+      this.#bumpScopeNextSeq.run(seq + 1, now, scopeId);
+      this.#insertItem.run(
+        scopeId,
+        seq,
+        budgeted.id,
+        runId,
+        budgeted.kind,
+        nativeId,
+        now,
+        now,
+        payload,
+      );
+      this.#db.exec("COMMIT");
+      return { seq, item: budgeted, inserted: true };
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  updateItemPayload(scopeId: number, item: ChatItem): ChatItem {
+    const budgeted = enforceItemBudget(item);
+    this.#updateItemPayload.run(JSON.stringify(budgeted), this.#now(), scopeId, budgeted.id);
+    return budgeted;
+  }
+
+  tail(scopeId: number, limit: number): ChatTailPage {
+    const effective = Math.max(1, Math.floor(limit));
+    const rows = this.#selectTail.all(scopeId, effective + 1);
+    return toTailPage(rows, effective);
+  }
+
+  hasOlderThan(scopeId: number, seq: number): boolean {
+    return this.#selectOlderExists.get(scopeId, seq) !== undefined;
+  }
+
+  history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput {
+    const scope = this.getScope(sessionId, query?.subagentId);
+    if (scope === undefined) {
+      return {
+        epoch: EMPTY_EPOCH,
+        items: [],
+        hasOlder: false,
+        oldestSeq: null,
+        newestSeq: null,
+      };
+    }
+    const effective = clampLimit(query?.limit);
+    const rows =
+      query?.beforeSeq === undefined
+        ? this.#selectTail.all(scope.id, effective + 1)
+        : this.#selectBefore.all(scope.id, query.beforeSeq, effective + 1);
+    const page = toTailPage(rows, effective);
+    return {
+      epoch: scope.epoch,
+      ...page,
+    };
+  }
+
+  deleteSessionAttachments(sessionId: string): void {
+    const rows = this.#selectAttachmentPaths.all(sessionId);
+    for (const row of rows) {
+      const relPath = String(row["rel_path"]);
+      const fullPath = resolveAttachmentPath(this.#attachmentsDir, relPath);
+      if (fullPath === null) continue;
+      rmSync(fullPath, { force: true });
+    }
+    this.#deleteAttachmentRows.run(sessionId);
+  }
+}
+
+function toTailPage(rows: Record<string, unknown>[], limit: number): ChatTailPage {
+  const hasOlder = rows.length > limit;
+  const pageRows = hasOlder ? rows.slice(0, limit) : rows;
+  pageRows.reverse();
+  const items: ChatSequencedItem[] = pageRows.map((row) => ({
+    seq: Number(row["seq"]),
+    item: parseStoredItem(String(row["payload"])),
+  }));
+  return {
+    items,
+    hasOlder,
+    oldestSeq: items[0]?.seq ?? null,
+    newestSeq: items[items.length - 1]?.seq ?? null,
+  };
+}
+
+interface MemoryScope {
+  record: ChatScopeRecord;
+  items: Array<{ seq: number; item: ChatItem; retiredBy: number | null }>;
+  indexById: Map<string, number>;
+}
+
+/** In-memory timeline store for bare unit tests that do not mount SQLite. */
+export class MemoryChatTimelineStore implements ChatTimelineStore {
+  #nextScopeId = 1;
+  readonly #scopes = new Map<number, MemoryScope>();
+  readonly #byKey = new Map<string, number>();
+  readonly #now: () => number;
+
+  constructor(now: () => number = Date.now) {
+    this.#now = now;
+  }
+
+  #key(sessionId: string, subagentId: string | null): string {
+    return subagentId === null ? `${sessionId}\0` : `${sessionId}\0${subagentId}`;
+  }
+
+  getScope(sessionId: string, subagentId?: string): ChatScopeRecord | undefined {
+    const id = this.#byKey.get(this.#key(sessionId, subagentId ?? null));
+    return id === undefined ? undefined : this.#scopes.get(id)?.record;
+  }
+
+  getOrCreateRootScope(sessionId: string): ChatScopeRecord {
+    const existing = this.getScope(sessionId);
+    if (existing !== undefined) return existing;
+    const id = this.#nextScopeId++;
+    const record: ChatScopeRecord = {
+      id,
+      sessionId,
+      subagentId: null,
+      origin: null,
+      epoch: randomUUID(),
+      nextSeq: 1,
+      descriptor: null,
+      updatedAt: this.#now(),
+    };
+    this.#scopes.set(id, { record, items: [], indexById: new Map() });
+    this.#byKey.set(this.#key(sessionId, null), id);
+    return record;
+  }
+
+  hasPersistedItems(sessionId: string, subagentId?: string): boolean {
+    const id = this.#byKey.get(this.#key(sessionId, subagentId ?? null));
+    if (id === undefined) return false;
+    const scope = this.#scopes.get(id);
+    return scope !== undefined && scope.items.some((entry) => entry.retiredBy === null);
+  }
+
+  putItem(scopeId: number, item: ChatItem): ChatItemWriteResult {
+    const scope = this.#scopes.get(scopeId);
+    if (scope === undefined) throw new Error(`chat scope ${scopeId} does not exist`);
+    const budgeted = enforceItemBudget(item);
+    const existingIdx = scope.indexById.get(budgeted.id);
+    if (existingIdx !== undefined) {
+      const existing = scope.items[existingIdx]!;
+      scope.items[existingIdx] = { ...existing, item: budgeted };
+      return { seq: existing.seq, item: budgeted, inserted: false };
+    }
+    const seq = scope.record.nextSeq;
+    scope.record = { ...scope.record, nextSeq: seq + 1, updatedAt: this.#now() };
+    scope.indexById.set(budgeted.id, scope.items.length);
+    scope.items.push({ seq, item: budgeted, retiredBy: null });
+    return { seq, item: budgeted, inserted: true };
+  }
+
+  updateItemPayload(scopeId: number, item: ChatItem): ChatItem {
+    const scope = this.#scopes.get(scopeId);
+    const budgeted = enforceItemBudget(item);
+    if (scope === undefined) return budgeted;
+    const existingIdx = scope.indexById.get(budgeted.id);
+    if (existingIdx !== undefined) {
+      const existing = scope.items[existingIdx]!;
+      scope.items[existingIdx] = { ...existing, item: budgeted };
+    }
+    return budgeted;
+  }
+
+  tail(scopeId: number, limit: number): ChatTailPage {
+    const scope = this.#scopes.get(scopeId);
+    if (scope === undefined) {
+      return { items: [], hasOlder: false, oldestSeq: null, newestSeq: null };
+    }
+    const active = scope.items.filter((entry) => entry.retiredBy === null);
+    const effective = Math.max(1, Math.floor(limit));
+    const hasOlder = active.length > effective;
+    const slice = hasOlder ? active.slice(active.length - effective) : active;
+    const items = slice.map((entry) => ({ seq: entry.seq, item: entry.item }));
+    return {
+      items,
+      hasOlder,
+      oldestSeq: items[0]?.seq ?? null,
+      newestSeq: items[items.length - 1]?.seq ?? null,
+    };
+  }
+
+  hasOlderThan(scopeId: number, seq: number): boolean {
+    const scope = this.#scopes.get(scopeId);
+    if (scope === undefined) return false;
+    return scope.items.some((entry) => entry.retiredBy === null && entry.seq < seq);
+  }
+
+  history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput {
+    const id = this.#byKey.get(this.#key(sessionId, query?.subagentId ?? null));
+    if (id === undefined) {
+      return {
+        epoch: EMPTY_EPOCH,
+        items: [],
+        hasOlder: false,
+        oldestSeq: null,
+        newestSeq: null,
+      };
+    }
+    const scope = this.#scopes.get(id)!;
+    const active = scope.items.filter(
+      (entry) =>
+        entry.retiredBy === null && (query?.beforeSeq === undefined || entry.seq < query.beforeSeq),
+    );
+    const effective = clampLimit(query?.limit);
+    const hasOlder = active.length > effective;
+    const slice = hasOlder ? active.slice(active.length - effective) : active;
+    const items = slice.map((entry) => ({ seq: entry.seq, item: entry.item }));
+    return {
+      epoch: scope.record.epoch,
+      items,
+      hasOlder,
+      oldestSeq: items[0]?.seq ?? null,
+      newestSeq: items[items.length - 1]?.seq ?? null,
+    };
+  }
+
+  deleteSessionAttachments(): void {
+    // In-memory store has no disk-backed attachments.
+  }
+}

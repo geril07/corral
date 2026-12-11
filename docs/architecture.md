@@ -70,8 +70,18 @@ traffic. On attach, the server sends a terminal snapshot before live output. The
 Structured chat and terminal agents are two ways to run one agent conversation, chosen per session:
 a chat session projects the native protocol into Corral's chat contract, and a terminal session is a
 PTY client of the CLI. A session's view is fixed at creation, so the two never share a live session.
-The native agent's session remains the conversation, not a second authoritative transcript. A task's
-initial prompt must not be repeated on resume, which could cause the agent to redo work.
+For structured chat, the server owns a persistent projected timeline in `corral.db` (`chat_scopes`,
+`chat_items`, and `chat_attachments`), with per-scope `epoch` and monotonic `next_seq` replacing the
+former `sequence-floor.ts` files. Stopped, exited, settled, and post-restart chat sessions cold-open
+directly from SQLite via paged `chat.history` with zero provider launches and no live `ChatTimeline`
+in RAM; sending a prompt to a stopped chat transparently resumes it. When a scope has no persisted
+items, attaching a driver imports native history once; ordinary resume skips re-importing history so
+persisted rows are never duplicated. Live timelines retain only a bounded hot tail in memory
+(`HOT_TAIL_LIMIT`), batch streaming text writes on a ~500 ms throttle (flushing immediately on item
+settle, turn end, or close), enforce per-item byte budgets before persistence and wire delivery, and
+drop from RAM when the driver stops or exits. Deleting a session or task cascades its timeline rows
+and removes its disk-backed files under `<dataDir>/attachments/`. A task's initial prompt must not
+be repeated on resume, which could cause the agent to redo work.
 
 Chat model and reasoning changes and prompts are ordered per live frontend across clients. A
 model-and-reasoning choice may partly succeed: its streamed state is marked pending until both

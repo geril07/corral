@@ -17,6 +17,9 @@ import {
 } from "react";
 import { ADD_SESSION_SELECTOR, requestAreaFocus } from "../../common/focus/index.ts";
 import {
+  Alert,
+  AlertDescription,
+  Button,
   DropdownMenuItem,
   firstFocusable,
   VisualIconButton,
@@ -956,15 +959,39 @@ export function useTaskWorkspace({
         />
       );
     }
-    if (
-      session.view === "chat" &&
-      session.state === "running" &&
-      session.kind !== "shell" &&
-      chat !== undefined
-    ) {
+    if (session.view === "chat" && session.kind !== "shell" && chat !== undefined) {
       const driver = drivers.find((candidate) => candidate.kind === session.kind);
       const files = chatFilesBySession.get(session.id);
       if (files === undefined) return null;
+      const running = session.state === "running";
+      const stoppedState = running ? undefined : describeSessionState(session);
+      const stoppedNotice =
+        stoppedState === undefined ? undefined : (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {session.launchError != null && (
+              <div className="w-full">
+                <Alert variant="destructive">
+                  <AlertDescription>{session.launchError}</AlertDescription>
+                </Alert>
+              </div>
+            )}
+            {stoppedState.badge !== undefined && (
+              <span role="status" className="capitalize">
+                {stoppedState.badge}
+              </span>
+            )}
+            {stoppedState.action !== undefined && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void restartSession(session)}
+              >
+                {stoppedState.action}
+              </Button>
+            )}
+          </div>
+        );
       return (
         <ChatView
           key={session.id}
@@ -977,6 +1004,9 @@ export function useTaskWorkspace({
           agent={session.kind}
           followUp={driver?.followUp}
           variants={driver?.variants ?? false}
+          modelControls={running}
+          canAbort={running}
+          deliveryNotice={stoppedNotice}
           modelPickerAnchor={group === "main" ? mainModelAnchor : companionModelAnchor}
           reasoningPickerAnchor={group === "main" ? mainReasoningAnchor : companionReasoningAnchor}
           canChooseAgent={Object.values(config.agents).some((agent) => agent.enabled.value)}
@@ -1090,15 +1120,22 @@ export function useTaskWorkspace({
       <>
         {(dialog?.kind === "chat-model" || dialog?.kind === "chat-reasoning") &&
           (() => {
-            const chat = chatFor(dialog.session);
-            if (chat === undefined || dialog.session.kind === "shell") return null;
-            const driver = drivers.find((candidate) => candidate.kind === dialog.session.kind);
+            const liveSession = sessionById.get(dialog.session.id);
+            const chat = chatFor(liveSession);
+            if (
+              liveSession === undefined ||
+              liveSession.state !== "running" ||
+              chat === undefined ||
+              liveSession.kind === "shell"
+            )
+              return null;
+            const driver = drivers.find((candidate) => candidate.kind === liveSession.kind);
             return (
               <ChatChoiceDialog
                 store={chat.store}
                 kind={dialog.kind === "chat-model" ? "model" : "reasoning"}
-                agent={dialog.session.kind}
-                launch={dialog.session.launch}
+                agent={liveSession.kind}
+                launch={liveSession.launch}
                 profiles={profiles}
                 agents={config.agents}
                 levelsSupported={driver?.reasoningLevels ?? false}

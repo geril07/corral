@@ -7,6 +7,7 @@ import {
   ChatItemId,
   ChatModelRef,
   ChatRememberedChoice,
+  ChatSequencedItem,
   ChatStreamMessage,
   ChatVariantChoice,
 } from "./chat.ts";
@@ -607,16 +608,41 @@ export type Session = z.infer<typeof Session>;
 export const ChatSendMode = z.enum(["prompt", "steer", "follow-up"]);
 export type ChatSendMode = z.infer<typeof ChatSendMode>;
 
-/** What `chat.watch` takes: the session, and the last sequence the client applied when resuming. */
+/** What `chat.watch` takes: the session, and the last sequence/epoch the client applied when resuming. */
 export const ChatWatchInput = z.object({
   sessionId: SessionId,
   /**
    * The last sequence the client applied. The server replays the events after it, or starts with a
-   * fresh snapshot when it no longer has them; omit it to ask for a snapshot outright.
+   * fresh tail snapshot when it no longer has them; omit it to ask for a snapshot outright.
    */
   after: z.number().int().nonnegative().optional(),
+  /** The scope epoch the client's `after` cursor belongs to; a mismatch forces a fresh snapshot. */
+  epoch: z.string().min(1).optional(),
 });
 export type ChatWatchInput = z.infer<typeof ChatWatchInput>;
+
+/** Default and maximum page sizes for `chat.history`. */
+export const CHAT_HISTORY_DEFAULT_LIMIT = 50;
+export const CHAT_HISTORY_MAX_LIMIT = 100;
+
+/** What `chat.history` takes: a session, optional subagent scope, and backward cursor. */
+export const ChatHistoryInput = z.object({
+  sessionId: SessionId,
+  subagentId: z.string().min(1).optional(),
+  beforeSeq: z.number().int().positive().optional(),
+  limit: z.number().int().positive().max(CHAT_HISTORY_MAX_LIMIT).optional(),
+});
+export type ChatHistoryInput = z.infer<typeof ChatHistoryInput>;
+
+/** One chronological page of active items returned by `chat.history`. */
+export const ChatHistoryOutput = z.object({
+  epoch: z.string().min(1),
+  items: z.array(ChatSequencedItem),
+  hasOlder: z.boolean(),
+  oldestSeq: z.number().int().positive().nullable(),
+  newestSeq: z.number().int().positive().nullable(),
+});
+export type ChatHistoryOutput = z.infer<typeof ChatHistoryOutput>;
 
 export const ChatSendInput = z.object({
   sessionId: SessionId,
@@ -1199,6 +1225,14 @@ export const contract = {
      * them.
      */
     capabilities: authenticated.output(z.object({ drivers: z.array(ChatDriverCapabilities) })),
+    /**
+     * Returns one chronological page of active persisted items for any chat session (running,
+     * stopped, or exited) without starting a provider process.
+     */
+    history: authenticated
+      .errors({ ...sessionNotFound, ...chatUnavailable })
+      .input(ChatHistoryInput)
+      .output(ChatHistoryOutput),
     /**
      * Yields the chat of one session: a snapshot first, then sequenced events. With `after` it
      * yields what the client missed instead, or a fresh snapshot when those events are gone.

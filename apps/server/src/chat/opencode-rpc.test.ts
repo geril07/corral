@@ -44,25 +44,30 @@ async function openCodeTask(
   return { api, task, session: session!, projectId: project.id };
 }
 
-/** The current whole timeline: one `chat.watch` that only reads its first snapshot. */
-async function timelineOf(api: Api, sessionId: string): Promise<ChatSnapshot> {
+type ChatSnapshotView = Omit<ChatSnapshot, "items"> & { items: ChatItem[] };
+
+/** The current tail timeline: one `chat.watch` that only reads its first snapshot. */
+async function timelineOf(api: Api, sessionId: string): Promise<ChatSnapshotView> {
   const stream = await api.chat.watch({ sessionId });
   const iterator = stream[Symbol.asyncIterator]();
   const first = await iterator.next();
   await iterator.return?.(undefined);
   if (first.done === true) throw new Error("the chat stream ended before its snapshot");
   if (first.value.type !== "snapshot") throw new Error("the first message was not a snapshot");
-  return first.value.snapshot;
+  return {
+    ...first.value.snapshot,
+    items: first.value.snapshot.items.map((entry) => entry.item),
+  };
 }
 
 async function untilChat(
   api: Api,
   sessionId: string,
-  predicate: (view: ChatSnapshot) => boolean,
+  predicate: (view: ChatSnapshotView) => boolean,
   description: string,
-): Promise<ChatSnapshot> {
+): Promise<ChatSnapshotView> {
   const deadline = Date.now() + 15_000;
-  let latest: ChatSnapshot | undefined;
+  let latest: ChatSnapshotView | undefined;
   while (Date.now() < deadline) {
     // oxlint-disable-next-line no-await-in-loop -- polling the server's snapshot is the point
     latest = await timelineOf(api, sessionId);
@@ -74,13 +79,13 @@ async function untilChat(
 }
 
 function itemOf<K extends ChatItem["kind"]>(
-  snapshot: ChatSnapshot,
+  snapshot: ChatSnapshotView,
   kind: K,
 ): Extract<ChatItem, { kind: K }> | undefined {
   return snapshot.items.find((item): item is Extract<ChatItem, { kind: K }> => item.kind === kind);
 }
 
-function textOf(snapshot: ChatSnapshot): string {
+function textOf(snapshot: ChatSnapshotView): string {
   return snapshot.items
     .flatMap((item) => (item.kind === "assistant-message" ? [item.text] : []))
     .join("");
@@ -1315,9 +1320,10 @@ test("a killed server is a typed refusal with the reason, and a restart recreate
     .toBe("stopped");
   const settled = (await sessionsOf(api)).find((each) => each.id === session.id)!;
   expect(settled.launchError).toEqual(expect.stringContaining("opencode server"));
-  await expect(
-    api.chat.send({ sessionId: session.id, text: "hi", mode: "prompt" }),
-  ).rejects.toMatchObject({ code: "CHAT_UNAVAILABLE", data: { reason: "exited" } });
+  await expect(timelineOf(api, session.id)).rejects.toMatchObject({
+    code: "CHAT_UNAVAILABLE",
+    data: { reason: "exited" },
+  });
 
   const restarted = await api.sessions.restart({ id: session.id, size: SIZE });
   expect(restarted).toMatchObject({

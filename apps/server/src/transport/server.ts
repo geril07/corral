@@ -40,6 +40,7 @@ import { ChatService } from "../chat/chat-service.ts";
 import type { ChatDriverRegistry, ChatTimeouts } from "../chat/chat-driver.ts";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
 import { SqliteChatChoices } from "../chat/sqlite-chat-choices.ts";
+import { SqliteChatTimelineStore } from "../chat/chat-timeline-store.ts";
 import { ChangesService } from "../changes/changes-service.ts";
 import { PullRequestStore } from "../changes/pull-request-store.ts";
 import { OpenCodeServers } from "../chat/opencode-server.ts";
@@ -204,6 +205,7 @@ export function startServer(options: {
     // The session's choice, thinking memory and queue are server state: they outlive a restart
     // and are not part of the immutable launch snapshot.
     choices: new SqliteChatChoices(database),
+    timelines: new SqliteChatTimelineStore(database, dataDir),
     ...(options.chat === undefined ? {} : { timeouts: chatTimeouts }),
     ...(chatDrivers === undefined ? {} : { drivers: chatDrivers }),
     onWorkspaceChange: (sessionId) => changes.workspaceChanged(sessionId),

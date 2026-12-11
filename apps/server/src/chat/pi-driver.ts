@@ -351,14 +351,15 @@ export class PiDriver implements ChatDriver {
       );
   }
 
-  /** The start-up commands whose answers rebuild the chat from pi, then the first prompt. */
+  /** The start-up commands whose answers load state and, on first import only, native history. */
   async #prepare(): Promise<void> {
     try {
+      const skipHistory = this.#request.hasPersistedHistory === true;
       const [state, models, levels, messages] = await Promise.all([
         this.#requestCommand("get_state"),
         this.#requestCommand("get_available_models"),
         this.#requestCommand("get_available_thinking_levels"),
-        this.#requestCommand("get_messages"),
+        skipHistory ? Promise.resolve(undefined) : this.#requestCommand("get_messages"),
       ]);
       if (this.#closed) return;
       this.#clearReadyTimer();
@@ -367,13 +368,16 @@ export class PiDriver implements ChatDriver {
         recordsField(models, "models"),
         stringsField(levels, "levels"),
       );
-      const history = recordsField(messages, "messages");
-      this.#projection.loadHistory(history);
-      // The task's prompt is the work a chat task was made for. pi's own history decides whether
-      // this is the first start: a conversation that already has a user message is resumed, so the
-      // prompt is never handed over twice, and a start that died before pi wrote it hands it over.
+      let firstStart = false;
+      if (!skipHistory && messages !== undefined) {
+        const history = recordsField(messages, "messages");
+        this.#projection.loadHistory(history);
+        // The task's prompt is the work a chat task was made for. pi's own history decides whether
+        // this is the first start: a conversation that already has a user message is resumed, so
+        // the prompt is never handed over twice.
+        firstStart = !history.some((message) => message["role"] === "user");
+      }
       this.#prepared.resolve();
-      const firstStart = !history.some((message) => message["role"] === "user");
       const prompt = firstStart ? this.#request.prompt : null;
       if (this.#request.sendInitialPrompt !== undefined) this.#request.sendInitialPrompt(prompt);
       else if (prompt !== null) this.send(prompt, "prompt");

@@ -139,9 +139,17 @@ const snapshot = (
   sequence: number,
   state: ChatSessionState,
   items: ChatItem[],
+  options: { epoch?: string; hasOlder?: boolean; oldestSeq?: number | null } = {},
 ): ChatStreamMessage => ({
   type: "snapshot",
-  snapshot: { sequence, state, items },
+  snapshot: {
+    epoch: options.epoch ?? "epoch-1",
+    sequence,
+    state,
+    items: items.map((item, index) => ({ seq: index + 1, item })),
+    hasOlder: options.hasOlder ?? false,
+    oldestSeq: options.oldestSeq ?? (items.length > 0 ? 1 : null),
+  },
 });
 
 const event = (
@@ -225,7 +233,7 @@ test("a reconnect asks for the events after the last sequence and applies them",
     chat.state.set({ status: "connected" });
 
     await waitFor(() => expect(chat.calls).toHaveLength(2));
-    expect(chat.calls[1]).toEqual({ sessionId: SESSION, after: 5 });
+    expect(chat.calls[1]).toEqual({ sessionId: SESSION, after: 5, epoch: "epoch-1" });
 
     // What the server recorded while this client was away: no snapshot, just the missing events.
     chat.streams[1]!.push(event(6, { type: "item", item: assistant("done", false) }));
@@ -251,7 +259,7 @@ test("a sequence gap makes the store ask for a snapshot and rebuild the timeline
     chat.streams[0]!.end();
     chat.state.set({ status: "connected" });
     await waitFor(() => expect(chat.calls).toHaveLength(2));
-    expect(chat.calls[1]).toEqual({ sessionId: SESSION, after: 5 });
+    expect(chat.calls[1]).toEqual({ sessionId: SESSION, after: 5, epoch: "epoch-1" });
 
     // The server no longer has 6 and 7, but this client asked for 6: the stream jumps to 8.
     chat.streams[1]!.push(event(8, { type: "item", item: assistant("late", false) }));
@@ -308,7 +316,7 @@ test("a clean end of the stream watches again once instead of freezing", async (
     // The server may end a watch; that is not the end of the chat.
     chat.streams[0]!.end();
     await waitFor(() => expect(chat.calls).toHaveLength(2));
-    expect(chat.calls[1]).toEqual({ sessionId: SESSION, after: 5 });
+    expect(chat.calls[1]).toEqual({ sessionId: SESSION, after: 5, epoch: "epoch-1" });
 
     chat.streams[1]!.push(event(6, { type: "item", item: assistant("still here", false) }));
     await waitFor(() => expect(chat.store.getSnapshot().sequence).toBe(6));
@@ -396,4 +404,97 @@ test("close aborts the live watch instead of leaving its iterator waiting", asyn
   await waitFor(() => expect(signal).toBeDefined());
   store.close();
   expect(signal?.aborted).toBe(true);
+});
+
+test("cold open loads persisted history without calling chat.watch, supports loadOlder with deduplication, and transitions to live watch", async () => {
+  const state = new Store<ConnectionState>({ status: "connected" });
+  const watchCalls: ChatWatchInput[] = [];
+  const historyCalls: Array<{ sessionId: string; beforeSeq?: number | undefined }> = [];
+  const streams: FakeWatch[] = [];
+  const store = createChatStore(
+    {
+      state,
+      watch: (input) => {
+        watchCalls.push(input);
+        const stream = new FakeWatch();
+        streams.push(stream);
+        return Promise.resolve(stream);
+      },
+      history: async (input) => {
+        historyCalls.push(input);
+        if (input.beforeSeq === undefined) {
+          return {
+            epoch: "epoch-1",
+            items: [
+              { seq: 3, item: { kind: "user-message", id: "u3", text: "Third" } },
+              {
+                seq: 4,
+                item: { kind: "assistant-message", id: "a4", text: "Fourth", streaming: false },
+              },
+            ],
+            hasOlder: true,
+            oldestSeq: 3,
+            newestSeq: 4,
+          };
+        }
+        // Include overlapping id `u3` to verify deduplication.
+        return {
+          epoch: "epoch-1",
+          items: [
+            { seq: 1, item: { kind: "user-message", id: "u1", text: "First" } },
+            {
+              seq: 2,
+              item: { kind: "assistant-message", id: "a2", text: "Second", streaming: false },
+            },
+            { seq: 3, item: { kind: "user-message", id: "u3", text: "Stale duplicate" } },
+          ],
+          hasOlder: false,
+          oldestSeq: 1,
+          newestSeq: 3,
+        };
+      },
+    },
+    SESSION,
+    { watch: false },
+  );
+  try {
+    await waitFor(() => expect(store.getSnapshot().loaded).toBe(true));
+    expect(watchCalls).toHaveLength(0);
+    expect(historyCalls).toEqual([{ sessionId: SESSION }]);
+    expect(store.getSnapshot().items.map((i) => i.id)).toEqual(["u3", "a4"]);
+    expect(store.getSnapshot().hasOlder).toBe(true);
+    expect(store.getSnapshot().oldestSeq).toBe(3);
+
+    await store.loadOlder();
+    expect(historyCalls).toEqual([{ sessionId: SESSION }, { sessionId: SESSION, beforeSeq: 3 }]);
+    expect(store.getSnapshot().items.map((i) => i.id)).toEqual(["u1", "a2", "u3", "a4"]);
+    // Kept the newer copy of `u3`.
+    expect(store.getSnapshot().items[2]).toMatchObject({ id: "u3", text: "Third" });
+    expect(store.getSnapshot().hasOlder).toBe(false);
+    expect(store.getSnapshot().oldestSeq).toBe(1);
+
+    // Transition to live watch (e.g. after auto-resume on send).
+    store.setWatching(true);
+    await waitFor(() => expect(watchCalls).toHaveLength(1));
+    streams[0]!.push(
+      snapshot(
+        10,
+        { ...idle, turn: "working" },
+        [
+          { kind: "user-message", id: "u3", text: "Third" },
+          { kind: "assistant-message", id: "a4", text: "Fourth", streaming: false },
+          { kind: "user-message", id: "u5", text: "Resumed prompt" },
+        ],
+        { epoch: "epoch-1", hasOlder: true, oldestSeq: 3 },
+      ),
+    );
+    await waitFor(() => expect(store.getSnapshot().live).toBe(true));
+    // Older loaded items (u1, a2) are preserved when the tail snapshot arrives within the same epoch.
+    expect(store.getSnapshot().items.map((i) => i.id)).toEqual(["u1", "a2", "u3", "a4", "u5"]);
+    expect(store.getSnapshot().hasOlder).toBe(false);
+    expect(store.getSnapshot().oldestSeq).toBe(1);
+  } finally {
+    store.close();
+    for (const s of streams) s.end();
+  }
 });

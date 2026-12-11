@@ -435,7 +435,7 @@ export class OpenCodeProjection {
   #rememberMessageModel(messageId: string, model: ChatModelRef): void {
     this.#messageModels.set(messageId, model);
     const prefix = textItemPrefix(messageId);
-    for (const item of this.#timeline.snapshot().items) {
+    for (const { item } of this.#timeline.snapshot().items) {
       if (item.kind !== "assistant-message" || !item.id.startsWith(prefix)) continue;
       if (item.model?.provider === model.provider && item.model.id === model.id) continue;
       this.#timeline.put({ ...item, model });

@@ -17,9 +17,13 @@ test("uncertain text stays local to its target and can be copied, discarded and 
   const state = new Store<ChatStoreSnapshot>({
     loaded: true,
     live: true,
+    epoch: "test",
     sequence: 0,
     state: { ...IDLE_CHAT, terminalBinding: "A", externalInputRequired: false },
     items: [],
+    hasOlder: false,
+    oldestSeq: null,
+    loadingOlder: false,
     failure: null,
   });
   let rejectSend: (error: Error) => void = () => {};
@@ -237,6 +241,7 @@ function mountTerminalChat(options: {
   const state = new Store<ChatStoreSnapshot>({
     loaded: true,
     live: true,
+    epoch: "test",
     sequence: 0,
     state: {
       ...IDLE_CHAT,
@@ -245,6 +250,9 @@ function mountTerminalChat(options: {
       ...options.state,
     },
     items: [],
+    hasOlder: false,
+    oldestSeq: null,
+    loadingOlder: false,
     failure: null,
   });
   const send = vi.fn<

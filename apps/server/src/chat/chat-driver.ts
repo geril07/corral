@@ -146,6 +146,12 @@ export interface ChatDriverLaunch {
   expectedModel?: ChatModelRef | undefined;
   /** The conversation this frontend opens, new or resumed (`Options.sessionId`/`resume`). */
   how: "start" | "resume";
+  /**
+   * True when the session's root scope in SQLite already has persisted items. On ordinary resume
+   * the driver skips importing native history (and skips re-sending the initial task prompt) so
+   * existing persisted rows are never duplicated or overwritten.
+   */
+  hasPersistedHistory?: boolean | undefined;
   prompt: string | null;
   /** Reports the candidate initial prompt, or its absence, after native history was checked. */
   sendInitialPrompt?(text: string | null): void;

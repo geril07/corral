@@ -53,7 +53,10 @@ test("Claude Write without a structured patch retains its input and has no diff"
   const { projection: map, timeline } = projection();
   map.apply(assistantToolUse("m", "write-1", "Write", { file_path: "new.ts", content: "hello" }));
   map.apply(toolResult("write-1", "File created", { toolUseResult: { filePath: "new.ts" } }));
-  const call = timeline.snapshot().items.find((item) => item.kind === "tool-call");
+  const call = timeline
+    .snapshot()
+    .items.map((e) => e.item)
+    .find((item) => item.kind === "tool-call");
   expect(call).toMatchObject({ name: "Write", status: "done", diff: null });
   if (call?.kind !== "tool-call") throw new Error("Write call missing");
   expect(JSON.parse(call.arguments)).toEqual({ file_path: "new.ts", content: "hello" });
@@ -65,7 +68,7 @@ test("a streamed block is not consumed by an assistant frame of another message"
   // The CLI sends one assistant frame per completed block; a frame from another message (a
   // synthetic turn, an error message) must not take over a stream that is still live.
   map.apply(assistantText("msg_b", "Echo"));
-  const items = timeline.snapshot().items;
+  const items = timeline.snapshot().items.map((e) => e.item);
   expect(items.find((item) => item.id === "text:msg_a:0")).toMatchObject({
     text: "half a sen",
     streaming: true,
@@ -78,7 +81,7 @@ test("a streamed block is not consumed by an assistant frame of another message"
   // The block's own final frame replaces the streamed item, in place.
   map.apply(assistantText("msg_a", "half a sentence"));
   expect(
-    timeline.snapshot().items.filter((item) => item.kind === "assistant-message"),
+    timeline.snapshot().items.filter(({ item }) => item.kind === "assistant-message"),
   ).toHaveLength(2);
   expect(timeline.item("text:msg_a:0")).toMatchObject({
     text: "half a sentence",

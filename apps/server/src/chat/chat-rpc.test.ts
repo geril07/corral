@@ -13,7 +13,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, vi } from "vite-plus/test";
 import { z } from "zod";
-import { floorPath } from "./sequence-floor.ts";
 import { recordWriter, writerPath } from "./writer-claim.ts";
 import { SqliteChatChoices } from "./sqlite-chat-choices.ts";
 import type { ChatChoiceScope } from "./chat-choices.ts";
@@ -185,7 +184,7 @@ class Follow {
     if (message.type === "snapshot") {
       this.sequence = message.snapshot.sequence;
       this.state = message.snapshot.state;
-      this.items = [...message.snapshot.items];
+      this.items = message.snapshot.items.map((entry) => entry.item);
       return;
     }
     if (message.sequence !== this.sequence + 1)
@@ -834,14 +833,42 @@ test("a silent child fails the frontend at the ready deadline and is killed", as
   });
 });
 
-test("removing a chat session forgets its persisted sequence floor", async () => {
-  const { api, session } = await chatTask("Floor");
-  const floor = floorPath(join(server.dataDir, "chat"), session.id);
-  await expect.poll(() => existsSync(floor), { timeout: 10_000, message: "the floor" }).toBe(true);
+test("removing a chat session removes its persisted timeline and attachment files", async () => {
+  const { api, session } = await chatTask("Cleanup");
+  await expect
+    .poll(async () => (await api.chat.history({ sessionId: session.id })).items.length, {
+      timeout: 10_000,
+    })
+    .toBeGreaterThan(0);
+
+  const attachmentDir = join(server.dataDir, "attachments", session.id);
+  await mkdir(attachmentDir, { recursive: true });
+  const attachmentFile = join(attachmentDir, "shot.png");
+  await writeFile(attachmentFile, "fake-png");
+  const db = openDatabase(server.dataDir);
+  try {
+    db.prepare(
+      `INSERT INTO chat_attachments (id, session_id, mime_type, filename, byte_size, sha256, rel_path, created_at)
+       VALUES (?, ?, 'image/png', 'shot.png', 8, 'abc', ?, ?)`,
+    ).run("att-cleanup", session.id, `${session.id}/shot.png`, Date.now());
+  } finally {
+    db.close();
+  }
 
   await api.sessions.remove({ id: session.id });
 
-  expect(existsSync(floor)).toBe(false);
+  expect(existsSync(attachmentFile)).toBe(false);
+  const check = openDatabase(server.dataDir);
+  try {
+    expect(check.prepare("SELECT * FROM chat_scopes WHERE session_id = ?").all(session.id)).toEqual(
+      [],
+    );
+    expect(
+      check.prepare("SELECT * FROM chat_attachments WHERE session_id = ?").all(session.id),
+    ).toEqual([]);
+  } finally {
+    check.close();
+  }
 });
 
 test("the view is validated, and chat refuses a terminal session, a stopped one and an unknown id", async () => {
@@ -2936,4 +2963,62 @@ test("a chat task's native model reaches pi's RPC argv, not just the terminal's"
     "--session-id",
     session.agentSessionId,
   ]);
+});
+
+test("cold open via chat.history spawns no provider, and chat.send auto-resumes a stopped chat without duplicating history", async () => {
+  const { api, session } = await chatTask("First turn");
+  const watcher = follow(api, session.id);
+  try {
+    await watcher.until(
+      (f) =>
+        f.state?.turn === "settled" &&
+        f.items.some((item) => item.kind === "assistant-message" && !item.streaming),
+      "first turn settled",
+    );
+  } finally {
+    await watcher.close();
+  }
+
+  await api.sessions.stop({ id: session.id });
+  const launchesBefore = (await agents.launches()).length;
+
+  // Cold open: `chat.history` succeeds for the stopped session with zero provider launches.
+  const cold = await api.chat.history({ sessionId: session.id });
+  expect((await agents.launches()).length).toBe(launchesBefore);
+  expect(cold.items.map((e) => e.item.kind)).toContain("user-message");
+  expect(cold.items.map((e) => e.item.kind)).toContain("assistant-message");
+  const countBeforeResume = cold.items.length;
+
+  // Auto-resume on send: sending to the stopped session resumes it and continues the conversation.
+  await api.chat.send({ sessionId: session.id, text: "Second turn after stop", mode: "prompt" });
+  await piLaunches(launchesBefore + 1);
+
+  await expect
+    .poll(
+      async () => {
+        const after = await api.chat.history({ sessionId: session.id });
+        const users = after.items.map((e) => e.item).filter((item) => item.kind === "user-message");
+        const assistants = after.items
+          .map((e) => e.item)
+          .filter((item) => item.kind === "assistant-message" && !item.streaming);
+        return {
+          total: after.items.length,
+          userTexts: users.map((u) => u.text),
+          assistantCount: assistants.length,
+        };
+      },
+      { timeout: 10_000, message: "second turn persisted after auto-resume" },
+    )
+    .toMatchObject({
+      userTexts: ["First turn", "Second turn after stop"],
+    });
+
+  const finalHistory = await api.chat.history({ sessionId: session.id });
+  expect(finalHistory.items.length).toBeGreaterThan(countBeforeResume);
+  // First turn was not duplicated on resume.
+  expect(
+    finalHistory.items
+      .map((e) => e.item)
+      .filter((item) => item.kind === "user-message" && item.text === "First turn"),
+  ).toHaveLength(1);
 });

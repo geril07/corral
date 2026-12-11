@@ -100,6 +100,8 @@ export class ClaudeProjection {
     this.#timeline = timeline;
     this.#now = options.now;
     this.#dialogTimeoutMs = Math.max(1, options.dialogTimeoutMs);
+    // Seed from the persisted sequence floor so resumed runs never collide with stored item ids.
+    this.#nextId = Math.max(0, timeline.nextSeq - 1);
   }
 
   /** The item ids of the permission requests still waiting for an answer, oldest first. */
@@ -644,7 +646,7 @@ export class ClaudeProjection {
 
   /** Marks every streamed item not streaming; a turn that ended must not look mid-word. */
   #stopStreaming(): void {
-    for (const item of this.#timeline.snapshot().items) {
+    for (const { item } of this.#timeline.snapshot().items) {
       if ((item.kind === "assistant-message" || item.kind === "reasoning") && item.streaming) {
         this.#timeline.put({ ...item, streaming: false });
       }

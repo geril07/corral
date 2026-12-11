@@ -128,11 +128,14 @@ export class ClaudeDriver implements ChatDriver {
   #childExit: Promise<void> = Promise.resolve();
   #exited: Promise<void> = Promise.resolve();
   #resolveExited: (() => void) | undefined;
+  readonly #ready = Promise.withResolvers<void>();
 
   constructor(request: ClaudeDriverRequest, sdk: ClaudeSdk = CLAUDE_SDK) {
     this.#request = request;
     this.#sdk = sdk;
-    // The service's timeline, built from the reserved sequence floor (its start is not ours).
+    // Prevent unhandled rejection if the driver exits before any caller awaits `whenReady`.
+    this.#ready.promise.catch(() => undefined);
+    // The service's timeline, built from the scope's persisted state.
     this.timeline = request.timeline;
     this.#projection = new ClaudeProjection(this.timeline, {
       now: () => Date.now(),
@@ -150,6 +153,10 @@ export class ClaudeDriver implements ChatDriver {
 
   get state() {
     return this.timeline.state;
+  }
+
+  whenReady(): Promise<void> {
+    return this.#ready.promise;
   }
 
   /** Starts the SDK and its consumer. Never throws: a refusal is `onExit` with its sentence. */
@@ -545,18 +552,21 @@ export class ClaudeDriver implements ChatDriver {
     if (this.#closed) return;
     this.#models = models;
     this.#projection.setModels(models, this.#initModel ?? this.#request.model, this.#initEffort);
+    const skipHistory = this.#request.hasPersistedHistory === true;
     let history: SessionMessage[] | null = null;
-    try {
-      // No `dir`: the transcript's project directory is a slug scheme that is not ours (the
-      // terminal leg searches all of them for the same reason, `agents/claude.ts`). A narrowed
-      // read can answer `[]` for a conversation that exists, which would resend the task prompt.
-      history = await this.#sdk.getSessionMessages(id);
-    } catch {
-      // Unreadable history must never be mistaken for an empty one: that would resend the prompt.
-      history = null;
+    if (!skipHistory) {
+      try {
+        // No `dir`: the transcript's project directory is a slug scheme that is not ours (the
+        // terminal leg searches all of them for the same reason, `agents/claude.ts`). A narrowed
+        // read can answer `[]` for a conversation that exists, which would resend the task prompt.
+        history = await this.#sdk.getSessionMessages(id);
+      } catch {
+        // Unreadable history must never be mistaken for an empty one: that would resend the prompt.
+        history = null;
+      }
+      if (this.#closed) return;
+      if (history !== null) this.#projection.loadHistory(history);
     }
-    if (this.#closed) return;
-    if (history !== null) this.#projection.loadHistory(history);
     this.#clearReadyTimer();
     this.#prepared = true;
     // A resumed conversation with no prompt to send reports the session as ready here; a launch
@@ -565,6 +575,7 @@ export class ClaudeDriver implements ChatDriver {
     if (this.timeline.state.turn !== "working") this.#report({ state: "idle" });
     for (const message of this.#buffered.splice(0)) this.#apply(message);
     this.#sendPromptIfNeeded(history);
+    this.#ready.resolve();
   }
 
   /**
@@ -575,11 +586,11 @@ export class ClaudeDriver implements ChatDriver {
    */
   #sendPromptIfNeeded(history: SessionMessage[] | null): void {
     const prompt = this.#request.prompt;
-    if (prompt === null) {
+    if (prompt === null || this.#request.hasPersistedHistory === true) {
       this.#request.sendInitialPrompt?.(null);
       return;
     }
-    const hasUser = this.timeline.snapshot().items.some((item) => item.kind === "user-message");
+    const hasUser = this.timeline.snapshot().items.some(({ item }) => item.kind === "user-message");
     if (hasUser) {
       this.#request.sendInitialPrompt?.(null);
       return;
@@ -719,6 +730,7 @@ export class ClaudeDriver implements ChatDriver {
       this.#request.writer.release();
     }
     this.timeline.close();
+    this.#ready.reject(new Error(reason ?? "the claude chat frontend stopped before it was ready"));
     this.#resolveExited?.();
     this.#request.onExit(reason);
   }

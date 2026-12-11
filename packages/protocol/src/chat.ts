@@ -7,25 +7,34 @@ import { AgentKind } from "./config.ts";
  * render that; a provider protocol (pi's RPC mode, OpenCode or Claude Code) never leaves the
  * server's driver.
  *
- * Items have stable ids. The snapshot is the whole timeline; later events replace an item by id,
- * append streamed text to one, or replace the session-level state. Sequence numbers are per
- * session and contiguous, so a client that reconnects with its last sequence asks
- * `chat.watch({ after })` and either gets the missing events or, when the server no longer holds
- * them, a fresh snapshot. A hole in a live stream means the client must ask for a snapshot again.
- *
- * The transcript is the agent's own session, not Corral's: this contract carries no history
- * endpoint and no persistence.
+ * Items have stable ids and monotonic `seq` values within a scope's `epoch`. A snapshot carries
+ * the latest tail page of the timeline plus pagination metadata (`hasOlder`, `oldestSeq`); older
+ * pages are fetched via `chat.history`. Later events replace an item by id, append streamed text
+ * to one, or replace the session-level state. Sequence numbers are per live stream and contiguous,
+ * so a client that reconnects with its last `sequence` and `epoch` asks `chat.watch({ after, epoch })`
+ * and either gets the missing events or, when the epoch changed or the server no longer holds them,
+ * a fresh tail snapshot. A hole in a live stream means the client must ask for a snapshot again.
  */
 
 /** Stable id of one item in a session's chat. Reusing it replaces that item. */
 export const ChatItemId = z.string().min(1);
 export type ChatItemId = z.infer<typeof ChatItemId>;
 
-/** Text the user sent. Images and attachments come later. */
+/** Metadata reference to a disk-backed attachment stored under `<dataDir>/attachments/`. */
+export const ChatAttachmentRef = z.object({
+  id: z.string().min(1),
+  mimeType: z.string().min(1),
+  filename: z.string().min(1).optional(),
+  byteSize: z.number().int().nonnegative(),
+});
+export type ChatAttachmentRef = z.infer<typeof ChatAttachmentRef>;
+
+/** Text the user sent, with optional references to disk-backed attachments. */
 export const ChatUserMessage = z.object({
   kind: z.literal("user-message"),
   id: ChatItemId,
   text: z.string(),
+  attachments: z.array(ChatAttachmentRef).optional(),
 });
 export type ChatUserMessage = z.infer<typeof ChatUserMessage>;
 
@@ -429,13 +438,26 @@ export const ChatEvent = z.discriminatedUnion("type", [
 ]);
 export type ChatEvent = z.infer<typeof ChatEvent>;
 
-/** A whole timeline at one sequence, the starting point of a watch. */
+/** One persisted or live timeline item paired with its monotonic display/paging sequence. */
+export const ChatSequencedItem = z.object({
+  seq: z.number().int().positive(),
+  item: ChatItem,
+});
+export type ChatSequencedItem = z.infer<typeof ChatSequencedItem>;
+
+/** The tail of a timeline at one stream sequence, the starting point of a watch. */
 export const ChatSnapshot = z.object({
-  /** The last sequence the snapshot covers; the next event is `sequence + 1`. */
+  /** Scope generation token; rotated on rewind or full replacement. */
+  epoch: z.string().min(1),
+  /** The last stream sequence the snapshot covers; the next event is `sequence + 1`. */
   sequence: z.number().int().nonnegative(),
   state: ChatSessionState,
-  /** The timeline, oldest first. */
-  items: z.array(ChatItem),
+  /** The latest tail page of the timeline, oldest first. */
+  items: z.array(ChatSequencedItem),
+  /** Whether older items exist in SQLite before `oldestSeq`. */
+  hasOlder: z.boolean(),
+  /** Lowest `seq` included in `items`, or `null` when `items` is empty. */
+  oldestSeq: z.number().int().positive().nullable(),
 });
 export type ChatSnapshot = z.infer<typeof ChatSnapshot>;
 

@@ -402,7 +402,8 @@ async function makeDriver(options: {
   });
 }
 
-const items = (driver: PiDriver): ChatItem[] => driver.timeline.snapshot().items;
+const items = (driver: PiDriver): ChatItem[] =>
+  driver.timeline.snapshot().items.map((entry) => entry.item);
 
 const toolCall = (driver: PiDriver) => {
   const item = items(driver).find((candidate) => candidate.kind === "tool-call");

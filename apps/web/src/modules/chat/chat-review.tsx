@@ -384,14 +384,20 @@ function fixtureStore(state: ChatSessionState, items: readonly ChatItem[]): Chat
   const snapshot: ChatStoreSnapshot = {
     loaded: true,
     live: true,
+    epoch: "fixture",
     sequence: 1,
     state,
     items,
+    hasOlder: false,
+    oldestSeq: items.length > 0 ? 1 : null,
+    loadingOlder: false,
     failure: null,
   };
   return {
     getSnapshot: () => snapshot,
     subscribe: () => () => undefined,
+    setWatching: () => undefined,
+    loadOlder: () => Promise.resolve(),
     close: () => undefined,
   };
 }

@@ -113,14 +113,20 @@ function seededClient(
   const chatState = new Store<ChatStoreSnapshot>({
     loaded: true,
     live: true,
+    epoch: "test",
     sequence: 0,
     state,
     items: [],
+    hasOlder: false,
+    oldestSeq: null,
+    loadingOlder: false,
     failure: null,
   });
   const chatStore: ChatStore = {
     subscribe: chatState.subscribe,
     getSnapshot: chatState.getSnapshot,
+    setWatching: () => {},
+    loadOlder: () => Promise.resolve(),
     close: () => {},
   };
   const client: CorralClient = {
@@ -1242,11 +1248,8 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     const dialog = page.getByRole("dialog", { name: "Chat model" });
     const thinking = dialog.getByRole("group", { name: "Thinking levels" });
     chatState.set({
-      loaded: true,
-      live: true,
+      ...chatState.getSnapshot(),
       sequence: 1,
-      items: [],
-      failure: null,
       state: {
         ...state,
         model: { provider: "stub", id: "stub-2", name: "Stub Two" },
@@ -1260,11 +1263,8 @@ test("model level discovery shows loading, failure and recovery instead of waiti
       .not.toBeInTheDocument();
 
     chatState.set({
-      loaded: true,
-      live: true,
+      ...chatState.getSnapshot(),
       sequence: 2,
-      items: [],
-      failure: null,
       state: {
         ...state,
         model: { provider: "stub", id: "stub-2", name: "Stub Two" },
@@ -1276,11 +1276,8 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     expect(thinking.element().getAttribute("aria-busy")).toBeNull();
 
     chatState.set({
-      loaded: true,
-      live: true,
+      ...chatState.getSnapshot(),
       sequence: 3,
-      items: [],
-      failure: null,
       state: {
         ...state,
         model: { provider: "stub", id: "stub-2", name: "Stub Two" },
@@ -1293,11 +1290,8 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     expect(thinking.element().querySelectorAll(".model-picker-level-skeleton")).toHaveLength(0);
 
     chatState.set({
-      loaded: true,
-      live: true,
+      ...chatState.getSnapshot(),
       sequence: 4,
-      items: [],
-      failure: null,
       state: { ...state, modelsStatus: "error", reasoningStatus: "error" },
     });
     await expect.element(dialog).toMatchTextContent("Could not load the model list.");
@@ -1307,30 +1301,21 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     await expect.element(dialog).not.toMatchTextContent("provider secret");
 
     chatState.set({
-      loaded: true,
-      live: true,
+      ...chatState.getSnapshot(),
       sequence: 5,
-      items: [],
-      failure: null,
       state: { ...state, modelsStatus: "ready", reasoningStatus: "ready" },
     });
     await expect.element(dialog).not.toMatchTextContent("Could not load the model list.");
     chatState.set({
-      loaded: true,
-      live: true,
+      ...chatState.getSnapshot(),
       sequence: 6,
-      items: [],
-      failure: null,
       state: { ...state, modelsStatus: "error", reasoningStatus: "error" },
     });
     await dialog.getByRole("button", { name: "Retry" }).click();
     await vi.waitFor(() => expect(refreshModels).toHaveBeenCalledTimes(2));
     chatState.set({
-      loaded: true,
-      live: true,
+      ...chatState.getSnapshot(),
       sequence: 7,
-      items: [],
-      failure: null,
       state: {
         ...state,
         modelsStatus: "ready",
@@ -1342,11 +1327,8 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     await expect.element(dialog).toMatchTextContent("Could not load reasoning levels.");
 
     chatState.set({
-      loaded: true,
-      live: true,
+      ...chatState.getSnapshot(),
       sequence: 8,
-      items: [],
-      failure: null,
       state: {
         ...state,
         model: null,

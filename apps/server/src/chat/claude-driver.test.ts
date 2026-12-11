@@ -150,9 +150,8 @@ function item<K extends ChatItem["kind"]>(
 ): Extract<ChatItem, { kind: K }> | undefined {
   return timeline
     .snapshot()
-    .items.find(
-      (candidate): candidate is Extract<ChatItem, { kind: K }> => candidate.kind === kind,
-    );
+    .items.map((entry) => entry.item)
+    .find((candidate): candidate is Extract<ChatItem, { kind: K }> => candidate.kind === kind);
 }
 
 test("a launch with the server's tool scope offers it in memory, never as an argv word", async () => {
@@ -233,9 +232,9 @@ test("a resumed conversation loads its transcript and is never prompted again", 
     expect(h.sdk.options[0]?.resume).toBe(SESSION_ID);
     expect(h.sdk.options[0]?.sessionId).toBeUndefined();
     expect(h.sdk.onlyQuery.received).toHaveLength(0);
-    expect(h.timeline.snapshot().items.filter((each) => each.kind === "user-message")).toHaveLength(
-      1,
-    );
+    expect(
+      h.timeline.snapshot().items.filter(({ item: each }) => each.kind === "user-message"),
+    ).toHaveLength(1);
     expect(item(h.timeline, "assistant-message")).toMatchObject({
       text: "Here is the answer.",
       streaming: false,
@@ -338,7 +337,8 @@ test("streamed text arrives as deltas and the final message replaces the same it
     );
     const messages = h.timeline
       .snapshot()
-      .items.filter((each) => each.kind === "assistant-message");
+      .items.map((entry) => entry.item)
+      .filter((each) => each.kind === "assistant-message");
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({ text: "Hello world" });
     const deltas = (h.timeline.eventsAfter(0) ?? []).filter(
@@ -957,7 +957,10 @@ test("a queued message the SDK took but the CLI never named back is uncertain an
     await h.launch();
     await until(() => h.drivers[1]!.state.models.length > 0, "the resumed driver");
     await until(
-      () => item(h.drivers[1]!.timeline, "error")?.text.includes("queued words") === true,
+      () =>
+        h.drivers[1]!.timeline.snapshot().items.some(
+          ({ item: each }) => each.kind === "error" && each.text.includes("queued words"),
+        ),
       "the visible uncertain row",
     );
     expect(h.choices.queue(h.sessionId).find((entry) => entry.id === id)?.status).toBe("uncertain");
