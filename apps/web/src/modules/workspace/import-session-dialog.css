@@ -1,0 +1,6 @@
+.visual-import-dialog {
+  height: min(38rem, calc(100dvh - 6rem));
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
