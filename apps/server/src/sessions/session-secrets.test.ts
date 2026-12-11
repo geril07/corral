@@ -172,7 +172,11 @@ function service(options: {
     config,
     secrets: options.secrets ?? secrets({}),
     home: "/home/tester",
-    taskEvents: { primarySessionRemoved: () => undefined, taskActivated: () => undefined },
+    taskEvents: {
+      primarySessionRemoved: () => undefined,
+      taskForked: () => undefined,
+      taskActivated: () => undefined,
+    },
   });
   return { sessions, store, created, resolveInstance };
 }

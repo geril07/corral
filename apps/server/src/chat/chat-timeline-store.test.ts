@@ -455,3 +455,103 @@ test("first import passes hasPersistedHistory=false; subsequent resume passes ha
   await service.closeAll();
   db.close();
 });
+
+test("searches active user, assistant and tool rows and excludes retired rows and deleted sessions", () => {
+  const db = openDatabase(dataDir);
+  seedSession(db, "sess-live");
+  db.prepare(
+    `INSERT OR IGNORE INTO tasks (id, project_id, title, branch, workspace_path, owns_worktree, state, created_at)
+       VALUES ('task-2', 'proj-1', 'Second', 'main', '/tmp/proj-1', 0, 'active', 1)`,
+  ).run();
+  db.prepare(
+    `INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at, label, launch_spec, view)
+     VALUES ('sess-stopped', 'task-2', '/tmp/proj-1', 'claude', 'agent-2', 'stopped', 1, NULL, NULL, 'chat')`,
+  ).run();
+  const store = new SqliteChatTimelineStore(db, dataDir);
+  const live = store.getOrCreateRootScope("sess-live");
+  const stopped = store.getOrCreateRootScope("sess-stopped");
+  store.putItem(live.id, {
+    kind: "user-message",
+    id: "live-u1",
+    text: "Investigate the alpha release notes",
+  });
+  store.putItem(live.id, {
+    kind: "assistant-message",
+    id: "live-a1",
+    text: "The alpha release notes mention a retry",
+    streaming: false,
+  });
+  store.putItem(live.id, {
+    kind: "tool-call",
+    id: "live-t1",
+    name: "edit",
+    arguments: '{"path":"src/alpha.ts"}',
+    status: "done",
+    output: "ok",
+    diff: { path: "src/alpha.ts", text: "--- a\n+++ b" },
+  });
+  store.putItem(live.id, {
+    kind: "reasoning",
+    id: "live-r1",
+    text: "alpha reasoning is not indexed",
+    streaming: false,
+  });
+  store.putItem(stopped.id, {
+    kind: "user-message",
+    id: "stopped-u1",
+    text: "Answered alpha question in a stopped session",
+  });
+
+  const hits = store.search({ query: "alpha" });
+  expect(hits.map((hit) => hit.itemId).toSorted()).toEqual([
+    "live-a1",
+    "live-t1",
+    "live-u1",
+    "stopped-u1",
+  ]);
+  expect(hits.find((hit) => hit.itemId === "live-u1")?.snippet).toContain("alpha");
+  expect(hits.find((hit) => hit.itemId === "live-t1")?.snippet).toContain("src/alpha.ts");
+  expect(store.search({ query: "alpha", projectId: "proj-1" })).toHaveLength(4);
+  expect(
+    store
+      .search({ query: "alpha", taskId: "task-1" })
+      .map((hit) => hit.itemId)
+      .toSorted(),
+  ).toEqual(["live-a1", "live-t1", "live-u1"]);
+
+  expect(store.retireAfter(live.id, 1)).toBe(3);
+  expect(
+    store
+      .search({ query: "alpha" })
+      .map((hit) => hit.itemId)
+      .toSorted(),
+  ).toEqual(["live-u1", "stopped-u1"]);
+  expect(store.retireAfter(live.id, 0)).toBe(1);
+  expect(store.search({ query: "alpha" }).map((hit) => hit.itemId)).toEqual(["stopped-u1"]);
+
+  db.prepare("DELETE FROM sessions WHERE id = 'sess-stopped'").run();
+  expect(store.search({ query: "alpha" })).toEqual([]);
+  expect(db.prepare("SELECT count(*) AS n FROM chat_items_fts").get()).toEqual({ n: 0 });
+  db.close();
+});
+
+test("a query with punctuation or FTS syntax searches literally instead of throwing", () => {
+  const db = openDatabase(dataDir);
+  seedSession(db, "sess-parse");
+  const store = new SqliteChatTimelineStore(db, dataDir);
+  const scope = store.getOrCreateRootScope("sess-parse");
+  store.putItem(scope.id, {
+    kind: "user-message",
+    id: "u-1",
+    text: "why does foo-bar throw on a:b (unbalanced)?",
+  });
+
+  expect(store.search({ query: '"foo-bar" AND (baz OR' })).toEqual([]);
+  expect(store.search({ query: "!!! ... ???" })).toEqual([]);
+  expect(store.search({ query: "foo-bar" }).map((hit) => hit.itemId)).toEqual(["u-1"]);
+  expect(store.search({ query: "a:b" }).map((hit) => hit.itemId)).toEqual(["u-1"]);
+  expect(store.search({ query: "(unbalanced)?" }).map((hit) => hit.itemId)).toEqual(["u-1"]);
+  // A real FTS operator is a token, never syntax, so a user cannot open a phrase with it.
+  expect(store.search({ query: "OR" })).toEqual([]);
+  db.close();
+});

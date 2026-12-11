@@ -5,6 +5,7 @@ import type { RefObject } from "react";
 import { firstFocusable } from "../../common/ui/index.ts";
 import {
   ChatChoiceDialog,
+  ChatRewindDialog,
   type ChatSessionHandle,
   type StagedProviderSwitch,
 } from "../chat/index.ts";
@@ -17,6 +18,7 @@ export type DialogOrigin = "menu" | "key";
 export type DialogState =
   | { kind: "chat-model"; session: Session }
   | { kind: "chat-reasoning"; session: Session }
+  | { kind: "chat-rewind"; session: Session; keepUpToSeq: number; epoch: string; prompt: string }
   | { kind: "rename"; target: RenameTarget; origin: DialogOrigin };
 
 export interface TaskDialogAnchors {
@@ -62,6 +64,7 @@ export function TaskDialogs({
   stagedSwitches,
   setStagedSwitch,
   companionSessionId,
+  onRewindConfirmed,
   anchors,
   layout,
   focusGroup,
@@ -83,6 +86,7 @@ export function TaskDialogs({
   stagedSwitches: ReadonlyMap<string, StagedProviderSwitch>;
   setStagedSwitch: (sessionId: string, next: StagedProviderSwitch | null) => void;
   companionSessionId: string | undefined;
+  onRewindConfirmed: (session: Session, keepUpToSeq: number, epoch: string, prompt: string) => void;
   anchors: TaskDialogAnchors;
   layout: TaskTabLayout | undefined;
   focusGroup: TaskTabGroup;
@@ -163,6 +167,15 @@ export function TaskDialogs({
             />
           );
         })()}
+      {dialog?.kind === "chat-rewind" && (
+        <ChatRewindDialog
+          message={dialog.prompt}
+          onConfirm={() =>
+            onRewindConfirmed(dialog.session, dialog.keepUpToSeq, dialog.epoch, dialog.prompt)
+          }
+          onClose={() => setDialog(undefined)}
+        />
+      )}
       {dialog?.kind === "rename" && (
         <RenameDialog
           target={dialog.target}

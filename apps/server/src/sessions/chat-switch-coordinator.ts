@@ -32,7 +32,7 @@ import { launchFrontend } from "./session-launch.ts";
 import { UNATTACHED_SIZE, openCodeOwner, type SessionRuntime } from "./session-runtime.ts";
 import type { StoredSession } from "./session-store.ts";
 
-interface PreflightSwitchResult {
+export interface PreflightSwitchResult {
   readonly target: ChatSwitchTarget;
   readonly profile: LaunchProfile | undefined;
   readonly launch: LaunchSnapshot | null;
@@ -199,7 +199,7 @@ export async function retryChatProviderSwitch(
   });
 }
 
-async function preflightSwitchTarget(
+export async function preflightSwitchTarget(
   runtime: SessionRuntime,
   stored: StoredSession,
   target: ChatSwitchTarget,

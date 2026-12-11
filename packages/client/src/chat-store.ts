@@ -49,6 +49,10 @@ export interface ChatStore extends ReadableStore<ChatStoreSnapshot> {
   setWatching(watching: boolean): void;
   /** Loads the next older page of persisted history before `oldestSeq`, if any. */
   loadOlder(): Promise<void>;
+  /** Loads one page ending at `seq`, so a search hit outside the loaded window can be revealed. */
+  loadWindow(seq: number): Promise<void>;
+  /** Replaces the loaded transcript with the server's current history, e.g. after a rewind. */
+  reloadHistory(): Promise<void>;
   close(): void;
 }
 
@@ -141,6 +145,46 @@ export function createChatStore(
     })();
     olderLoadInFlight = run;
     await run;
+  }
+
+  /**
+   * Fetches one page ending at `seq`. The page is applied as older history, so the tail the live
+   * stream holds stays and the revealed row joins it; a gap between the two is acceptable for a
+   * jump, because the transcript keeps the row the user asked for and keeps following the end.
+   */
+  async function loadWindow(seq: number): Promise<void> {
+    if (closed || source.history === undefined) return;
+    if (olderLoadInFlight !== undefined) return olderLoadInFlight;
+    let run!: Promise<void>;
+    run = (async () => {
+      try {
+        const page = await source.history!({
+          sessionId,
+          beforeSeq: seq + 1,
+          ...(subagentId === undefined ? {} : { subagentId }),
+        });
+        if (closed) return;
+        store.set(applyChatHistoryPage(store.getSnapshot(), page, "older"));
+      } catch (error) {
+        if (closed) return;
+        console.error("chat.history (window) failed", error);
+      } finally {
+        if (olderLoadInFlight === run) olderLoadInFlight = undefined;
+      }
+    })();
+    olderLoadInFlight = run;
+    await run;
+  }
+
+  /** Drops the loaded transcript and reads the server's current page, clearing retired rows. */
+  async function reloadHistory(): Promise<void> {
+    if (closed || source.history === undefined) return;
+    const page = await source.history({
+      sessionId,
+      ...(subagentId === undefined ? {} : { subagentId }),
+    });
+    if (closed) return;
+    store.set(applyChatHistoryPage(store.getSnapshot(), page, "initial"));
   }
 
   async function follow(token: object): Promise<void> {
@@ -259,6 +303,8 @@ export function createChatStore(
       sync();
     },
     loadOlder,
+    loadWindow,
+    reloadHistory,
     close: () => {
       closed = true;
       unsubscribe();

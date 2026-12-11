@@ -354,10 +354,13 @@ export interface VisualShellViewProps {
   onNewTask?: (() => void) | undefined;
   /** Opens task search; absent in a host that cannot show the dialog. */
   onFindTask?: (() => void) | undefined;
+  /** Opens full-text chat search; absent in a host that cannot show the dialog. */
+  onSearchChats?: (() => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
   /** The prefix action `new-task`/`find-task`/`settings`/`add-project`, for tooltips and keymap. */
   newTaskShortcut?: VisualShortcut | undefined;
   findTaskShortcut?: VisualShortcut | undefined;
+  searchChatShortcut?: VisualShortcut | undefined;
   settingsShortcut?: VisualShortcut | undefined;
   addProjectShortcut?: VisualShortcut | undefined;
   /** `prefix w`: the list takes the keyboard; `prefix d`: settle or unsettle the current task. */
@@ -674,9 +677,11 @@ export function VisualShellView({
   composerOpen = false,
   onNewTask,
   onFindTask,
+  onSearchChats,
   onOpenSettings,
   newTaskShortcut,
   findTaskShortcut,
+  searchChatShortcut,
   settingsShortcut,
   addProjectShortcut,
   focusSidebarShortcut,
@@ -779,6 +784,12 @@ export function VisualShellView({
       findTaskShortcut?.binding !== undefined
     )
       bindings[findTaskShortcut.binding] = "find-task";
+    if (
+      onSearchChats !== undefined &&
+      searchChatShortcut?.binding !== null &&
+      searchChatShortcut?.binding !== undefined
+    )
+      bindings[searchChatShortcut.binding] = "search-chats";
     if (settingsShortcut?.binding !== null && settingsShortcut?.binding !== undefined)
       bindings[settingsShortcut.binding] = "settings";
     if (focusSidebarShortcut?.binding !== null && focusSidebarShortcut?.binding !== undefined)
@@ -814,12 +825,14 @@ export function VisualShellView({
     newTaskShortcut,
     nextAreaShortcut,
     onFindTask,
+    onSearchChats,
     paletteShortcut,
     prefix,
     prefixExtra,
     previousAreaShortcut,
     removeShortcut,
     renameShortcut,
+    searchChatShortcut,
     settingsShortcut,
     settleShortcut,
     shortcut,
@@ -1208,6 +1221,7 @@ export function VisualShellView({
       if (action === "toggle-sidebar") toggleSidebar();
       else if (action === "new-task") onNewTask?.();
       else if (action === "find-task") onFindTask?.();
+      else if (action === "search-chats") onSearchChats?.();
       else if (action === "settings") onOpenSettings?.();
       else if (action === "add-project") onAddProject?.();
       else if (action === "focus-sidebar") focusList();
@@ -1231,6 +1245,7 @@ export function VisualShellView({
       onFindTask,
       onNewTask,
       onOpenSettings,
+      onSearchChats,
       openPalette,
       prefixExtra,
       selected?.id,
@@ -1254,6 +1269,11 @@ export function VisualShellView({
         case "command-palette":
         case "find-task":
           return { enabled: true };
+        case "search-chats":
+          return actionAvailability(
+            onSearchChats !== undefined,
+            "Searching chats is unavailable here.",
+          );
         case "new-task":
           return actionAvailability(onNewTask !== undefined, "Creating tasks is unavailable here.");
         case "settings":
@@ -1316,6 +1336,7 @@ export function VisualShellView({
     onAddProject,
     onNewTask,
     onOpenSettings,
+    onSearchChats,
     selected?.id,
     taskActionAvailability,
     taskOrder,
@@ -1554,6 +1575,13 @@ export function VisualShellView({
           <span className="visual-toggle-slot" ref={openToggleSlot} aria-hidden="true" />
         </div>
         <div className="visual-sidebar-actions">
+          {onSearchChats !== undefined && (
+            <VisualSearchAction
+              label="Search chats…"
+              shortcut={searchChatShortcut}
+              onClick={onSearchChats}
+            />
+          )}
           {onFindTask !== undefined && (
             <VisualSearchAction
               label="Search tasks…"

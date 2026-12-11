@@ -98,6 +98,8 @@ function streamingChatStore(items: readonly ChatItem[]): {
       getSnapshot: state.getSnapshot,
       setWatching: () => {},
       loadOlder: () => Promise.resolve(),
+      loadWindow: () => Promise.resolve(),
+      reloadHistory: () => Promise.resolve(),
       close: () => {},
     },
     append: (delta) => {

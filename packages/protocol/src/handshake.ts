@@ -15,8 +15,10 @@ import { z } from "zod";
  * `chat.watch`: an older peer cannot decode them.
  * 38 adds optional `cwd`, `branch`, and `pendingRequestCount` on `ChatSubagentDescriptor`, and
  * optional `subagentId` on `chat.send`, `chat.abort`, and `chat.respond`.
+ * 39 adds `chat.search`, `chat.fork`, `chat.rewind` and their `STALE_EPOCH` refusal; an older peer
+ * cannot decode the task and session a fork returns.
  */
-export const PROTOCOL_VERSION = 38;
+export const PROTOCOL_VERSION = 39;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

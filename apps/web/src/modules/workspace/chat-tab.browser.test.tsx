@@ -128,6 +128,8 @@ function seededClient(
     getSnapshot: chatState.getSnapshot,
     setWatching: () => {},
     loadOlder: () => Promise.resolve(),
+    loadWindow: () => Promise.resolve(),
+    reloadHistory: () => Promise.resolve(),
     close: () => {},
   };
   const client: CorralClient = {

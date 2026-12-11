@@ -17,6 +17,7 @@ import {
   AgentKind,
   type ChatHistoryOutput,
   type ChatReloadOutput,
+  type ChatSearchResult,
   type ChatSendMode,
 } from "@corral/protocol/rpc";
 import { CHAT_DRIVER_REGISTRY } from "./chat-drivers.ts";
@@ -37,6 +38,7 @@ import {
   type ChatSubject,
 } from "./chat-errors.ts";
 import { reconcileNativeHistory } from "./chat-reconcile.ts";
+import { composeHandoffPrompt } from "./chat-handoff.ts";
 import { MemoryChatRunStore, type ChatRunStore } from "./chat-runs.ts";
 import { ChatSelectionManager } from "./chat-selection.ts";
 import { SqliteChatSubagentHost, type ChatSubagentHost } from "./subagent-host.ts";
@@ -46,6 +48,8 @@ import {
   type ChatHistoryReadQuery,
   type ChatHistoryReadResult,
   type ChatItemWriteMeta,
+  type ChatScopeRecord,
+  type ChatSearchQuery,
   type ChatTimelineStore,
 } from "./chat-timeline-store.ts";
 import { ChatTimeline } from "./timeline.ts";
@@ -480,6 +484,71 @@ export class ChatService {
     return this.#timelines.allActiveItems(sessionId);
   }
 
+  /** The root scope generation of a session, or undefined when it has no persisted conversation. */
+  rootScope(sessionId: string): ChatScopeRecord | undefined {
+    return this.#timelines.getScope(sessionId);
+  }
+
+  /** Every active item a branch at `upToSeq` would copy, oldest first. */
+  activeItemsUpTo(sessionId: string, upToSeq: number): ChatSequencedItem[] {
+    return this.allActiveItems(sessionId).filter((entry) => entry.seq <= upToSeq);
+  }
+
+  /** Writes one item straight into a session's root scope, creating it when absent. */
+  putRootItem(sessionId: string, item: ChatItem, meta?: ChatItemWriteMeta): void {
+    const scope = this.#timelines.getOrCreateRootScope(sessionId);
+    this.#timelines.putItem(scope.id, item, meta);
+  }
+
+  /** The full-text index over active items, with the optional project and task filters. */
+  search(query: ChatSearchQuery): ChatSearchResult[] {
+    return this.#timelines.search(query);
+  }
+
+  /** The session's next-turn choice, or null when none is stored. */
+  selection(sessionId: string): ChatModelSelection | null {
+    return this.#choices.selection(sessionId);
+  }
+
+  /** Drops this session's queued turns; a rewind invalidates what they were written against. */
+  clearQueue(sessionId: string): void {
+    this.#choices.clearQueue(sessionId);
+  }
+
+  /**
+   * Retires every active item after `keepUpToSeq` and starts a new scope generation. A live
+   * frontend resyncs its watchers in place; the caller stops it afterwards.
+   */
+  rewindTimeline(sessionId: string, keepUpToSeq: number): { epoch: string; retiredCount: number } {
+    const live = this.#drivers.get(sessionId);
+    if (live !== undefined && !live.closed) live.timeline.flush();
+    const scope = this.#timelines.getOrCreateRootScope(sessionId);
+    const retiredCount = this.#timelines.retireAfter(scope.id, keepUpToSeq);
+    const epoch = this.#timelines.rotateEpoch(scope.id);
+    if (live !== undefined && !live.closed) live.timeline.resetForRewind(epoch);
+    return { epoch, retiredCount };
+  }
+
+  /**
+   * The handoff a fork or rewind staged on the active run. It is read before dispatch and cleared
+   * only after the prompt is accepted, so a refused send keeps the summary for the retry instead
+   * of silently starting the next turn without the conversation it was forked from.
+   */
+  pendingHandoff(sessionId: string): string | null {
+    return this.#runs.active(sessionId)?.handoffMeta?.pendingHandoff ?? null;
+  }
+
+  /** Drops the staged handoff once its prompt has been accepted. */
+  clearPendingHandoff(sessionId: string): void {
+    const run = this.#runs.active(sessionId);
+    const meta = run?.handoffMeta;
+    if (run === undefined || meta === null || meta === undefined) return;
+    if (meta.pendingHandoff === undefined) return;
+    const rest = { ...meta };
+    delete rest.pendingHandoff;
+    this.#runs.markActive(run.id, rest);
+  }
+
   /** Whether the session has any persisted active row; this gates the agent's history tool. */
   hasPersistedTimeline(sessionId: string): boolean {
     const live = this.#drivers.get(sessionId);
@@ -666,9 +735,16 @@ export class ChatService {
       const driver = this.#frontend(subject);
       return Promise.resolve(driver.send(text, mode).id);
     }
-    return this.#mutate(subject, (driver) =>
-      this.#turns.sendPrompt(subject.sessionId, driver, text),
-    );
+    return this.#mutate(subject, async (driver) => {
+      const pending = this.pendingHandoff(subject.sessionId);
+      const id = await this.#turns.sendPrompt(
+        subject.sessionId,
+        driver,
+        pending === null ? text : composeHandoffPrompt(pending, text),
+      );
+      if (pending !== null) this.clearPendingHandoff(subject.sessionId);
+      return id;
+    });
   }
 
   cancelQueued(subject: ChatSubject, id: string): Promise<{ text: string | null }> {

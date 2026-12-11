@@ -3,6 +3,7 @@ import type {
   ChatItem,
   ChatSubagentDescriptor,
   ChatTurnState,
+  ChatUserMessage,
 } from "@corral/protocol/chat";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { ContentLane } from "../../common/ui/index.ts";
@@ -66,6 +67,12 @@ export interface ChatTimelineProps {
   /** The main session's child conversations, drawn as cards beside their spawning call. */
   subagents?: readonly ChatSubagentDescriptor[] | undefined;
   onOpenSubagent?: ((id: string) => void) | undefined;
+  /** A search hit to scroll to and highlight briefly; `nonce` restarts the highlight on recency. */
+  reveal?: { readonly itemId: string; readonly nonce: number } | undefined;
+  /** Branches the conversation at this user message; the workspace resolves its seq and epoch. */
+  onForkMessage?: ((item: ChatUserMessage) => void) | undefined;
+  /** Opens the rewind confirmation for this user message. */
+  onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
 }
 
 export interface ChatTimelineLocalRow {
@@ -113,6 +120,27 @@ function atEnd(node: HTMLElement): boolean {
 /** Distance from the top edge at which backward pagination fetches the next older page. */
 const LOAD_OLDER_THRESHOLD_PX = 160;
 
+/** How long a search hit keeps its highlight after a jump. */
+const REVEAL_HIGHLIGHT_MS = 2000;
+
+/** Whether a row, or anything inside a turn's fold, holds this item. */
+function rowHasItem(row: TimelineRow, itemId: string): boolean {
+  if (row.kind === "local") return false;
+  switch (row.kind) {
+    case "item":
+      return row.item.id === itemId;
+    case "tool":
+      return row.call.id === itemId;
+    case "group":
+      return row.items.some((call) => call.id === itemId);
+    case "turn":
+      return row.rows.some((inner) => rowHasItem(inner, itemId));
+    case "working":
+      return false;
+  }
+  return false;
+}
+
 /**
  * The virtualized timeline (`@legendapp/list`): only the rows in and around the viewport are in
  * the DOM, and a streamed delta re-renders the list without mounting the transcript. It follows
@@ -146,6 +174,9 @@ export function ChatTimeline({
   onRetrySwitch,
   subagents = NO_SUBAGENTS,
   onOpenSubagent,
+  reveal,
+  onForkMessage,
+  onRewindMessage,
 }: ChatTimelineProps) {
   const rows = useMemo((): TimelineRow[] => {
     const base: TimelineRow[] = [
@@ -193,6 +224,8 @@ export function ChatTimeline({
     itemCount: number;
   } | null>(null);
   const [revealedRequest, setRevealedRequest] = useState<string>();
+  /** The row key a search jump highlighted; cleared after `REVEAL_HIGHLIGHT_MS`. */
+  const [highlightedKey, setHighlightedKey] = useState<string>();
   /**
    * The item count the view held when it left the end. What the control above the composer counts
    * is everything past it, so a return to the end forgets it and the next release starts again.
@@ -200,8 +233,8 @@ export function ChatTimeline({
   const [leftAt, setLeftAt] = useState<number | null>(() => (restoredAtEnd ? null : items.length));
   const followConfig = useMemo(() => ({ on: { dataAppend: true, dataChange: true } }), []);
   const extraData = useMemo(
-    () => ({ expanded, revealedRequest, requestId }),
-    [expanded, revealedRequest, requestId],
+    () => ({ expanded, revealedRequest, requestId, highlightedKey }),
+    [expanded, revealedRequest, requestId, highlightedKey],
   );
 
   const scrollNode = useCallback((): HTMLElement | null => {
@@ -510,12 +543,42 @@ export function ChatTimeline({
     };
   }, [requestId, requestIndex]);
 
+  /**
+   * A search jump reveals the row that holds the hit. It releases the end follow while keeping the
+   * row at the top of the viewport, and the highlight is a one-shot state, not an animation.
+   * `rows` is read through a ref so a later live append does not drag the view back to the hit.
+   */
+  const rowsRef = useRef(rows);
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
+  useEffect(() => {
+    if (reveal === undefined) return undefined;
+    const current = rowsRef.current;
+    const index = current.findIndex((row) => rowHasItem(row, reveal.itemId));
+    if (index < 0) return undefined;
+    const target = list.current;
+    if (target === null) return undefined;
+    target.cancelScroll();
+    followRef.current = false;
+    setFollow(false);
+    setLeftAt(null);
+    void target.scrollToIndex({ index, animated: false, viewPosition: 0.25 });
+    setHighlightedKey(current[index]!.key);
+    const timer = setTimeout(() => setHighlightedKey(undefined), REVEAL_HIGHLIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [reveal]);
+
   const renderItem = useCallback(
     ({ item }: { item: TimelineRow }) => (
       // The list spans the pane for its scrollbar, so each row carries the session lane itself.
       <ContentLane className="mx-auto">
         {/* The row's identity in the DOM: a restore and a test can both name the row they mean. */}
-        <div data-row-key={item.key}>
+        <div
+          data-row-key={item.key}
+          data-highlight={item.key === highlightedKey ? "true" : undefined}
+          className={item.key === highlightedKey ? "chat-row-highlight" : undefined}
+        >
           {item.kind === "local" ? (
             item.content
           ) : (
@@ -530,6 +593,8 @@ export function ChatTimeline({
               focusedRequest={revealedRequest === requestId ? requestId : undefined}
               actionsFor={actionsFor}
               onRetrySwitch={onRetrySwitch}
+              onForkMessage={onForkMessage}
+              onRewindMessage={onRewindMessage}
             />
           )}
         </div>
@@ -546,6 +611,9 @@ export function ChatTimeline({
       requestId,
       actionsFor,
       onRetrySwitch,
+      highlightedKey,
+      onForkMessage,
+      onRewindMessage,
     ],
   );
 

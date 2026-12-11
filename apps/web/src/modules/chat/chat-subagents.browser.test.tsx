@@ -107,6 +107,8 @@ function childStore(): ChildStore {
       getSnapshot: state.getSnapshot,
       setWatching: () => {},
       loadOlder,
+      loadWindow: async () => {},
+      reloadHistory: async () => {},
       close: () => {},
     },
   };
@@ -123,6 +125,8 @@ function Harness({ child }: { child: ChildStore }) {
         getSnapshot: main.getSnapshot,
         setWatching: () => {},
         loadOlder: async () => {},
+        loadWindow: async () => {},
+        reloadHistory: async () => {},
         close: () => {},
       }}
       memory={memory}
@@ -266,6 +270,8 @@ test("a corral_managed subagent shows attention badge on pill, enables interacti
           getSnapshot: main.getSnapshot,
           setWatching: () => {},
           loadOlder: async () => {},
+          loadWindow: async () => {},
+          reloadHistory: async () => {},
           close: () => {},
         }}
         memory={memory}
@@ -287,6 +293,8 @@ test("a corral_managed subagent shows attention badge on pill, enables interacti
           getSnapshot: childState.getSnapshot,
           setWatching: () => {},
           loadOlder: async () => {},
+          loadWindow: async () => {},
+          reloadHistory: async () => {},
           close: () => {},
         }}
         onOpenSubagent={setOpen}

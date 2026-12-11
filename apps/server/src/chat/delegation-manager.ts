@@ -571,6 +571,11 @@ export class DelegationManager {
     }
   }
 
+  /** Whether any Corral-managed child of this parent session is still working. */
+  hasRunningForSession(sessionId: string): boolean {
+    return this.sessionActivity(sessionId).runningCount > 0;
+  }
+
   /** Aggregated live state of Corral-managed subagents for a parent session's status/sidebar. */
   sessionActivity(sessionId: string): { runningCount: number; pendingRequestCount: number } {
     let runningCount = 0;

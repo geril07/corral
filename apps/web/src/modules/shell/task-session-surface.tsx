@@ -1,6 +1,7 @@
 import type { CorralClient } from "@corral/client/corral-client";
 import { describeSessionState } from "@corral/client/session-state";
 import type { ResolvedKeymap } from "@corral/client/resolve-keymap";
+import type { ChatUserMessage } from "@corral/protocol/chat";
 import type { AgentKind, Session, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
 import type { ComponentProps, Dispatch, Ref, SetStateAction } from "react";
 import { Alert, AlertDescription, Button } from "../../common/ui/index.ts";
@@ -53,6 +54,17 @@ export interface TaskSessionSurfaceProps {
   reasoningAnchor?: Ref<HTMLButtonElement> | undefined;
   onChangeModel: () => void;
   onChangeReasoning: () => void;
+  /** A search hit to reveal in this session, when the hit names this one. */
+  reveal?:
+    | {
+        readonly subagentId: string | null;
+        readonly itemId: string;
+        readonly seq: number;
+        readonly nonce: number;
+      }
+    | undefined;
+  onForkMessage?: ((item: ChatUserMessage) => void) | undefined;
+  onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
 }
 
 /**
@@ -84,6 +96,9 @@ export function TaskSessionSurface({
   reasoningAnchor,
   onChangeModel,
   onChangeReasoning,
+  reveal,
+  onForkMessage,
+  onRewindMessage,
 }: TaskSessionSurfaceProps) {
   // The exit effect closes a shell tab; render nothing for the frame before it does. A failed
   // launch keeps its stopped pane, which is where the reason is shown.
@@ -176,6 +191,9 @@ export function TaskSessionSurface({
         onSendSubagent={chat.sendSubagent}
         onAbortSubagent={chat.abortSubagent}
         onRespondSubagent={chat.respondSubagent}
+        reveal={reveal}
+        onForkMessage={onForkMessage}
+        onRewindMessage={onRewindMessage}
       />
     );
   }

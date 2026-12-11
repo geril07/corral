@@ -62,6 +62,11 @@ export const UNATTACHED_SIZE: TerminalSize = { cols: 80, rows: 24 };
 export interface SessionTasks {
   primarySessionRemoved(): void;
   /**
+   * Inserts a task row for a fork without publishing it: the caller adds the fork's session and
+   * primary reference before `taskActivated` notifies, so no client sees a task without its chat.
+   */
+  taskForked(task: Task): void;
+  /**
    * Makes a settled task active in the same queued transition as the start that asked for it. This
    * must be the plain task-row write plus a feed notification, never `TaskService.setState`: this
    * call runs inside the session queue and must not wait on another queue to write one field. A

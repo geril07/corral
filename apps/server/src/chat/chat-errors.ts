@@ -35,6 +35,17 @@ export class ChatTurnActiveError extends Error {
   }
 }
 
+/**
+ * The client branched or rewound a scope generation the server has already rotated. The client's
+ * row ids and epoch no longer describe the conversation it is showing, so nothing is changed.
+ */
+export class ChatStaleEpochError extends Error {
+  constructor(message = "This conversation moved; reload it and try again.") {
+    super(message);
+    this.name = "ChatStaleEpochError";
+  }
+}
+
 /** `chat.respond` named an item that is not a request still waiting for an answer. */
 export class ChatRequestUnknownError extends Error {
   readonly requestId: string;

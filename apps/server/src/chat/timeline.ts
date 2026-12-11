@@ -66,7 +66,7 @@ export interface ChatTimelineOptions {
  */
 export class ChatTimeline {
   readonly #startAt: number;
-  readonly #epoch: string;
+  #epoch: string;
   readonly #scopeId: number | undefined;
   readonly #runId: string | null;
   readonly #store: ChatTimelineStore | undefined;
@@ -93,6 +93,8 @@ export class ChatTimeline {
   /** The clock the turn's start and end are stamped with; injectable so a test can pin it. */
   readonly #now: () => number;
   #closed = false;
+  /** A rewind replaced this generation; the next watch step must send a snapshot, not events. */
+  #resyncRequired = false;
 
   constructor(startAtOrOptions: number | ChatTimelineOptions = 0, now: () => number = Date.now) {
     const options: ChatTimelineOptions =
@@ -335,6 +337,31 @@ export class ChatTimeline {
     return this.#events.filter((entry) => entry.sequence > after);
   }
 
+  /**
+   * Replaces the live generation after a rewind: flushes pending text, adopts the scope's new
+   * epoch, rebuilds the hot tail from what the scope kept, and makes every watcher take a fresh
+   * snapshot before any later event. The watch streams stay open, so a client sees the resync on
+   * the stream it already holds instead of reconnecting to discover the change.
+   */
+  resetForRewind(epoch: string): void {
+    this.flush();
+    this.#epoch = epoch;
+    this.#entries = [];
+    this.#indexById.clear();
+    this.#hasEvicted = false;
+    if (this.#store !== undefined && this.#scopeId !== undefined) {
+      const tail = this.#store.tail(this.#scopeId, this.#hotTailLimit);
+      this.#entries = tail.items;
+      this.#hasEvicted = tail.hasOlder;
+      for (let i = 0; i < this.#entries.length; i += 1) {
+        this.#indexById.set(this.#entries[i]!.item.id, i);
+      }
+    }
+    this.#events = [];
+    this.#resyncRequired = true;
+    this.#notify();
+  }
+
   /** Flushes pending writes and ends every watch once existing events have been delivered. */
   close(): void {
     if (this.#closed) return;
@@ -356,6 +383,7 @@ export class ChatTimeline {
     const replay = cursor === undefined ? undefined : this.eventsAfter(cursor, epoch);
     if (cursor === undefined || replay === undefined) {
       const snapshot = this.snapshot();
+      this.#resyncRequired = false;
       cursor = snapshot.sequence;
       yield { type: "snapshot", snapshot };
     } else {
@@ -372,6 +400,13 @@ export class ChatTimeline {
     try {
       // oxlint-disable-next-line no-unmodified-loop-condition -- `aborted` flips from the abort listener
       while (!signal?.aborted) {
+        if (this.#resyncRequired) {
+          this.#resyncRequired = false;
+          const snapshot = this.snapshot();
+          cursor = snapshot.sequence;
+          yield { type: "snapshot", snapshot };
+          continue;
+        }
         const pending = this.eventsAfter(cursor);
         if (pending === undefined) {
           const snapshot = this.snapshot();

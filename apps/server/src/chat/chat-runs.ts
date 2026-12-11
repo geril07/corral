@@ -19,6 +19,13 @@ export const ChatRunHandoffMeta = z.object({
   switchItemId: z.string().optional(),
   /** Safe failure summary while `status === "failed"`. */
   error: z.string().optional(),
+  /**
+   * A budgeted `<chat-history-summary>` this run has not delivered yet. A fork or rewind stages it
+   * on the fresh run; the first prompt composes it and clears this field.
+   */
+  pendingHandoff: z.string().optional(),
+  /** The source `seq` a fork copied up to, kept for the run's record. */
+  forkFromSeq: z.number().int().positive().optional(),
 });
 export type ChatRunHandoffMeta = z.infer<typeof ChatRunHandoffMeta>;
 

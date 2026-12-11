@@ -263,7 +263,7 @@ function MessageActions({
 
 const LEADING_HANDOFF_WRAPPER = /^\s*<chat-history-summary>[\s\S]*?<\/chat-history-summary>\s*/;
 
-function visibleUserText(text: string): string {
+export function visibleUserText(text: string): string {
   const stripped = text.replace(LEADING_HANDOFF_WRAPPER, "");
   return stripped.length > 0 ? stripped : text;
 }
@@ -272,9 +272,13 @@ function visibleUserText(text: string): string {
 export function UserMessageItem({
   item,
   onFailure,
+  onFork,
+  onRewind,
 }: {
   item: ChatUserMessage;
   onFailure: (message: string) => void;
+  onFork?: ((item: ChatUserMessage) => void) | undefined;
+  onRewind?: ((item: ChatUserMessage) => void) | undefined;
 }) {
   const displayText = visibleUserText(item.text);
   return (
@@ -285,7 +289,17 @@ export function UserMessageItem({
       >
         {displayText}
       </article>
-      <div className="pe-1">
+      <div className="flex items-center gap-1 pe-1">
+        {onFork !== undefined && (
+          <Button variant="ghost" size="sm" onClick={() => onFork(item)}>
+            Fork from here
+          </Button>
+        )}
+        {onRewind !== undefined && (
+          <Button variant="ghost" size="sm" onClick={() => onRewind(item)}>
+            Rewind to here
+          </Button>
+        )}
         <MessageActions text={displayText} onFailure={onFailure} />
       </div>
     </div>
@@ -799,6 +813,10 @@ export interface TranscriptRowProps {
   actionsFor?: ReadonlySet<string> | undefined;
   /** Retries a failed provider switch inline from its divider. */
   onRetrySwitch?: (() => Promise<void>) | undefined;
+  /** Branches the conversation at this user message; the workspace resolves its seq and epoch. */
+  onForkMessage?: ((item: ChatUserMessage) => void) | undefined;
+  /** Opens the rewind confirmation for this user message. */
+  onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
 }
 
 /**
@@ -816,6 +834,8 @@ export function TranscriptRow({
   focusedRequest,
   actionsFor,
   onRetrySwitch,
+  onForkMessage,
+  onRewindMessage,
 }: TranscriptRowProps) {
   if (row.kind === "working") {
     return <WorkingItem startedAt={row.startedAt} waiting={waiting} />;
@@ -847,6 +867,8 @@ export function TranscriptRow({
               focusedRequest={focusedRequest}
               actionsFor={actionsFor}
               onRetrySwitch={onRetrySwitch}
+              onForkMessage={onForkMessage}
+              onRewindMessage={onRewindMessage}
             />
           ) : null,
         )}
@@ -881,7 +903,14 @@ export function TranscriptRow({
   const { item } = row;
   switch (item.kind) {
     case "user-message":
-      return <UserMessageItem item={item} onFailure={onFailure} />;
+      return (
+        <UserMessageItem
+          item={item}
+          onFailure={onFailure}
+          onFork={onForkMessage}
+          onRewind={onRewindMessage}
+        />
+      );
     case "assistant-message":
       return (
         <AssistantMessageItem

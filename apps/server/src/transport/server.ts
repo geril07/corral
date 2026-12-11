@@ -335,6 +335,7 @@ export function startServer(options: {
     // Defined below, once there is a TaskService to notify; called only after startup.
     taskEvents: {
       primarySessionRemoved: () => tasks.primarySessionRemoved(),
+      taskForked: (task) => tasks.taskForked(task),
       taskActivated: (taskId) => tasks.taskActivated(taskId),
     },
     tools: sessionTools,

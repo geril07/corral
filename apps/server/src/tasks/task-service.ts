@@ -370,6 +370,15 @@ export class TaskService implements ProjectTasks {
     this.#changes.notify();
   }
 
+  /**
+   * Stores a fork's task row before its session exists. The session's foreign key needs the task,
+   * and the caller publishes with `taskActivated` only once the session and its primary reference
+   * are in place, so a fork never appears as a chatless task.
+   */
+  taskForked(task: Task): void {
+    this.#store.insert(task);
+  }
+
   async #create(input: CreateTaskInput): Promise<Task> {
     const { workspace } = input;
     // A blank prompt is the same as none; the wire schema trimmed it already.

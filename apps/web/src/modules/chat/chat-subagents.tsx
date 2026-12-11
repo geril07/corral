@@ -120,6 +120,7 @@ export function ChatSubagentView({
   onSend,
   onAbort,
   onRespond,
+  reveal,
 }: {
   subagent: ChatSubagentDescriptor;
   store: ChatStore;
@@ -130,6 +131,8 @@ export function ChatSubagentView({
   onRespond?:
     | ((subagentId: string, requestId: string, value: ChatAnswer) => Promise<void>)
     | undefined;
+  /** A search hit inside this child conversation, loaded and highlighted like the main one. */
+  reveal?: { readonly itemId: string; readonly seq: number; readonly nonce: number } | undefined;
 }) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [memory] = useState(() => chatTranscriptStore());
@@ -140,6 +143,17 @@ export function ChatSubagentView({
   const [aborting, setAborting] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const guard = useEnterGuard();
+  const [timelineReveal, setTimelineReveal] = useState<{ itemId: string; nonce: number }>();
+  useEffect(() => {
+    if (reveal === undefined) return undefined;
+    let cancelled = false;
+    void store.loadWindow(reveal.seq).then(() => {
+      if (!cancelled) setTimelineReveal({ itemId: reveal.itemId, nonce: reveal.nonce });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [reveal, store]);
 
   const interactive = subagent.origin === "corral_managed";
   const request = interactive ? pendingRequest(snapshot.items) : undefined;
@@ -245,6 +259,7 @@ export function ChatSubagentView({
             hasOlder={snapshot.hasOlder}
             loadingOlder={snapshot.loadingOlder}
             onLoadOlder={() => store.loadOlder()}
+            reveal={timelineReveal}
           />
         </div>
         {snapshot.failure !== null && (

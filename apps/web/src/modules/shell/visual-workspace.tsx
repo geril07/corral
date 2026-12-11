@@ -8,6 +8,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useDeadline } from "../../common/hooks/use-deadline.ts";
 import { useNow } from "../../common/hooks/use-now.ts";
 import { firstFocusable, toast, type VisualDraftRow } from "../../common/ui/index.ts";
+import { ChatSearchDialog } from "../chat/index.ts";
+import type { ChatSearchResult } from "@corral/protocol/rpc";
 import { ConnectionRecoveryDialog, useConnection, useCorralClient } from "../connection/index.ts";
 import { bindingOf, ConfigProblemsDialog, useConfig } from "../keymap/index.ts";
 import { AddProjectDialog, ProjectChoiceDialog } from "../projects/index.ts";
@@ -136,6 +138,18 @@ export function VisualWorkspace({
   const [addingProject, setAddingProject] = useState(false);
   const [projectChoice, setProjectChoice] = useState(false);
   const [finding, setFinding] = useState(false);
+  const [searchingChats, setSearchingChats] = useState(false);
+  const [chatReveal, setChatReveal] = useState<
+    | {
+        taskId: string;
+        sessionId: string;
+        subagentId: string | null;
+        itemId: string;
+        seq: number;
+        nonce: number;
+      }
+    | undefined
+  >();
   // Whether the open project choice ended in a draft. The picker is replaced by the composer in one
   // commit, so the dialog's final-focus callback reads this ref instead of the render it closed in.
   const pickedProject = useRef(false);
@@ -294,6 +308,11 @@ export function VisualWorkspace({
   const findTaskShortcut = useMemo(
     () => (findTaskBinding === null ? undefined : { prefix, binding: findTaskBinding }),
     [findTaskBinding, prefix],
+  );
+  const searchChatBinding = bindingOf(keymap, "search-chats");
+  const searchChatShortcut = useMemo(
+    () => (searchChatBinding === null ? undefined : { prefix, binding: searchChatBinding }),
+    [prefix, searchChatBinding],
   );
   const settingsShortcut = useMemo(
     () => (settingsBinding === null ? undefined : { prefix, binding: settingsBinding }),
@@ -699,6 +718,21 @@ export function VisualWorkspace({
     [hideDraft, onSelectTask],
   );
 
+  const selectChatHit = useCallback(
+    (hit: ChatSearchResult) => {
+      setChatReveal({
+        taskId: hit.taskId,
+        sessionId: hit.sessionId,
+        subagentId: hit.subagentId,
+        itemId: hit.itemId,
+        seq: hit.seq,
+        nonce: Date.now(),
+      });
+      selectTask(hit.taskId);
+    },
+    [selectTask],
+  );
+
   const createTask = useCallback(
     (input: CreateTaskInput) => {
       const submitted = activeDraft;
@@ -825,6 +859,8 @@ export function VisualWorkspace({
     retryCapabilities: client.chatCapabilities.retry,
     position: appearance.tabPosition,
     active,
+    onForkedTask: (task) => selectTask(task.id),
+    reveal: chatReveal,
   });
   // The sidebar lists only drafts with typed content; the open composer can still be blank, so a
   // blank draft is simply absent from the list rather than a row with nothing to say.
@@ -883,6 +919,7 @@ export function VisualWorkspace({
         shortcut={shortcut}
         newTaskShortcut={newTaskShortcut}
         findTaskShortcut={findTaskShortcut}
+        searchChatShortcut={searchChatShortcut}
         settingsShortcut={settingsShortcut}
         renameShortcut={renameShortcut}
         removeShortcut={removeShortcut}
@@ -901,6 +938,7 @@ export function VisualWorkspace({
         onAddProject={() => setAddingProject(true)}
         onNewTask={chooseProjectFirst}
         onFindTask={() => setFinding(true)}
+        onSearchChats={() => setSearchingChats(true)}
         onOpenSettings={onOpenSettings}
         drafts={draftRows}
         activeDraftId={activeDraft?.id}
@@ -977,6 +1015,7 @@ export function VisualWorkspace({
           !addingProject &&
           !projectChoice &&
           !finding &&
+          !searchingChats &&
           !composerModal &&
           !creating &&
           rename === undefined &&
@@ -1001,6 +1040,16 @@ export function VisualWorkspace({
         }}
       />
       {taskWorkspace.dialogs}
+      {searchingChats && (
+        <ChatSearchDialog
+          search={(query) =>
+            client.connection.api.chat.search({ query }).then((page) => page.results)
+          }
+          taskTitle={(id) => tasks.tasks.find((candidate) => candidate.id === id)?.title}
+          onSelect={selectChatHit}
+          onClose={() => setSearchingChats(false)}
+        />
+      )}
       {finding && (
         <FindTaskDialog
           rows={listedRows}

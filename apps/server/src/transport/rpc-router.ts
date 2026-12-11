@@ -29,6 +29,7 @@ import {
   ChatModelLevelError,
   ChatReasoningUnsupportedError,
   ChatRequestUnknownError,
+  ChatStaleEpochError,
   ChatTurnActiveError,
   ChatUnavailableError,
   ChatVariantUnsupportedError,
@@ -215,6 +216,9 @@ const RPC_REQUIRED_SCOPES = {
   "chat.reload": "write",
   "chat.switchProvider": "write",
   "chat.retrySwitch": "write",
+  "chat.search": "read",
+  "chat.fork": "write",
+  "chat.rewind": "write",
   "changes.watch": "read",
   "changes.files": "read",
   "changes.diff": "read",
@@ -417,6 +421,7 @@ function chatError(
     }) => Error;
     CHAT_CHOICE_CHANGED?: () => Error;
     TURN_ACTIVE?: (options: { data: { message: string } }) => Error;
+    STALE_EPOCH?: (options: { data: { message: string } }) => Error;
   },
 ): Error | undefined {
   if (error instanceof ChatUnavailableError)
@@ -425,6 +430,8 @@ function chatError(
     return errors.CHAT_UNAVAILABLE?.({ data: { message: error.message, reason: "exited" } });
   if (error instanceof ChatTurnActiveError)
     return errors.TURN_ACTIVE?.({ data: { message: error.message } });
+  if (error instanceof ChatStaleEpochError)
+    return errors.STALE_EPOCH?.({ data: { message: error.message } });
   if (error instanceof ChatRequestUnknownError)
     return errors.CHAT_REQUEST_UNKNOWN?.({ data: { requestId: error.requestId } });
   if (error instanceof ChatModelUnsupportedError)
@@ -1156,6 +1163,36 @@ export function createRpcRouter({
             if (error instanceof AgentNotFoundError)
               return errors.AGENT_NOT_FOUND({ data: { command: error.command } });
             return launchError(error, errors) ?? chatError(error, errors);
+          },
+        ),
+      ),
+      search: os.chat.search.handler(({ input }) => ({
+        results: chat.search({
+          query: input.query,
+          ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+          ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+          ...(input.limit === undefined ? {} : { limit: input.limit }),
+        }),
+      })),
+      fork: os.chat.fork.handler(({ input, errors }) =>
+        translating(
+          () => sessions.forkChat(input),
+          (error) => {
+            if (error instanceof SessionNotFoundError)
+              return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
+            if (error instanceof AgentNotFoundError)
+              return errors.AGENT_NOT_FOUND({ data: { command: error.command } });
+            return launchError(error, errors) ?? chatError(error, errors);
+          },
+        ),
+      ),
+      rewind: os.chat.rewind.handler(({ input, errors }) =>
+        translating(
+          () => sessions.rewindChat(input),
+          (error) => {
+            if (error instanceof SessionNotFoundError)
+              return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
+            return chatError(error, errors);
           },
         ),
       ),

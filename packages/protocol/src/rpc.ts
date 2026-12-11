@@ -672,6 +672,74 @@ export const ChatHistoryOutput = z.object({
 });
 export type ChatHistoryOutput = z.infer<typeof ChatHistoryOutput>;
 
+/** Default and maximum page sizes for `chat.search`. */
+export const CHAT_SEARCH_DEFAULT_LIMIT = 30;
+export const CHAT_SEARCH_MAX_LIMIT = 100;
+
+/**
+ * Full-text search over active chat items. `projectId` and `taskId` narrow the same index; a query
+ * that names only punctuation matches nothing rather than being refused.
+ */
+export const ChatSearchInput = z.object({
+  query: z.string().trim().min(1),
+  projectId: ProjectId.optional(),
+  taskId: TaskId.optional(),
+  limit: z.number().int().positive().max(CHAT_SEARCH_MAX_LIMIT).optional(),
+});
+export type ChatSearchInput = z.infer<typeof ChatSearchInput>;
+
+/** One matching active row; `snippet` is the matched text around the search terms. */
+export const ChatSearchResult = z.object({
+  taskId: TaskId,
+  sessionId: SessionId,
+  subagentId: z.string().min(1).nullable(),
+  seq: z.number().int().positive(),
+  itemId: ChatItemId,
+  snippet: z.string(),
+  updatedAt: z.number().int().nonnegative(),
+});
+export type ChatSearchResult = z.infer<typeof ChatSearchResult>;
+
+export const ChatSearchOutput = z.object({ results: z.array(ChatSearchResult) });
+export type ChatSearchOutput = z.infer<typeof ChatSearchOutput>;
+
+/**
+ * Forks a conversation up to and including `upToSeq` into a new task on the same workspace.
+ * `epoch` is the source scope generation the client saw; a moved scope is refused as stale rather
+ * than copying rows the user did not see. `target` runs the fork on another provider while keeping
+ * the copied history as its first handoff.
+ */
+export const ChatForkInput = z.object({
+  sessionId: SessionId,
+  upToSeq: z.number().int().positive(),
+  epoch: z.string().min(1),
+  target: ChatSwitchTarget.optional(),
+  title: z.string().trim().min(1).optional(),
+});
+export type ChatForkInput = z.infer<typeof ChatForkInput>;
+
+export const ChatForkOutput = z.object({ task: Task, session: Session });
+export type ChatForkOutput = z.infer<typeof ChatForkOutput>;
+
+/**
+ * Removes every active item after `keepUpToSeq` from one scope generation. `epoch` guards against
+ * a client rewinding a scope that already moved. A working turn is refused rather than aborted.
+ */
+export const ChatRewindInput = z.object({
+  sessionId: SessionId,
+  keepUpToSeq: z.number().int().nonnegative(),
+  epoch: z.string().min(1),
+});
+export type ChatRewindInput = z.infer<typeof ChatRewindInput>;
+
+export const ChatRewindOutput = z.object({
+  /** The new scope generation the client must watch. */
+  epoch: z.string().min(1),
+  keepUpToSeq: z.number().int().nonnegative(),
+  retiredCount: z.number().int().nonnegative(),
+});
+export type ChatRewindOutput = z.infer<typeof ChatRewindOutput>;
+
 export const ChatSendInput = z.object({
   sessionId: SessionId,
   /** Target Corral-managed subagent scope; omitted targets the session's main timeline. */
@@ -958,6 +1026,10 @@ const chatUnavailable = {
 /** `chat.reload` cannot reopen a frontend while its turn is working; the turn is left running. */
 const chatTurnActive = {
   TURN_ACTIVE: { data: z.object({ message: z.string() }) },
+};
+/** The client's scope generation is not the server's; it must resnapshot before branching. */
+const chatStaleEpoch = {
+  STALE_EPOCH: { data: z.object({ message: z.string() }) },
 };
 const issueErrors = {
   /** The URL is not a GitHub or GitLab issue URL, or carries credentials or unsafe parts. */
@@ -1434,6 +1506,36 @@ export const contract = {
       })
       .input(ChatRetrySwitchInput)
       .output(ChatItemId),
+    /**
+     * Full-text search over active chat items. Results carry the `seq` a client uses to open the
+     * matching window with `chat.history`.
+     */
+    search: authenticated.input(ChatSearchInput).output(ChatSearchOutput),
+    /**
+     * Copies the active conversation up to `upToSeq` into a new task on the same workspace. The
+     * source task and its timeline are untouched; the new task references the worktree externally
+     * (`ownsWorktree = false`) and never removes it. The forked session is staged, so its first
+     * prompt launches a fresh run carrying a budgeted `<chat-history-summary>` of the copied items.
+     */
+    fork: authenticated
+      .errors({
+        ...sessionNotFound,
+        ...chatUnavailable,
+        ...chatStaleEpoch,
+        AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
+        ...launchRefused,
+      })
+      .input(ChatForkInput)
+      .output(ChatForkOutput),
+    /**
+     * Retires the active items after `keepUpToSeq` from the conversation only. Workspace files and
+     * Git state are never touched. The session's next prompt starts a fresh run whose handoff is
+     * built strictly from the items that were kept.
+     */
+    rewind: authenticated
+      .errors({ ...sessionNotFound, ...chatUnavailable, ...chatTurnActive, ...chatStaleEpoch })
+      .input(ChatRewindInput)
+      .output(ChatRewindOutput),
   },
   terminalChat: {
     /**

@@ -45,6 +45,8 @@ export interface ChatChoiceStore {
   enqueueFirst(sessionId: string, message: ChatQueuedMessage): void;
   setQueueStatus(sessionId: string, id: string, status: ChatQueueStatus): void;
   removeQueued(sessionId: string, id: string): void;
+  /** Drops every queued turn, e.g. when a rewind makes them describe a conversation that is gone. */
+  clearQueue(sessionId: string): void;
 }
 
 /** Whether two refs name the same model; a `null` provider is a value, not a wildcard. */
@@ -135,6 +137,10 @@ export class MemoryChatChoices implements ChatChoiceStore {
       sessionId,
       this.queue(sessionId).filter((entry) => entry.id !== id),
     );
+  }
+
+  clearQueue(sessionId: string): void {
+    this.#queues.delete(sessionId);
   }
 }
 

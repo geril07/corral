@@ -13,6 +13,23 @@ export type Migration = string | ((db: DatabaseSync) => void);
  * A paired device's secret is stored only as a digest (`secret_hash`); `scopes` is a JSON array of
  * `AuthScope`. Saved HTTPS origins (`public_domains`) are operator data, not configuration.
  */
+/**
+ * The text one chat row contributes to the full-text index. A tool call indexes the fields a user
+ * searches by (name, changed path, arguments), never its whole result, so an output blob cannot
+ * dominate the index.
+ */
+function searchableFrom(prefix: string): string {
+  return `CASE ${prefix}.kind
+      WHEN 'user-message' THEN COALESCE(json_extract(${prefix}.payload, '$.text'), '')
+      WHEN 'assistant-message' THEN COALESCE(json_extract(${prefix}.payload, '$.text'), '')
+      WHEN 'tool-call' THEN
+        COALESCE(json_extract(${prefix}.payload, '$.name'), '') || ' ' ||
+        COALESCE(json_extract(${prefix}.payload, '$.diff.path'), '') || ' ' ||
+        COALESCE(substr(json_extract(${prefix}.payload, '$.arguments'), 1, 2000), '')
+      ELSE ''
+    END`;
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   `CREATE TABLE projects (
      id TEXT PRIMARY KEY,
@@ -200,6 +217,39 @@ export const MIGRATIONS: readonly Migration[] = [
      ended_at INTEGER
    ) STRICT;
    CREATE INDEX IF NOT EXISTS chat_subagent_runs_by_session ON chat_subagent_runs(session_id);`,
+  /**
+   * Full-text index over the searchable text of active chat rows. FTS5 has no foreign keys and
+   * foreign-key cascades do not fire triggers unless `recursive_triggers` is on, which
+   * `openDatabase` sets: without it a deleted scope would leave its tokens behind.
+   */
+  (db) => {
+    db.exec(`
+      CREATE VIRTUAL TABLE chat_items_fts USING fts5(text, tokenize = 'unicode61');
+      INSERT INTO chat_items_fts(rowid, text)
+        SELECT rowid, ${searchableFrom("chat_items")} FROM chat_items
+         WHERE retired_by IS NULL
+           AND kind IN ('user-message', 'assistant-message', 'tool-call');
+      CREATE TRIGGER chat_items_fts_insert AFTER INSERT ON chat_items
+      BEGIN
+        INSERT INTO chat_items_fts(rowid, text)
+          SELECT new.rowid, ${searchableFrom("new")}
+           WHERE new.retired_by IS NULL
+             AND new.kind IN ('user-message', 'assistant-message', 'tool-call');
+      END;
+      CREATE TRIGGER chat_items_fts_update AFTER UPDATE ON chat_items
+      BEGIN
+        DELETE FROM chat_items_fts WHERE rowid = old.rowid;
+        INSERT INTO chat_items_fts(rowid, text)
+          SELECT new.rowid, ${searchableFrom("new")}
+           WHERE new.retired_by IS NULL
+             AND new.kind IN ('user-message', 'assistant-message', 'tool-call');
+      END;
+      CREATE TRIGGER chat_items_fts_delete AFTER DELETE ON chat_items
+      BEGIN
+        DELETE FROM chat_items_fts WHERE rowid = old.rowid;
+      END;
+    `);
+  },
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */
@@ -219,7 +269,9 @@ export function openDatabase(dataDir: string): DatabaseSync {
   chmodSync(dataDir, 0o700);
   const db = new DatabaseSync(join(dataDir, DATABASE_FILE));
   try {
-    db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    db.exec(
+      "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON; PRAGMA busy_timeout = 5000;",
+    );
     migrate(db, MIGRATIONS);
   } catch (error) {
     db.close();

@@ -5,6 +5,7 @@ import {
   type ChatAnswer,
   type ChatQueueStatus,
   type ChatSwitchTarget,
+  type ChatUserMessage,
 } from "@corral/protocol/chat";
 import type { AgentKind, ChatSendMode } from "@corral/protocol/rpc";
 import {
@@ -138,6 +139,19 @@ export interface ChatViewProps {
   localRows?: readonly ChatTimelineLocalRow[] | undefined;
   /** Local links of the messages: resolved against the task's workspace by the workspace. */
   files: ChatFiles;
+  /** A search hit to scroll to and highlight briefly; `seq` loads the window that contains it. */
+  reveal?:
+    | {
+        readonly subagentId: string | null;
+        readonly itemId: string;
+        readonly seq: number;
+        readonly nonce: number;
+      }
+    | undefined;
+  /** Branches the conversation at this user message; the workspace resolves its seq and epoch. */
+  onForkMessage?: ((item: ChatUserMessage) => void) | undefined;
+  /** Opens the rewind confirmation for this user message. */
+  onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
   /**
    * This session's reading row and open folds, owned by the workspace so that closing the tab and
    * coming back is not a fresh session.
@@ -191,6 +205,9 @@ export function ChatView({
   deliveryNotice,
   localRows,
   files,
+  reveal,
+  onForkMessage,
+  onRewindMessage,
   memory,
   autoFocus = true,
   subagentId = null,
@@ -202,6 +219,21 @@ export function ChatView({
   onRespondSubagent,
 }: ChatViewProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  /**
+   * A search jump first loads the page that holds the hit, then hands the timeline an item to
+   * reveal; doing the two in order keeps the scroll target in `rows` when it runs.
+   */
+  const [timelineReveal, setTimelineReveal] = useState<{ itemId: string; nonce: number }>();
+  useEffect(() => {
+    if (reveal === undefined || reveal.subagentId !== null) return undefined;
+    let cancelled = false;
+    void store.loadWindow(reveal.seq).then(() => {
+      if (!cancelled) setTimelineReveal({ itemId: reveal.itemId, nonce: reveal.nonce });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [reveal, store]);
   // The composer is the next turn's choice; an answer and the running turn keep the model they
   // actually ran on, so the two are never shown as one fact.
   const nextChoice = snapshot.state.selection ?? null;
@@ -569,6 +601,11 @@ export function ChatView({
         onSend={onSendSubagent}
         onAbort={onAbortSubagent}
         onRespond={onRespondSubagent}
+        reveal={
+          reveal?.subagentId === openSubagent.id
+            ? { itemId: reveal.itemId, seq: reveal.seq, nonce: reveal.nonce }
+            : undefined
+        }
       />
     );
   }
@@ -605,6 +642,9 @@ export function ChatView({
               onRetrySwitch={onRetrySwitch}
               subagents={snapshot.subagents}
               onOpenSubagent={onOpenSubagent}
+              reveal={timelineReveal}
+              onForkMessage={onForkMessage}
+              onRewindMessage={onRewindMessage}
             />
           </ChatFocusContext.Provider>
         </div>

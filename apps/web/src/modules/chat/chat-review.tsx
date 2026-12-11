@@ -399,6 +399,8 @@ function fixtureStore(state: ChatSessionState, items: readonly ChatItem[]): Chat
     subscribe: () => () => undefined,
     setWatching: () => undefined,
     loadOlder: () => Promise.resolve(),
+    loadWindow: () => Promise.resolve(),
+    reloadHistory: () => Promise.resolve(),
     close: () => undefined,
   };
 }

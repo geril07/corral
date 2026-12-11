@@ -18,3 +18,10 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+
+/* A search jump marks the row it landed on; the outline fades with the one-shot state. */
+.chat-row-highlight {
+  border-radius: var(--radius-md);
+  outline: 2px solid color-mix(in oklab, var(--color-ring) 70%, transparent);
+  outline-offset: 3px;
+}

@@ -1,7 +1,11 @@
 import type { ChatModelRef, ChatQueuedMessage, ChatSwitchTarget } from "@corral/protocol/chat";
 import { normalizeLabel } from "@corral/protocol/label";
 import type {
+  ChatForkInput,
+  ChatForkOutput,
   ChatReloadOutput,
+  ChatRewindInput,
+  ChatRewindOutput,
   Session,
   SessionKind,
   TaskAgent,
@@ -10,6 +14,7 @@ import type {
 import type { StatusReport } from "@corral/protocol/status-report";
 import type { ChatSubject } from "../chat/chat-errors.ts";
 import type { TerminalChatTarget } from "../chat/terminal-chat.ts";
+import { forkChat, rewindChat } from "./chat-branch-coordinator.ts";
 import { chatSubject, promptSubject } from "./chat-launch.ts";
 import {
   executeQueuedProviderSwitch,
@@ -188,6 +193,16 @@ export class SessionService {
   /** Retries the most recent failed provider-switch cutover without duplicating the handoff block. */
   retryChatProviderSwitch(sessionId: string): Promise<string> {
     return this.#runtime.queue.run(() => retryChatProviderSwitch(this.#runtime, sessionId));
+  }
+
+  /** Copies a conversation into a new task on the same workspace; the source is untouched. */
+  forkChat(input: ChatForkInput): Promise<ChatForkOutput> {
+    return this.#runtime.queue.run(() => forkChat(this.#runtime, input));
+  }
+
+  /** Ends the conversation after `keepUpToSeq` without touching Git or workspace files. */
+  rewindChat(input: ChatRewindInput): Promise<ChatRewindOutput> {
+    return this.#runtime.queue.run(() => rewindChat(this.#runtime, input));
   }
 
   /** An agent's HTTP status report. Only the launch that got the token can report. */

@@ -6,7 +6,16 @@ import type { ActionId, ResolvedKeymap } from "@corral/client/resolve-keymap";
 import { sessionLabels } from "@corral/client/session-labels";
 import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
 import type { AgentKind, Session, Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { ChatUserMessage } from "@corral/protocol/chat";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ADD_SESSION_SELECTOR, requestAreaFocus } from "../../common/focus/index.ts";
 import {
   DropdownMenuItem,
@@ -22,7 +31,9 @@ import {
   terminalRecovery,
   useChatSession,
   useChatTurn,
+  visibleUserText,
   type ChatFiles,
+  type ChatSessionHandle,
   type ChatTranscriptStore,
   type StagedProviderSwitch,
 } from "../chat/index.ts";
@@ -106,6 +117,8 @@ export function useTaskWorkspace({
   retryCapabilities,
   position,
   active,
+  onForkedTask,
+  reveal,
 }: {
   client: CorralClient;
   task: Task | undefined;
@@ -130,6 +143,19 @@ export function useTaskWorkspace({
   retryCapabilities: () => void;
   position: "top" | "bottom";
   active: boolean;
+  /** A fork finished; the shell selects the new task and its staged session. */
+  onForkedTask?: ((task: Task) => void) | undefined;
+  /** A search hit to open and reveal, when it belongs to this task. */
+  reveal?:
+    | {
+        readonly taskId: string;
+        readonly sessionId: string;
+        readonly subagentId: string | null;
+        readonly itemId: string;
+        readonly seq: number;
+        readonly nonce: number;
+      }
+    | undefined;
 }): TaskWorkspaceController {
   const ofTask = useMemo(
     () => (task === undefined ? [] : sessions.filter((session) => session.taskId === task.id)),
@@ -244,6 +270,34 @@ export function useTaskWorkspace({
   const focusedChat = actionGroup === "main" ? mainChat : companionChat;
   const focusedTab = layout === undefined ? undefined : activeTab(layout, focusGroup);
   const focusedTurn = useChatTurn(focusedChat?.store);
+
+  const revealForTask = reveal !== undefined && task?.id === reveal.taskId ? reveal : undefined;
+  // A search hit may name a session that is not on screen; opening its tab keeps the jump one
+  // action from the palette rather than asking the user to find the conversation first.
+  useEffect(() => {
+    if (revealForTask === undefined || layout === undefined || task === undefined) return;
+    changeFor({ id: task.id, primarySessionId: task.primarySessionId }, (current) =>
+      addTab(current, {
+        kind: "session",
+        sessionId: revealForTask.sessionId,
+        group: current.focused,
+      }),
+    );
+  }, [changeFor, layout, revealForTask, task]);
+  // A hit inside a provider-native or Corral-managed child opens that conversation; the reveal
+  // then loads its own window, because the child has a separate `chat_scopes` generation. A root
+  // hit closes an open child so the item it names is actually on screen.
+  useEffect(() => {
+    if (revealForTask === undefined) return;
+    const chat =
+      revealForTask.sessionId === mainSession?.id
+        ? mainChat
+        : revealForTask.sessionId === companionSession?.id
+          ? companionChat
+          : undefined;
+    if (revealForTask.subagentId === null) chat?.closeSubagent();
+    else chat?.openSubagent(revealForTask.subagentId);
+  }, [companionChat, companionSession?.id, mainChat, mainSession?.id, revealForTask]);
 
   const chatFor = (session: Session | undefined) =>
     session === undefined
@@ -389,6 +443,81 @@ export function useTaskWorkspace({
       report(error);
     }
   }, [focusedChat, report, setFailure]);
+
+  /**
+   * The `seq` and scope epoch a message row needs for a branch. The client's timeline carries item
+   * ids but not sequence numbers, and both procedures take the number the server assigned.
+   */
+  const branchPosition = useCallback(
+    async (sessionId: string, itemId: string) => {
+      const page = await client.connection.api.chat.history({ sessionId, limit: 100 });
+      const index = page.items.findIndex((entry) => entry.item.id === itemId);
+      if (index === -1) throw new Error("This message is no longer part of the conversation.");
+      return {
+        seq: page.items[index]!.seq,
+        previousSeq: page.items[index - 1]?.seq ?? 0,
+        epoch: page.epoch,
+      };
+    },
+    [client],
+  );
+
+  const forkMessage = useCallback(
+    async (session: Session, chat: ChatSessionHandle, item: ChatUserMessage) => {
+      setFailure(undefined);
+      try {
+        const branch = await branchPosition(session.id, item.id);
+        const output = await chat.fork(
+          branch.seq,
+          branch.epoch,
+          task === undefined ? undefined : `${task.title} (fork)`,
+        );
+        onForkedTask?.(output.task);
+      } catch (error) {
+        report(error);
+      }
+    },
+    [branchPosition, onForkedTask, report, setFailure, task],
+  );
+
+  const requestRewind = useCallback(
+    async (session: Session, item: ChatUserMessage) => {
+      setFailure(undefined);
+      try {
+        const branch = await branchPosition(session.id, item.id);
+        setDialog({
+          kind: "chat-rewind",
+          session,
+          keepUpToSeq: branch.previousSeq,
+          epoch: branch.epoch,
+          prompt: visibleUserText(item.text),
+        });
+      } catch (error) {
+        report(error);
+      }
+    },
+    [branchPosition, report, setDialog, setFailure],
+  );
+
+  const confirmRewind = async (
+    session: Session,
+    keepUpToSeq: number,
+    epoch: string,
+    prompt: string,
+  ) => {
+    const chat = chatFor(session);
+    setDialog(undefined);
+    setFailure(undefined);
+    try {
+      await chat?.rewind(keepUpToSeq, epoch);
+      await chat?.reloadTranscript();
+      // The rolled-back prompt is offered for editing only into an empty composer, never over a
+      // draft the user wrote after the message was sent.
+      chatDrafts.change(session.id, (current) => (current === "" ? prompt : current));
+    } catch (error) {
+      report(error);
+    }
+  };
 
   const openModelPicker = useCallback(
     (session: Session | undefined) => {
@@ -665,6 +794,11 @@ export function useTaskWorkspace({
         reasoningAnchor={group === "main" ? mainReasoningAnchor : companionReasoningAnchor}
         onChangeModel={() => openModelPicker(session)}
         onChangeReasoning={() => openReasoningPicker(session)}
+        reveal={revealForTask?.sessionId === session.id ? revealForTask : undefined}
+        onForkMessage={(item) => {
+          if (chat !== undefined) void forkMessage(session, chat, item);
+        }}
+        onRewindMessage={(item) => void requestRewind(session, item)}
       />
     );
   };
@@ -713,6 +847,7 @@ export function useTaskWorkspace({
       stagedSwitches={stagedSwitches}
       setStagedSwitch={setStagedSwitch}
       companionSessionId={companionSession?.id}
+      onRewindConfirmed={confirmRewind}
       anchors={{
         mainModel: mainModelAnchor,
         mainReasoning: mainReasoningAnchor,

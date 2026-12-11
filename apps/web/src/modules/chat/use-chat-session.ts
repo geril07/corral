@@ -7,7 +7,7 @@ import type {
   ChatSwitchTarget,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
-import type { ChatSendMode, Session } from "@corral/protocol/rpc";
+import type { ChatForkOutput, ChatRewindOutput, ChatSendMode, Session } from "@corral/protocol/rpc";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 /** What the workspace needs to show one session's chat and act on it. */
@@ -43,6 +43,12 @@ export interface ChatSessionHandle {
   sendSubagent: (subagentId: string, text: string, mode: ChatSendMode) => Promise<void>;
   abortSubagent: (subagentId: string) => Promise<void>;
   respondSubagent: (subagentId: string, requestId: string, value: ChatAnswer) => Promise<void>;
+  /** Copies this conversation up to `seq` into a new task and returns it. */
+  fork: (upToSeq: number, epoch: string, title?: string) => Promise<ChatForkOutput>;
+  /** Removes this conversation after `keepUpToSeq`; the server rotates the epoch. */
+  rewind: (keepUpToSeq: number, epoch: string) => Promise<ChatRewindOutput>;
+  /** Reloads the visible transcript from the server after a rewind. */
+  reloadTranscript: () => Promise<void>;
 }
 
 /**
@@ -204,6 +210,28 @@ export function useChatSession(
     await client.connection.api.chat.retrySwitch({ sessionId });
     refresh();
   }, [client, refresh, sessionId]);
+  const fork = useCallback(
+    async (upToSeq: number, epoch: string, title?: string) => {
+      if (sessionId === undefined) throw new Error("no chat session");
+      return client.connection.api.chat.fork({
+        sessionId,
+        upToSeq,
+        epoch,
+        ...(title === undefined ? {} : { title }),
+      });
+    },
+    [client, sessionId],
+  );
+  const rewind = useCallback(
+    async (keepUpToSeq: number, epoch: string) => {
+      if (sessionId === undefined) throw new Error("no chat session");
+      return client.connection.api.chat.rewind({ sessionId, keepUpToSeq, epoch });
+    },
+    [client, sessionId],
+  );
+  const reloadTranscript = useCallback(async () => {
+    await store?.reloadHistory();
+  }, [store]);
   return store === undefined || sessionId === undefined
     ? undefined
     : {
@@ -225,6 +253,9 @@ export function useChatSession(
         sendSubagent,
         abortSubagent,
         respondSubagent,
+        fork,
+        rewind,
+        reloadTranscript,
       };
 }
 

@@ -112,7 +112,14 @@ or timer path reconciles. Live timelines retain only a bounded hot tail in memor
 settle, turn end, or close), enforce per-item byte budgets before persistence and wire delivery, and
 drop from RAM when the driver stops or exits. Deleting a session or task cascades its timeline rows
 and removes its disk-backed files under `<dataDir>/attachments/`. A task's initial prompt must not
-be repeated on resume, which could cause the agent to redo work. Structured chat drivers ship for
+be repeated on resume, which could cause the agent to redo work.
+`chat.search` reads an FTS5 index of the active user, assistant and tool rows, kept in sync with
+inserts, replacements and retirements and removed with its scope; `chat.fork` copies the active
+conversation up to a message into a new task on the same workspace, which references that checkout
+externally (`ownsWorktree = false`) so deleting the fork can never remove the source worktree, and
+`chat.rewind` retires the conversation after a kept sequence, rotates the scope epoch and starts a
+fresh run whose handoff is built only from the kept rows. Rewind never touches Git or workspace
+files: it changes the projected conversation, not the work that conversation did. Structured chat drivers ship for
 Claude Code, pi, OpenCode and Antigravity; Antigravity speaks the Agent Client Protocol over a
 provider-agnostic stdio client ([`acp-client.ts`](../apps/server/src/chat/acp-client.ts)).
 A local ACP agent configured under `acpAgents.<id>` runs through the same driver

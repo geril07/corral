@@ -7,6 +7,7 @@ import {
   CHAT_HISTORY_DEFAULT_LIMIT,
   CHAT_HISTORY_MAX_LIMIT,
   type ChatHistoryOutput,
+  type ChatSearchResult,
 } from "@corral/protocol/rpc";
 import { enforceItemBudget } from "./chat-budget.ts";
 
@@ -37,6 +38,14 @@ export interface ChatItemWriteResult {
 export interface ChatHistoryQuery {
   readonly subagentId?: string | undefined;
   readonly beforeSeq?: number | undefined;
+  readonly limit?: number | undefined;
+}
+
+/** One full-text search across active items, optionally narrowed to a project or task. */
+export interface ChatSearchQuery {
+  readonly query: string;
+  readonly projectId?: string | undefined;
+  readonly taskId?: string | undefined;
   readonly limit?: number | undefined;
 }
 
@@ -110,6 +119,17 @@ export interface ChatTimelineStore {
    */
   readActiveItems(sessionId: string, query?: ChatHistoryReadQuery): ChatHistoryReadResult;
   history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput;
+  /** Active rows matching a user query, newest first; retired and deleted rows are absent. */
+  search(query: ChatSearchQuery): ChatSearchResult[];
+  /** Whether the root scope still holds this `seq` as an active row. */
+  hasActiveSeq(scopeId: number, seq: number): boolean;
+  /**
+   * Retires every active row after `keepUpToSeq` and returns how many moved. Retiring is
+   * append-only: the rows stay for an audit but leave `chat.history`, the history tool and FTS.
+   */
+  retireAfter(scopeId: number, keepUpToSeq: number): number;
+  /** Starts a new scope generation after a rewind and returns it. */
+  rotateEpoch(scopeId: number): string;
   deleteSessionAttachments(sessionId: string): void;
 }
 
@@ -136,6 +156,25 @@ function clampLimit(limit: number | undefined): number {
 function clampReadLimit(limit: number | undefined): number {
   if (limit === undefined) return CHAT_HISTORY_READ_DEFAULT_LIMIT;
   return Math.min(CHAT_HISTORY_READ_MAX_LIMIT, Math.max(1, Math.floor(limit)));
+}
+
+const SEARCH_DEFAULT_LIMIT = 30;
+const SEARCH_MAX_LIMIT = 100;
+
+function clampSearchLimit(limit: number | undefined): number {
+  if (limit === undefined) return SEARCH_DEFAULT_LIMIT;
+  return Math.min(SEARCH_MAX_LIMIT, Math.max(1, Math.floor(limit)));
+}
+
+/**
+ * Turns user text into an FTS5 `MATCH` query of quoted tokens. FTS5 treats bare punctuation,
+ * unbalanced parentheses and its own operators as syntax, so quoting every token and joining with
+ * `AND` keeps a pasted error message literal; punctuation-only input matches nothing.
+ */
+export function ftsSearchQuery(query: string): string | null {
+  const tokens = query.match(/[\p{L}\p{N}_]+/gu);
+  if (tokens === null || tokens.length === 0) return null;
+  return tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(" ");
 }
 
 function toSequencedItem(row: Record<string, unknown>): ChatSequencedItem {
@@ -201,6 +240,12 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
   readonly #selectBefore: StatementSync;
   readonly #selectAttachmentPaths: StatementSync;
   readonly #deleteAttachmentRows: StatementSync;
+  readonly #selectActiveSeq: StatementSync;
+  readonly #retireAfter: StatementSync;
+  readonly #selectRetirementSeq: StatementSync;
+  readonly #bumpScopeSeq: StatementSync;
+  readonly #rotateEpoch: StatementSync;
+  readonly #search: StatementSync;
 
   constructor(db: DatabaseSync, dataDir: string, now: () => number = Date.now) {
     this.#db = db;
@@ -306,6 +351,35 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
       `SELECT rel_path FROM chat_attachments WHERE session_id = ?`,
     );
     this.#deleteAttachmentRows = db.prepare(`DELETE FROM chat_attachments WHERE session_id = ?`);
+    this.#selectActiveSeq = db.prepare(
+      `SELECT 1 AS present FROM chat_items
+        WHERE scope_id = ? AND seq = ? AND retired_by IS NULL`,
+    );
+    this.#selectRetirementSeq = db.prepare(`SELECT next_seq FROM chat_scopes WHERE id = ?`);
+    this.#retireAfter = db.prepare(
+      `UPDATE chat_items SET retired_by = ?, updated_at = ?
+        WHERE scope_id = ? AND retired_by IS NULL AND seq > ?`,
+    );
+    this.#bumpScopeSeq = db.prepare(
+      `UPDATE chat_scopes SET next_seq = ?, updated_at = ? WHERE id = ?`,
+    );
+    this.#rotateEpoch = db.prepare(`UPDATE chat_scopes SET epoch = ?, updated_at = ? WHERE id = ?`);
+    this.#search = db.prepare(
+      `SELECT t.id AS task_id, s.session_id AS session_id, s.subagent_id AS subagent_id,
+              i.seq AS seq, i.item_id AS item_id, i.updated_at AS updated_at,
+              snippet(chat_items_fts, 0, '', '', '…', 12) AS snippet
+         FROM chat_items_fts
+         JOIN chat_items i ON i.rowid = chat_items_fts.rowid
+         JOIN chat_scopes s ON s.id = i.scope_id
+         JOIN sessions ss ON ss.id = s.session_id
+         JOIN tasks t ON t.id = ss.task_id
+        WHERE chat_items_fts MATCH ?
+          AND i.retired_by IS NULL
+          AND (? IS NULL OR t.project_id = ?)
+          AND (? IS NULL OR t.id = ?)
+        ORDER BY i.updated_at DESC
+        LIMIT ?`,
+    );
   }
 
   getScope(sessionId: string, subagentId?: string): ChatScopeRecord | undefined {
@@ -486,6 +560,53 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
       epoch: scope.epoch,
       ...page,
     };
+  }
+
+  search(query: ChatSearchQuery): ChatSearchResult[] {
+    const match = ftsSearchQuery(query.query);
+    if (match === null) return [];
+    const limit = clampSearchLimit(query.limit);
+    const projectId = query.projectId ?? null;
+    const taskId = query.taskId ?? null;
+    return this.#search.all(match, projectId, projectId, taskId, taskId, limit).map((row) => {
+      const subagentId = row["subagent_id"];
+      return {
+        taskId: String(row["task_id"]),
+        sessionId: String(row["session_id"]),
+        subagentId: typeof subagentId === "string" ? subagentId : null,
+        seq: Number(row["seq"]),
+        itemId: String(row["item_id"]),
+        snippet: String(row["snippet"]),
+        updatedAt: Number(row["updated_at"]),
+      };
+    });
+  }
+
+  hasActiveSeq(scopeId: number, seq: number): boolean {
+    return this.#selectActiveSeq.get(scopeId, seq) !== undefined;
+  }
+
+  retireAfter(scopeId: number, keepUpToSeq: number): number {
+    const now = this.#now();
+    const row = this.#selectRetirementSeq.get(scopeId);
+    if (row === undefined) return 0;
+    const retirementSeq = Number(row["next_seq"]);
+    this.#db.exec("BEGIN");
+    try {
+      const result = this.#retireAfter.run(retirementSeq, now, scopeId, keepUpToSeq);
+      this.#bumpScopeSeq.run(retirementSeq + 1, now, scopeId);
+      this.#db.exec("COMMIT");
+      return Number(result.changes);
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  rotateEpoch(scopeId: number): string {
+    const epoch = randomUUID();
+    this.#rotateEpoch.run(epoch, this.#now(), scopeId);
+    return epoch;
   }
 
   deleteSessionAttachments(sessionId: string): void {
@@ -748,6 +869,44 @@ export class MemoryChatTimelineStore implements ChatTimelineStore {
       oldestSeq: items[0]?.seq ?? null,
       newestSeq: items[items.length - 1]?.seq ?? null,
     };
+  }
+
+  search(): ChatSearchResult[] {
+    // The in-memory store is a bare unit-test seam; it carries no cross-session index.
+    return [];
+  }
+
+  hasActiveSeq(scopeId: number, seq: number): boolean {
+    const scope = this.#scopes.get(scopeId);
+    return (
+      scope !== undefined &&
+      scope.items.some((entry) => entry.seq === seq && entry.retiredBy === null)
+    );
+  }
+
+  retireAfter(scopeId: number, keepUpToSeq: number): number {
+    const scope = this.#scopes.get(scopeId);
+    if (scope === undefined) return 0;
+    const retirementSeq = scope.record.nextSeq;
+    let retired = 0;
+    scope.items = scope.items.map((entry) => {
+      if (entry.retiredBy !== null || entry.seq <= keepUpToSeq) return entry;
+      retired += 1;
+      return { ...entry, retiredBy: retirementSeq };
+    });
+    scope.record = {
+      ...scope.record,
+      nextSeq: retirementSeq + 1,
+      updatedAt: this.#now(),
+    };
+    return retired;
+  }
+
+  rotateEpoch(scopeId: number): string {
+    const scope = this.#scopes.get(scopeId);
+    const epoch = randomUUID();
+    if (scope !== undefined) scope.record = { ...scope.record, epoch, updatedAt: this.#now() };
+    return epoch;
   }
 
   deleteSessionAttachments(): void {

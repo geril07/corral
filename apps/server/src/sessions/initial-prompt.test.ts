@@ -61,7 +61,11 @@ function openServer(): void {
     },
     // Removing a session and activating a task are not what this test is about; the tasks feed is
     // elsewhere.
-    taskEvents: { primarySessionRemoved: () => undefined, taskActivated: () => undefined },
+    taskEvents: {
+      primarySessionRemoved: () => undefined,
+      taskForked: () => undefined,
+      taskActivated: () => undefined,
+    },
   });
 }
 
