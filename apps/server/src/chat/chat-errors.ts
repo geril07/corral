@@ -134,7 +134,7 @@ export function messageOf(error: unknown): string {
 export interface ChatSubject {
   sessionId: SessionId;
   view: "terminal" | "chat";
-  kind: "shell" | "claude" | "codex" | "pi" | "opencode";
+  kind: "shell" | "claude" | "codex" | "pi" | "opencode" | "antigravity";
   state: "running" | "stopped" | "unresumable";
 }
 
@@ -142,7 +142,7 @@ export interface ChatSubject {
 export function agentStatus(
   state: AgentStatus["state"],
   now: number,
-  extra: { kind?: "question"; message?: string } = {},
+  extra: { kind?: AgentStatus["kind"]; message?: string } = {},
 ): AgentStatus {
   return { state, updatedAt: now, ...extra };
 }

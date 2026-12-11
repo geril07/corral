@@ -1,0 +1,130 @@
+import type { ChatItem, ChatSessionState, ChatStreamMessage } from "@corral/protocol/chat";
+import { ConfigState } from "@corral/protocol/config";
+import { readFile } from "node:fs/promises";
+import { expect, test } from "vite-plus/test";
+import { useFakeAgents } from "../../test/fake-agents.ts";
+import { addProject } from "../../test/project-fixture.ts";
+import { launchesOf, sessionsOf } from "../../test/session-helpers.ts";
+import { useServer, within } from "../../test/server-fixture.ts";
+
+const server = useServer();
+const agents = useFakeAgents();
+
+async function acpRequests(): Promise<{ method: string; params: Record<string, unknown> }[]> {
+  const text = await readFile(agents.acpLog, "utf8").catch(() => "");
+  return text
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as { method: string; params: Record<string, unknown> });
+}
+
+/** Reads a chat stream until the assistant's answer is visible and the turn has settled. */
+async function settledAnswer(
+  updates: AsyncGenerator<ChatStreamMessage>,
+  text: string,
+): Promise<ChatSessionState> {
+  const items = new Map<string, ChatItem>();
+  let state: ChatSessionState | undefined;
+  for (;;) {
+    // oxlint-disable-next-line no-await-in-loop -- a stream is read one message at a time
+    const message = await updates.next();
+    if (message.done) throw new Error("the chat watch ended");
+    const value = message.value;
+    if (value.type === "snapshot") {
+      for (const entry of value.snapshot.items) items.set(entry.item.id, entry.item);
+      state = value.snapshot.state;
+    } else if (value.event.type === "item") {
+      items.set(value.event.item.id, value.event.item);
+    } else if (value.event.type === "delta") {
+      const item = items.get(value.event.itemId);
+      if (item?.kind === "assistant-message" || item?.kind === "reasoning") {
+        items.set(item.id, { ...item, text: item.text + value.event.text });
+      }
+    } else {
+      state = value.event.state;
+    }
+    const answered = [...items.values()].some(
+      (item) => item.kind === "assistant-message" && item.text === text && !item.streaming,
+    );
+    if (answered && state?.turn === "settled") return state;
+  }
+}
+
+test("an antigravity chat task launches agy acp, persists its session id and streams a turn", async () => {
+  const { project } = await addProject(server);
+  const api = await server.rpc();
+  const task = await api.tasks.create({
+    projectId: project.id,
+    prompt: "Say hello",
+    agent: { kind: "antigravity", view: "chat" },
+    workspace: { type: "main-worktree" },
+  });
+  const session = (await sessionsOf(api)).find(
+    (candidate) => candidate.id === task.primarySessionId,
+  );
+  expect(session).toMatchObject({
+    kind: "antigravity",
+    view: "chat",
+    state: "running",
+    terminalId: null,
+  });
+
+  const [launch] = await launchesOf(agents, "antigravity", 1);
+  expect(launch?.argv).toEqual(["acp"]);
+
+  await expect
+    .poll(async () => (await acpRequests()).some((entry) => entry.method === "session/new"), {
+      timeout: 10_000,
+      message: "the ACP session",
+    })
+    .toBe(true);
+  const requests = await acpRequests();
+  expect(requests.find((entry) => entry.method === "initialize")?.params).toMatchObject({
+    protocolVersion: 1,
+    clientInfo: { name: "corral" },
+  });
+  const created = requests.find((entry) => entry.method === "session/new");
+  expect(created?.params["cwd"]).toBe(task.workspacePath);
+  expect(created?.params["mcpServers"]).toMatchObject([
+    { type: "http", name: "corral", url: expect.stringContaining("/mcp") },
+  ]);
+
+  await expect
+    .poll(
+      async () =>
+        (await sessionsOf(api)).find((candidate) => candidate.id === session!.id)?.agentSessionId,
+      { timeout: 10_000, message: "the recorded ACP session id" },
+    )
+    .toBe("acp-session-new");
+
+  const updates = await api.chat.watch({ sessionId: session!.id });
+  try {
+    const state = await within(settledAnswer(updates, "reply:Say hello"), "the antigravity turn");
+    expect(state.turn).toBe("settled");
+  } finally {
+    await updates.return?.();
+  }
+
+  const config = await api.config.watch();
+  const first = await within(config.next(), "the config");
+  await config.return?.();
+  expect(
+    ConfigState.parse(first.value).agents.find((agent) => agent.kind === "antigravity"),
+  ).toMatchObject({ found: true, chatDriver: true });
+
+  // Pre-launch discovery reads the same ACP config options and caches them per launch context.
+  const scope = { kind: "antigravity" as const, profileId: null };
+  const catalog = await api.models.catalog({ scope, context: { taskId: task.id } });
+  expect(catalog.status).toBe("ready");
+  expect(catalog.models.map((model) => model.id)).toEqual(["gemini-test-low", "gemini-test-high"]);
+  const launches = (await agents.launches()).filter((entry) => entry.agent === "antigravity");
+  const again = await api.models.catalog({ scope, context: { taskId: task.id } });
+  expect(again.status).toBe("ready");
+  expect((await agents.launches()).filter((entry) => entry.agent === "antigravity")).toHaveLength(
+    launches.length,
+  );
+  // The discovery session is deleted when the agent advertises `session/delete`.
+  expect((await acpRequests()).filter((entry) => entry.method === "session/delete")).toHaveLength(
+    1,
+  );
+});

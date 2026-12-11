@@ -74,6 +74,19 @@ test("each supported model/provider pair is accepted; opencode is env-only", () 
     provider: null,
     env: [{ targetName: "OPENAI_API_KEY", fromEnv: "OPENAI_KEY" }],
   });
+
+  const antigravity = onlyProfile(
+    profile({
+      name: "Antigravity",
+      agent: "antigravity",
+      env: [{ targetName: "GEMINI_API_KEY", secretRef: "gemini" }],
+    }),
+  );
+  expect(antigravity).toMatchObject({
+    model: null,
+    provider: null,
+    env: [{ targetName: "GEMINI_API_KEY", secretRef: "gemini" }],
+  });
 });
 
 test("a revision follows the launch-relevant content", () => {
@@ -160,6 +173,16 @@ const wholeProfileFailures: [name: string, body: Record<string, unknown>, messag
     "a provider on opencode",
     { name: "P", agent: "opencode", provider: "openai" },
     "opencode has no provider flag",
+  ],
+  [
+    "a model on antigravity",
+    { name: "P", agent: "antigravity", model: "gemini-3" },
+    "antigravity has no model flag",
+  ],
+  [
+    "a provider on antigravity",
+    { name: "P", agent: "antigravity", provider: "google" },
+    "antigravity has no provider flag",
   ],
   [
     "a pi provider without a model",

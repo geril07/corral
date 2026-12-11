@@ -20,6 +20,9 @@ test("each agent starts and resumes with the flags its --help documents", () => 
   expect(AGENTS.opencode.resumeArgs(id)).toEqual(["--session", id]);
   expect(AGENTS.codex.startArgs(null)).toEqual([]);
   expect(AGENTS.codex.resumeArgs(id)).toEqual(["resume", id]);
+  // The ACP id is the agent's, and a plain terminal has no id to name.
+  expect(AGENTS.antigravity.startArgs(null)).toEqual([]);
+  expect(AGENTS.antigravity.resumeArgs(id)).toEqual([]);
 });
 
 test("the codex terminal launch gets the tool as a root config override naming its bearer's variable", () => {
@@ -70,6 +73,8 @@ test("the ids we choose have the shape each agent accepts; Codex gets none", () 
   expect(AGENTS.pi.newSessionId()).toMatch(UUID);
   expect(AGENTS.opencode.newSessionId()).toMatch(/^ses_[0-9A-Za-z]{26}$/);
   expect(AGENTS.codex.newSessionId()).toBeNull();
+  // ACP assigns the id in `session/new`; the driver records it after the launch.
+  expect(AGENTS.antigravity.newSessionId()).toBeNull();
 });
 
 test("each agent passes the initial prompt as one argument that reads as a prompt, not as a flag or a subcommand", () => {
@@ -80,7 +85,13 @@ test("each agent passes the initial prompt as one argument that reads as a promp
   const cases: [prompt: string, argv: Record<AgentKind, string[]>][] = [
     [
       plain,
-      { claude: [` ${plain}`], codex: ["--", plain], pi: [plain], opencode: ["--prompt", plain] },
+      {
+        claude: [` ${plain}`],
+        codex: ["--", plain],
+        pi: [plain],
+        opencode: ["--prompt", plain],
+        antigravity: [plain],
+      },
     ],
     [
       awkward,
@@ -89,6 +100,7 @@ test("each agent passes the initial prompt as one argument that reads as a promp
         codex: ["--", awkward],
         pi: ["--", awkward],
         opencode: [`--prompt=${awkward}`],
+        antigravity: ["--", awkward],
       },
     ],
     [
@@ -98,9 +110,19 @@ test("each agent passes the initial prompt as one argument that reads as a promp
         codex: ["--", "review the diff"],
         pi: ["review the diff"],
         opencode: ["--prompt", "review the diff"],
+        antigravity: ["review the diff"],
       },
     ],
-    ["mcp", { claude: [" mcp"], codex: ["--", "mcp"], pi: ["mcp"], opencode: ["--prompt", "mcp"] }],
+    [
+      "mcp",
+      {
+        claude: [" mcp"],
+        codex: ["--", "mcp"],
+        pi: ["mcp"],
+        opencode: ["--prompt", "mcp"],
+        antigravity: ["mcp"],
+      },
+    ],
     [
       " -- update",
       {
@@ -108,6 +130,7 @@ test("each agent passes the initial prompt as one argument that reads as a promp
         codex: ["--", " -- update"],
         pi: [" -- update"],
         opencode: ["--prompt", " -- update"],
+        antigravity: [" -- update"],
       },
     ],
     [
@@ -117,6 +140,7 @@ test("each agent passes the initial prompt as one argument that reads as a promp
         codex: ["--", "-- update"],
         pi: ["--", "-- update"],
         opencode: ["--prompt=-- update"],
+        antigravity: ["--", "-- update"],
       },
     ],
   ];
@@ -135,6 +159,7 @@ test("a pi prompt starting with @ stays a message instead of a file to include",
   expect(AGENTS.pi.promptArgs(prompt)).toEqual([` ${prompt}`]);
 });
 
-test("every agent kind has an adapter that runs the command named after it", () => {
-  for (const kind of AgentKind.options) expect(AGENTS[kind].command).toBe(kind);
+test("every agent kind has an adapter for the binary it launches", () => {
+  for (const kind of AgentKind.options)
+    expect(AGENTS[kind].command).toBe(kind === "antigravity" ? "agy" : kind);
 });

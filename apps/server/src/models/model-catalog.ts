@@ -23,6 +23,7 @@ const DEFAULT_TIMEOUT_MS: Readonly<Record<string, number>> = {
   codex: 15_000,
   pi: 8_000,
   opencode: 8_000,
+  antigravity: 15_000,
 };
 const EMPTY: ModelCatalog = { models: [], status: "error", fetchedAt: null, message: null };
 
@@ -94,7 +95,8 @@ export class ModelCatalogService {
       input.scope.kind !== "pi" &&
       input.scope.kind !== "opencode" &&
       input.scope.kind !== "codex" &&
-      input.scope.kind !== "claude"
+      input.scope.kind !== "claude" &&
+      input.scope.kind !== "antigravity"
     )
       return {
         ...EMPTY,

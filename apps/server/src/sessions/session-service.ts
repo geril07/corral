@@ -1091,8 +1091,12 @@ export class SessionService {
     // Registered before the process exists, so its first tool call finds an identity. Only the
     // agents wired to receive a scoped credential get one; a lease left on a kind with no
     // integration would be an unused secret.
+    // Antigravity's ACP chat passes Corral's MCP server as an ACP `mcpServers` entry; its plain
+    // terminal has no such wiring, so an unused credential is not registered for it.
     const toolAccess =
-      stored.kind === "claude" || stored.kind === "codex"
+      stored.kind === "claude" ||
+      stored.kind === "codex" ||
+      (stored.kind === "antigravity" && stored.view === "chat")
         ? this.#tools?.begin(stored.id, stored.taskId, stored.launchCwd)
         : undefined;
     if (toolAccess !== undefined) Object.assign(env, toolAccess.env);
@@ -1349,6 +1353,11 @@ export class SessionService {
           : { expectedModel: stored.launch.expectedModel }),
         profileId: stored.launch?.profile?.id ?? null,
         agentSessionId: stored.agentSessionId,
+        // An ACP frontend assigns its own conversation id; the row keeps it so a restart resumes.
+        onAgentSessionId: (agentSessionId) => {
+          if (adoptDiscoveredAgentSessionId(this.#store, stored.id, agentSessionId))
+            this.#changes.notify();
+        },
         // The decision `#launch` already made for this launch, shared with the terminal leg.
         how: resume ? "resume" : "start",
         prompt,
@@ -1493,7 +1502,11 @@ export class SessionService {
     this.#setStatus(id, statusAfterExit(this.#statuses.get(id) ?? null));
     const stored = this.#store.get(id);
     if (!stored) return;
-    const lost = stored.kind === "codex" && stored.agentSessionId === null;
+    // Codex learns its id from a rollout; an Antigravity terminal has no id Corral can name, so a
+    // restart there is a new TUI conversation and the pane must say so.
+    const lost =
+      (stored.kind === "codex" && stored.agentSessionId === null) ||
+      (stored.kind === "antigravity" && stored.view === "terminal");
     this.#store.setState(id, lost ? "unresumable" : "stopped");
   }
 }

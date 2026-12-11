@@ -68,7 +68,11 @@ test("a profile is a tasks default too, and the agent stays as the fallback it o
 });
 
 const rejectedTasks: [value: unknown, path: string, message: string][] = [
-  [{ tasks: { agent: "grok" } }, "tasks.agent", "must be one of claude, codex, pi, opencode"],
+  [
+    { tasks: { agent: "grok" } },
+    "tasks.agent",
+    "must be one of claude, codex, pi, opencode, antigravity",
+  ],
   [{ tasks: { profile: "missing" } }, "tasks.profile", 'no valid profile with id "missing"'],
   [{ tasks: { model: "not a model!" } }, "tasks.model", "not a valid native model id"],
   [
@@ -302,6 +306,20 @@ test("an opencode naming agent is dropped with the reason, so naming stays off",
   ]);
 });
 
+test("an antigravity naming agent is dropped with the reason, so naming stays off", () => {
+  const { config, problems } = parse({ naming: { agent: "antigravity", model: "gemini-3" } });
+
+  expect(config.naming.agent).toEqual({ value: null, source: "default" });
+  expect(config.naming.model).toEqual({ value: null, source: "default" });
+  expect(problems).toEqual([
+    {
+      severity: "error",
+      path: "naming.agent",
+      message: "antigravity cannot generate names: its CLI has no unattended mode",
+    },
+  ]);
+});
+
 test("a rejected tasks entry drops only itself", () => {
   const { config, problems } = parse({
     tasks: { agent: "codex", view: "terminal", workspace: "new-worktree", model: "not a model!" },
@@ -378,7 +396,7 @@ test("an invalid naming agent is reported instead of an orphaned model", () => {
     {
       severity: "error",
       path: "naming.agent",
-      message: "must be one of claude, codex, pi, opencode",
+      message: "must be one of claude, codex, pi, opencode, antigravity",
     },
   ]);
 });

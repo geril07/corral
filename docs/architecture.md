@@ -85,7 +85,9 @@ retain only a bounded hot tail in memory
 settle, turn end, or close), enforce per-item byte budgets before persistence and wire delivery, and
 drop from RAM when the driver stops or exits. Deleting a session or task cascades its timeline rows
 and removes its disk-backed files under `<dataDir>/attachments/`. A task's initial prompt must not
-be repeated on resume, which could cause the agent to redo work.
+be repeated on resume, which could cause the agent to redo work. Structured chat drivers ship for
+Claude Code, pi, OpenCode and Antigravity; Antigravity speaks the Agent Client Protocol over a
+provider-agnostic stdio client ([`acp-client.ts`](../apps/server/src/chat/acp-client.ts)).
 
 Chat model and reasoning changes and prompts are ordered per live frontend across clients. A
 model-and-reasoning choice may partly succeed: its streamed state is marked pending until both

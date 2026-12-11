@@ -3,6 +3,7 @@ import type { ChatModel } from "@corral/protocol/chat";
 import type { AgentKind } from "@corral/protocol/config";
 import { z } from "zod";
 import { join } from "node:path";
+import { AntigravityDriver, antigravityChatArgs } from "../chat/antigravity-driver.ts";
 import { PiDriver } from "../chat/pi-driver.ts";
 import { ChatTimeline } from "../chat/timeline.ts";
 import { OpenCodeServers } from "../chat/opencode-server.ts";
@@ -57,6 +58,45 @@ export async function readNativeCatalog(
 ): Promise<NativeCatalog> {
   if (launch.kind === "codex") return readCodexCatalog(launch, active);
   if (launch.kind === "claude") return readClaudeCatalog(launch, active, claudeSdk);
+  if (launch.kind === "antigravity") {
+    const path = writerPath(launch.recordDir, "antigravity");
+    await releasePreviousWriter(path);
+    const driver = new AntigravityDriver({
+      ...launch,
+      sessionId: "metadata",
+      timeline: new ChatTimeline(),
+      args: [
+        ...launch.args,
+        ...antigravityChatArgs({
+          model: launch.model,
+          provider: launch.provider,
+          agentSessionId: null,
+          how: "start",
+        }),
+      ],
+      how: "start",
+      agentSessionId: null,
+      prompt: null,
+      readyTimeoutMs: launch.timeoutMs,
+      exitGraceMs: 500,
+      dialogTimeoutMs: launch.timeoutMs,
+      writer: { record: (pid) => recordWriter(path, pid), release: () => releaseWriter(path) },
+      onStatus: () => undefined,
+      onExit: () => undefined,
+    });
+    const stop = () => driver.stop();
+    active.add(stop);
+    try {
+      driver.start();
+      await driver.whenReady();
+      const models = [...driver.state.models];
+      await driver.discardSession();
+      return { models, partial: false };
+    } finally {
+      await stop();
+      active.delete(stop);
+    }
+  }
   if (launch.kind === "pi") {
     const path = writerPath(launch.recordDir, "pi");
     await releasePreviousWriter(path);

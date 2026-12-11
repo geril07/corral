@@ -753,23 +753,30 @@ function namingLayer(
   );
   const launchedAgent = agentKeepingProfile(agent, profile, `${NAMING_PATH}.agent`, problems);
   // Naming runs unattended and must leave no session behind. OpenCode 2.2.5 has no such mode
-  // (`opencode run` always persists a session), so it cannot name; the entry is dropped whole.
+  // (`opencode run` always persists a session) and Antigravity has no non-interactive mode at all,
+  // so neither can name; the entry is dropped whole.
   const runner = profile?.agent ?? launchedAgent;
-  if (runner === "opencode") {
+  const namesNothing =
+    runner === "opencode"
+      ? "opencode cannot generate names: its non-interactive mode always saves a session"
+      : runner === "antigravity"
+        ? "antigravity cannot generate names: its CLI has no unattended mode"
+        : undefined;
+  if (namesNothing !== undefined) {
     problems.push(
       errorAt(
         profile !== undefined ? `${NAMING_PATH}.profile` : `${NAMING_PATH}.agent`,
-        "opencode cannot generate names: its non-interactive mode always saves a session",
+        namesNothing,
       ),
     );
   } else {
     if (profile !== undefined) layer.profile = profile.id;
     if (launchedAgent !== undefined) layer.agent = launchedAgent;
   }
-  // A profile wins over the agent, so its agent is the one the model has to fit. An OpenCode
-  // runner is already refused above, so its missing model flag is not a second problem.
+  // A profile wins over the agent, so its agent is the one the model has to fit. A runner that
+  // cannot name is already refused above, so its missing model flag is not a second problem.
   const model =
-    runner === "opencode"
+    namesNothing !== undefined
       ? undefined
       : modelField(
           value["model"],

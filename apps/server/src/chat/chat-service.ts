@@ -293,6 +293,9 @@ export class ChatService {
       model: request.model,
       ...(request.expectedModel === undefined ? {} : { expectedModel: request.expectedModel }),
       agentSessionId: request.agentSessionId,
+      ...(request.onAgentSessionId === undefined
+        ? {}
+        : { onAgentSessionId: (agentSessionId) => request.onAgentSessionId?.(agentSessionId) }),
       ...(request.server === undefined ? {} : { server: request.server }),
       writer,
       ...this.#timeouts,

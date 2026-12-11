@@ -143,6 +143,7 @@ test("native agents precede profiles, and disabled tools cannot be selected thro
     "native:codex",
     "native:pi",
     "native:opencode",
+    "native:antigravity",
     "profile:gateway:3",
   ]);
   const agents = {

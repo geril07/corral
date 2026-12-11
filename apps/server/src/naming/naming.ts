@@ -77,6 +77,10 @@ export function namingPlan(
     logNamingProblem("opencode cannot run without saving a session");
     return undefined;
   }
+  if (kind === "antigravity") {
+    logNamingProblem("antigravity has no unattended mode that leaves no session behind");
+    return undefined;
+  }
   return {
     launch: {
       kind,

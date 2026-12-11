@@ -2,7 +2,7 @@ import { expect, test } from "vite-plus/test";
 import { AGENTS, describeSessionState } from "./session-state.ts";
 
 test("agents are listed in the order the picker numbers them", () => {
-  expect(AGENTS).toEqual(["claude", "codex", "pi", "opencode"]);
+  expect(AGENTS).toEqual(["claude", "codex", "pi", "opencode", "antigravity"]);
 });
 
 test("a running session has nothing to say", () => {

@@ -57,6 +57,7 @@ test("starts with the defaults, before the server has sent the config and withou
     "codex",
     "pi",
     "opencode",
+    "antigravity",
   ]);
 });
 

@@ -64,6 +64,11 @@ export interface ChatLaunchRequest {
   profileId?: string | null;
   /** The agent's own conversation id; `null` when this session has none yet. */
   agentSessionId: string | null;
+  /**
+   * The agent assigned a conversation id this launch did not know: an ACP `session/new`. The
+   * session service persists it once, so a restart resumes the same native conversation.
+   */
+  onAgentSessionId?(agentSessionId: string): void;
   /** A new conversation under the id, or the recorded one resumed. */
   how: "start" | "resume";
   /** A candidate first prompt; only a launch that finds no conversation hands it over. */
@@ -169,6 +174,8 @@ export interface ChatDriverLaunch {
    * (`ChatLaunchFacts`). A client of an agent server addresses the same id a terminal does.
    */
   agentSessionId: string | null;
+  /** The agent assigned a conversation id this launch did not know; see `ChatLaunchRequest`. */
+  onAgentSessionId?(agentSessionId: string): void;
   /** The shared server this frontend is a client of, when its agent has one; see `ChatLaunchRequest`. */
   server?: { url: string; password: string };
   /** The record of the process holding this session's conversation; see `ChatWriterClaim`. */

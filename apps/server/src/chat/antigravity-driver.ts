@@ -1,0 +1,471 @@
+import type { ChatAnswer, ChatModelRef, ChatSessionState } from "@corral/protocol/chat";
+import type { ChatSendMode } from "@corral/protocol/rpc";
+import { AcpClient, AcpRpcError, AcpTimeoutError, AcpUnavailableError } from "./acp-client.ts";
+import { AntigravityProjection, type AntigravityAction } from "./antigravity-projection.ts";
+import {
+  ChatModelUnsupportedError,
+  ChatReasoningUnsupportedError,
+  ChatRefusalError,
+  ChatRequestUnknownError,
+  ChatUnavailableError,
+  agentStatus,
+  messageOf,
+} from "./chat-errors.ts";
+import type {
+  ChatDriver,
+  ChatDriverLaunch,
+  ChatDriverRegistration,
+  ChatLaunchFacts,
+  ChatSendReceipt,
+  ChatTimeouts,
+} from "./chat-driver.ts";
+import type { ChatTimeline } from "./timeline.ts";
+
+/** What Antigravity's chat frontend is started with: the resolved launch and its deadlines. */
+export interface AntigravityDriverRequest extends ChatDriverLaunch, ChatTimeouts {}
+
+/** The ACP protocol version this client speaks; a newer agent answers the version it supports. */
+const ACP_PROTOCOL_VERSION = 1;
+
+interface PromptBoundary {
+  boundary: PromiseWithResolvers<"settled" | "aborted">;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function stringField(record: Record<string, unknown>, field: string): string | undefined {
+  const value = record[field];
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * One Antigravity chat session over ACP: the `agy acp` child, Corral's chat timeline, and the
+ * projection between them. The transport is `acp-client.ts`; this file owns only the
+ * provider-specific setup (`initialize`, `session/new`, `session/load`), the model and
+ * thought-level config options, and permission requests.
+ *
+ * Antigravity assigns the conversation id: a new session's id is reported through
+ * `onAgentSessionId` and persisted by the session service. A resume loads that id; a session with
+ * no recorded id (a launch that failed before `session/new`) starts fresh. ACP replays a loaded
+ * conversation as ordinary updates, so `hasPersistedHistory` decides whether those updates are
+ * written at all: replaying them beside SQLite rows would duplicate the transcript.
+ */
+export class AntigravityDriver implements ChatDriver {
+  readonly timeline: ChatTimeline;
+  readonly #request: AntigravityDriverRequest;
+  readonly #projection: AntigravityProjection;
+  readonly #client: AcpClient;
+  readonly #ready = Promise.withResolvers<void>();
+  readonly #dialogTimers = new Map<string, NodeJS.Timeout>();
+  #session: string | null = null;
+  #readyTimer: NodeJS.Timeout | undefined;
+  #permissionCounter = 0;
+  #deleteSessionSupported = false;
+  #closed = false;
+  #stopping = false;
+  #failureReason: string | undefined;
+  #exited: Promise<void> = Promise.resolve();
+  #resolveExited: (() => void) | undefined;
+
+  constructor(request: AntigravityDriverRequest) {
+    this.#request = request;
+    // Ordinary chat consumers observe failure through onExit, not this optional readiness seam.
+    void this.#ready.promise.catch(() => undefined);
+    this.timeline = request.timeline;
+    this.#projection = new AntigravityProjection(this.timeline, {
+      now: () => Date.now(),
+      dialogTimeoutMs: request.dialogTimeoutMs,
+    });
+    this.#client = new AcpClient({
+      command: request.command,
+      args: request.args,
+      cwd: request.cwd,
+      env: request.env,
+      exitGraceMs: request.exitGraceMs,
+      onSpawn: (pid) => request.writer.record(pid),
+      onNotification: (method, params) => this.#onNotification(method, params),
+      onRequest: (method, params) => this.#onRequest(method, params),
+      onExit: (reason) => this.#onClientExit(reason),
+    });
+  }
+
+  /** Metadata readers await preparation without sending a prompt or opening a saved session. */
+  whenReady(): Promise<void> {
+    return this.#ready.promise;
+  }
+
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  get sessionId(): string {
+    return this.#request.sessionId;
+  }
+
+  get state(): ChatSessionState {
+    return this.timeline.state;
+  }
+
+  /** Spawns the ACP child and prepares its conversation. Never throws for the spawn. */
+  start(): void {
+    this.#exited = new Promise((resolve) => (this.#resolveExited = resolve));
+    this.#readyTimer = setTimeout(
+      () =>
+        this.#fail(`antigravity did not answer within ${seconds(this.#request.readyTimeoutMs)}`),
+      Math.max(1, this.#request.readyTimeoutMs),
+    );
+    this.#client.start();
+    void this.#prepare();
+  }
+
+  async stop(): Promise<void> {
+    if (this.#closed) {
+      await this.#exited;
+      return;
+    }
+    this.#stopping = true;
+    for (const itemId of this.#projection.expireAll()) this.#clearDialogTimer(itemId);
+    if (this.#session !== null && this.timeline.state.turn === "working") {
+      this.#client.notify("session/cancel", { sessionId: this.#session });
+    }
+    await this.#client.stop();
+    this.#finish(null);
+    await this.#exited;
+  }
+
+  send(text: string, mode: ChatSendMode): ChatSendReceipt {
+    if (this.#closed) throw this.#unavailable();
+    if (mode !== "prompt") {
+      // ACP has no steering message in this client; the service offers follow-up instead.
+      throw new ChatRefusalError("antigravity does not steer a running turn; queue a follow-up");
+    }
+    const sessionId = this.#session;
+    if (sessionId === null) throw this.#unavailable();
+    const boundary: PromptBoundary = { boundary: Promise.withResolvers<"settled" | "aborted">() };
+    this.#projection.beginTurn();
+    const itemId = this.#projection.userMessage(text);
+    this.timeline.setState({ turn: "working" });
+    const outcome = this.#client
+      .request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })
+      .then(
+        (result) => {
+          const stopReason = isRecord(result)
+            ? (stringField(result, "stopReason") ?? "end_turn")
+            : "end_turn";
+          this.#runActions(this.#projection.settle(stopReason));
+          boundary.boundary.resolve(
+            stopReason === "cancelled" || stopReason === "refusal" ? "aborted" : "settled",
+          );
+          return null;
+        },
+        (error: unknown) => {
+          const reason = messageOf(error);
+          if (!this.#closed) {
+            this.#projection.fail(
+              error instanceof AcpRpcError
+                ? `antigravity did not accept the message: ${reason}`
+                : `Could not confirm whether antigravity accepted the message: ${reason}`,
+            );
+          }
+          boundary.boundary.resolve("aborted");
+          // A JSON-RPC error is the agent's own refusal; anything else may have reached it.
+          return error instanceof AcpRpcError || error instanceof AcpTimeoutError
+            ? new ChatRefusalError(reason)
+            : error instanceof Error
+              ? error
+              : new Error(reason);
+        },
+      );
+    return { id: itemId, outcome, boundary: boundary.boundary.promise };
+  }
+
+  async abort(): Promise<void> {
+    for (const itemId of this.#projection.expireAll()) this.#clearDialogTimer(itemId);
+    if (this.#session !== null && !this.#closed) {
+      this.#client.notify("session/cancel", { sessionId: this.#session });
+    }
+  }
+
+  respond(itemId: string, value: ChatAnswer): void {
+    if (!this.#projection.respond(itemId, value)) throw new ChatRequestUnknownError(itemId);
+    this.#clearDialogTimer(itemId);
+    this.#request.onStatus(agentStatus("working", Date.now()));
+  }
+
+  async setModel(model: ChatModelRef): Promise<void> {
+    const sessionId = this.#session;
+    const configId = this.#projection.modelConfigId();
+    if (sessionId === null || configId === undefined)
+      throw new ChatModelUnsupportedError(model, "antigravity offers no model selector");
+    if (!this.#projection.offeredModels().includes(model.id))
+      throw new ChatModelUnsupportedError(model, `antigravity does not offer ${model.id}`);
+    const result = await this.#client
+      .request(
+        "session/set_config_option",
+        { sessionId, configId, value: model.id },
+        this.#request.readyTimeoutMs,
+      )
+      .catch((error: unknown) => {
+        if (error instanceof AcpUnavailableError) throw this.#unavailable();
+        throw new ChatModelUnsupportedError(model, messageOf(error));
+      });
+    if (isRecord(result)) this.#projection.loadModelState(result["configOptions"]);
+    if (this.timeline.state.model?.id !== model.id)
+      throw new ChatModelUnsupportedError(model, "antigravity did not confirm the model");
+  }
+
+  async setReasoning(level: string): Promise<void> {
+    const sessionId = this.#session;
+    const configId = this.#projection.thoughtConfigId();
+    if (sessionId === null || configId === undefined)
+      throw new ChatReasoningUnsupportedError(level, "antigravity offers no thinking level");
+    if (!this.#projection.offeredLevels().includes(level))
+      throw new ChatReasoningUnsupportedError(level, `antigravity does not offer ${level}`);
+    const result = await this.#client
+      .request(
+        "session/set_config_option",
+        { sessionId, configId, value: level },
+        this.#request.readyTimeoutMs,
+      )
+      .catch((error: unknown) => {
+        if (error instanceof AcpUnavailableError) throw this.#unavailable();
+        throw new ChatReasoningUnsupportedError(level, messageOf(error));
+      });
+    if (isRecord(result)) this.#projection.loadModelState(result["configOptions"]);
+    if (this.timeline.state.reasoning !== level)
+      throw new ChatReasoningUnsupportedError(level, "antigravity did not confirm the level");
+  }
+
+  /**
+   * Removes the conversation a metadata launch created. Only a discovery run calls this, and only
+   * an agent that advertises `session/delete`; a failed delete must not fail the catalog.
+   */
+  async discardSession(): Promise<void> {
+    const sessionId = this.#session;
+    if (!this.#deleteSessionSupported || sessionId === null || this.#closed) return;
+    await this.#client
+      .request("session/delete", { sessionId }, this.#request.readyTimeoutMs)
+      .catch(() => undefined);
+  }
+
+  async #prepare(): Promise<void> {
+    try {
+      const timeout = this.#request.readyTimeoutMs;
+      const initialized = await this.#client.request(
+        "initialize",
+        {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+          },
+          clientInfo: { name: "corral", version: "1.0.0" },
+        },
+        timeout,
+      );
+      this.#deleteSessionSupported =
+        isRecord(initialized) &&
+        isRecord(initialized["agentCapabilities"]) &&
+        isRecord(initialized["agentCapabilities"]["sessionCapabilities"]) &&
+        isRecord(initialized["agentCapabilities"]["sessionCapabilities"]["delete"]);
+      const mcpServers = this.#mcpServers();
+      const resumedId = this.#request.how === "resume" ? this.#request.agentSessionId : null;
+      let firstStart = true;
+      if (resumedId !== null) {
+        const importHistory = this.#request.hasPersistedHistory !== true;
+        // Set before the request: the replay's notifications are filtered by this id.
+        this.#session = resumedId;
+        this.#projection.beginHistory(importHistory);
+        const result = await this.#client.request(
+          "session/load",
+          { sessionId: resumedId, cwd: this.#request.cwd, mcpServers },
+          timeout,
+        );
+        this.#projection.endHistory();
+        if (isRecord(result)) this.#projection.loadModelState(result["configOptions"]);
+        firstStart = importHistory && !this.#projection.historySawUser;
+      } else {
+        const result = await this.#client.request(
+          "session/new",
+          { cwd: this.#request.cwd, mcpServers },
+          timeout,
+        );
+        if (!isRecord(result)) throw new Error("session/new answered no session object");
+        const sessionId = stringField(result, "sessionId");
+        if (sessionId === undefined) throw new Error("session/new answered no session id");
+        this.#session = sessionId;
+        this.#request.onAgentSessionId?.(sessionId);
+        this.#projection.loadModelState(result["configOptions"]);
+      }
+      if (this.#closed) return;
+      this.#clearReadyTimer();
+      this.#ready.resolve();
+      const prompt = firstStart ? this.#request.prompt : null;
+      if (this.#request.sendInitialPrompt !== undefined) this.#request.sendInitialPrompt(prompt);
+      else if (prompt !== null) this.send(prompt, "prompt");
+    } catch (error) {
+      this.#fail(messageOf(error));
+    }
+  }
+
+  /** Corral's `/mcp` endpoint as an ACP HTTP server, carrying the launch's scoped bearer. */
+  #mcpServers(): {
+    type: "http";
+    name: string;
+    url: string;
+    headers: { name: string; value: string }[];
+  }[] {
+    const url = this.#request.env["CORRAL_MCP_URL"];
+    const token = this.#request.env["CORRAL_MCP_TOKEN"];
+    if (url === undefined || url === "" || token === undefined || token === "") return [];
+    return [
+      {
+        type: "http",
+        name: "corral",
+        url,
+        headers: [{ name: "Authorization", value: `Bearer ${token}` }],
+      },
+    ];
+  }
+
+  #onNotification(method: string, params: unknown): void {
+    if (this.#closed || method !== "session/update" || !isRecord(params)) return;
+    if (this.#session !== null && stringField(params, "sessionId") !== this.#session) return;
+    const update = params["update"];
+    if (!isRecord(update)) return;
+    this.#runActions(this.#projection.apply(update));
+  }
+
+  #onRequest(method: string, params: unknown): unknown {
+    if (method !== "session/request_permission")
+      throw new Error(`antigravity asked for unsupported client method ${method}`);
+    const requestId = `p${(this.#permissionCounter += 1)}`;
+    const request = this.#projection.permissionRequest(requestId, params);
+    if (request === undefined) return { outcome: { outcome: "cancelled" } };
+    const delay = Math.max(0, request.expiresAt - Date.now());
+    const timer = setTimeout(() => this.#expire(request.itemId), delay);
+    timer.unref();
+    this.#dialogTimers.set(request.itemId, timer);
+    const toolCall =
+      isRecord(params) && isRecord(params["toolCall"]) ? params["toolCall"] : undefined;
+    const title = toolCall === undefined ? undefined : stringField(toolCall, "title");
+    this.#request.onStatus(
+      agentStatus(
+        "blocked",
+        Date.now(),
+        title === undefined ? { kind: "permission" } : { kind: "permission", message: title },
+      ),
+    );
+    return request.response;
+  }
+
+  #expire(itemId: string): void {
+    const requestId = this.#projection.expire(itemId);
+    this.#clearDialogTimer(itemId);
+    if (requestId === undefined) return;
+    this.#request.onStatus(agentStatus("working", Date.now()));
+  }
+
+  #runActions(actions: readonly AntigravityAction[]): void {
+    for (const action of actions) {
+      switch (action.type) {
+        case "dialog-opened": {
+          this.#clearDialogTimer(action.itemId);
+          const timer = setTimeout(
+            () => this.#expire(action.itemId),
+            Math.max(0, action.expiresAt - Date.now()),
+          );
+          timer.unref();
+          this.#dialogTimers.set(action.itemId, timer);
+          break;
+        }
+        case "dialog-closed":
+          this.#clearDialogTimer(action.itemId);
+          break;
+        case "status": {
+          const extra: { kind?: "permission" | "question"; message?: string } = {};
+          if (action.kind !== undefined) extra.kind = action.kind;
+          if (action.message !== undefined) extra.message = action.message;
+          this.#request.onStatus(agentStatus(action.state, Date.now(), extra));
+          break;
+        }
+      }
+    }
+  }
+
+  #clearDialogTimer(itemId: string): void {
+    const timer = this.#dialogTimers.get(itemId);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.#dialogTimers.delete(itemId);
+  }
+
+  #onClientExit(reason: string | null): void {
+    this.#finish(reason ?? (this.#stopping ? null : (this.#failureReason ?? null)));
+  }
+
+  #finish(reason: string | null): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#clearReadyTimer();
+    for (const itemId of this.#dialogTimers.keys()) this.#clearDialogTimer(itemId);
+    this.#ready.reject(new Error(reason ?? "the chat frontend stopped"));
+    if (reason !== null && !this.#stopping) {
+      this.#request.onStatus(agentStatus("error", Date.now(), { message: reason }));
+      this.#projection.fail(reason);
+    } else {
+      this.#projection.expireAll();
+    }
+    this.#request.writer.release();
+    this.timeline.close();
+    this.#resolveExited?.();
+    this.#request.onExit(reason);
+  }
+
+  #fail(reason: string): void {
+    if (this.#closed || this.#stopping) return;
+    this.#failureReason ??= reason;
+    void this.#client.stop();
+  }
+
+  #clearReadyTimer(): void {
+    if (this.#readyTimer === undefined) return;
+    clearTimeout(this.#readyTimer);
+    this.#readyTimer = undefined;
+  }
+
+  #unavailable(): ChatUnavailableError {
+    return new ChatUnavailableError(
+      this.#failureReason ?? "the chat frontend is not running",
+      "exited",
+    );
+  }
+}
+
+function seconds(milliseconds: number): string {
+  return `${Math.max(1, Math.round(milliseconds / 1000))}s`;
+}
+
+/**
+ * Antigravity's chat argv: the ACP frontend. The conversation, model and thinking level are all
+ * ACP requests or session config options, never launch flags, so nothing about them is argv.
+ */
+export function antigravityChatArgs(_facts: ChatLaunchFacts): string[] {
+  return ["acp"];
+}
+
+/** Antigravity as one structured chat driver over ACP. */
+export const antigravityChatDriver: ChatDriverRegistration = {
+  requiresPreparationSignal: true,
+  capabilities: {
+    steer: false,
+    followUp: true,
+    approvals: true,
+    modelSwitch: true,
+    reasoningLevels: true,
+  },
+  args: antigravityChatArgs,
+  create: (launch) => new AntigravityDriver(launch),
+};

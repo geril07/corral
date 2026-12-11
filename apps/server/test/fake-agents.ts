@@ -6,7 +6,7 @@ import { afterEach, beforeEach, vi } from "vite-plus/test";
 export const FAKE_BIN = join(import.meta.dirname, "fake-agents", "bin");
 
 export interface Launch {
-  agent: "claude" | "codex" | "pi" | "opencode";
+  agent: "claude" | "codex" | "pi" | "opencode" | "antigravity";
   argv: string[];
   cwd: string;
   pid: number;
@@ -70,6 +70,8 @@ export function useFakeAgents() {
     vi.stubEnv("FAKE_OPENCODE_STATE", join(root, "opencode-state"));
     // The fake pi's RPC journal: a resumed process rebuilds its history from here.
     vi.stubEnv("FAKE_PI_RPC_HOME", join(root, "pi-rpc"));
+    // The fake agy's ACP frames, so a chat test can see the handshake and MCP wiring.
+    vi.stubEnv("FAKE_ACP_LOG", join(root, "acp.jsonl"));
     vi.stubEnv("FAKE_CODEX_ROLLOUT", "eager");
     vi.stubEnv("FAKE_CLAUDE_TRANSCRIPT", "lazy");
   });
@@ -92,6 +94,10 @@ export function useFakeAgents() {
     /** Where the fake pi's RPC journals live, one per session id. */
     get piRpcHome() {
       return join(root, "pi-rpc");
+    },
+    /** The fake agy's JSON-RPC requests, oldest first. */
+    get acpLog() {
+      return join(root, "acp.jsonl");
     },
     /** What the fake `opencode serve` journaled (sessions, prompts, permissions, clients). */
     get openCodeLog() {

@@ -34,7 +34,7 @@ import { authenticated } from "./auth.ts";
  */
 
 /** The agent CLIs Corral can launch. */
-export const AgentKind = z.enum(["claude", "codex", "pi", "opencode"]);
+export const AgentKind = z.enum(["claude", "codex", "pi", "opencode", "antigravity"]);
 export type AgentKind = z.infer<typeof AgentKind>;
 
 /** A native model id passed as one argv value, shared by config, launches and UI validation. */
@@ -52,6 +52,8 @@ export const AGENT_LAUNCH_CAPABILITY = {
   codex: { model: true, provider: true, providerRequiresModel: false },
   pi: { model: true, provider: true, providerRequiresModel: true },
   opencode: { model: false, provider: false, providerRequiresModel: false },
+  // Antigravity chooses its model on the ACP session, not on the launch command.
+  antigravity: { model: false, provider: false, providerRequiresModel: false },
 } as const satisfies Readonly<Record<AgentKind, AgentLaunchCapability>>;
 
 /**
@@ -309,6 +311,7 @@ export function defaultAgentSettings(): Record<AgentKind, AgentSetting> {
     codex: { enabled: builtin(true), command: builtin<string>("codex") },
     pi: { enabled: builtin(true), command: builtin<string>("pi") },
     opencode: { enabled: builtin(true), command: builtin<string>("opencode") },
+    antigravity: { enabled: builtin(true), command: builtin<string>("agy") },
   };
 }
 

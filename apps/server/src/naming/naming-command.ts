@@ -59,6 +59,9 @@ export function namingArgs(launch: NamingLaunch, prompt: string): string[] | und
       ];
     case "opencode":
       return undefined;
+    case "antigravity":
+      // The `agy` CLI has no unattended mode that leaves no session behind; the config refuses it.
+      return undefined;
   }
   return undefined;
 }

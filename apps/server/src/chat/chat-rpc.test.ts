@@ -352,6 +352,14 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
         reasoningLevels: false,
         variants: true,
       },
+      {
+        kind: "antigravity",
+        steer: false,
+        followUp: true,
+        approvals: true,
+        modelSwitch: true,
+        reasoningLevels: true,
+      },
     ],
   });
   await expect(api.chat.refreshModels({ sessionId: session.id })).rejects.toMatchObject({
