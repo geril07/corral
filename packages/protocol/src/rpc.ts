@@ -21,6 +21,13 @@ import { secretsContract } from "./secrets.ts";
 /** Control channel, served at `RPC_PATH` over WebSocket with oRPC. Terminal bytes go elsewhere. */
 export const RPC_PATH = "/rpc";
 
+/** Authenticated attachment upload (`POST`) and download (`GET /:id`) on the client HTTP listener. */
+export const CHAT_ATTACHMENTS_PATH = "/chat/attachments";
+
+export function chatAttachmentDownloadPath(attachmentId: string): string {
+  return `${CHAT_ATTACHMENTS_PATH}/${encodeURIComponent(attachmentId)}`;
+}
+
 export const TerminalId = z.string().min(1);
 
 export const TerminalSize = z.object({
@@ -744,17 +751,23 @@ export const ChatSendInput = z.object({
   sessionId: SessionId,
   /** Target Corral-managed subagent scope; omitted targets the session's main timeline. */
   subagentId: z.string().min(1).optional(),
-  text: z.string().trim().min(1),
+  /** Text may be empty when `attachmentIds` carries files. */
+  text: z.string().trim(),
   /** `prompt` starts a turn, `steer` joins the running one, `follow-up` queues a later turn. */
   mode: ChatSendMode,
+  /** Already-uploaded attachment ids owned by this session. */
+  attachmentIds: z.array(z.string().min(1)).max(20).optional(),
 });
 export type ChatSendInput = z.infer<typeof ChatSendInput>;
 
 export const ChatSwitchProviderInput = z.object({
   sessionId: SessionId,
   target: ChatSwitchTarget,
-  text: z.string().trim().min(1),
+  /** Text may be empty when `attachmentIds` carries files. */
+  text: z.string().trim(),
   mode: ChatSendMode.optional(),
+  /** Already-uploaded attachment ids owned by this session. */
+  attachmentIds: z.array(z.string().min(1)).max(20).optional(),
 });
 export type ChatSwitchProviderInput = z.infer<typeof ChatSwitchProviderInput>;
 
@@ -1030,6 +1043,17 @@ const chatTurnActive = {
 /** The client's scope generation is not the server's; it must resnapshot before branching. */
 const chatStaleEpoch = {
   STALE_EPOCH: { data: z.object({ message: z.string() }) },
+};
+/**
+ * An attachment id that is not this session's: unknown, another session's, or deleted. They are
+ * deliberately indistinguishable, so the answer cannot confirm that an id exists elsewhere.
+ */
+const chatAttachmentUnknown = {
+  CHAT_ATTACHMENT_UNKNOWN: { status: 400, data: z.object({ id: z.string() }) },
+};
+/** A send with neither text nor attachments: there is nothing for the agent to receive. */
+const chatMessageEmpty = {
+  CHAT_MESSAGE_EMPTY: { status: 400 },
 };
 const issueErrors = {
   /** The URL is not a GitHub or GitLab issue URL, or carries credentials or unsafe parts. */
@@ -1416,6 +1440,8 @@ export const contract = {
       .errors({
         ...sessionNotFound,
         ...chatUnavailable,
+        ...chatAttachmentUnknown,
+        ...chatMessageEmpty,
         CHAT_MODEL_UNSUPPORTED: { data: z.object({ model: ChatModelRef }) },
         CHAT_REASONING_UNSUPPORTED: { data: z.object({ level: z.string() }) },
         CHAT_VARIANT_UNSUPPORTED: { data: z.object({ variant: z.string() }) },
@@ -1488,6 +1514,8 @@ export const contract = {
       .errors({
         ...sessionNotFound,
         ...chatUnavailable,
+        ...chatAttachmentUnknown,
+        ...chatMessageEmpty,
         AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
         ...launchRefused,
       })

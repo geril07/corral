@@ -11,7 +11,12 @@ import type {
 } from "@corral/protocol/chat";
 import { chatVariantMessageFailure } from "@corral/protocol/chat";
 import { sameModelRef, selectionKey, type ChatChoiceStore } from "./chat-choices.ts";
-import type { ChatDriver, ChatLaunchRequest, ChatSendReceipt } from "./chat-driver.ts";
+import type {
+  ChatDispatchAttachment,
+  ChatDriver,
+  ChatLaunchRequest,
+  ChatSendReceipt,
+} from "./chat-driver.ts";
 import {
   ChatRefusalError,
   ChatUnavailableError,
@@ -89,6 +94,8 @@ export interface TurnQueueOptions {
   /** Runs a boundary or recovery pass on the same serial queue as client mutations. */
   serialize: <T>(sessionId: string, driver: ChatDriver, job: () => Promise<T>) => Promise<T>;
   isCurrentDriver: (sessionId: string, driver: ChatDriver) => boolean;
+  /** Resolves validated ids to local blobs at dispatch time; throws for one this session lost. */
+  resolveAttachments: (sessionId: string, ids: readonly string[]) => ChatDispatchAttachment[];
   /** Invoked when a queued provider-switch boundary reaches the head of the queue. */
   onProviderSwitch?: (sessionId: string, entry: ChatQueuedMessage) => void | Promise<void>;
 }
@@ -109,6 +116,7 @@ export class TurnQueue {
   readonly #boundaryWaitMs: number;
   readonly #serialize: TurnQueueOptions["serialize"];
   readonly #isCurrentDriver: TurnQueueOptions["isCurrentDriver"];
+  readonly #resolveAttachments: TurnQueueOptions["resolveAttachments"];
   #onProviderSwitch: TurnQueueOptions["onProviderSwitch"];
 
   constructor(options: TurnQueueOptions) {
@@ -117,6 +125,7 @@ export class TurnQueue {
     this.#boundaryWaitMs = options.boundaryWaitMs;
     this.#serialize = options.serialize;
     this.#isCurrentDriver = options.isCurrentDriver;
+    this.#resolveAttachments = options.resolveAttachments;
     this.#onProviderSwitch = options.onProviderSwitch;
   }
 
@@ -211,8 +220,18 @@ export class TurnQueue {
    * Dispatches an ordinary prompt on the session's selection. Must be called inside the driver's
    * mutation queue.
    */
-  async sendPrompt(sessionId: string, driver: ChatDriver, text: string): Promise<string> {
+  async sendPrompt(
+    sessionId: string,
+    driver: ChatDriver,
+    text: string,
+    attachmentIds?: readonly string[],
+  ): Promise<string> {
     const control = this.#control(sessionId, driver);
+    if (attachmentIds !== undefined && attachmentIds.length > 0) {
+      // Resolve before the queue row or a user item exists: an id this session does not own is
+      // refused as a typed RPC error, not discovered after the message claims to be sent.
+      this.#resolveAttachments(sessionId, attachmentIds);
+    }
     if (this.#selections.hasUnknownModelWrite(control.sessionId, control.scope, control.server))
       throw new ChatUnavailableError(
         "The outcome of a model switch is unknown.",
@@ -249,7 +268,10 @@ export class TurnQueue {
     // A prompt with no Corral choice runs on the native model; capturing the driver's current
     // state would send it back as Corral's own override.
     const nativeOnly = control.selection === null && control.scope.kind === "opencode";
-    const entry = this.#createEntry(control, text, nativeOnly ? { selection: null } : {});
+    const entry = this.#createEntry(control, text, {
+      ...(nativeOnly ? { selection: null } : {}),
+      ...(attachmentIds === undefined ? {} : { attachmentIds }),
+    });
     return this.#dispatch(control, entry);
   }
 
@@ -257,8 +279,16 @@ export class TurnQueue {
    * Adds a follow-up message to the durable queue. Must be called inside the driver's mutation
    * queue.
    */
-  enqueue(sessionId: string, driver: ChatDriver, text: string): string {
+  enqueue(
+    sessionId: string,
+    driver: ChatDriver,
+    text: string,
+    attachmentIds?: readonly string[],
+  ): string {
     const control = this.#control(sessionId, driver);
+    if (attachmentIds !== undefined && attachmentIds.length > 0) {
+      this.#resolveAttachments(sessionId, attachmentIds);
+    }
     const followsSwitch = control.queue.some(
       (entry) => entry.status === "queued" && entry.switchTarget !== undefined,
     );
@@ -270,6 +300,7 @@ export class TurnQueue {
     const message: ChatQueuedMessage = {
       id: `queued:${newId()}`,
       text,
+      ...(attachmentIds === undefined ? {} : { attachmentIds: [...attachmentIds] }),
       selection: followsSwitch ? null : this.#entrySelection(control),
       status: "queued",
     };
@@ -292,11 +323,16 @@ export class TurnQueue {
     driver: ChatDriver,
     text: string,
     switchTarget: ChatSwitchTarget,
+    attachmentIds?: readonly string[],
   ): string {
     const control = this.#control(sessionId, driver);
+    if (attachmentIds !== undefined && attachmentIds.length > 0) {
+      this.#resolveAttachments(sessionId, attachmentIds);
+    }
     const message: ChatQueuedMessage = {
       id: `queued:${newId()}`,
       text,
+      ...(attachmentIds === undefined ? {} : { attachmentIds: [...attachmentIds] }),
       selection: null,
       switchTarget,
       status: "queued",
@@ -680,7 +716,11 @@ export class TurnQueue {
     // The guard must exist before `send`: some drivers report working synchronously.
     let receipt: ChatSendReceipt;
     try {
-      receipt = driver.send(entry.text, "prompt", entry.selection);
+      const attachments =
+        entry.attachmentIds === undefined || entry.attachmentIds.length === 0
+          ? undefined
+          : this.#resolveAttachments(control.sessionId, entry.attachmentIds);
+      receipt = driver.send(entry.text, "prompt", entry.selection, attachments);
     } catch (error) {
       this.#settleAttempt(control, attempt);
       this.#setQueueStatus(control, entry.id, "undelivered");
@@ -820,11 +860,13 @@ export class TurnQueue {
       first?: boolean;
       selection?: ChatModelSelection | null;
       status?: "queued" | "undelivered";
+      attachmentIds?: readonly string[];
     } = {},
   ): ChatQueuedMessage {
     const entry: ChatQueuedMessage = {
       id: options.id ?? `queued:${newId()}`,
       text,
+      ...(options.attachmentIds === undefined ? {} : { attachmentIds: [...options.attachmentIds] }),
       selection:
         options.selection === undefined ? this.#entrySelection(control) : options.selection,
       status: options.status ?? "queued",

@@ -48,6 +48,7 @@ function createHarness() {
     boundaryWaitMs: 50,
     serialize: (_sessionId, _driver, job) => serial.run(job),
     isCurrentDriver: (_sessionId, driver) => currentDriver === driver,
+    resolveAttachments: () => [],
   });
 
   const makeDriver = (

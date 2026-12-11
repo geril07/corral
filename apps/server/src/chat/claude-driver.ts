@@ -1,4 +1,4 @@
-import type { ChatAnswer, ChatModelRef } from "@corral/protocol/chat";
+import type { ChatAnswer, ChatModelRef, ChatModelSelection } from "@corral/protocol/chat";
 import type { AgentState, ChatSendMode } from "@corral/protocol/rpc";
 import {
   getSessionMessages as sdkGetSessionMessages,
@@ -16,6 +16,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import {
@@ -28,12 +29,14 @@ import {
   messageOf,
 } from "./chat-errors.ts";
 import type {
+  ChatDispatchAttachment,
   ChatDriver,
   ChatDriverLaunch,
   ChatDriverRegistration,
   ChatSendReceipt,
   ChatTimeouts,
 } from "./chat-driver.ts";
+import { isChatImageMime, toAttachmentRef } from "./chat-attachments.ts";
 import { ClaudeProjection, type ClaudeAction } from "./claude-projection.ts";
 import { ClaudeSubagentTracker } from "./claude-subagents.ts";
 import { readNativeHistory, type ChatNativeHistory } from "./chat-reconcile.ts";
@@ -75,6 +78,44 @@ export const CLAUDE_SDK: ClaudeSdk = {
   query: sdkQuery,
   getSessionMessages: sdkGetSessionMessages,
 };
+
+type ClaudeUserMessage = SDKUserMessage["message"];
+type ClaudeUserContent = Extract<ClaudeUserMessage, { role: "user" }>["content"];
+
+/**
+ * Claude's native content for a send: images as base64 blocks read at dispatch time, and other
+ * files as a path reference the agent's own file tools can open. Text may be empty when only
+ * files are attached.
+ */
+function claudeContent(
+  text: string,
+  attachments: readonly ChatDispatchAttachment[] | undefined,
+): ClaudeUserContent {
+  if (attachments === undefined || attachments.length === 0) return text;
+  const blocks: Array<
+    | { type: "text"; text: string }
+    | { type: "image"; source: { type: "base64"; media_type: string; data: string } }
+  > = [];
+  if (text.length > 0) blocks.push({ type: "text", text });
+  for (const attachment of attachments) {
+    if (isChatImageMime(attachment.mimeType)) {
+      blocks.push({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: attachment.mimeType.toLowerCase(),
+          data: readFileSync(attachment.storagePath).toString("base64"),
+        },
+      });
+    } else {
+      blocks.push({
+        type: "text",
+        text: `Attached file: ${attachment.filename ?? attachment.id} (${attachment.storagePath})`,
+      });
+    }
+  }
+  return blocks as ClaudeUserContent;
+}
 
 /**
  * One Claude Code chat session through the Claude Agent SDK.
@@ -377,9 +418,20 @@ export class ClaudeDriver implements ChatDriver {
    * could lose the words. Claude Code 2.1.330 echoed the prompt UUID in an isolated local-stub
    * test; versions or turns without the echo remain unconfirmed rather than being guessed.
    */
-  send(text: string, mode: ChatSendMode): ChatSendReceipt {
+  send(
+    text: string,
+    mode: ChatSendMode,
+    _selection?: ChatModelSelection | null,
+    attachments?: readonly ChatDispatchAttachment[],
+  ): ChatSendReceipt {
     if (this.#closed) throw this.#unavailable();
-    const itemId = this.#projection.userMessage(text);
+    // Read every blob before the message is recorded: a missing one is a refused send, not a user
+    // item claiming an attachment the agent never saw.
+    const content = claudeContent(text, attachments);
+    const itemId = this.#projection.userMessage(
+      text,
+      attachments?.map((attachment) => toAttachmentRef(attachment)),
+    );
     this.#aborting = false;
     // The UUID is Corral's own id for this send; only a frame naming it can confirm this delivery.
     const uuid = randomUUID();
@@ -389,7 +441,7 @@ export class ClaudeDriver implements ChatDriver {
     this.#input.push(
       {
         type: "user",
-        message: { role: "user", content: text },
+        message: { role: "user", content },
         parent_tool_use_id: null,
         priority: mode === "steer" ? "now" : mode === "follow-up" ? "later" : "next",
         uuid,

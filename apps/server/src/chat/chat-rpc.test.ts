@@ -4,6 +4,8 @@ import type {
   ChatSessionState,
   ChatStreamMessage,
 } from "@corral/protocol/chat";
+import { ChatAttachmentRef } from "@corral/protocol/chat";
+import { ACCESS_TOKEN_HEADER } from "@corral/protocol/handshake";
 import { ConfigState } from "@corral/protocol/config";
 import { Task } from "@corral/protocol/rpc";
 import { spawn } from "node:child_process";
@@ -1063,6 +1065,9 @@ interface PiCommand {
   model?: string | undefined;
   provider?: string | undefined;
   level?: string | undefined;
+  images?:
+    | Array<{ type?: string | undefined; data?: string | undefined; mimeType?: string | undefined }>
+    | undefined;
 }
 
 /** The fake pi's journal for one conversation: accepted messages and applied model/level commands. */
@@ -1073,6 +1078,15 @@ const PiCommandJournal = z.array(
     model: z.string().optional(),
     provider: z.string().optional(),
     level: z.string().optional(),
+    images: z
+      .array(
+        z.object({
+          type: z.string().optional(),
+          data: z.string().optional(),
+          mimeType: z.string().optional(),
+        }),
+      )
+      .optional(),
   }),
 );
 
@@ -2542,12 +2556,13 @@ test("a prompt whose stored model is gone is refused instead of running on anoth
   try {
     await resumed.until(
       (view) =>
+        view.state.model?.id === "stub-1" &&
         view.items.some(
           (item) =>
             item.kind === "error" &&
             item.text.includes("The selected model or thinking level could not be applied"),
         ),
-      "the visible failure",
+      "the visible failure on the running model",
     );
     // The selection is still the user's; the running frontend stays on the model it has.
     expect(resumed.state.selection).toEqual({
@@ -3235,4 +3250,73 @@ test("chat.reload refuses a shell and a terminal-view session", async () => {
       data: { reason: "no-driver" },
     });
   }
+});
+
+test("chat.send forwards images to pi's images array and other files as a path reference", async () => {
+  const { api, session } = await chatTask("attachments");
+  const origin = server.url.replace(/^ws/, "http");
+  const upload = async (filename: string, mimeType: string, bytes: Buffer) => {
+    const url = new URL("/chat/attachments", origin);
+    url.searchParams.set("sessionId", session.id);
+    url.searchParams.set("filename", filename);
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        [ACCESS_TOKEN_HEADER]: server.accessToken,
+        "content-type": mimeType,
+      },
+      body: new Blob([Uint8Array.from(bytes)]),
+    });
+    expect(response.status).toBe(201);
+    const body = (await response.json()) as { attachment: unknown };
+    return ChatAttachmentRef.parse(body.attachment);
+  };
+  const image = await upload("shot.png", "image/png", Buffer.from("png-bytes"));
+  const file = await upload("notes.txt", "text/plain", Buffer.from("hello"));
+
+  await expect
+    .poll(
+      async () => {
+        try {
+          await api.chat.send({
+            sessionId: session.id,
+            text: "look",
+            mode: "prompt",
+            attachmentIds: [image.id, file.id],
+          });
+          return true;
+        } catch (error) {
+          const failure = error as { code?: string; data?: { reason?: string } };
+          if (failure.code === "CHAT_UNAVAILABLE" && failure.data?.reason === "turn-unconfirmed") {
+            return false;
+          }
+          throw error;
+        }
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+
+  const agentSessionId = session.agentSessionId;
+  expect(agentSessionId).not.toBeNull();
+  await expect
+    .poll(
+      async () =>
+        (await piCommands(agentSessionId!)).some(
+          (entry) => entry.type === "prompt" && entry.text?.startsWith("look") === true,
+        ),
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+  const command = (await piCommands(agentSessionId!)).find((entry) =>
+    entry.text?.startsWith("look"),
+  );
+  expect(command?.images).toEqual([
+    {
+      type: "image",
+      data: Buffer.from("png-bytes").toString("base64"),
+      mimeType: "image/png",
+    },
+  ]);
+  expect(command?.text).toContain("Attached file: notes.txt");
 });

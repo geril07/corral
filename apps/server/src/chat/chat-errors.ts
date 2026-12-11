@@ -57,6 +57,25 @@ export class ChatRequestUnknownError extends Error {
   }
 }
 
+/** An attachment id the sending session does not own: unknown, another session's, or deleted. */
+export class ChatAttachmentUnknownError extends Error {
+  readonly attachmentId: string;
+
+  constructor(attachmentId: string) {
+    super(`attachment ${attachmentId} is not part of this chat`);
+    this.name = "ChatAttachmentUnknownError";
+    this.attachmentId = attachmentId;
+  }
+}
+
+/** A send with no text and no attachments: the agent would receive nothing. */
+export class ChatMessageEmptyError extends Error {
+  constructor() {
+    super("A message needs text or an attachment.");
+    this.name = "ChatMessageEmptyError";
+  }
+}
+
 /** `chat.setModel` named a model the running frontend does not offer. */
 export class ChatModelUnsupportedError extends Error {
   readonly model: ChatModelRef;

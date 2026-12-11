@@ -1,6 +1,6 @@
 import type { ChatItem } from "@corral/protocol/chat";
 import type { AgentStatus } from "@corral/protocol/rpc";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
@@ -377,6 +377,53 @@ test("a configured ACP agent's own id names it in the driver's refusals", async 
     expect(() => h.driver.send("more", "steer")).toThrow(
       "my-acp does not steer a running turn; queue a follow-up",
     );
+  } finally {
+    await h.stop();
+  }
+});
+
+test("forwards images as ACP image blocks and files as resource links", async () => {
+  const h = await harness();
+  const imagePath = join(h.cwd, "shot.png");
+  const filePath = join(h.cwd, "notes.txt");
+  await writeFile(imagePath, "png-bytes");
+  await writeFile(filePath, "hello");
+  try {
+    h.driver.start();
+    await h.driver.whenReady();
+    const receipt = h.driver.send("look", "prompt", undefined, [
+      {
+        id: "att-image",
+        mimeType: "image/png",
+        filename: "shot.png",
+        byteSize: 9,
+        storagePath: imagePath,
+      },
+      {
+        id: "att-file",
+        mimeType: "text/plain",
+        filename: "notes.txt",
+        byteSize: 5,
+        storagePath: filePath,
+      },
+    ]);
+    await expect(receipt.outcome).resolves.toBeNull();
+    const prompt = (await h.requests()).find((entry) => entry.method === "session/prompt");
+    expect(prompt?.params["prompt"]).toEqual([
+      { type: "text", text: "look" },
+      {
+        type: "image",
+        mimeType: "image/png",
+        data: Buffer.from("png-bytes").toString("base64"),
+      },
+      {
+        type: "resource_link",
+        uri: `file://${filePath}`,
+        name: "notes.txt",
+        mimeType: "text/plain",
+      },
+    ]);
+    expect(item(h.timeline, "user-message")?.attachments).toHaveLength(2);
   } finally {
     await h.stop();
   }

@@ -1,5 +1,12 @@
-import type { ChatAnswer, ChatModelRef, ChatSessionState } from "@corral/protocol/chat";
+import type {
+  ChatAnswer,
+  ChatModelRef,
+  ChatModelSelection,
+  ChatSessionState,
+} from "@corral/protocol/chat";
 import type { ChatSendMode } from "@corral/protocol/rpc";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { AcpClient, AcpRpcError, AcpTimeoutError, AcpUnavailableError } from "./acp-client.ts";
 import { AcpProjection, type AcpAction } from "./acp-projection.ts";
 import {
@@ -12,6 +19,7 @@ import {
   messageOf,
 } from "./chat-errors.ts";
 import type {
+  ChatDispatchAttachment,
   ChatDriver,
   ChatDriverLaunch,
   ChatDriverRegistration,
@@ -19,10 +27,50 @@ import type {
   ChatSendReceipt,
   ChatTimeouts,
 } from "./chat-driver.ts";
+import { isChatImageMime, toAttachmentRef } from "./chat-attachments.ts";
 import type { ChatTimeline } from "./timeline.ts";
 
 /** What one ACP chat frontend is started with: the resolved launch and its deadlines. */
 export interface AcpDriverRequest extends ChatDriverLaunch, ChatTimeouts {}
+
+type AcpPromptContent =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "image"; readonly mimeType: string; readonly data: string }
+  | {
+      readonly type: "resource_link";
+      readonly uri: string;
+      readonly name: string;
+      readonly mimeType: string;
+    };
+
+/**
+ * ACP's native prompt content: images inline as base64, other files as a `resource_link` the
+ * agent can open from its own workspace. Text may be empty when only files are attached.
+ */
+function acpPromptContent(
+  text: string,
+  attachments: readonly ChatDispatchAttachment[] | undefined,
+): AcpPromptContent[] {
+  const content: AcpPromptContent[] = [];
+  if (text.length > 0) content.push({ type: "text", text });
+  for (const attachment of attachments ?? []) {
+    if (isChatImageMime(attachment.mimeType)) {
+      content.push({
+        type: "image",
+        mimeType: attachment.mimeType.toLowerCase(),
+        data: readFileSync(attachment.storagePath).toString("base64"),
+      });
+      continue;
+    }
+    content.push({
+      type: "resource_link",
+      uri: pathToFileURL(attachment.storagePath).href,
+      name: attachment.filename ?? attachment.id,
+      mimeType: attachment.mimeType,
+    });
+  }
+  return content;
+}
 
 /** The ACP protocol version this client speaks; a newer agent answers the version it supports. */
 export const ACP_PROTOCOL_VERSION = 1;
@@ -138,7 +186,12 @@ export class AcpDriver implements ChatDriver {
     await this.#exited;
   }
 
-  send(text: string, mode: ChatSendMode): ChatSendReceipt {
+  send(
+    text: string,
+    mode: ChatSendMode,
+    _selection?: ChatModelSelection | null,
+    attachments?: readonly ChatDispatchAttachment[],
+  ): ChatSendReceipt {
     if (this.#closed) throw this.#unavailable();
     if (mode !== "prompt") {
       // ACP has no steering message in this client; the service offers follow-up instead.
@@ -146,41 +199,44 @@ export class AcpDriver implements ChatDriver {
     }
     const sessionId = this.#session;
     if (sessionId === null) throw this.#unavailable();
+    // Read attachments before the user item exists, so a missing file is a refused send.
+    const prompt = acpPromptContent(text, attachments);
     const boundary: PromptBoundary = { boundary: Promise.withResolvers<"settled" | "aborted">() };
     this.#projection.beginTurn();
-    const itemId = this.#projection.userMessage(text);
+    const itemId = this.#projection.userMessage(
+      text,
+      attachments?.map((attachment) => toAttachmentRef(attachment)),
+    );
     this.timeline.setState({ turn: "working" });
-    const outcome = this.#client
-      .request("session/prompt", { sessionId, prompt: [{ type: "text", text }] })
-      .then(
-        (result) => {
-          const stopReason = isRecord(result)
-            ? (stringField(result, "stopReason") ?? "end_turn")
-            : "end_turn";
-          this.#runActions(this.#projection.settle(stopReason));
-          boundary.boundary.resolve(
-            stopReason === "cancelled" || stopReason === "refusal" ? "aborted" : "settled",
+    const outcome = this.#client.request("session/prompt", { sessionId, prompt }).then(
+      (result) => {
+        const stopReason = isRecord(result)
+          ? (stringField(result, "stopReason") ?? "end_turn")
+          : "end_turn";
+        this.#runActions(this.#projection.settle(stopReason));
+        boundary.boundary.resolve(
+          stopReason === "cancelled" || stopReason === "refusal" ? "aborted" : "settled",
+        );
+        return null;
+      },
+      (error: unknown) => {
+        const reason = messageOf(error);
+        if (!this.#closed) {
+          this.#projection.fail(
+            error instanceof AcpRpcError
+              ? `${this.#name} did not accept the message: ${reason}`
+              : `Could not confirm whether ${this.#name} accepted the message: ${reason}`,
           );
-          return null;
-        },
-        (error: unknown) => {
-          const reason = messageOf(error);
-          if (!this.#closed) {
-            this.#projection.fail(
-              error instanceof AcpRpcError
-                ? `${this.#name} did not accept the message: ${reason}`
-                : `Could not confirm whether ${this.#name} accepted the message: ${reason}`,
-            );
-          }
-          boundary.boundary.resolve("aborted");
-          // A JSON-RPC error is the agent's own refusal; anything else may have reached it.
-          return error instanceof AcpRpcError || error instanceof AcpTimeoutError
-            ? new ChatRefusalError(reason)
-            : error instanceof Error
-              ? error
-              : new Error(reason);
-        },
-      );
+        }
+        boundary.boundary.resolve("aborted");
+        // A JSON-RPC error is the agent's own refusal; anything else may have reached it.
+        return error instanceof AcpRpcError || error instanceof AcpTimeoutError
+          ? new ChatRefusalError(reason)
+          : error instanceof Error
+            ? error
+            : new Error(reason);
+      },
+    );
     return { id: itemId, outcome, boundary: boundary.boundary.promise };
   }
 

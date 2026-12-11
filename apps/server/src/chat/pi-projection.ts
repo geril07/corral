@@ -1,5 +1,6 @@
 import type {
   ChatAnswer,
+  ChatAttachmentRef,
   ChatDiff,
   ChatItem,
   ChatModel,
@@ -95,9 +96,16 @@ export class PiProjection {
   }
 
   /** Appends the user's own message and returns its id, which `chat.send` hands back. */
-  userMessage(text: string): string {
+  userMessage(text: string, attachments?: readonly ChatAttachmentRef[]): string {
     const id = `user-${(this.#nextId += 1)}`;
-    this.#timeline.put({ kind: "user-message", id, text });
+    this.#timeline.put({
+      kind: "user-message",
+      id,
+      text,
+      ...(attachments === undefined || attachments.length === 0
+        ? {}
+        : { attachments: [...attachments] }),
+    });
     return id;
   }
 

@@ -1,5 +1,6 @@
 import type {
   ChatAnswer,
+  ChatAttachmentRef,
   ChatDiff,
   ChatModel,
   ChatModelRef,
@@ -124,6 +125,8 @@ export class OpenCodeProjection {
   readonly #messageModels = new Map<string, ChatModelRef>();
   /** Each catalogued model's context window, keyed `provider/id`; empty until the driver loads it. */
   #modelWindows = new Map<string, number>();
+  /** Attachment refs by user item id, so a later native echo cannot replace them with text only. */
+  readonly #userAttachments = new Map<string, readonly ChatAttachmentRef[]>();
 
   constructor(timeline: ChatTimeline, options: OpenCodeProjectionOptions) {
     this.#timeline = timeline;
@@ -145,10 +148,27 @@ export class OpenCodeProjection {
   userMessage(
     text: string,
     messageId = newOpenCodeMessageId(),
+    attachments?: readonly ChatAttachmentRef[],
   ): { itemId: string; messageId: string } {
     const itemId = userItemId(messageId);
-    this.#timeline.put({ kind: "user-message", id: itemId, text });
+    if (attachments === undefined || attachments.length === 0) {
+      this.#userAttachments.delete(itemId);
+    } else {
+      this.#userAttachments.set(itemId, [...attachments]);
+    }
+    this.#putUserMessage(itemId, text);
     return { itemId, messageId };
+  }
+
+  /** A user item keeps its attachments when the inbox event echoes only its text. */
+  #putUserMessage(itemId: string, text: string): void {
+    const attachments = this.#userAttachments.get(itemId);
+    this.#timeline.put({
+      kind: "user-message",
+      id: itemId,
+      text,
+      ...(attachments === undefined ? {} : { attachments: [...attachments] }),
+    });
   }
 
   /** Takes the model and activity the session itself reports (`GET /api/session/:id`). */
@@ -179,11 +199,7 @@ export class OpenCodeProjection {
       if (id === undefined) continue;
       switch (stringOf(record["type"])) {
         case "user":
-          this.#timeline.put({
-            kind: "user-message",
-            id: userItemId(id),
-            text: stringOf(record["text"]) ?? "",
-          });
+          this.#putUserMessage(userItemId(id), stringOf(record["text"]) ?? "");
           break;
         case "assistant":
           this.#loadAssistant(id, record);
@@ -218,7 +234,7 @@ export class OpenCodeProjection {
         const payload = asRecord(item?.["payload"]);
         const text = stringOf(payload?.["text"]);
         if (inboxID !== undefined && item?.["type"] === "user" && text !== undefined) {
-          this.#timeline.put({ kind: "user-message", id: userItemId(inboxID), text });
+          this.#putUserMessage(userItemId(inboxID), text);
         }
         break;
       }

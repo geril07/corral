@@ -1,5 +1,6 @@
 import type {
   ChatAnswer,
+  ChatAttachmentRef,
   ChatDriverCapabilities,
   ChatItem,
   ChatModelRef,
@@ -21,8 +22,10 @@ import {
   type ChatSendMode,
 } from "@corral/protocol/rpc";
 import { CHAT_DRIVER_REGISTRY } from "./chat-drivers.ts";
+import type { ChatAttachmentStore } from "./chat-attachments.ts";
 import { MemoryChatChoices, type ChatChoiceScope, type ChatChoiceStore } from "./chat-choices.ts";
 import type {
+  ChatDispatchAttachment,
   ChatDriver,
   ChatDriverRegistration,
   ChatDriverRegistry,
@@ -31,7 +34,9 @@ import type {
   ChatWriterClaim,
 } from "./chat-driver.ts";
 import {
+  ChatAttachmentUnknownError,
   ChatLaunchError,
+  ChatMessageEmptyError,
   ChatTurnActiveError,
   ChatUnavailableError,
   messageOf,
@@ -93,6 +98,11 @@ export interface ChatServiceOptions {
    */
   timelines?: ChatTimelineStore;
   /**
+   * Disk-backed attachment rows and bytes. Production passes the server's store; a harness
+   * without it refuses attachment ids because there is nothing valid to resolve them against.
+   */
+  attachments?: ChatAttachmentStore;
+  /**
    * Durable storage for per-provider runs inside a chat session (`chat_runs`). Production passes
    * `SqliteChatRunStore`; bare tests default to `MemoryChatRunStore`.
    */
@@ -142,6 +152,7 @@ export class ChatService {
   readonly #timeouts: ChatTimeouts;
   readonly #writerWaitMs: number;
   readonly #timelines: ChatTimelineStore;
+  readonly #attachments: ChatAttachmentStore | undefined;
   readonly #runs: ChatRunStore;
   readonly #choices: ChatChoiceStore;
   readonly #selections: ChatSelectionManager;
@@ -156,6 +167,7 @@ export class ChatService {
     const choices = options.choices ?? new MemoryChatChoices();
     this.#choices = choices;
     this.#timelines = options.timelines ?? new MemoryChatTimelineStore();
+    this.#attachments = options.attachments;
     this.#runs = options.runs ?? new MemoryChatRunStore();
     this.#timeouts = {
       dialogTimeoutMs: options.timeouts?.dialogTimeoutMs ?? DIALOG_TIMEOUT_MS,
@@ -172,6 +184,7 @@ export class ChatService {
       boundaryWaitMs: options.timeouts?.boundaryWaitMs ?? BOUNDARY_WAIT_MS,
       serialize: (sessionId, driver, job) => this.#serialize(sessionId, driver, job),
       isCurrentDriver: (sessionId, driver) => this.#drivers.get(sessionId) === driver,
+      resolveAttachments: (sessionId, ids) => this.resolveAttachments(sessionId, ids),
       ...(options.onProviderSwitch === undefined
         ? {}
         : { onProviderSwitch: options.onProviderSwitch }),
@@ -575,9 +588,14 @@ export class ChatService {
   }
 
   /** Queues a provider-switch boundary behind an active turn. */
-  enqueueSwitch(subject: ChatSubject, text: string, target: ChatSwitchTarget): Promise<string> {
+  enqueueSwitch(
+    subject: ChatSubject,
+    text: string,
+    target: ChatSwitchTarget,
+    attachmentIds?: readonly string[],
+  ): Promise<string> {
     return this.#mutate(subject, async (driver) =>
-      this.#turns.enqueueSwitch(subject.sessionId, driver, text, target),
+      this.#turns.enqueueSwitch(subject.sessionId, driver, text, target, attachmentIds),
     );
   }
 
@@ -725,15 +743,27 @@ export class ChatService {
    * message must not leave on some other model or level while the client believes it chose this
    * one.
    */
-  send(subject: ChatSubject, text: string, mode: ChatSendMode): Promise<string> {
+  send(
+    subject: ChatSubject,
+    text: string,
+    mode: ChatSendMode,
+    attachmentIds?: readonly string[],
+  ): Promise<string> {
+    if (text.trim() === "" && (attachmentIds === undefined || attachmentIds.length === 0)) {
+      return Promise.reject(new ChatMessageEmptyError());
+    }
+    const attachments =
+      attachmentIds === undefined
+        ? undefined
+        : this.resolveAttachments(subject.sessionId, attachmentIds);
     if (mode === "follow-up") {
       return this.#mutate(subject, async (driver) =>
-        this.#turns.enqueue(subject.sessionId, driver, text),
+        this.#turns.enqueue(subject.sessionId, driver, text, attachmentIds),
       );
     }
     if (mode === "steer") {
       const driver = this.#frontend(subject);
-      return Promise.resolve(driver.send(text, mode).id);
+      return Promise.resolve(driver.send(text, mode, undefined, attachments).id);
     }
     return this.#mutate(subject, async (driver) => {
       const pending = this.pendingHandoff(subject.sessionId);
@@ -741,10 +771,34 @@ export class ChatService {
         subject.sessionId,
         driver,
         pending === null ? text : composeHandoffPrompt(pending, text),
+        attachmentIds,
       );
       if (pending !== null) this.clearPendingHandoff(subject.sessionId);
       return id;
     });
+  }
+
+  /**
+   * Validates every attachment id against the session and resolves its local blob. A throw means
+   * nothing was recorded and nothing is dispatched.
+   */
+  resolveAttachments(sessionId: string, ids: readonly string[]): ChatDispatchAttachment[] {
+    if (this.#attachments === undefined) {
+      throw new ChatAttachmentUnknownError(ids[0] ?? "");
+    }
+    return this.#attachments.resolve(sessionId, ids);
+  }
+
+  /** Copies attachment rows to a forked session and returns the fresh refs for the copied item. */
+  cloneAttachments(
+    sourceSessionId: string,
+    targetSessionId: string,
+    ids: readonly string[],
+  ): ChatAttachmentRef[] {
+    if (this.#attachments === undefined) {
+      throw new ChatAttachmentUnknownError(ids[0] ?? "");
+    }
+    return this.#attachments.clone(sourceSessionId, targetSessionId, ids);
   }
 
   cancelQueued(subject: ChatSubject, id: string): Promise<{ text: string | null }> {

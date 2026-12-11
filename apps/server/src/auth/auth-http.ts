@@ -1,4 +1,6 @@
 import { OWNER_SCOPES } from "@corral/protocol/auth";
+import type { Principal } from "@corral/protocol/auth";
+import { ACCESS_TOKEN_HEADER } from "@corral/protocol/handshake";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { AdmissionService } from "./admission.ts";
@@ -43,6 +45,31 @@ export interface AuthHttpOptions {
   readonly tickets: WsTicketStore;
   readonly pairRateLimit?: PairRateLimitOptions | undefined;
   readonly now?: () => number;
+}
+
+/**
+ * The principal an ordinary HTTP request presents: the access token in its header, or a paired
+ * device's session cookie. `null` when it presents neither a valid token nor a live cookie. The
+ * same admission service and cookie mode the auth routes use, so an HTTP route cannot drift into
+ * a second auth boundary.
+ */
+export function requestPrincipal(
+  request: IncomingMessage,
+  options: {
+    readonly admission: AdmissionService;
+    readonly publicUrls?: (() => readonly URL[]) | undefined;
+    readonly clientPort: () => number | undefined;
+  },
+): Principal | null {
+  const header = request.headers[ACCESS_TOKEN_HEADER];
+  const token = Array.isArray(header) ? header[0] : header;
+  if (typeof token === "string" && token.length > 0) {
+    const principal = options.admission.admitAccessToken(token);
+    if (principal !== null) return principal;
+  }
+  const mode = resolveCookieMode(request, options.publicUrls?.() ?? [], options.clientPort());
+  const secret = readCookie(request.headers.cookie, mode.name);
+  return secret === undefined ? null : options.admission.admitDeviceSecret(secret);
 }
 
 type CookieMode =

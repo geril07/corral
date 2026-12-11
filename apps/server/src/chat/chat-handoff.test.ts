@@ -273,3 +273,23 @@ describe("chat-handoff", () => {
     expect(handoffBudgetForWindow(2_000_000)).toBe(256 * 1024);
   });
 });
+
+test("an attachment-only user turn names its files instead of disappearing", () => {
+  const result = buildChatHandoff({
+    items: [
+      {
+        kind: "user-message",
+        id: "u1",
+        text: "",
+        attachments: [
+          { id: "att-1", mimeType: "image/png", filename: "shot.png", byteSize: 12 },
+          { id: "att-2", mimeType: "text/plain", filename: "notes.txt", byteSize: 5 },
+        ],
+      },
+    ],
+    fromKind: "claude",
+    toKind: "pi",
+  });
+  expect(result.text).toContain("User: [Attachments: shot.png, notes.txt]");
+  expect(result.stats.includedItems).toBe(1);
+});

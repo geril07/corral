@@ -133,6 +133,11 @@ export type ChatSwitchTarget = z.infer<typeof ChatSwitchTarget>;
 export const ChatQueuedMessage = z.object({
   id: ChatItemId,
   text: z.string(),
+  /**
+   * Attachment ids captured with the message. Resolved against `chat_attachments` again at
+   * dispatch, so a queued row keeps its files across a restart without storing bytes or paths.
+   */
+  attachmentIds: z.array(z.string().min(1)).optional(),
   /** The selection captured when it was queued; `null` when the agent had reported no model. */
   selection: ChatModelSelection.nullable(),
   /** Present when this queued entry is a provider-switch boundary that cuts over before dispatching. */

@@ -1,5 +1,11 @@
-import type { ChatAnswer, ChatModelRef, ChatSessionState } from "@corral/protocol/chat";
+import type {
+  ChatAnswer,
+  ChatModelRef,
+  ChatModelSelection,
+  ChatSessionState,
+} from "@corral/protocol/chat";
 import type { ChatSendMode } from "@corral/protocol/rpc";
+import { readFileSync } from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   ChatModelUnsupportedError,
@@ -14,6 +20,7 @@ import { PiProjection, type PiAction } from "./pi-projection.ts";
 import { readNativeHistory, type ChatNativeHistory } from "./chat-reconcile.ts";
 import { pi } from "../agents/pi.ts";
 import type {
+  ChatDispatchAttachment,
   ChatDriver,
   ChatDriverLaunch,
   ChatDriverRegistration,
@@ -21,6 +28,7 @@ import type {
   ChatSendReceipt,
   ChatTimeouts,
 } from "./chat-driver.ts";
+import { isChatImageMime, toAttachmentRef } from "./chat-attachments.ts";
 import {
   PiLineReader,
   command,
@@ -35,6 +43,42 @@ import type { ChatTimeline } from "./timeline.ts";
 
 /** What pi's chat frontend is started with: the resolved launch and the supervision deadlines. */
 export interface PiDriverRequest extends ChatDriverLaunch, ChatTimeouts {}
+
+interface PiImageContent {
+  readonly type: "image";
+  readonly data: string;
+  readonly mimeType: string;
+}
+
+/** Images travel in pi's own `images` array; other files become a path reference in the text. */
+function piImages(
+  attachments: readonly ChatDispatchAttachment[] | undefined,
+): PiImageContent[] | undefined {
+  const images: PiImageContent[] = [];
+  for (const attachment of attachments ?? []) {
+    if (!isChatImageMime(attachment.mimeType)) continue;
+    images.push({
+      type: "image",
+      data: readFileSync(attachment.storagePath).toString("base64"),
+      mimeType: attachment.mimeType.toLowerCase(),
+    });
+  }
+  return images.length === 0 ? undefined : images;
+}
+
+function piMessage(
+  text: string,
+  attachments: readonly ChatDispatchAttachment[] | undefined,
+): string {
+  const references = (attachments ?? [])
+    .filter((attachment) => !isChatImageMime(attachment.mimeType))
+    .map(
+      (attachment) =>
+        `Attached file: ${attachment.filename ?? attachment.id} (${attachment.storagePath})`,
+    );
+  if (references.length === 0) return text;
+  return text.length === 0 ? references.join("\n") : `${text}\n\n${references.join("\n")}`;
+}
 
 interface PiTurnBoundary {
   generation: number;
@@ -209,11 +253,20 @@ export class PiDriver implements ChatDriver {
   }
 
   /** Puts the message on pi's wire; the command's answer is the delivery outcome. */
-  send(text: string, mode: ChatSendMode): ChatSendReceipt {
+  send(
+    text: string,
+    mode: ChatSendMode,
+    _selection?: ChatModelSelection | null,
+    attachments?: readonly ChatDispatchAttachment[],
+  ): ChatSendReceipt {
     if (mode === "steer") {
       this.#recoverySteers += 1;
       this.#activityGeneration += 1;
     }
+    // Read blobs before the user item exists: a missing file is a refused send, not a claim that
+    // the agent saw it.
+    const message = piMessage(text, attachments);
+    const images = piImages(attachments);
     const turn =
       mode === "prompt"
         ? (this.#turnBoundary = {
@@ -234,9 +287,15 @@ export class PiDriver implements ChatDriver {
       turn.pendingSteers += 1;
       turn.generation += 1;
     }
-    const itemId = this.#projection.userMessage(text);
+    const itemId = this.#projection.userMessage(
+      text,
+      attachments?.map((attachment) => toAttachmentRef(attachment)),
+    );
     const type = mode === "steer" ? "steer" : mode === "follow-up" ? "follow_up" : "prompt";
-    const outcome = this.#requestCommand(type, { message: text }).then(
+    const outcome = this.#requestCommand(type, {
+      message,
+      ...(images === undefined ? {} : { images }),
+    }).then(
       () => {
         if (mode === "steer") {
           this.#recoverySteers -= 1;

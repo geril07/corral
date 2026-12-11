@@ -24,7 +24,9 @@ import { DelegationError, type DelegationManager } from "../chat/delegation-mana
 import type { TerminalChatService } from "../chat/terminal-chat.ts";
 import { TerminalChatRefusalError } from "../chat/terminal-chat.ts";
 import {
+  ChatAttachmentUnknownError,
   ChatChoiceChangedError,
+  ChatMessageEmptyError,
   ChatModelUnsupportedError,
   ChatModelLevelError,
   ChatReasoningUnsupportedError,
@@ -422,6 +424,8 @@ function chatError(
     CHAT_CHOICE_CHANGED?: () => Error;
     TURN_ACTIVE?: (options: { data: { message: string } }) => Error;
     STALE_EPOCH?: (options: { data: { message: string } }) => Error;
+    CHAT_ATTACHMENT_UNKNOWN?: (options: { data: { id: string } }) => Error;
+    CHAT_MESSAGE_EMPTY?: () => Error;
   },
 ): Error | undefined {
   if (error instanceof ChatUnavailableError)
@@ -432,6 +436,9 @@ function chatError(
     return errors.TURN_ACTIVE?.({ data: { message: error.message } });
   if (error instanceof ChatStaleEpochError)
     return errors.STALE_EPOCH?.({ data: { message: error.message } });
+  if (error instanceof ChatAttachmentUnknownError)
+    return errors.CHAT_ATTACHMENT_UNKNOWN?.({ data: { id: error.attachmentId } });
+  if (error instanceof ChatMessageEmptyError) return errors.CHAT_MESSAGE_EMPTY?.();
   if (error instanceof ChatRequestUnknownError)
     return errors.CHAT_REQUEST_UNKNOWN?.({ data: { requestId: error.requestId } });
   if (error instanceof ChatModelUnsupportedError)
@@ -1022,11 +1029,14 @@ export function createRpcRouter({
               if (delegation === undefined) {
                 throw new ChatUnavailableError("subagent delegation is unavailable", "no-driver");
               }
+              if (input.attachmentIds !== undefined && input.attachmentIds.length > 0) {
+                throw new ChatAttachmentUnknownError(input.attachmentIds[0]!);
+              }
               return delegation.message(input.sessionId, input.subagentId, input.text, {
                 mode: input.mode,
               });
             }
-            return chat.send(subject, input.text, input.mode);
+            return chat.send(subject, input.text, input.mode, input.attachmentIds);
           },
           (error) =>
             error instanceof SessionNotFoundError
@@ -1144,7 +1154,13 @@ export function createRpcRouter({
       ),
       switchProvider: os.chat.switchProvider.handler(({ input, errors }) =>
         translating(
-          () => sessions.switchChatProvider(input.sessionId, input.target, input.text),
+          () =>
+            sessions.switchChatProvider(
+              input.sessionId,
+              input.target,
+              input.text,
+              input.attachmentIds,
+            ),
           (error) => {
             if (error instanceof SessionNotFoundError)
               return errors.SESSION_NOT_FOUND({ data: { id: error.id } });

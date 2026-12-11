@@ -37,6 +37,12 @@ import { WsTicketStore, type WsTicketTarget } from "../auth/ws-tickets.ts";
 import { ModelPreferencesStore } from "../models/model-preferences.ts";
 import { ModelCatalogService } from "../models/model-catalog.ts";
 import { ChatService } from "../chat/chat-service.ts";
+import {
+  ChatAttachmentStore,
+  createChatAttachmentHttpHandler,
+  DEFAULT_CHAT_ATTACHMENT_LIMITS,
+  type ChatAttachmentLimits,
+} from "../chat/chat-attachments.ts";
 import { DelegationManager } from "../chat/delegation-manager.ts";
 import type { ChatDriverRegistry, ChatTimeouts } from "../chat/chat-driver.ts";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
@@ -135,6 +141,14 @@ export function startServer(options: {
   claudeSdk?: ClaudeSdk;
   /** Test seam for `POST /auth/pair` rate limiting; production uses 10 attempts per 5 minutes. */
   pairRateLimit?: PairRateLimitOptions;
+  /** Server-side upload caps; tests shrink them, production runs the defaults. */
+  attachmentLimits?: Partial<ChatAttachmentLimits>;
+  /**
+   * Cross-origin access for the attachment routes. The browser test harness renders the app on
+   * its own origin; production clients are served by this server and need no CORS. It never
+   * enables credentials: the access-token header is still required.
+   */
+  attachmentCors?: boolean;
   /**
    * Test seam: builds the run's admission service once the per-run access token exists. Production
    * omits it; a suite uses it for synthetic principals and to hold the service for revocation.
@@ -204,12 +218,18 @@ export function startServer(options: {
       : { pullRequestTimeoutMs: options.pullRequestTimeoutMs }),
   });
   const { drivers: chatDrivers, subagentCoalesceMs, ...chatTimeouts } = options.chat ?? {};
+  const attachments = new ChatAttachmentStore(
+    database,
+    dataDir,
+    options.attachmentLimits ?? DEFAULT_CHAT_ATTACHMENT_LIMITS,
+  );
   const chat = new ChatService({
     dataDir,
     // The session's choice, thinking memory and queue are server state: they outlive a restart
     // and are not part of the immutable launch snapshot.
     choices: new SqliteChatChoices(database),
     timelines: new SqliteChatTimelineStore(database, dataDir),
+    attachments,
     runs: new SqliteChatRunStore(database),
     ...(options.chat === undefined ? {} : { timeouts: chatTimeouts }),
     ...(chatDrivers === undefined ? {} : { drivers: chatDrivers }),
@@ -405,10 +425,19 @@ export function startServer(options: {
     tickets,
     pairRateLimit: options.pairRateLimit,
   });
+  const handleAttachmentHttp = createChatAttachmentHttpHandler({
+    store: attachments,
+    sessions: sessionStore,
+    admission,
+    publicUrls: () => publicDomains.allUrls(publicUrl),
+    clientPort: () => clientPort,
+    ...(options.attachmentCors === undefined ? {} : { cors: options.attachmentCors }),
+  });
   // The client listener is the only address a browser, tunnel or LAN peer can reach: it serves the
   // auth routes, the static app, and the authenticated WebSockets, never the agent callbacks.
   const clientHttp = createServer((request, response) => {
     if (handleAuthHttp(request, response)) return;
+    if (handleAttachmentHttp(request, response)) return;
     serveStaticWeb(request, response, webDir);
   });
   // The agent listener is loopback-only and unadvertised; agent processes learn its origin through

@@ -177,9 +177,14 @@ export class SessionService {
    * Switches a structured chat session to another provider/profile on the next message.
    * Preflights the target before touching the active driver; queues behind a working turn.
    */
-  switchChatProvider(sessionId: string, target: ChatSwitchTarget, text: string): Promise<string> {
+  switchChatProvider(
+    sessionId: string,
+    target: ChatSwitchTarget,
+    text: string,
+    attachmentIds?: readonly string[],
+  ): Promise<string> {
     return this.#runtime.queue.run(() =>
-      switchChatProvider(this.#runtime, sessionId, target, text),
+      switchChatProvider(this.#runtime, sessionId, target, text, attachmentIds),
     );
   }
 

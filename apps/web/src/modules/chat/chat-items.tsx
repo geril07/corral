@@ -36,6 +36,7 @@ import {
   type IconName,
 } from "../../common/ui/index.ts";
 import { formatTurnDuration } from "./chat-duration.ts";
+import { AttachmentFileChip, AttachmentPreview, isImageAttachment } from "./chat-attachments.tsx";
 import { ChatRequestItem } from "./chat-request.tsx";
 import {
   toolAction,
@@ -281,13 +282,25 @@ export function UserMessageItem({
   onRewind?: ((item: ChatUserMessage) => void) | undefined;
 }) {
   const displayText = visibleUserText(item.text);
+  const attachments = item.attachments ?? [];
   return (
     <div className="group/message flex flex-col items-end gap-1">
       <article
         aria-label="Your message"
-        className="max-w-xl rounded-xl bg-layer-01 px-3 py-2 text-sm whitespace-pre-wrap"
+        className="flex max-w-xl flex-col gap-1.5 rounded-xl bg-layer-01 px-3 py-2 text-sm whitespace-pre-wrap"
       >
-        {displayText}
+        {attachments.length > 0 && (
+          <div className="flex flex-wrap justify-end gap-1.5">
+            {attachments.map((attachment) =>
+              isImageAttachment(attachment) ? (
+                <AttachmentPreview key={attachment.id} attachment={attachment} />
+              ) : (
+                <AttachmentFileChip key={attachment.id} attachment={attachment} />
+              ),
+            )}
+          </div>
+        )}
+        {displayText.length > 0 && <span>{displayText}</span>}
       </article>
       <div className="flex items-center gap-1 pe-1">
         {onFork !== undefined && (

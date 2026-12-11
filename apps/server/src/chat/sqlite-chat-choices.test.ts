@@ -167,3 +167,23 @@ test("a confirmed OpenCode variant is stored apart from a level, including expli
     db.close();
   }
 });
+
+test("a queued message keeps its attachment ids across the store", () => {
+  const db = openDatabase(dataDir);
+  try {
+    const sessionId = seedSession(db);
+    const choices = new SqliteChatChoices(db);
+    choices.enqueue(sessionId, {
+      id: "queued:attachments",
+      text: "see this",
+      attachmentIds: ["att-1", "att-2"],
+      selection: null,
+      status: "queued",
+    });
+    expect(choices.queue(sessionId)).toMatchObject([
+      { id: "queued:attachments", attachmentIds: ["att-1", "att-2"] },
+    ]);
+  } finally {
+    db.close();
+  }
+});

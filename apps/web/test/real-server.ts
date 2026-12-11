@@ -22,6 +22,8 @@ export default async function setup(project: TestProject) {
   const server = await startServer({
     host: "127.0.0.1",
     port: 0,
+    // The app under test renders on Vitest's origin; attachment fetches are cross-origin there.
+    attachmentCors: true,
     // Claude metadata discovery uses the SDK seam; the fake keeps browser tests off a real install.
     claudeSdk: new FakeClaudeSdk({ models: DEFAULT_MODELS }),
   });

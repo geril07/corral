@@ -30,6 +30,8 @@ export function useServer(
     host?: string;
     /** The CLI-configured HTTPS origin, as `--public-url` supplies it. */
     publicUrl?: string;
+    /** Server-side upload caps; tests that pin the rejection use tiny values. */
+    attachmentLimits?: Parameters<typeof startServer>[0]["attachmentLimits"];
   } = {},
 ) {
   let server: RunningServer;
@@ -58,6 +60,9 @@ export function useServer(
         ? {}
         : { admissionFactory: fixture.admissionFactory }),
       ...(fixture.publicUrl === undefined ? {} : { publicUrl: fixture.publicUrl }),
+      ...(fixture.attachmentLimits === undefined
+        ? {}
+        : { attachmentLimits: fixture.attachmentLimits }),
     });
   const disconnectClients = () => {
     for (const stream of streams) stream.close();

@@ -6,6 +6,7 @@ import type {
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import type { ChatSendMode, AgentStatus } from "@corral/protocol/rpc";
+import { readFileSync } from "node:fs";
 import { OpenCodeVariantNames } from "../models/opencode-variants.ts";
 import {
   ChatModelUnsupportedError,
@@ -17,6 +18,7 @@ import {
   messageOf,
 } from "./chat-errors.ts";
 import type {
+  ChatDispatchAttachment,
   ChatDriver,
   ChatDriverLaunch,
   ChatDriverRegistration,
@@ -24,6 +26,7 @@ import type {
   ChatSendReceipt,
   ChatTimeouts,
 } from "./chat-driver.ts";
+import { toAttachmentRef } from "./chat-attachments.ts";
 import {
   OpenCodeProjection,
   newOpenCodeMessageId,
@@ -37,6 +40,23 @@ import type { ChatTimeline } from "./timeline.ts";
 
 /** What OpenCode's chat frontend is started with: the launch, its server and the deadlines. */
 export interface OpenCodeDriverRequest extends ChatDriverLaunch, ChatTimeouts {}
+
+/** One file attached to a prompt in OpenCode's native `files` shape (a data URL plus its name). */
+interface OpenCodePromptFile {
+  readonly uri: string;
+  readonly name: string;
+}
+
+/**
+ * Reads each blob at dispatch time and encodes it as a data URL. The native prompt takes the bytes
+ * rather than a Corral path, so a file the model needs never depends on its working directory.
+ */
+function openCodePromptFiles(attachments: readonly ChatDispatchAttachment[]): OpenCodePromptFile[] {
+  return attachments.map((attachment) => ({
+    uri: `data:${attachment.mimeType};base64,${readFileSync(attachment.storagePath).toString("base64")}`,
+    name: attachment.filename ?? attachment.id,
+  }));
+}
 
 /** Child events whose outcome changes the session's aggregate status. */
 const CHILD_STATUS_EVENTS = new Set([
@@ -238,7 +258,12 @@ export class OpenCodeDriver implements ChatDriver {
     this.#finish(null);
   }
 
-  send(text: string, mode: ChatSendMode, selection?: ChatModelSelection | null): ChatSendReceipt {
+  send(
+    text: string,
+    mode: ChatSendMode,
+    selection?: ChatModelSelection | null,
+    attachments?: readonly ChatDispatchAttachment[],
+  ): ChatSendReceipt {
     if (mode === "prompt" && this.timeline.state.turn === "working") {
       // The client offers steer and follow-up while a turn runs; a prompt would be a second
       // writer on the same turn, so it is refused visibly and nothing is sent — and no user item
@@ -273,14 +298,31 @@ export class OpenCodeDriver implements ChatDriver {
           return new ChatRefusalError(refusal);
         }
       }
-      this.#projection.userMessage(text, ids.messageId);
+      let files: OpenCodePromptFile[] | undefined;
+      if (attachments !== undefined && attachments.length > 0) {
+        try {
+          files = openCodePromptFiles(attachments);
+        } catch (error) {
+          this.timeline.put({
+            kind: "error",
+            id: `error:send:${ids.messageId}`,
+            text: `opencode could not read an attachment, so the message was not sent: ${messageOf(error)}`,
+          });
+          return new ChatRefusalError(messageOf(error));
+        }
+      }
+      this.#projection.userMessage(
+        text,
+        ids.messageId,
+        attachments?.map((attachment) => toAttachmentRef(attachment)),
+      );
       if (boundary !== null)
         this.#turnBoundaries.set(ids.messageId, {
           delivered: null,
           resolve: boundary.resolve,
         });
       try {
-        await this.#prompt(ids.messageId, text, delivery);
+        await this.#prompt(ids.messageId, text, delivery, files);
         return null;
       } catch (error) {
         // A 4xx answer is the server rejecting the request; a lost connection or 5xx may have
@@ -763,11 +805,17 @@ export class OpenCodeDriver implements ChatDriver {
     }
   }
 
-  async #prompt(messageId: string, text: string, delivery: string | undefined): Promise<void> {
+  async #prompt(
+    messageId: string,
+    text: string,
+    delivery: string | undefined,
+    files?: readonly OpenCodePromptFile[],
+  ): Promise<void> {
     await this.#json("POST", `/api/session/${encodeURIComponent(this.#session())}/prompt`, {
       id: messageId,
       text,
       ...(delivery === undefined ? {} : { delivery }),
+      ...(files === undefined ? {} : { files }),
     });
   }
 

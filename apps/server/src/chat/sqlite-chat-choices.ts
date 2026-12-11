@@ -122,7 +122,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
   queue(sessionId: string): ChatQueuedMessage[] {
     const rows = this.#db
       .prepare(
-        "SELECT id, text, selection, switch_target, status FROM chat_queue WHERE session_id = ? ORDER BY rowid",
+        "SELECT id, text, selection, switch_target, attachment_ids, status FROM chat_queue WHERE session_id = ? ORDER BY rowid",
       )
       .all(sessionId);
     return rows.flatMap((row): ChatQueuedMessage[] => {
@@ -138,6 +138,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
         typeof row["switch_target"] === "string"
           ? parseJson(row["switch_target"], (value) => SwitchTargetSchema.safeParse(value))
           : null;
+      const attachmentIds = parseAttachmentIds(row["attachment_ids"]);
       // An unreadable row is still a message the user wrote: keep its text visible rather than
       // dropping it. Its captured choice is not a choice any more, so a runnable row becomes one
       // the server will never send by itself instead of letting the turn run on the current model.
@@ -149,6 +150,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
         {
           id,
           text,
+          ...(attachmentIds === undefined ? {} : { attachmentIds }),
           selection,
           ...(switchTarget !== null ? { switchTarget } : {}),
           status,
@@ -160,8 +162,8 @@ export class SqliteChatChoices implements ChatChoiceStore {
   enqueue(sessionId: string, message: ChatQueuedMessage): void {
     this.#db
       .prepare(
-        `INSERT INTO chat_queue (id, session_id, text, selection, switch_target, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO chat_queue (id, session_id, text, selection, switch_target, attachment_ids, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         message.id,
@@ -169,6 +171,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
         message.text,
         message.selection === null ? null : JSON.stringify(message.selection),
         message.switchTarget === undefined ? null : JSON.stringify(message.switchTarget),
+        message.attachmentIds === undefined ? null : JSON.stringify(message.attachmentIds),
         message.status,
         Date.now(),
       );
@@ -181,8 +184,8 @@ export class SqliteChatChoices implements ChatChoiceStore {
   enqueueFirst(sessionId: string, message: ChatQueuedMessage): void {
     this.#db
       .prepare(
-        `INSERT INTO chat_queue (rowid, id, session_id, text, selection, switch_target, status, created_at)
-         VALUES ((SELECT COALESCE(MIN(rowid), 1) - 1 FROM chat_queue), ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO chat_queue (rowid, id, session_id, text, selection, switch_target, attachment_ids, status, created_at)
+         VALUES ((SELECT COALESCE(MIN(rowid), 1) - 1 FROM chat_queue), ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         message.id,
@@ -190,6 +193,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
         message.text,
         message.selection === null ? null : JSON.stringify(message.selection),
         message.switchTarget === undefined ? null : JSON.stringify(message.switchTarget),
+        message.attachmentIds === undefined ? null : JSON.stringify(message.attachmentIds),
         message.status,
         Date.now(),
       );
@@ -224,4 +228,15 @@ function parseJson<T>(
   } catch {
     return null;
   }
+}
+
+function parseAttachmentIds(value: unknown): string[] | undefined {
+  if (typeof value !== "string") return undefined;
+  const parsed = parseJson(value, (json) => {
+    if (!Array.isArray(json) || !json.every((id) => typeof id === "string" && id.length > 0)) {
+      return { success: false };
+    }
+    return { success: true as const, data: json };
+  });
+  return parsed === null ? undefined : parsed;
 }

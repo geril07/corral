@@ -17,8 +17,10 @@ import { z } from "zod";
  * optional `subagentId` on `chat.send`, `chat.abort`, and `chat.respond`.
  * 39 adds `chat.search`, `chat.fork`, `chat.rewind` and their `STALE_EPOCH` refusal; an older peer
  * cannot decode the task and session a fork returns.
+ * 40 adds `attachmentIds` on `chat.send`/`chat.switchProvider`, attachment refs on user messages,
+ * and the authenticated attachment HTTP routes: an older peer cannot decode or address them.
  */
-export const PROTOCOL_VERSION = 39;
+export const PROTOCOL_VERSION = 40;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in
@@ -53,6 +55,13 @@ export type ProtocolMismatchReason = z.infer<typeof ProtocolMismatchReason>;
  * The marker is negotiated back so the token itself is not echoed in the response.
  */
 export const ACCESS_TOKEN_SUBPROTOCOL = "corral.access-token";
+
+/**
+ * The same per-run token, for authenticated plain HTTP (`fetch`) routes that are not WebSockets.
+ * A header, not the URL, for the same reason as the subprotocol: request URLs reach logs and
+ * Referer headers.
+ */
+export const ACCESS_TOKEN_HEADER = "x-corral-access-token";
 
 /**
  * A remote device presents a short-lived ticket the same way, so the pairing secret is never sent

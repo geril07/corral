@@ -3,6 +3,7 @@ import { describeError } from "@corral/client/rpc-errors";
 import {
   chatVariantMessageFailure,
   type ChatAnswer,
+  type ChatAttachmentRef,
   type ChatQueueStatus,
   type ChatSwitchTarget,
   type ChatUserMessage,
@@ -33,12 +34,18 @@ import {
   ContentLane,
   Icon,
   IconButton,
+  Input,
   ModelPickerButton,
   SelectionAction,
   Textarea,
   useTruncatedText,
 } from "../../common/ui/index.ts";
 import { draftLeftAfterSend } from "./chat-draft.ts";
+import {
+  ChatAttachmentContext,
+  ComposerAttachmentChip,
+  type ChatAttachmentApi,
+} from "./chat-attachments.tsx";
 import { variantChoiceKey, variantChoiceLabel } from "../../common/chat-variants.ts";
 import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
 import { ChatContextMeter } from "./chat-context.tsx";
@@ -59,7 +66,18 @@ import {
 } from "./local-links.tsx";
 
 /** How the composer turns its text into a `chat.send` while a turn runs. */
-export type ChatSend = (text: string, mode: ChatSendMode, submitted: string) => Promise<void>;
+export type ChatSend = (
+  text: string,
+  mode: ChatSendMode,
+  submitted: string,
+  attachmentIds?: string[],
+) => Promise<void>;
+
+/** A file upload in flight: the local preview is usable before its server ref exists. */
+interface PendingAttachment {
+  readonly ref: ChatAttachmentRef;
+  readonly previewUrl: string | undefined;
+}
 
 const queueLabels: Record<ChatQueueStatus, string> = {
   queued: "Queued",
@@ -115,7 +133,12 @@ export interface ChatViewProps {
   onCancelStagedSwitch?: (() => void) | undefined;
   /** Executes a staged provider switch when the user submits their next message. */
   onSwitchProvider?:
-    | ((target: ChatSwitchTarget, text: string, mode?: ChatSendMode) => Promise<void>)
+    | ((
+        target: ChatSwitchTarget,
+        text: string,
+        mode?: ChatSendMode,
+        attachmentIds?: string[],
+      ) => Promise<void>)
     | undefined;
   /** Retries a failed provider switch from the inline `provider-switch` divider. */
   onRetrySwitch?: (() => Promise<void>) | undefined;
@@ -170,6 +193,11 @@ export interface ChatViewProps {
   onRespondSubagent?:
     | ((subagentId: string, requestId: string, value: ChatAnswer) => Promise<void>)
     | undefined;
+  /**
+   * Uploads and timeline previews for this structured chat. Absent in the terminal-backed view,
+   * which has no attachment surface, and in harnesses that do not exercise files.
+   */
+  attachments?: ChatAttachmentApi | undefined;
 }
 
 /**
@@ -217,6 +245,7 @@ export function ChatView({
   onSendSubagent,
   onAbortSubagent,
   onRespondSubagent,
+  attachments: attachmentApi,
 }: ChatViewProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   /**
@@ -286,7 +315,19 @@ export function ChatView({
   // synchronising state from an effect.
   const [steerChoice, setSteerChoice] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => memory.read().expanded);
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [uploading, setUploading] = useState(0);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  /** Every live composer preview URL, so an unmount revokes the ones never sent or removed. */
+  const previewUrls = useRef(new Set<string>());
+  useEffect(
+    () => () => {
+      for (const url of previewUrls.current) URL.revokeObjectURL(url);
+      previewUrls.current.clear();
+    },
+    [],
+  );
   const focusAllowed = useRef(autoFocus);
   useLayoutEffect(() => {
     focusAllowed.current = autoFocus;
@@ -305,8 +346,9 @@ export function ChatView({
   );
   const requestId = request?.id;
   const working = snapshot.state.turn === "working";
-  // OpenCode's submit control: a running turn with nothing typed offers Stop instead of Send.
-  const stopping = working && draft.trim() === "";
+  // OpenCode's submit control: a running turn with nothing typed (and nothing attached) offers
+  // Stop instead of Send.
+  const stopping = working && draft.trim() === "" && pendingAttachments.length === 0;
   // T3's draft hero and OpenCode's new-session screen centre an empty transcript's composer; a
   // chat with history keeps it docked at the lane's end.
   const empty = snapshot.items.length === 0 && (localRows?.length ?? 0) === 0;
@@ -315,6 +357,54 @@ export function ChatView({
   const followUpOffered = followUp !== false;
 
   const focusComposer = useCallback(() => composerRef.current?.focus(), []);
+
+  const addFiles = useCallback(
+    async (files: Iterable<File>) => {
+      if (attachmentApi === undefined) return;
+      const list = [...files].filter((file) => file.size > 0);
+      if (list.length === 0) return;
+      setFailure(undefined);
+      setUploading((count) => count + list.length);
+      await Promise.all(
+        list.map(async (file) => {
+          const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+          try {
+            const ref = await attachmentApi.upload(file);
+            if (previewUrl !== undefined) previewUrls.current.add(previewUrl);
+            setPendingAttachments((current) => [...current, { ref, previewUrl }]);
+          } catch (error) {
+            if (previewUrl !== undefined) URL.revokeObjectURL(previewUrl);
+            setFailure(describeError(error));
+          } finally {
+            setUploading((count) => Math.max(0, count - 1));
+          }
+        }),
+      );
+    },
+    [attachmentApi],
+  );
+
+  const removePendingAttachment = useCallback((index: number) => {
+    setPendingAttachments((current) => {
+      const removed = current[index];
+      if (removed?.previewUrl !== undefined) {
+        URL.revokeObjectURL(removed.previewUrl);
+        previewUrls.current.delete(removed.previewUrl);
+      }
+      return current.filter((_, candidate) => candidate !== index);
+    });
+  }, []);
+
+  const clearPendingAttachments = useCallback(() => {
+    setPendingAttachments((current) => {
+      for (const entry of current) {
+        if (entry.previewUrl === undefined) continue;
+        URL.revokeObjectURL(entry.previewUrl);
+        previewUrls.current.delete(entry.previewUrl);
+      }
+      return [];
+    });
+  }, []);
   /** The dock's right inset is the scrollbar gutter the transcript's scroller reserved. */
   const reportScrollbar = useCallback((width: number) => {
     rootRef.current?.style.setProperty("--chat-scrollbar", `${width}px`);
@@ -441,7 +531,8 @@ export function ChatView({
   const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
     if (!canSend) return;
     const text = draft.trim();
-    if (text === "" || sending) return;
+    const attachmentIds = pendingAttachments.map((attachment) => attachment.ref.id);
+    if ((text === "" && attachmentIds.length === 0) || sending || uploading > 0) return;
     if (
       mode === "steer" &&
       steerDiffers &&
@@ -457,18 +548,24 @@ export function ChatView({
     setFailure(undefined);
     try {
       if (stagedSwitch !== null && onSwitchProvider !== undefined) {
-        await onSwitchProvider(stagedSwitch.target, text, working ? "follow-up" : "prompt");
+        await onSwitchProvider(
+          stagedSwitch.target,
+          text,
+          working ? "follow-up" : "prompt",
+          attachmentIds,
+        );
         onCancelStagedSwitch?.();
       } else {
-        await onSend(text, mode, submitted);
+        await onSend(text, mode, submitted, attachmentIds);
       }
+      clearPendingAttachments();
       if (clearOnSend) {
         // Acceptance removes only the submitted draft: text inserted before, between or after it
         // stays. Any other in-place edit keeps the whole draft instead of losing what was written.
         setDraft((current) => draftLeftAfterSend(current, submitted) ?? current);
       }
     } catch (error) {
-      // A refused send keeps the text, so the user does not type it again.
+      // A refused send keeps the text and its attachments, so the user does not type or pick again.
       setFailure(describeError(error));
     } finally {
       setSending(false);
@@ -610,7 +707,7 @@ export function ChatView({
     );
   }
 
-  return (
+  const view = (
     <LocalLinks files={files} texts={texts}>
       {/* The transcript sits above the composer's dock, as in OpenCode's session screen: nothing
           scrolls under the composer, so its surface needs no backdrop and nothing shows beside
@@ -782,12 +879,38 @@ export function ChatView({
             <form
               aria-label="Chat message"
               className="flex flex-col gap-1.5"
+              onDragOver={(event) => {
+                if (attachmentApi !== undefined && event.dataTransfer.types.includes("Files")) {
+                  event.preventDefault();
+                }
+              }}
+              onDrop={(event) => {
+                if (attachmentApi === undefined || event.dataTransfer.files.length === 0) return;
+                event.preventDefault();
+                void addFiles(event.dataTransfer.files);
+              }}
               onSubmit={(event) => {
                 event.preventDefault();
                 void send(working ? "steer" : "prompt");
               }}
             >
               <ComposerSurface>
+                {pendingAttachments.length > 0 && (
+                  <div
+                    role="group"
+                    aria-label="Attached files"
+                    className="flex flex-wrap gap-1.5 px-2 pt-2"
+                  >
+                    {pendingAttachments.map((attachment, index) => (
+                      <ComposerAttachmentChip
+                        key={attachment.ref.id}
+                        attachment={attachment.ref}
+                        previewUrl={attachment.previewUrl}
+                        onRemove={() => removePendingAttachment(index)}
+                      />
+                    ))}
+                  </div>
+                )}
                 <Textarea
                   frame="composer"
                   ref={composerRef}
@@ -800,6 +923,13 @@ export function ChatView({
                   onChange={(event) => {
                     setSteerChoice(null);
                     setDraft(event.target.value);
+                  }}
+                  onPaste={(event) => {
+                    if (attachmentApi === undefined) return;
+                    const files = event.clipboardData.files;
+                    if (files.length === 0) return;
+                    event.preventDefault();
+                    void addFiles(files);
                   }}
                   onCompositionStart={guard.start}
                   onCompositionEnd={guard.end}
@@ -824,7 +954,35 @@ export function ChatView({
                     else void send("steer");
                   }}
                 />
-                <ComposerToolbar busy={aborting}>
+                <ComposerToolbar busy={aborting || uploading > 0}>
+                  {attachmentApi !== undefined && (
+                    <>
+                      <Input
+                        ref={fileInputRef}
+                        type="file"
+                        multiple
+                        hidden
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        onChange={(event) => {
+                          const files = event.target.files;
+                          if (files !== null && files.length > 0) void addFiles(files);
+                          event.target.value = "";
+                        }}
+                      />
+                      <IconButton
+                        label="Attach files"
+                        icon="attach"
+                        size="icon-sm"
+                        disabled={!canSend || sending}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          keepKeyboardInComposer(event);
+                          fileInputRef.current?.click();
+                        }}
+                      />
+                    </>
+                  )}
                   {modelControls ? (
                     <ModelPickerButton
                       ref={modelPickerAnchor}
@@ -906,7 +1064,12 @@ export function ChatView({
                         type="submit"
                         size="icon-sm"
                         aria-label={working ? "Steer" : "Send"}
-                        disabled={!canSend || draft.trim() === "" || sending}
+                        disabled={
+                          !canSend ||
+                          (draft.trim() === "" && pendingAttachments.length === 0) ||
+                          sending ||
+                          uploading > 0
+                        }
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={keepKeyboardInComposer}
                       >
@@ -927,5 +1090,10 @@ export function ChatView({
         onSelect={quoteSelection}
       />
     </LocalLinks>
+  );
+  return attachmentApi === undefined ? (
+    view
+  ) : (
+    <ChatAttachmentContext.Provider value={attachmentApi}>{view}</ChatAttachmentContext.Provider>
   );
 }

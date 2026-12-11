@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
@@ -1033,6 +1033,56 @@ test("Claude can send successive prompts when each result names its originating 
     expect(h.sdks[0]!.onlyQuery.received).toHaveLength(2);
   } finally {
     await h.chat.closeAll();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("forwards images as native base64 blocks and other files as path references", async () => {
+  const root = await mkdtemp(join(tmpdir(), "corral-claude-attachments-"));
+  const imagePath = join(root, "shot.png");
+  const filePath = join(root, "notes.txt");
+  await writeFile(imagePath, "png-bytes");
+  await writeFile(filePath, "hello");
+  const h = await harness();
+  try {
+    await started(h);
+    const receipt = h.driver.send("look", "prompt", undefined, [
+      {
+        id: "att-image",
+        mimeType: "image/png",
+        filename: "shot.png",
+        byteSize: 9,
+        storagePath: imagePath,
+      },
+      {
+        id: "att-file",
+        mimeType: "text/plain",
+        filename: "notes.txt",
+        byteSize: 5,
+        storagePath: filePath,
+      },
+    ]);
+    expect(receipt.id).toBeDefined();
+    await h.sdk.onlyQuery.whenPrompted(1);
+    const content = h.sdk.onlyQuery.received[0]!.message.content;
+    expect(content).toEqual([
+      { type: "text", text: "look" },
+      {
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: "image/png",
+          data: Buffer.from("png-bytes").toString("base64"),
+        },
+      },
+      { type: "text", text: `Attached file: notes.txt (${filePath})` },
+    ]);
+    expect(item(h.timeline, "user-message")?.attachments).toEqual([
+      { id: "att-image", mimeType: "image/png", filename: "shot.png", byteSize: 9 },
+      { id: "att-file", mimeType: "text/plain", filename: "notes.txt", byteSize: 5 },
+    ]);
+  } finally {
+    await h.stop();
     await rm(root, { recursive: true, force: true });
   }
 });

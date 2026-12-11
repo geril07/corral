@@ -1372,3 +1372,55 @@ test("one session's stream never carries another session's text", async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("forwards an image and a file as OpenCode's native data-URL file parts", async () => {
+  const h = await harness();
+  const imagePath = join(h.root, "shot.png");
+  const filePath = join(h.root, "notes.txt");
+  writeFileSync(imagePath, "png-bytes");
+  writeFileSync(filePath, "hello");
+  try {
+    const receipt = h.driver.send("look", "prompt", null, [
+      {
+        id: "att-image",
+        mimeType: "image/png",
+        filename: "shot.png",
+        byteSize: 9,
+        storagePath: imagePath,
+      },
+      {
+        id: "att-file",
+        mimeType: "text/plain",
+        filename: "notes.txt",
+        byteSize: 5,
+        storagePath: filePath,
+      },
+    ]);
+    expect(receipt.id).toBeDefined();
+    await until(async () => (await prompts()).length === 1, "the prompt");
+    const [prompt] = await prompts();
+    expect(prompt).toMatchObject({
+      text: "look",
+      files: [
+        {
+          uri: `data:image/png;base64,${Buffer.from("png-bytes").toString("base64")}`,
+          name: "shot.png",
+        },
+        {
+          uri: `data:text/plain;base64,${Buffer.from("hello").toString("base64")}`,
+          name: "notes.txt",
+        },
+      ],
+    });
+    const user = h.timeline.snapshot().items.find(({ item }) => item.kind === "user-message");
+    expect(user?.item).toMatchObject({
+      kind: "user-message",
+      attachments: [
+        { id: "att-image", mimeType: "image/png", filename: "shot.png", byteSize: 9 },
+        { id: "att-file", mimeType: "text/plain", filename: "notes.txt", byteSize: 5 },
+      ],
+    });
+  } finally {
+    await h.stop();
+  }
+});

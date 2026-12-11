@@ -1,5 +1,6 @@
 import type { ChatStore } from "@corral/client/chat-store";
 import type { CorralClient } from "@corral/client/corral-client";
+import { createChatAttachmentClient } from "@corral/client/chat-attachments";
 import type {
   ChatAnswer,
   ChatModelRef,
@@ -9,14 +10,18 @@ import type {
 } from "@corral/protocol/chat";
 import type { ChatForkOutput, ChatRewindOutput, ChatSendMode, Session } from "@corral/protocol/rpc";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { ChatAttachmentApi } from "./chat-attachments.tsx";
 
 /** What the workspace needs to show one session's chat and act on it. */
 export interface ChatSessionHandle {
   store: ChatStore;
   send: (text: string, mode: ChatSendMode) => Promise<void>;
   /** Removes one not-yet-sent queue row and returns its text, or `null` if it had left the queue. */
-  cancelQueued: (id: string) => Promise<string | null>;
-  /** True while this session's abort RPC is pending, from the button, prefix or palette. */
+  cancelQueued: (
+    id: string,
+  ) => Promise<
+    string | null
+  > /** True while this session's abort RPC is pending, from the button, prefix or palette. */;
   aborting: boolean;
   abort: () => Promise<void>;
   /** Restarts the live watch after `chat.reload` replaced the server's frontend under it. */
@@ -32,7 +37,14 @@ export interface ChatSessionHandle {
   /** Sets the reasoning level to one from `reasoningLevels`. */
   setReasoning: (level: string) => Promise<void>;
   /** Switches providers on the next turn (or queues behind a working turn). */
-  switchProvider: (target: ChatSwitchTarget, text: string, mode?: ChatSendMode) => Promise<void>;
+  switchProvider: (
+    target: ChatSwitchTarget,
+    text: string,
+    mode?: ChatSendMode,
+    attachmentIds?: string[],
+  ) => Promise<void>;
+  /** Same-session attachment upload and timeline preview. */
+  attachments: ChatAttachmentApi;
   /** Retries a failed provider-switch cutover without duplicating the handoff wrapper. */
   retrySwitch: () => Promise<void>;
   /** The child conversation whose timeline replaces the main one, if any. */
@@ -96,10 +108,32 @@ export function useChatSession(
   const [pendingAborts, setPendingAborts] = useState<ReadonlySet<string>>(() => new Set());
   const abortPending = useRef(new Set<string>());
   const aborting = sessionId !== undefined && pendingAborts.has(sessionId);
+  const attachmentClient = useMemo(
+    () => createChatAttachmentClient(client.server),
+    [client.server],
+  );
+  const attachments = useMemo<ChatAttachmentApi>(
+    () => ({
+      upload: (file) => {
+        if (sessionId === undefined) return Promise.reject(new Error("no chat session"));
+        return attachmentClient.upload(sessionId, file);
+      },
+      preview: (attachment) => {
+        if (sessionId === undefined) return Promise.reject(new Error("no chat session"));
+        return attachmentClient.preview(sessionId, attachment);
+      },
+    }),
+    [attachmentClient, sessionId],
+  );
   const send = useCallback(
-    async (text: string, mode: ChatSendMode) => {
+    async (text: string, mode: ChatSendMode, _submitted?: string, attachmentIds?: string[]) => {
       if (sessionId === undefined) return;
-      await client.connection.api.chat.send({ sessionId, text, mode });
+      await client.connection.api.chat.send({
+        sessionId,
+        text,
+        mode,
+        ...(attachmentIds === undefined || attachmentIds.length === 0 ? {} : { attachmentIds }),
+      });
     },
     [client, sessionId],
   );
@@ -193,13 +227,19 @@ export function useChatSession(
     [client, sessionId],
   );
   const switchProvider = useCallback(
-    async (target: ChatSwitchTarget, text: string, mode?: ChatSendMode) => {
+    async (
+      target: ChatSwitchTarget,
+      text: string,
+      mode?: ChatSendMode,
+      attachmentIds?: string[],
+    ) => {
       if (sessionId === undefined) return;
       await client.connection.api.chat.switchProvider({
         sessionId,
         target,
         text,
         ...(mode === undefined ? {} : { mode }),
+        ...(attachmentIds === undefined || attachmentIds.length === 0 ? {} : { attachmentIds }),
       });
       refresh();
     },
@@ -245,6 +285,7 @@ export function useChatSession(
         setModel,
         setReasoning,
         switchProvider,
+        attachments,
         retrySwitch,
         subagentId,
         subagentStore,

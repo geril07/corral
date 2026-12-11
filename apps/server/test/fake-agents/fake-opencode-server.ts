@@ -806,6 +806,7 @@ export function runFakeOpenCodeServer(options: {
           sessionID: session.id,
           delivery: delivery ?? null,
           text,
+          files: body["files"] ?? null,
           modelOverride: body["model"] ?? null,
           variantOverride: body["variant"] ?? null,
         });

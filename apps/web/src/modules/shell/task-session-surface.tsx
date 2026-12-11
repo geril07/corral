@@ -194,6 +194,7 @@ export function TaskSessionSurface({
         reveal={reveal}
         onForkMessage={onForkMessage}
         onRewindMessage={onRewindMessage}
+        attachments={chat.attachments}
       />
     );
   }

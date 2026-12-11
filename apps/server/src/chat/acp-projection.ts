@@ -1,5 +1,6 @@
 import type {
   ChatAnswer,
+  ChatAttachmentRef,
   ChatDiff,
   ChatModel,
   ChatModelRef,
@@ -299,9 +300,16 @@ export class AcpProjection {
     return [...this.#permissions.keys()];
   }
 
-  userMessage(text: string): string {
+  userMessage(text: string, attachments?: readonly ChatAttachmentRef[]): string {
     const id = `user-${(this.#nextId += 1)}`;
-    this.#timeline.put({ kind: "user-message", id, text });
+    this.#timeline.put({
+      kind: "user-message",
+      id,
+      text,
+      ...(attachments === undefined || attachments.length === 0
+        ? {}
+        : { attachments: [...attachments] }),
+    });
     return id;
   }
 

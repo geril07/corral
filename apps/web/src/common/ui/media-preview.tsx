@@ -18,10 +18,13 @@ export interface MediaSource {
 export function MediaPreview({
   media,
   onError,
+  lazy = false,
 }: {
   media: MediaSource;
   /** The bytes did not decode: the caller replaces the frame with a row that opens the editor. */
   onError?: () => void;
+  /** Defer off-screen image bytes; a transcript can hold many attachments. */
+  lazy?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -33,7 +36,7 @@ export function MediaPreview({
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
       >
-        <MediaElement media={media} size="inline" onError={onError} />
+        <MediaElement media={media} size="inline" onError={onError} lazy={lazy} />
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-[calc(100%-2rem)] sm:max-w-[calc(100%-4rem)]">
@@ -51,17 +54,27 @@ function MediaElement({
   media,
   size,
   onError,
+  lazy = false,
 }: {
   media: MediaSource;
   size: "inline" | "lightbox";
   onError?: (() => void) | undefined;
+  lazy?: boolean | undefined;
 }) {
   const className =
     size === "inline"
       ? "max-h-64 max-w-full rounded-md border border-border object-contain"
       : "max-h-[75vh] max-w-full rounded-md object-contain";
   if (media.kind === "image") {
-    return <img className={className} src={media.src} alt={media.name} onError={onError} />;
+    return (
+      <img
+        className={className}
+        src={media.src}
+        alt={media.name}
+        loading={lazy ? "lazy" : undefined}
+        onError={onError}
+      />
+    );
   }
   return (
     <video

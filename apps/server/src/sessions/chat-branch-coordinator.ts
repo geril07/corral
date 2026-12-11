@@ -153,6 +153,7 @@ export async function forkChat(
     launch,
     acpAgentId,
   };
+  let forkedItems = items;
   try {
     runtime.store.insert(
       stored,
@@ -167,13 +168,28 @@ export async function forkChat(
               false,
             ),
     );
+    // A copied user message keeps viewable images: clone the metadata rows onto the same blobs
+    // and remap the item's refs, so deleting the source later cannot take the fork's images away.
+    forkedItems = items.map((entry) => {
+      const item = entry.item;
+      if (item.kind !== "user-message" || item.attachments === undefined) return entry;
+      if (item.attachments.length === 0) return entry;
+      const attachments = runtime.chat.cloneAttachments(
+        source.id,
+        sessionId,
+        item.attachments.map((attachment) => attachment.id),
+      );
+      return { ...entry, item: { ...item, attachments } };
+    });
+    for (const entry of forkedItems) runtime.chat.putRootItem(sessionId, entry.item);
   } catch (error) {
-    // Nothing has been published yet, so the unpublished task row is ours to take back.
+    // Nothing has been published yet, so the unpublished task and session rows are ours to take
+    // back; a partial clone cascades with the session row.
+    if (runtime.store.get(sessionId) !== undefined) runtime.store.delete(sessionId);
     runtime.tasks.delete(task.id);
     throw error;
   }
   runtime.tasks.setPrimarySession(task.id, sessionId);
-  for (const entry of items) runtime.chat.putRootItem(sessionId, entry.item);
   runtime.chat.runs.create({
     sessionId,
     kind,

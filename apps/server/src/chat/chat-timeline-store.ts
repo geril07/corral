@@ -239,6 +239,7 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
   readonly #selectTail: StatementSync;
   readonly #selectBefore: StatementSync;
   readonly #selectAttachmentPaths: StatementSync;
+  readonly #countAttachmentPath: StatementSync;
   readonly #deleteAttachmentRows: StatementSync;
   readonly #selectActiveSeq: StatementSync;
   readonly #retireAfter: StatementSync;
@@ -349,6 +350,9 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
     );
     this.#selectAttachmentPaths = db.prepare(
       `SELECT rel_path FROM chat_attachments WHERE session_id = ?`,
+    );
+    this.#countAttachmentPath = db.prepare(
+      `SELECT COUNT(*) AS count FROM chat_attachments WHERE rel_path = ?`,
     );
     this.#deleteAttachmentRows = db.prepare(`DELETE FROM chat_attachments WHERE session_id = ?`);
     this.#selectActiveSeq = db.prepare(
@@ -609,15 +613,22 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
     return epoch;
   }
 
+  /**
+   * Removes this session's attachment rows and unlinks each blob only when no other row still
+   * references it: identical bytes share one `rel_path`, so deleting one session must not break a
+   * deduplicated blob another session still uses.
+   */
   deleteSessionAttachments(sessionId: string): void {
     const rows = this.#selectAttachmentPaths.all(sessionId);
-    for (const row of rows) {
-      const relPath = String(row["rel_path"]);
+    const relPaths = new Set(rows.map((row) => String(row["rel_path"])));
+    this.#deleteAttachmentRows.run(sessionId);
+    for (const relPath of relPaths) {
+      const remaining = Number(this.#countAttachmentPath.get(relPath)?.["count"] ?? 0);
+      if (remaining > 0) continue;
       const fullPath = resolveAttachmentPath(this.#attachmentsDir, relPath);
       if (fullPath === null) continue;
       rmSync(fullPath, { force: true });
     }
-    this.#deleteAttachmentRows.run(sessionId);
   }
 }
 

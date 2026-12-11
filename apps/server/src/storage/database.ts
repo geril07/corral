@@ -250,6 +250,13 @@ export const MIGRATIONS: readonly Migration[] = [
       END;
     `);
   },
+  /**
+   * A queued chat message keeps the ids of its uploaded attachments, not the bytes or paths:
+   * dispatch resolves them again from `chat_attachments`.
+   */
+  (db) => {
+    addColumn(db, "chat_queue", "attachment_ids", "TEXT");
+  },
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */

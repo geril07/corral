@@ -1,5 +1,6 @@
 import type {
   ChatAnswer,
+  ChatAttachmentRef,
   ChatDriverCapabilities,
   ChatModelRef,
   ChatModelSelection,
@@ -200,6 +201,14 @@ export interface ChatDriverLaunch {
   onExit(reason: string | null): void;
 }
 
+/**
+ * One validated attachment ready for a driver: the client-facing reference plus the resolved
+ * local blob. The path never leaves the server; the protocol carries metadata only.
+ */
+export interface ChatDispatchAttachment extends ChatAttachmentRef {
+  readonly storagePath: string;
+}
+
 /** Everything a driver is built with: the resolved launch and the service's deadlines. */
 export interface ChatDriverStart extends ChatDriverLaunch, ChatTimeouts {}
 
@@ -270,8 +279,15 @@ export interface ChatDriver {
   /**
    * Puts a message on the wire and returns its id plus the promise that reports whether the agent
    * accepted it. Throwing means it certainly was not sent; the receipt carries the later answer.
+   * `attachments` are already validated and confined to this session; a driver forwards each in
+   * its provider's own format and never invents one.
    */
-  send(text: string, mode: ChatSendMode, selection?: ChatModelSelection | null): ChatSendReceipt;
+  send(
+    text: string,
+    mode: ChatSendMode,
+    selection?: ChatModelSelection | null,
+    attachments?: readonly ChatDispatchAttachment[],
+  ): ChatSendReceipt;
   /** Validate a captured per-turn choice without mutating a currently running turn. */
   prepareSelection?(
     selection: ChatModelSelection,

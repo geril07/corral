@@ -289,16 +289,17 @@ export function startFakePiRpc(argv: readonly string[]): void {
       case "steer":
       case "follow_up": {
         const message = typeof record["message"] === "string" ? record["message"] : "";
+        const images = Array.isArray(record["images"]) ? record["images"] : undefined;
         if (acceptDelayMs > 0) {
           // A real agent answers after it has read the message, not when stdin took it; the delay
           // is what lets a test pin the server's `sending` window and a restart across it.
           void (async () => {
             await sleep(acceptDelayMs);
-            acceptMessage(type, id, message);
+            acceptMessage(type, id, message, images);
           })();
           return;
         }
-        acceptMessage(type, id, message);
+        acceptMessage(type, id, message, images);
         return;
       }
       case "abort":
@@ -323,7 +324,12 @@ export function startFakePiRpc(argv: readonly string[]): void {
    * Answers one message command. Split from `handle` so a delayed answer still journals nothing
    * before it: a process killed during the delay is a message that was never accepted.
    */
-  function acceptMessage(type: string, id: string | undefined, message: string): void {
+  function acceptMessage(
+    type: string,
+    id: string | undefined,
+    message: string,
+    images: readonly unknown[] | undefined,
+  ): void {
     if (mode === "reject") {
       reply(id, type, { success: false, error: "the fake pi rejects messages" });
       return;
@@ -331,6 +337,7 @@ export function startFakePiRpc(argv: readonly string[]): void {
     journalCommand({
       type,
       text: message,
+      ...(images === undefined ? {} : { images }),
       model: currentModel.id,
       provider: currentModel.provider,
       level: currentLevel,

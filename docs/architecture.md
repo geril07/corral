@@ -111,7 +111,12 @@ or timer path reconciles. Live timelines retain only a bounded hot tail in memor
 (`HOT_TAIL_LIMIT`), batch streaming text writes on a ~500 ms throttle (flushing immediately on item
 settle, turn end, or close), enforce per-item byte budgets before persistence and wire delivery, and
 drop from RAM when the driver stops or exits. Deleting a session or task cascades its timeline rows
-and removes its disk-backed files under `<dataDir>/attachments/`. A task's initial prompt must not
+and removes its disk-backed files under `<dataDir>/attachments/`. Chat attachments are uploaded and
+downloaded over authenticated HTTP on the client listener (the same access-token or paired-device
+boundary as RPC), stored once per `sha256` under owner-only `0o700`/`0o600` paths, and carried as
+metadata-only `ChatAttachmentRef`s: `chat_items` never holds base64 bytes, and a blob is unlinked
+only when no remaining attachment row references it. A driver reads the confined blob at dispatch
+and forwards it in its provider's native form. A task's initial prompt must not
 be repeated on resume, which could cause the agent to redo work.
 `chat.search` reads an FTS5 index of the active user, assistant and tool rows, kept in sync with
 inserts, replacements and retirements and removed with its scope; `chat.fork` copies the active
@@ -119,7 +124,9 @@ conversation up to a message into a new task on the same workspace, which refere
 externally (`ownsWorktree = false`) so deleting the fork can never remove the source worktree, and
 `chat.rewind` retires the conversation after a kept sequence, rotates the scope epoch and starts a
 fresh run whose handoff is built only from the kept rows. Rewind never touches Git or workspace
-files: it changes the projected conversation, not the work that conversation did. Structured chat drivers ship for
+files: it changes the projected conversation, not the work that conversation did. A fork clones the
+source attachments' metadata with new ids on the same deduplicated blobs, so the copied images keep
+working after the source session is deleted. Structured chat drivers ship for
 Claude Code, pi, OpenCode and Antigravity; Antigravity speaks the Agent Client Protocol over a
 provider-agnostic stdio client ([`acp-client.ts`](../apps/server/src/chat/acp-client.ts)).
 A local ACP agent configured under `acpAgents.<id>` runs through the same driver

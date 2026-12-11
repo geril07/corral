@@ -46,7 +46,9 @@ function describeItem(item: ChatItem): string {
       const names = (item.attachments ?? [])
         .map((attachment) => attachment.filename)
         .filter((name): name is string => name !== undefined && name.length > 0);
-      return names.length === 0 ? item.text : `${item.text}\n\n[Attachments: ${names.join(", ")}]`;
+      if (names.length === 0) return item.text;
+      const attachments = `[Attachments: ${names.join(", ")}]`;
+      return item.text.length === 0 ? attachments : `${item.text}\n\n${attachments}`;
     }
     case "assistant-message":
     case "reasoning":
