@@ -12,13 +12,19 @@ Keyboard-first workspace for running coding agents (structured chat primary, ter
 
 ## Commands
 
-`pnpm check` is the static gate: UI kit guard, format, lint, type check. `pnpm verify` is the full pack: the static gate plus the Node, browser and Electron suites. Browser and Electron files on their own: `pnpm test:browser`, `pnpm test:e2e`.
+`pnpm check` runs the UI kit guard, formatting checks, lint and type checks. `pnpm verify` runs `pnpm check`, then the Node (`pnpm test`), browser (`pnpm test:browser`) and Electron (`pnpm test:e2e`) suites in order.
 
 ## Verification
 
-- **Focused, and the default.** Run what the change can break: the test file next to the code, that package's type check, format and lint of the files touched, and the browser or Electron file when the change reaches a surface a user or client can use. Per-file commands: `docs/engineering.md`, **Testing**.
-- **Full pack, for a broad or undeterminable change.** Protocol, layout, build or config shapes, anything spanning packages, or a surface whose tests you cannot name: `pnpm verify`, which runs every suite, so nothing is selected by judgement.
-- The PR says what ran and what did not. A focused run makes a smaller claim, not the same one under another name: name the suites that did not run. An unstated skip is the failure this rule exists to prevent; the full pack is the evidence a release needs, not the edit loop.
+While editing, run the nearest relevant test. See [Testing](docs/engineering.md#testing) for per-file commands. Before handoff, choose one:
+
+- **Docs only:** check formatting on the changed files.
+- **Focused (default):** `pnpm check` plus the tests covering the change. Include the relevant browser or Electron spec for user-facing behavior.
+- **Broad or uncertain:** run `pnpm verify` for changes to the protocol, layout, build or config shapes, changes spanning packages, or when you cannot identify the affected tests. Use it for shared-branch integration and releases too.
+
+Two suites run separately from `verify`: add `pnpm test:perf` for changes that could affect large transcript rendering and `pnpm test:contracts` for changes to how Corral invokes or interprets installed CLIs.
+
+In the PR, name the checks that ran, any failures, and which suites did not run and why.
 
 ## UI work
 

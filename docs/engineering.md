@@ -64,26 +64,24 @@ their own processes, sockets and files even on failure. Servers use port 0 and i
 Parser tests cover malformed input and chunk boundaries. A flaky test is a defect, not a reason
 to add retries.
 
-Examples from the repository root:
+Choose the verification scope in [AGENTS.md](../AGENTS.md#verification). For focused checks,
+run these commands from the repository root:
 
 ```sh
-pnpm check
-pnpm verify
 pnpm exec vp fmt --check <file>
 pnpm exec vp lint <file>
 pnpm --filter @corral/server typecheck
 pnpm exec vp test run --project node <test-file>
 pnpm exec vp test run --project browser <test-file>
+pnpm --filter @corral/desktop run test:e2e e2e/chat.spec.ts
 ```
 
-`pnpm check` is the static gate: the UI kit guard, format, lint and every package's type check.
-`pnpm verify` is the full pack: the static gate plus the Node, browser and Electron suites. Neither
-is the edit loop — that is the test file next to the change — and a broad or undeterminable change,
-a release or a shared branch runs the pack.
+The Electron example builds the web app, packs the desktop app and runs one Playwright spec
+under headless sway. Pass the spec path relative to `apps/desktop`.
 
-Browser tests use real Chromium; Electron tests exercise the desktop app. A single-file browser
-run does not prove suite isolation: files within a shard share a server. The performance suite is
-separate from the browser gate so its timing is not measured under concurrent shard load.
+Browser tests use real Chromium. Files within a shard share a server, so a single-file pass
+cannot rule out interference between files. Run `pnpm test:perf` separately from the browser
+shards so concurrent load does not skew the 10,000-item transcript timing.
 
 ## Documentation
 
