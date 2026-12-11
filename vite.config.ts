@@ -1,4 +1,5 @@
 import { defineConfig } from "vite-plus";
+import type { OxlintOverride } from "vite-plus/lint";
 
 const IGNORED = [
   "**/node_modules/**",
@@ -279,7 +280,7 @@ export default defineConfig({
           ],
         },
       },
-      ...WEB_MODULES.map((module) => ({
+      ...WEB_MODULES.map((module): OxlintOverride => ({
         files: [`apps/web/src/modules/${module}/**`],
         rules: {
           "eslint/no-restricted-imports": [

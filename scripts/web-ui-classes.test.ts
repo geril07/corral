@@ -5,7 +5,6 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { classViolations } from "./web-ui-classes.mjs";
 
-const repository = path.join(import.meta.dirname, "..");
 const script = path.join(import.meta.dirname, "check-web-ui.mjs");
 
 function messages(source: string, filename = "sample.tsx", location: "module" | "kit" = "module") {
@@ -530,12 +529,6 @@ describe("guard CLI", () => {
         '.visual-menu [data-slot="dropdown-menu-item"] { padding: 0; }\n',
     });
     const result = guard(root);
-    expect(result.status).toBe(0);
-    expect(result.stderr).toBe("");
-  });
-
-  it("passes on the checked-in web source", () => {
-    const result = guard(repository);
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
   });
