@@ -115,12 +115,12 @@ test("a task lists its sessions in creation order, each with its terminal if it 
   ]);
 });
 
-test("a both-live session in chat view carries no terminal pane, though its terminal is alive", () => {
+test("a chat session carries no terminal pane even when the record names a live terminal", () => {
   const chat = { ...session("sc", "t1", "c1"), kind: "opencode" as const, view: "chat" as const };
   const live = [terminal("c1", "t1", "sc")];
   const inChat = buildWorkspaceTree(projects, tasks, [chat], live);
   const chatEntry = inChat.projects[0]?.active[0]?.sessions[0];
-  // `terminalId` stays the server's fact: the PTY is alive while chat is shown.
+  // `terminalId` stays the server's fact, whatever view the session has.
   expect(chatEntry?.session.terminalId).toBe("c1");
   // The entry's terminal is the pane to render, so it follows the view.
   expect(chatEntry?.terminal).toBeUndefined();

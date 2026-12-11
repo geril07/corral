@@ -2,10 +2,10 @@
 // prompt → streamed answer, a real `edit` tool call and a real extension dialog → resume on the
 // same pi session id, with the earlier turn in pi's history and in the stub's next request.
 //
-// The view handoff (B4) is measured in both of its real directions: the id is reopened by pi's
-// non-interactive CLI and then by the **interactive TUI in a PTY** — the frontend `prefix v`
-// actually starts — and the driver resumes after each, so what the other frontend wrote is what the
-// chat rebuilds. Every frontend is waited for before the next one starts.
+// The same id is reopened by pi's non-interactive CLI and then by the **interactive TUI in a
+// PTY** — the frontend a terminal session runs — and the driver resumes after each, so what the
+// other frontend wrote is what the chat rebuilds. Every frontend is waited for before the next one
+// starts.
 //
 // It costs nothing and touches nothing of the user's: pi runs with an isolated
 // `PI_CODING_AGENT_DIR` (its own `models.json` and extension), an isolated session directory,
@@ -532,9 +532,9 @@ test.skipIf(!installed)(
       await second.stop();
     }
 
-    // The handoff direction (B4): the same pi session opened by the CLI frontend — the terminal
-    // view runs `pi` itself; `-p` is its non-interactive mode, which needs no PTY — and then by the
-    // chat driver again. Each frontend sees the conversation the other wrote, on one session id.
+    // The same pi session reopened by the CLI frontend — a terminal view runs `pi` itself; `-p` is
+    // its non-interactive mode, which needs no PTY — and then by the chat driver again. Each
+    // frontend sees the conversation the other wrote, on one session id.
     const cliMessage = "Sum up what changed.";
     const requestsBeforeCli = requests.length;
     // The CLI frontend with stdin closed: measured on pi 1.4.0, print mode waits for stdin EOF

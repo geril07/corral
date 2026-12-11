@@ -90,10 +90,6 @@ class FakeSessionStore {
     const session = this.sessions.get(id);
     if (session !== undefined) this.sessions.set(id, { ...session, state });
   }
-  setView(id: string, view: StoredSession["view"]): void {
-    const session = this.sessions.get(id);
-    if (session !== undefined) this.sessions.set(id, { ...session, view });
-  }
   setLabel(id: string, label: string | null): void {
     const session = this.sessions.get(id);
     if (session !== undefined) this.sessions.set(id, { ...session, label });

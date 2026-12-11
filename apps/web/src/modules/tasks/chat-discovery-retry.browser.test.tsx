@@ -32,7 +32,6 @@ const PI: ChatDriverCapabilities = {
   approvals: true,
   modelSwitch: true,
   reasoningLevels: true,
-  terminalView: "handoff-only",
 };
 
 async function openDraft(projectName: string) {

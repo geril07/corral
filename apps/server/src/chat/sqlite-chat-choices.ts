@@ -66,10 +66,6 @@ export class SqliteChatChoices implements ChatChoiceStore {
       .run(sessionId, JSON.stringify(selection), Date.now());
   }
 
-  clearSelection(sessionId: string): void {
-    this.#db.prepare("DELETE FROM chat_session_selections WHERE session_id = ?").run(sessionId);
-  }
-
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {
     const row = this.#db
       .prepare(

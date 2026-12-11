@@ -65,11 +65,6 @@ export interface ChatLaunchRequest {
   agentSessionId: string | null;
   /** A new conversation under the id, or the recorded one resumed. */
   how: "start" | "resume";
-  /**
-   * A handoff attach: the conversation already exists, so the driver must join it and refuse
-   * rather than start a new one. A view switch must never silently discard the other view's.
-   */
-  existingConversation?: boolean;
   /** A candidate first prompt; only a launch that finds no conversation hands it over. */
   prompt: string | null;
   /**
@@ -78,14 +73,6 @@ export interface ChatLaunchRequest {
    * has no such server gets none and must not start one.
    */
   server?: { url: string; password: string };
-  /**
-   * Whether a terminal frontend of this session is live beside the chat frontend. A request the
-   * chat driver does not render (a permissions profile, an elicitation) can be left to that
-   * terminal only when there is one; a chat-only session must refuse it visibly instead of leaving
-   * the agent waiting for an answer nobody will give. A function is asked at the moment of the
-   * request: a terminal that `/quit`ed after the chat launch is gone, not live.
-   */
-  terminalLive?: boolean | (() => boolean);
   onStatus(status: AgentStatus): void;
   /** The frontend is gone; `reason` is null for a stop the server asked for. */
   onExit(reason: string | null): void;
@@ -118,8 +105,8 @@ export type ChatLaunchFacts = Pick<
  * `<dataDir>/chat/opencode-server.json` (`opencode-server.ts`), and released when the last session
  * using it stops. The OpenCode chat driver therefore reports no process through this pair: its
  * conversation is the shared server's, and the pool's process record is the one-writer record.
- * Its terminal leg is a client of the same pool record; the session's two legs are one writer
- * because the server is the conversation, not because of a per-session pid.
+ * A terminal leg is a client of the same pool record, so the server is the writer, not a
+ * per-session pid.
  */
 export interface ChatWriterClaim {
   record(pid: number): void;
@@ -159,8 +146,6 @@ export interface ChatDriverLaunch {
   expectedModel?: ChatModelRef | undefined;
   /** The conversation this frontend opens, new or resumed (`Options.sessionId`/`resume`). */
   how: "start" | "resume";
-  /** Whether the conversation must already exist; see `ChatLaunchRequest.existingConversation`. */
-  existingConversation?: boolean;
   prompt: string | null;
   /** Reports the candidate initial prompt, or its absence, after native history was checked. */
   sendInitialPrompt?(text: string | null): void;
@@ -179,8 +164,6 @@ export interface ChatDriverLaunch {
   agentSessionId: string | null;
   /** The shared server this frontend is a client of, when its agent has one; see `ChatLaunchRequest`. */
   server?: { url: string; password: string };
-  /** Whether a terminal leg is live beside this frontend; see `ChatLaunchRequest.terminalLive`. */
-  terminalLive?: boolean | (() => boolean);
   /** The record of the process holding this session's conversation; see `ChatWriterClaim`. */
   writer: ChatWriterClaim;
   onStatus(status: AgentStatus): void;
@@ -247,13 +230,11 @@ export interface ChatDriver {
   start(): void;
   /**
    * Resolves once the frontend is attached to the conversation it names — its history rebuilt and
-   * its events subscribed — and rejects when it exits first. A both-live handoff waits for this
-   * before retiring the terminal it shares a server with; `start` returning is not that signal
-   * (a driver hydrates asynchronously). A driver that only replaces a stopped frontend may omit it.
+   * its events subscribed — and rejects when it exits first. Model discovery waits on it; `start`
+   * returning is not that signal (a driver hydrates asynchronously). A driver that has nothing to
+   * attach may omit it.
    */
   whenReady?(): Promise<void>;
-  /** Requests this driver cannot render still need the terminal that can answer them. */
-  readonly pendingTerminalRequests?: boolean;
   /** Stops it and resolves once it is gone. Called again after a stop, it just awaits. */
   stop(): Promise<void>;
   /**
@@ -267,13 +248,6 @@ export interface ChatDriver {
     options: { forDispatch: boolean },
   ): Promise<void>;
   refreshModels?(): Promise<void>;
-  /**
-   * Re-reads the native session's current model for a terminal-to-chat attach. It must use the
-   * agent's own session state, not a catalog, a preference or an earlier assistant message. A read
-   * that cannot name the model sets the timeline's model to `null` rather than guessing. A driver
-   * that is not both-live may omit it.
-   */
-  reconcileNativeSelection?(): Promise<void>;
   /** On a resumed exclusive frontend, confirm native idle without inferring prior delivery. */
   recoverIdle?(): Promise<boolean>;
   abort(): Promise<void>;

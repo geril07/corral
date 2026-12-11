@@ -27,8 +27,6 @@ export interface ChatChoiceStore {
   /** The session's next-turn selection, or `null` when it has none. */
   selection(sessionId: string): ChatModelSelection | null;
   setSelection(sessionId: string, selection: ChatModelSelection): void;
-  /** Drops the next-turn selection without touching the queue; a handoff adopts the native state. */
-  clearSelection(sessionId: string): void;
   /** The level last explicitly chosen and confirmed for this scope and model, or `null`. */
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null;
   /** Records an explicit level; confirmed for pi, Claude and OpenCode. */
@@ -83,10 +81,6 @@ export class MemoryChatChoices implements ChatChoiceStore {
 
   setSelection(sessionId: string, selection: ChatModelSelection): void {
     this.#selections.set(sessionId, selection);
-  }
-
-  clearSelection(sessionId: string): void {
-    this.#selections.delete(sessionId);
   }
 
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {

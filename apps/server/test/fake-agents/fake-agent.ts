@@ -87,7 +87,7 @@ const FAKE_CODEX_MODELS = [
 const [name, ...argv] = process.argv.slice(2);
 
 // `--version` answers the driver's version gate and is not a launch: it exits before the journal,
-// so a handoff test counts frontends rather than probes. FAKE_CLAUDE_VERSION lets a test install an
+// so a test counts frontends rather than probes. FAKE_CLAUDE_VERSION lets a test install an
 // untested claude and see the refusal.
 if (name === "claude" && argv.includes("--version")) {
   console.log(`${process.env["FAKE_CLAUDE_VERSION"] ?? "2.1.316"} (Claude Code)`);
@@ -102,7 +102,7 @@ if (name === "codex" && argv[0] === "--version") {
 const codexHome = process.env["CODEX_HOME"];
 
 // One frontend per pi session id, checked at the boundary: the driver has its own writer record,
-// and this is what lets a handoff test see a second frontend that started too early.
+// and this is what lets a test see a second frontend that started too early.
 const piSessionId = name === "pi" ? argumentValue(argv, "--session-id") : undefined;
 if (piSessionId !== undefined) notePiFrontend(piSessionId);
 if (name === "codex" && !codexHome) {

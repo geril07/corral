@@ -12,7 +12,7 @@
 // after applying it, `lost` writes then drops the response, and `hold` keeps the request open until
 // the file changes. A `session-read-mode` file
 // holding `fail` answers `GET /api/session/:id` with 500, the shape of a server that cannot report
-// the session; `hold-later` holds its second read (a handoff's model read) until
+// the session; `hold-later` holds its second read (a driver's model re-read) until
 // `session-read-gate` is removed.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -578,8 +578,8 @@ export function runFakeOpenCodeServer(options: {
           return;
         }
         // `hold-later` holds the second read by the driver: hydration has already reported the
-        // session and a handoff is now reading its model, which is where a terminal can start
-        // work unseen.
+        // session and the driver is now re-reading its model, which is where another writer could
+        // change it unseen.
         if (mode === "hold-later" && !tui && sessionReads > 1) {
           const gate =
             options.stateDir === undefined
@@ -598,7 +598,7 @@ export function runFakeOpenCodeServer(options: {
       }
       if (request.method === "GET" && rest === "/message") {
         // Attach scenarios: a read can fail while the terminal keeps its conversation, or wait
-        // until a test has made the terminal busy, so a handoff's readiness window is observable.
+        // until a test has made the terminal busy, so a driver's readiness window is observable.
         const scenario = (name: string) =>
           options.stateDir === undefined ? undefined : join(options.stateDir, name);
         const failing = scenario("message-read-fail");

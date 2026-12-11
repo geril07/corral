@@ -463,7 +463,6 @@ test("an unknown capability queues a follow-up, and a loaded answer turns the ch
     approvals: true,
     modelSwitch: false,
     reasoningLevels: false,
-    terminalView: "handoff-only",
   };
 
   try {
@@ -828,7 +827,6 @@ test("an OpenCode variant is a separate choice from Default and unknown", async 
         modelSwitch: true,
         reasoningLevels: false,
         variants: true,
-        terminalView: "both-live",
       },
     ],
   });
@@ -967,7 +965,6 @@ test("a failed driver check is Retry in the chat model picker, not a missing cap
     approvals: true,
     modelSwitch: true,
     reasoningLevels: true,
-    terminalView: "handoff-only",
   };
   const retry = vi.fn<() => void>(() =>
     capabilities.set({ loaded: true, failed: false, drivers: [driver] }),
@@ -1076,7 +1073,6 @@ test("a failed driver check is Retry in the reasoning picker instead of a false 
     approvals: true,
     modelSwitch: true,
     reasoningLevels: true,
-    terminalView: "handoff-only",
   };
   const retry = vi.fn<() => void>(() =>
     capabilities.set({ loaded: true, failed: false, drivers: [driver] }),
@@ -1186,7 +1182,6 @@ test("model level discovery shows loading, failure and recovery instead of waiti
         modelSwitch: true,
         modelRefresh: true,
         reasoningLevels: true,
-        terminalView: "handoff-only",
       },
     ],
   });

@@ -54,8 +54,7 @@ const HISTORY_MAX_MESSAGES = 20_000;
 /**
  * One OpenCode chat session: an HTTP/SSE client of the `opencode serve` Corral started for this
  * run (`opencode-server.ts`), which owns the conversation. The driver never starts a process of
- * its own — the terminal view of the same session is another client of that one server, which is
- * what makes OpenCode the first `both-live` driver.
+ * its own; the server is shared by every OpenCode session of this run.
  *
  * - The session id is Corral's (`Session.agentSessionId`, shaped `ses_…`); `POST /api/session`
  *   accepts it, so settle/continue/restart keep one id. A server that restarted without the
@@ -119,7 +118,7 @@ export class OpenCodeDriver implements ChatDriver {
 
   constructor(request: OpenCodeDriverRequest) {
     this.#request = request;
-    // Ordinary chat consumers observe failure through onExit; readiness is for a handoff's wait.
+    // Ordinary chat consumers observe failure through onExit; readiness is for model discovery.
     void this.#ready.promise.catch(() => undefined);
     this.timeline = request.timeline;
     this.#projection = new OpenCodeProjection(this.timeline, {
@@ -309,30 +308,6 @@ export class OpenCodeDriver implements ChatDriver {
       level,
       "the opencode driver has no reasoning levels in this build",
     );
-  }
-
-  /**
-   * A terminal may have switched the native session's model while chat stayed live. Read the
-   * session itself; a catalog or the last assistant message is not that fact. An unreadable
-   * session reports no model instead of keeping a stale one.
-   */
-  async reconcileNativeSelection(): Promise<void> {
-    if (this.#closed) return;
-    try {
-      const current = await this.#sessionModel();
-      if (this.#closed) return;
-      const existing = this.timeline.state.model;
-      this.timeline.setState({
-        model: {
-          provider: current.provider,
-          id: current.id,
-          name: existing !== null && sameModelRef(existing, current) ? existing.name : current.id,
-        },
-        variant: current.variant ?? null,
-      });
-    } catch {
-      if (!this.#closed) this.timeline.setState({ model: null, variant: undefined });
-    }
   }
 
   /**
@@ -676,9 +651,9 @@ export class OpenCodeDriver implements ChatDriver {
 
   /**
    * The launch's candidate first prompt, handed over only when the rebuilt transcript has no user
-   * message. A restart, a `setView` into chat and a restore all re-run this after `#hydrate`, so
-   * the transcript — not a flag on the session row — decides: a conversation that already has the
-   * user's words must never receive the task prompt again.
+   * message. A restart and a restore both re-run this after `#hydrate`, so the transcript — not a
+   * flag on the session row — decides: a conversation that already has the user's words must never
+   * receive the task prompt again.
    */
   #sendPromptIfNeeded(): void {
     if (this.#promptSent) return;
@@ -714,11 +689,6 @@ export class OpenCodeDriver implements ChatDriver {
       await this.#json("GET", `/api/session/${encodeURIComponent(session)}`);
     } catch (error) {
       if (!(error instanceof OpenCodeHttpError) || error.status !== 404) throw error;
-      // A handoff must join the terminal's conversation, not recreate an empty one under its id.
-      if (this.#request.existingConversation === true)
-        throw new Error("the opencode server does not know this session's conversation", {
-          cause: error,
-        });
       // The first turn's model rides on the session creation (`POST /api/session` takes the same
       // `Model.Ref` as a switch), so a new conversation never starts on the server's default and
       // then has to be moved before its first prompt.
@@ -1092,7 +1062,6 @@ export const openCodeChatDriver: ChatDriverRegistration = {
     modelSwitch: true,
     reasoningLevels: false,
     variants: true,
-    terminalView: "both-live",
   },
   args: openCodeChatArgs,
   create: (launch) => new OpenCodeDriver(launch),

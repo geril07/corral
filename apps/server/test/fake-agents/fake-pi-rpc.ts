@@ -22,7 +22,7 @@ import { isRecord } from "../../src/chat/pi-record.ts";
  * - `truncate`: a valid record cut off without LF, then exit 0, the shape of a lost tail;
  * - `silent`: start-up commands are never answered, so the ready deadline is exercised;
  * - `stuck-abort`: a prompt starts a turn that never settles, and `abort` is never answered — a pi
- *   that is alive but silent, which is what bounds a handoff's abort rather than a child's exit;
+ *   that is alive but silent, which is what bounds a stop's abort rather than a child's exit;
  * - `reject`: every message command answers `success:false`, the shape of a refused prompt;
  * - `noeof`: ignores stdin EOF and keeps a `sleep` in its process group (its pid is written to
  *   `<home>/<session>.grandchild`), so a test can prove the group is killed on stop.
@@ -154,7 +154,7 @@ export function startFakePiRpc(argv: readonly string[]): void {
       return;
     }
     if (mode === "silent" && type !== "abort") return;
-    // Alive, but never answers the abort: the handoff's wait must be bounded by it, not by it.
+    // Alive, but never answers the abort: the stop's wait must be bounded by it, not by it.
     // The marker lets a test know the abort arrived before it asks the server to shut down.
     if (mode === "stuck-abort" && type === "abort") {
       mkdirSync(home, { recursive: true });

@@ -30,7 +30,6 @@ import {
   ChatRequestUnknownError,
   ChatUnavailableError,
   ChatVariantUnsupportedError,
-  OpenCodeInterlockError,
 } from "../chat/chat-errors.ts";
 import type { ChangesService } from "../changes/changes-service.ts";
 import {
@@ -99,7 +98,6 @@ import {
   LaunchSpawnError,
   LaunchViewUnsupportedError,
   SessionNotFoundError,
-  SessionViewBusyError,
   TerminalCloseFailedError,
 } from "../sessions/errors.ts";
 import {
@@ -195,7 +193,6 @@ const RPC_REQUIRED_SCOPES = {
   "sessions.stop": "write",
   "sessions.remove": "write",
   "sessions.setLabel": "write",
-  "sessions.setView": "write",
   "sessions.watch": "read",
   "chat.capabilities": "read",
   "chat.watch": "read",
@@ -372,8 +369,6 @@ function launchError(
   // named sentence as its message; no wire code of its own.
   if (error instanceof WorkspaceMissingError)
     return errors.LAUNCH_FAILED({ data: { kind: error.kind, message: error.message } });
-  if (error instanceof OpenCodeInterlockError)
-    return errors.LAUNCH_FAILED({ data: { kind: "opencode", message: error.message } });
   if (error instanceof LaunchSpawnError)
     return errors.LAUNCH_FAILED({ data: { kind: error.kind, message: error.summary } });
   return undefined;
@@ -934,23 +929,6 @@ export function createRpcRouter({
             if (error instanceof SessionNotFoundError)
               return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
             return undefined;
-          },
-        ),
-      ),
-      setView: os.sessions.setView.handler(({ input, errors }) =>
-        translating(
-          () => sessions.setView(input.id, input.view, input.size),
-          (error) => {
-            if (error instanceof SessionNotFoundError)
-              return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
-            if (error instanceof SessionViewBusyError)
-              return errors.BAD_REQUEST({
-                message: error.message,
-                data: { message: error.message },
-              });
-            if (error instanceof AgentNotFoundError)
-              return errors.AGENT_NOT_FOUND({ data: { command: error.command } });
-            return launchError(error, errors);
           },
         ),
       ),

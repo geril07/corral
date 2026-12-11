@@ -29,7 +29,6 @@ async function harness(
   options: {
     prompt?: string | null;
     sessionId?: string;
-    existingConversation?: boolean;
     awaitStatus?: boolean;
     expectedModel?: { provider: string | null; id: string };
   } = {},
@@ -55,7 +54,6 @@ async function harness(
     env: processEnv(),
     model: null,
     how: "start",
-    existingConversation: options.existingConversation ?? false,
     prompt: options.prompt ?? null,
     ...(options.expectedModel === undefined ? {} : { expectedModel: options.expectedModel }),
     agentSessionId: sessionId,
@@ -86,31 +84,6 @@ async function harness(
     },
   };
 }
-
-test(
-  "a handoff attach refuses when the shared server lost the session instead of recreating it",
-  { timeout: 20_000 },
-  async () => {
-    const test1 = await harness({
-      sessionId: "ses_not_on_this_server",
-      existingConversation: true,
-      awaitStatus: false,
-    });
-    try {
-      expect(await test1.exited).toContain("does not know this session's conversation");
-      expect(test1.driver.closed).toBe(true);
-      // No empty session was created under the terminal's id behind the user's back.
-      expect(
-        (await journal()).filter(
-          (entry) =>
-            entry["action"] === "session-create" && entry["sessionID"] === "ses_not_on_this_server",
-        ),
-      ).toEqual([]);
-    } finally {
-      await test1.stop();
-    }
-  },
-);
 
 function processEnv(): Record<string, string> {
   return Object.fromEntries(

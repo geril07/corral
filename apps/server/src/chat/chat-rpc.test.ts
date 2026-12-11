@@ -324,7 +324,6 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
         approvals: true,
         modelSwitch: true,
         reasoningLevels: true,
-        terminalView: "handoff-only",
       },
       {
         kind: "pi",
@@ -333,7 +332,6 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
         approvals: true,
         modelSwitch: true,
         reasoningLevels: true,
-        terminalView: "handoff-only",
       },
       {
         kind: "opencode",
@@ -343,7 +341,6 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
         modelSwitch: true,
         reasoningLevels: false,
         variants: true,
-        terminalView: "both-live",
       },
     ],
   });
@@ -2658,19 +2655,6 @@ function piLaunches(count: number) {
   return launchesOf(agents, "pi", count);
 }
 
-/** The argv of every fake pi launch, oldest first. */
-async function piArgv(): Promise<string[][]> {
-  return (await agents.launches()).map((launch) => launch.argv);
-}
-
-/**
- * The marker the fake pi writes when a second frontend of one session id starts while the previous
- * one is alive. A handoff must never produce it: the test asserts at the boundary, not only after.
- */
-function overlapMarker(agentSessionId: string): string {
-  return join(agents.piRpcHome, `${agentSessionId.replace(/[^A-Za-z0-9._-]/g, "_")}.overlap.json`);
-}
-
 test("a level applied before a model stops offering it is remembered, not applied, and returns", async () => {
   vi.stubEnv("FAKE_PI_RPC_DIALOG", "none");
   const { api, session } = await chatTask("Applied level");
@@ -2830,120 +2814,9 @@ test("a level chosen during a turn is refused when the live report does not offe
   }
 });
 
-test("an idle chat session hands over to a terminal and back with its id, label, tab place and history", async () => {
-  const { api, session } = await chatTask("Remember the note");
-  await settleTurn(api, session.id, "Remember the note");
-  const labelled = await api.sessions.setLabel({ id: session.id, label: "Notes" });
-  expect(labelled.label).toBe("Notes");
-  const [chatLaunch] = await agents.launches();
-  expect(processExists(chatLaunch!.pid)).toBe(true);
-  const tabs = (await sessionsOf(api)).map((candidate) => candidate.id);
-
-  // chat → terminal: the chat child goes first, then pi's TUI opens on the same agent session.
-  const handed = await api.sessions.setView({ id: session.id, view: "terminal", size: SIZE });
-  expect(handed).toMatchObject({
-    id: session.id,
-    kind: "pi",
-    view: "terminal",
-    state: "running",
-    label: "Notes",
-    agentSessionId: session.agentSessionId,
-    terminalId: expect.any(String),
-  });
-  // No second frontend ever existed: the chat child is gone by the time the terminal is recorded.
-  const [, terminalLaunch] = await piLaunches(2);
-  expect(processExists(chatLaunch!.pid)).toBe(false);
-  expect(await piArgv()).toEqual([
-    ["--mode", "rpc", "--session-id", session.agentSessionId],
-    ["--session-id", session.agentSessionId],
-  ]);
-  expect(processExists(terminalLaunch!.pid)).toBe(true);
-  // The same row, in the same place of the task's tabs.
-  expect((await sessionsOf(api)).map((candidate) => candidate.id)).toEqual(tabs);
-  // The chat procedures agree with the row: this session is a terminal now.
-  await expect(firstMessage(api.chat.watch({ sessionId: session.id }))).rejects.toMatchObject({
-    code: "CHAT_UNAVAILABLE",
-    data: { reason: "no-driver" },
-  });
-  const screen = await server.attach(handed.terminalId!);
-  await screen.waitForScreen("fake pi ready");
-
-  // terminal → chat: the chat is rebuilt from pi's own history, and nothing is prompted again.
-  const back = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
-  expect(back).toMatchObject({
-    id: session.id,
-    view: "chat",
-    state: "running",
-    label: "Notes",
-    agentSessionId: session.agentSessionId,
-    terminalId: null,
-  });
-  expect(processExists(terminalLaunch!.pid)).toBe(false);
-  const rebuilt = follow(api, session.id);
-  try {
-    await rebuilt.until(
-      (view) => view.itemOfKind("tool-call")?.status === "done",
-      "the rebuilt history",
-    );
-    expect(rebuilt.itemOfKind("user-message")).toMatchObject({ text: "Remember the note" });
-    expect(rebuilt.itemOfKind("assistant-message")).toMatchObject({
-      text: "Here is the answer.",
-      streaming: false,
-    });
-    expect(rebuilt.itemOfKind("tool-call")).toMatchObject({ diff: { path: "notes.txt" } });
-  } finally {
-    await rebuilt.close();
-  }
-  await piLaunches(3);
-  expect(await piArgv()).toEqual([
-    ["--mode", "rpc", "--session-id", session.agentSessionId],
-    ["--session-id", session.agentSessionId],
-    ["--mode", "rpc", "--session-id", session.agentSessionId],
-  ]);
-  // pi's history holds the prompt once: a resumed frontend does not hand it over again.
-  expect(userMessages(await journalOf(session.agentSessionId!))).toEqual(["Remember the note"]);
-  // No frontend ever found its predecessor alive, in any of the three switches.
-  expect(existsSync(overlapMarker(session.agentSessionId!))).toBe(false);
-});
-
-test("a handoff while the turn runs aborts it first, so the conversation keeps the aborted turn", async () => {
-  // Long enough that the turn is still running when the handoff arrives, short enough that pi
-  // reports the aborted turn before the stop's grace runs out.
-  vi.stubEnv("FAKE_PI_RPC", "slow");
-  vi.stubEnv("FAKE_PI_RPC_DELAY_MS", "150");
-  const { api, session } = await chatTask("Change the note");
-  const [chatLaunch] = await piLaunches(1);
-  const chat = follow(api, session.id);
-  try {
-    await chat.until((view) => view.state.turn === "working", "the running turn");
-
-    // The handoff aborts the turn before the child goes, and waits for pi to report it ended.
-    const handed = await api.sessions.setView({ id: session.id, view: "terminal", size: SIZE });
-    expect(handed).toMatchObject({ view: "terminal", state: "running" });
-    expect(processExists(chatLaunch!.pid)).toBe(false);
-    // What the agent had written stays in its own history, marked as the abort it was.
-    const journal = await journalOf(session.agentSessionId!);
-    expect(userMessages(journal)).toEqual(["Change the note"]);
-    expect(journal.find((message) => message["role"] === "assistant")).toMatchObject({
-      stopReason: "aborted",
-    });
-    await piLaunches(2);
-    expect(await piArgv()).toEqual([
-      ["--mode", "rpc", "--session-id", session.agentSessionId],
-      ["--session-id", session.agentSessionId],
-    ]);
-    expect(existsSync(overlapMarker(session.agentSessionId!))).toBe(false);
-    // A watching chat client saw the turn end, not a stream that stopped mid-word.
-    await chat.until((view) => view.state.turn !== "working", "the ended turn");
-    expect(chat.state.turn).toBe("aborted");
-  } finally {
-    await chat.close();
-  }
-});
-
 test("a stop during a turn aborts it and keeps what the agent wrote in its history", async () => {
   // The turn is running when the stop arrives, and short enough to report the abort within the
-  // stop's grace, exactly as the handoff's own abort expects.
+  // stop's grace.
   vi.stubEnv("FAKE_PI_RPC", "slow");
   vi.stubEnv("FAKE_PI_RPC_DELAY_MS", "150");
   const { api, task, session } = await chatTask("Keep the note");
@@ -2966,104 +2839,60 @@ test("a stop during a turn aborts it and keeps what the agent wrote in its histo
   expect(await taskStateOf(api, task.id)).toBe("active");
 });
 
-test("a handoff whose second start fails leaves the session stopped in the target view, and retries", async () => {
-  const { api, session } = await chatTask("Keep it");
-  await settleTurn(api, session.id, "Keep it");
-  const [chatLaunch] = await agents.launches();
-  const path = process.env["PATH"];
+test("a pi that never answers abort cannot hold the session queue: a stop finishes", async () => {
+  vi.stubEnv("FAKE_PI_RPC", "stuck-abort");
+  const { api, session } = await chatTask("Ignored abort");
+  const [chatLaunch] = await piLaunches(1);
+  await waitForStatus(api, session.id, "working");
 
-  // Nothing the server can start: the handoff's second launch fails after the first frontend is gone.
-  vi.stubEnv("PATH", "/nonexistent");
-  await expect(
-    api.sessions.setView({ id: session.id, view: "terminal", size: SIZE }),
-  ).rejects.toMatchObject({ code: "AGENT_NOT_FOUND", data: { command: "pi" } });
+  const abortSeen = join(agents.piRpcHome, `${session.agentSessionId!}.abort-seen`);
+  const stopped = within(api.sessions.stop({ id: session.id }), "the stop behind an ignored abort");
+  // The fake marks the abort it is ignoring: the stop is now inside the bounded wait, not the exit.
+  await expect
+    .poll(() => existsSync(abortSeen), { timeout: 10_000, message: "the ignored abort" })
+    .toBe(true);
+  await expect(stopped).resolves.toMatchObject({ state: "stopped" });
   expect(processExists(chatLaunch!.pid)).toBe(false);
-  const stopped = (await sessionsOf(api)).find((candidate) => candidate.id === session.id);
-  expect(stopped).toMatchObject({
-    state: "stopped",
-    view: "terminal",
-    terminalId: null,
-    agentSessionId: session.agentSessionId,
-  });
-  expect(stopped?.launchError).toBe("pi is not on the server's PATH");
-  // Nothing was left running on the session, and no second process was started for it.
-  expect(await agents.launches()).toHaveLength(1);
-  expect(existsSync(overlapMarker(session.agentSessionId!))).toBe(false);
+}, 20_000);
 
-  // A stopped session only records the view its next start opens in: that is the retry in either
-  // view, without a process to stop.
-  const flipped = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
-  expect(flipped).toMatchObject({
-    state: "stopped",
-    view: "chat",
-    launchError: expect.any(String),
-  });
-  expect(await agents.launches()).toHaveLength(1);
+test("a stop of a pi that never answers abort does not block the server restart", async () => {
+  vi.stubEnv("FAKE_PI_RPC", "stuck-abort");
+  const { api, session } = await chatTask("Ignored abort again");
+  await waitForStatus(api, session.id, "working");
 
-  // With the agent back, `restart` is the retry and opens the view the session holds.
-  vi.stubEnv("PATH", path ?? "");
-  const restarted = await api.sessions.restart({ id: session.id, size: SIZE });
-  expect(restarted).toMatchObject({ view: "chat", state: "running", launchError: null });
-  await piLaunches(2);
-  expect(await piArgv()).toEqual([
-    ["--mode", "rpc", "--session-id", session.agentSessionId],
-    ["--mode", "rpc", "--session-id", session.agentSessionId],
-  ]);
-  // The retry resumes the conversation the first frontend wrote; nothing prompts it again.
-  const rebuilt = follow(api, session.id);
-  try {
-    await rebuilt.until(
-      (view) => view.itemOfKind("assistant-message") !== undefined,
-      "the rebuilt history",
-    );
-    expect(rebuilt.itemOfKind("user-message")).toMatchObject({ text: "Keep it" });
-  } finally {
-    await rebuilt.close();
-  }
-});
-
-test("setView refuses a shell, and a switch to the current view does nothing", async () => {
-  const { api, task, session } = await chatTask("Same view");
-  // The first fake process must be counted before the call, or a restart would pass unnoticed.
-  const [started] = await piLaunches(1);
-  await expect(
-    api.sessions.setView({ id: session.id, view: "chat", size: SIZE }),
-  ).resolves.toMatchObject({ id: session.id, view: "chat", state: "running" });
-  // The same frontend, still alive: no stop and no second spawn for the view it already has.
-  expect(processExists(started!.pid)).toBe(true);
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  expect(await agents.launches()).toHaveLength(1);
-  expect(existsSync(overlapMarker(session.agentSessionId!))).toBe(false);
-
-  const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  await expect(
-    api.sessions.setView({ id: shell.id, view: "chat", size: SIZE }),
-  ).rejects.toMatchObject({
-    code: "LAUNCH_VIEW_UNSUPPORTED",
-    data: { kind: "shell", view: "chat" },
-  });
-  // Every shipped agent has a driver; a shell is the only kind that cannot show chat.
-  await expect(
-    api.sessions.setView({ id: "nope", view: "chat", size: SIZE }),
-  ).rejects.toMatchObject({ code: "SESSION_NOT_FOUND" });
-  // The refusal touched no process: the shell session still runs in its terminal.
-  expect((await sessionsOf(api)).find((each) => each.id === shell.id)?.state).toBe("running");
-});
+  const abortSeen = join(agents.piRpcHome, `${session.agentSessionId!}.abort-seen`);
+  const stopping = api.sessions.stop({ id: session.id }).catch(() => undefined);
+  await expect
+    .poll(() => existsSync(abortSeen), { timeout: 10_000, message: "the ignored abort" })
+    .toBe(true);
+  await within(server.restart(), "the server restart behind a stuck abort");
+  await stopping;
+  const restarted = await server.rpc();
+  await expect
+    .poll(async () => (await sessionsOf(restarted)).find((each) => each.id === session.id)?.state, {
+      timeout: 10_000,
+    })
+    .toBe("stopped");
+}, 20_000);
 
 test("a terminal launch stops a chat frontend's recorded writer before it spawns", async () => {
-  const { api, session } = await chatTask("Stale writer");
-  await settleTurn(api, session.id, "Stale writer");
-  // Move the session to its terminal view, then stop it: the live frontend is gone but the terminal
-  // launch is the one that will run next.
-  await api.sessions.setView({ id: session.id, view: "terminal", size: SIZE });
-  // The terminal fake announces itself at start; waiting for it keeps the stop below from closing
-  // the PTY before the launch was ever recorded.
-  await piLaunches(2);
+  const { project } = await addProject(server, "Stale writer");
+  const api = await server.rpc();
+  const task = await api.tasks.create({
+    projectId: project.id,
+    agent: { kind: "pi", view: "terminal" },
+    workspace: { type: "main-worktree" },
+  });
+  const session = (await sessionsOf(api)).find(
+    (candidate) => candidate.id === task.primarySessionId,
+  )!;
+  await piLaunches(1);
   await api.sessions.stop({ id: session.id });
   const launchesBefore = (await agents.launches()).length;
 
-  // A record a previous server could have left behind: its pid is alive and is the writer the
-  // record names, so a launch that ignored it would write the same pi session beside a live process.
+  // A record an earlier build (or a server that died) could have left behind: its pid is alive and
+  // is the writer the record names, so a launch that ignored it would write the same pi session
+  // beside a live process.
   const stale = spawn("sleep", ["60"], { stdio: "ignore", detached: true });
   const claimPath = writerPath(join(server.dataDir, "chat"), session.id);
   recordWriter(claimPath, stale.pid!);
@@ -3082,114 +2911,6 @@ test("a terminal launch stops a chat frontend's recorded writer before it spawns
   expect(existsSync(claimPath)).toBe(false);
   // The PTY announces itself after `restart` returns; the point is that it is the next launch.
   await piLaunches(launchesBefore + 1);
-}, 20_000);
-
-test("a failed handoff clears the working status it interrupted, so the task does not stay working", async () => {
-  // A turn that is genuinely working (and never settles) when the handoff fails: the row becomes
-  // stopped, and a status left over from the killed frontend would keep the task in "Working".
-  vi.stubEnv("FAKE_PI_RPC", "stuck-abort");
-  const { api, session } = await chatTask("Interrupted");
-  await waitForStatus(api, session.id, "working");
-  await piLaunches(1);
-  const path = process.env["PATH"];
-
-  vi.stubEnv("PATH", "/nonexistent");
-  try {
-    await expect(
-      api.sessions.setView({ id: session.id, view: "terminal", size: SIZE }),
-    ).rejects.toMatchObject({ code: "AGENT_NOT_FOUND" });
-  } finally {
-    vi.stubEnv("PATH", path ?? "");
-  }
-  const stopped = (await sessionsOf(api)).find((each) => each.id === session.id);
-  expect(stopped).toMatchObject({
-    state: "stopped",
-    view: "terminal",
-    terminalId: null,
-    launchError: "pi is not on the server's PATH",
-  });
-  // `working` does not outlive its program, so nothing is left reporting it.
-  expect(stopped?.status).toBeNull();
-}, 20_000);
-
-test("a failed handoff into chat fails asynchronously and leaves the session stopped and settled", async () => {
-  const { api, task } = await addTask(server, "Terminal first");
-  const terminal = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
-  expect(terminal).toMatchObject({ view: "terminal", state: "running" });
-  const [terminalLaunch] = await piLaunches(1);
-  expect(terminalLaunch!.argv).not.toContain("--mode");
-
-  // `silent`: the child spawns and never answers a start-up command, so the ready deadline is what
-  // fails it — the asynchronous second-start failure, unlike the PATH case above.
-  vi.stubEnv("FAKE_PI_RPC", "silent");
-  const handed = await api.sessions.setView({ id: terminal.id, view: "chat", size: SIZE });
-  expect(handed).toMatchObject({ view: "chat", state: "running", terminalId: null });
-
-  await expect
-    .poll(async () => (await sessionsOf(api)).find((each) => each.id === terminal.id), {
-      timeout: 10_000,
-      message: "the failed chat frontend",
-    })
-    .toMatchObject({
-      state: "stopped",
-      view: "chat",
-      launchError: expect.stringContaining("did not answer"),
-    });
-  const failed = (await sessionsOf(api)).find((each) => each.id === terminal.id);
-  // A stopped session must not keep the task in "working" through a stale status.
-  expect(failed?.status?.state).not.toBe("working");
-  expect(processExists(terminalLaunch!.pid)).toBe(false);
-  expect(await agents.launches()).toHaveLength(2);
-  expect(existsSync(overlapMarker(terminal.agentSessionId!))).toBe(false);
-});
-
-test("a pi that never answers abort cannot hold the session queue: handoff then queued stop both finish", async () => {
-  vi.stubEnv("FAKE_PI_RPC", "stuck-abort");
-  const { api, session } = await chatTask("Ignored abort");
-  const [chatLaunch] = await piLaunches(1);
-  await waitForStatus(api, session.id, "working");
-
-  // Both issued in one tick: the stop queues behind the handoff, as a user's `prefix x` would.
-  // The 15 s deadline is what proves the queue is not parked; the measured latency for this child
-  // is one grace (441 ms with `exitGraceMs: 400`, measured in review), not the deadline.
-  const handed = within(
-    api.sessions.setView({ id: session.id, view: "terminal", size: SIZE }),
-    "the handoff to a pi that ignores abort",
-  );
-  const stopped = within(api.sessions.stop({ id: session.id }), "the queued stop");
-  await expect(handed).resolves.toMatchObject({ view: "terminal" });
-  await expect(stopped).resolves.toMatchObject({ state: "stopped" });
-  // The queued stop may close the terminal before its fake even logs its launch, so the count is
-  // not the claim here: both calls finished, the session settled, and no frontend overlapped.
-  expect((await sessionsOf(api)).find((each) => each.id === session.id)?.state).toBe("stopped");
-  expect(processExists(chatLaunch!.pid)).toBe(false);
-  expect(existsSync(overlapMarker(session.agentSessionId!))).toBe(false);
-}, 20_000);
-
-test("a handoff to a pi that never answers abort does not block the server's shutdown", async () => {
-  vi.stubEnv("FAKE_PI_RPC", "stuck-abort");
-  const { api, session } = await chatTask("Ignored abort again");
-  await waitForStatus(api, session.id, "working");
-  // The handoff is in flight (its abort is the only thing that could park the queue) when the
-  // server is asked to shut down; the RPC itself may die with the socket, so only restart's own
-  // completion is asserted. The fake marks the abort it is ignoring, which is the moment to ask.
-  const handed = api.sessions
-    .setView({ id: session.id, view: "terminal", size: SIZE })
-    .catch(() => undefined);
-  const abortSeen = join(agents.piRpcHome, `${session.agentSessionId!}.abort-seen`);
-  await expect
-    .poll(() => existsSync(abortSeen), { timeout: 10_000, message: "the ignored abort" })
-    .toBe(true);
-  await within(server.restart(), "the server restart behind a stuck handoff");
-  await handed;
-  // The handoff completed before the shutdown, so the restore opens the view it recorded.
-  const restarted = await server.rpc();
-  await expect
-    .poll(async () => (await sessionsOf(restarted)).find((each) => each.id === session.id)?.view, {
-      timeout: 10_000,
-      message: "the restored view",
-    })
-    .toBe("terminal");
 }, 20_000);
 
 test("a chat task's native model reaches pi's RPC argv, not just the terminal's", async () => {

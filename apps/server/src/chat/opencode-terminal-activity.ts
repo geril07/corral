@@ -56,16 +56,15 @@ export class OpenCodeTerminalActivity {
     void this.#listen();
   }
 
-  get status(): StatusReport | null {
-    return this.#status;
-  }
-
   close(): void {
     this.#lifetime.abort();
     clearTimeout(this.#retry);
   }
 
-  /** The menu uses the last observation; a write must ask the native server again. */
+  /**
+   * Forces a fresh read: a write must not act on the last observation, which the stream may already
+   * have outdated.
+   */
   confirm(): Promise<StatusReport | null> {
     this.#version++;
     return this.#refresh();

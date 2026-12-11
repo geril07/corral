@@ -18,7 +18,6 @@ function driver(kind: "pi" | "claude"): ChatDriverCapabilities {
     approvals: true,
     modelSwitch: kind === "pi",
     reasoningLevels: kind === "pi",
-    terminalView: "handoff-only",
   };
 }
 

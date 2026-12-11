@@ -102,7 +102,7 @@ export function readPiJournal(
 
 /**
  * The fake pi's overlap marker for one agent session id: written only if a second frontend started
- * while the previous one was still alive. A handoff must never leave one behind.
+ * while the previous one was still alive. A launch must never leave one behind.
  */
 export function readPiOverlap(
   stateDir: string,

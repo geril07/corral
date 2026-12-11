@@ -44,7 +44,6 @@ import {
   ChatUnavailableError,
   ChatVariantUnconfirmedError,
   ChatVariantUnsupportedError,
-  OpenCodeInterlockError,
   messageOf,
   type ChatSubject,
 } from "./chat-errors.ts";
@@ -101,8 +100,6 @@ interface TurnControl {
   /** The agent and profile a thinking level is remembered under; fixed for the session. */
   scope: ChatChoiceScope;
   selection: ChatModelSelection | null;
-  /** Increments when a client explicitly chooses; a handoff does not drop a choice made during it. */
-  selectionRevision: number;
   /** The part of `selection` the live driver has not confirmed; never persisted. */
   selectionIssue: ChatSelectionIssue | null;
   queue: ChatQueuedMessage[];
@@ -132,25 +129,12 @@ interface TurnControl {
   initialModel: string | null;
   initialProvider: string | null;
   expectedModel: ChatModelRef | undefined;
-  terminalLive: boolean | (() => boolean);
   server: ChatLaunchRequest["server"];
-  sharedTerminal: boolean;
   orderedTurnBoundaries: boolean;
   recoveryQueued: boolean;
   recoveryAgain: boolean;
   /** The selection this launch already tried and failed to apply, so it is not retried in a loop. */
   failedSelection: string | null;
-  /**
-   * A terminal-to-chat attach holds later sends and queued work until the native session's current
-   * model has been read and any pre-terminal choice has been dropped. It is never persisted.
-   */
-  handoffPending: boolean;
-  /**
-   * A reconciled handoff leaves the native model in charge until the user chooses one. Prompts and
-   * queued rows then carry no model or effort override, so an OpenCode variant is not rewritten
-   * merely because chat attached.
-   */
-  inheritNative: boolean;
   unsubscribe: () => void;
 }
 
@@ -181,7 +165,6 @@ interface DispatchAttempt {
 export class ChatService {
   readonly #drivers = new Map<string, ChatDriver>();
   readonly #turns = new Map<string, TurnControl>();
-  readonly #openCodeReservations = new Map<string, "terminal" | "dispatch">();
   readonly #unknownModelWrites = new Map<string, NonNullable<ChatLaunchRequest["server"]>>();
   readonly #mutations = new WeakMap<ChatDriver, SerialQueue>();
   /**
@@ -435,9 +418,6 @@ export class ChatService {
       cwd: request.cwd,
       env: request.env,
       how: request.how,
-      ...(request.existingConversation === undefined
-        ? {}
-        : { existingConversation: request.existingConversation }),
       prompt: request.prompt,
       sendInitialPrompt: (text) => this.#initialPrompt(sessionId, text),
       onSelectionApplied: (selection) => {
@@ -452,7 +432,6 @@ export class ChatService {
       ...(request.expectedModel === undefined ? {} : { expectedModel: request.expectedModel }),
       agentSessionId: request.agentSessionId,
       ...(request.server === undefined ? {} : { server: request.server }),
-      ...(request.terminalLive === undefined ? {} : { terminalLive: request.terminalLive }),
       writer,
       ...this.#timeouts,
       onStatus: (status) => request.onStatus(status),
@@ -507,103 +486,6 @@ export class ChatService {
   }
 
   /**
-   * Waits until the live frontend has attached to its conversation; `launch` only spawns it.
-   * A frontend that exited before attaching is that launch's failure, with its own sentence.
-   */
-  async whenReady(sessionId: string): Promise<void> {
-    const driver = this.#drivers.get(sessionId);
-    if (driver === undefined)
-      throw new ChatLaunchError(
-        this.#lastExit.get(sessionId) ?? "the chat frontend stopped before it attached",
-      );
-    if (driver.whenReady === undefined) return;
-    try {
-      await driver.whenReady();
-    } catch (error) {
-      throw new ChatLaunchError(messageOf(error));
-    }
-  }
-
-  /**
-   * Reconciles a terminal-to-chat attach with the native session it joins. The terminal may have
-   * changed the model while chat was not the shown view, so the live frontend re-reads the agent's
-   * current setting (not a catalog or an earlier assistant item). The pre-terminal choice is then
-   * dropped from both live and durable state, and later sends inherit the native session instead
-   * of writing the stale value. The queue keeps the selections its rows captured.
-   *
-   * The attach is blocked until this finishes: re-projection or a concurrent send must not apply
-   * the old choice while the authoritative read is in flight. `beforeCommit` runs after that read
-   * and before the choice is dropped, while the block is still held: the caller's last readiness
-   * check happens there, so work a terminal starts during the read refuses the handoff without
-   * clearing the saved choice. `retire` is the caller's irreversible act (closing the terminal)
-   * and starts in the same tick as the check that the frontend survived `beforeCommit`: an await
-   * between that check and retiring would leave a window where a dead frontend is still reported
-   * as a successful handoff. A frontend that dies once `retire` has begun can no longer undo the
-   * retirement, so the handoff rejects without persisting its success and the saved choice stays.
-   */
-  async reconcileHandoff(
-    sessionId: string,
-    options: {
-      beforeCommit?: (() => Promise<void>) | undefined;
-      retire?: (() => Promise<void>) | undefined;
-    } = {},
-  ): Promise<void> {
-    const driver = this.#drivers.get(sessionId);
-    if (driver === undefined || driver.closed)
-      throw new ChatUnavailableError("the chat frontend stopped before the handoff", "exited");
-    const control = this.#turns.get(sessionId);
-    if (control === undefined || control.driver !== driver)
-      throw new ChatUnavailableError("the chat frontend was replaced", "exited");
-    control.handoffPending = true;
-    const revision = control.selectionRevision;
-    try {
-      await this.#serialize(control, async () => {
-        try {
-          await driver.reconcileNativeSelection?.();
-        } catch {
-          // The driver reports an unreadable native session as `model: null`. A read that threw
-          // still means the old choice is not evidence, so it is dropped below either way.
-        }
-        // A frontend that vanished during the read never joined the conversation; a read failure
-        // on a live one is tolerated and simply leaves the native model unknown.
-        this.#requireLiveHandoffFrontend(sessionId, control, driver);
-        if (options.beforeCommit !== undefined) await options.beforeCommit();
-        // The check may wait on the terminal, so the frontend can die while it runs. Re-check and
-        // start retiring in the same tick: there is no await in between where a death could slip.
-        this.#requireLiveHandoffFrontend(sessionId, control, driver);
-        if (options.retire !== undefined) await options.retire();
-        // Retirement may already be irreversible, but a dead frontend is not a successful handoff:
-        // leaving the choice durable lets the caller report the failure without a false commit.
-        this.#requireLiveHandoffFrontend(sessionId, control, driver);
-        if (control.selectionRevision === revision) {
-          control.selection = null;
-          // A successful attach adopts the native state; a failed one never reaches here, so a
-          // choice that was live before the terminal stays durable instead of being lost.
-          this.#choices.clearSelection(sessionId);
-          this.cancelInitialSelection(sessionId);
-          control.selectionIssue = null;
-          control.failedSelection = null;
-        }
-        control.handoffPending = false;
-        control.inheritNative = true;
-        this.#publish(control);
-        if (!driver.closed) this.#scheduleDrive(control);
-      });
-    } catch (error) {
-      // A failed or replaced attach is the caller's to report: the commit above never ran, so the
-      // terminal and the saved choice stay as they were for its rollback.
-      if (this.#turns.get(sessionId) === control) control.handoffPending = false;
-      throw error;
-    }
-  }
-
-  /** The terminal cannot be retired while it is the only frontend that can answer a request. */
-  hasPendingTerminalRequests(sessionId: string): boolean {
-    const driver = this.#drivers.get(sessionId);
-    return driver?.pendingTerminalRequests === true;
-  }
-
-  /**
    * `chat.watch`: the snapshot and events of a session's frontend. A cursor below the timeline's
    * start — from the frontend this one replaced — is a hole, so the client gets a snapshot; that
    * holds for every watcher and across a server restart because the start is persisted.
@@ -617,12 +499,12 @@ export class ChatService {
   }
 
   /**
-   * Ends a working turn before its frontend is taken away, as a view handoff does: the driver is
+   * Ends a working turn before its frontend is taken away, as stop and restart do: the driver is
    * sent the abort (which cancels any dialog waiting for an answer) and the turn is given the same
    * grace a stop gives to report that it ended.
    *
    * Both waits are bounded, the abort itself included: an agent that is alive but never answers would
-   * otherwise park the handoff inside the session queue and keep `stop`, `restart`, `remove` and
+   * otherwise park the stop inside the session queue and keep `restart`, `remove` and
    * the server's shutdown queued behind it forever. The race and the poll share one deadline, so
    * this call costs at most one grace; the stop that follows then allows its own grace for the exit
    * before it kills the group, so a child that ignores both the abort and stdin EOF costs about two
@@ -655,32 +537,6 @@ export class ChatService {
     });
   }
 
-  reserveOpenCodeTerminal(sessionId: string, server: ChatLaunchRequest["server"]): () => void {
-    if (this.#openCodeReservations.has(sessionId))
-      throw new OpenCodeInterlockError("The session is dispatching a chat message.");
-    if (
-      this.#choices
-        .queue(sessionId)
-        .some(
-          (entry) =>
-            entry.status === "sending" ||
-            entry.status === "uncertain" ||
-            entry.status === "uncertain-idle",
-        )
-    )
-      throw new OpenCodeInterlockError("The delivery of a chat message is unknown.");
-    if (server !== undefined && this.#unknownModelWrites.get(sessionId) === server)
-      throw new OpenCodeInterlockError("The outcome of a model switch is unknown.");
-    this.#openCodeReservations.set(sessionId, "terminal");
-    return () => {
-      if (this.#openCodeReservations.get(sessionId) === "terminal") {
-        this.#openCodeReservations.delete(sessionId);
-        const control = this.#turns.get(sessionId);
-        if (control !== undefined && !control.driver.closed) this.#scheduleDrive(control);
-      }
-    };
-  }
-
   /**
    * A prompt starts on the session's selection, a steer uses the running turn unchanged, and a
    * follow-up is the server's queue. A prompt whose selection cannot be applied is refused: the
@@ -691,9 +547,6 @@ export class ChatService {
     if (mode === "follow-up") return this.#enqueue(subject, text);
     if (mode === "steer") {
       const driver = this.#frontend(subject);
-      // A steer is not a new turn, but it writes into the turn the handoff is about to retire.
-      if (this.#control(subject.sessionId, driver).handoffPending)
-        return Promise.reject(turnUnconfirmed());
       return Promise.resolve(driver.send(text, mode).id);
     }
     return this.#mutate(subject, async (driver) => {
@@ -714,13 +567,7 @@ export class ChatService {
         const head = control.queue.find((entry) => entry.status === "queued");
         if (head !== undefined) await this.#runQueued(control, head);
       }
-      // The shared terminal is ignored only for a prompt with no Corral choice to apply: a choice
-      // cannot be written under the terminal's own model and must not fall back to the default.
-      if (
-        mode === "prompt" &&
-        (this.#blocked(control, { ignoreSharedTerminal: control.selection === null }) ||
-          driver.state.turn === "working")
-      )
+      if (mode === "prompt" && (this.#blocked(control) || driver.state.turn === "working"))
         throw turnUnconfirmed();
       if (mode === "prompt" && control.queue.some((entry) => entry.status === "queued"))
         throw turnUnconfirmed();
@@ -743,18 +590,13 @@ export class ChatService {
             this.#recordVariantRefusal(control, text, issue.variant, issue.reason);
           throw issueError(issue);
         }
-        if (
-          this.#blocked(control, { ignoreSharedTerminal: control.selection === null }) ||
-          driver.timeline.state.turn === "working"
-        )
+        if (this.#blocked(control) || driver.timeline.state.turn === "working")
           throw turnUnconfirmed();
       }
       if (mode !== "prompt") return driver.send(text, mode).id;
-      // A prompt let through under a live shared terminal runs on the native model; capturing the
-      // driver's current state would send it back as Corral's own override.
-      const nativeOnly =
-        control.selection === null &&
-        (control.scope.kind === "opencode" || this.#sharedTerminalAttached(control));
+      // A prompt with no Corral choice runs on the native model; capturing the driver's current
+      // state would send it back as Corral's own override.
+      const nativeOnly = control.selection === null && control.scope.kind === "opencode";
       const entry = this.#createEntry(control, text, nativeOnly ? { selection: null } : {});
       return this.#dispatch(control, entry);
     });
@@ -863,7 +705,6 @@ export class ChatService {
       if (control.selection === null || selectionKey(control.selection) !== selectionKey(selection))
         control.selectionIssue = null;
       control.selection = selection;
-      control.selectionRevision += 1;
       control.failedSelection = null;
       this.#choices.setSelection(subject.sessionId, selection);
       this.#publish(control);
@@ -916,7 +757,6 @@ export class ChatService {
       if (control.selection === null || selectionKey(control.selection) !== selectionKey(selection))
         control.selectionIssue = null;
       control.selection = selection;
-      control.selectionRevision += 1;
       control.failedSelection = null;
       this.#choices.setSelection(subject.sessionId, selection);
       this.#publish(control);
@@ -964,12 +804,7 @@ export class ChatService {
       driver,
       sessionId: request.sessionId,
       scope: { kind: request.kind, profileId: request.profileId ?? null },
-      // A handoff attaches to a conversation another frontend has been driving; its native model
-      // is the authority, not the choice saved before the terminal. Queue rows keep their own
-      // captured selections and are not touched.
-      selection:
-        request.existingConversation === true ? null : this.#choices.selection(request.sessionId),
-      selectionRevision: 0,
+      selection: this.#choices.selection(request.sessionId),
       selectionIssue: null,
       queue,
       ready: false,
@@ -986,17 +821,11 @@ export class ChatService {
       initialModel: request.model,
       initialProvider: request.provider,
       expectedModel: request.expectedModel,
-      terminalLive: request.terminalLive ?? false,
       server: request.server,
-      sharedTerminal:
-        this.#registry[request.kind]?.capabilities.terminalView === "both-live" &&
-        this.#registry[request.kind]?.capabilities.modelSwitch === true,
       orderedTurnBoundaries: this.#registry[request.kind]?.orderedTurnBoundaries === true,
       recoveryQueued: false,
       recoveryAgain: false,
       failedSelection: null,
-      handoffPending: request.existingConversation === true,
-      inheritNative: false,
       unsubscribe: () => undefined,
     };
     this.#turns.set(request.sessionId, control);
@@ -1015,15 +844,6 @@ export class ChatService {
     if (control === undefined || control.driver !== driver)
       throw new ChatUnavailableError("the chat frontend was replaced", "exited");
     return control;
-  }
-
-  /**
-   * A handoff commits only while the frontend it reconciled is still the session's live driver: a
-   * replacement or exit invalidates the conversation and the model it just read.
-   */
-  #requireLiveHandoffFrontend(sessionId: string, control: TurnControl, driver: ChatDriver): void {
-    if (this.#turns.get(sessionId) !== control || driver.closed)
-      throw new ChatUnavailableError("the chat frontend was replaced", "exited");
   }
 
   /**
@@ -1106,11 +926,6 @@ export class ChatService {
         control.driveAgain = false;
         this.#scheduleDrive(control);
       });
-  }
-
-  terminalExited(sessionId: string): void {
-    const control = this.#turns.get(sessionId);
-    if (control !== undefined && !control.driver.closed) this.#scheduleDrive(control);
   }
 
   /** The same serial queue as a client mutation, so a boundary cannot race a send or a choice. */
@@ -1231,24 +1046,7 @@ export class ChatService {
 
   #dispatch(control: TurnControl, entry: ChatQueuedMessage): string {
     const driver = control.driver;
-    const reserved = control.scope.kind === "opencode";
-    if (reserved) {
-      if (this.#openCodeReservations.has(control.sessionId)) throw turnUnconfirmed();
-      this.#openCodeReservations.set(control.sessionId, "dispatch");
-    }
-    const release = () => {
-      if (reserved && this.#openCodeReservations.get(control.sessionId) === "dispatch") {
-        this.#openCodeReservations.delete(control.sessionId);
-        const current = this.#turns.get(control.sessionId);
-        if (current !== undefined && !current.driver.closed) this.#scheduleDrive(current);
-      }
-    };
-    try {
-      this.#setQueueStatus(control, entry.id, "sending");
-    } catch (error) {
-      release();
-      throw error;
-    }
+    this.#setQueueStatus(control, entry.id, "sending");
     const attempt: DispatchAttempt = {
       id: entry.id,
       token: ++control.attemptToken,
@@ -1265,7 +1063,6 @@ export class ChatService {
     try {
       receipt = driver.send(entry.text, "prompt", entry.selection);
     } catch (error) {
-      release();
       this.#settleAttempt(control, attempt);
       this.#setQueueStatus(control, entry.id, "undelivered");
       this.#surfaceQueued(control, entry.id, `the message could not be sent: ${messageOf(error)}`);
@@ -1296,34 +1093,26 @@ export class ChatService {
     // Waiting here would prevent a steer or a later selection from reaching the service.
     void receipt.outcome.then(
       (failure) => {
-        try {
-          if (
-            failure instanceof ChatRefusalError &&
-            this.#turns.get(control.sessionId) !== control &&
-            this.#choices
-              .queue(control.sessionId)
-              .some((candidate) => candidate.id === attempt.id && candidate.status === "uncertain")
-          ) {
-            const current = this.#turns.get(control.sessionId);
-            if (current === undefined)
-              this.#choices.setQueueStatus(control.sessionId, attempt.id, "undelivered");
-            else this.#setQueueStatus(current, attempt.id, "undelivered");
-          }
-          this.#queuedOutcome(control, attempt, failure);
-        } finally {
-          release();
+        if (
+          failure instanceof ChatRefusalError &&
+          this.#turns.get(control.sessionId) !== control &&
+          this.#choices
+            .queue(control.sessionId)
+            .some((candidate) => candidate.id === attempt.id && candidate.status === "uncertain")
+        ) {
+          const current = this.#turns.get(control.sessionId);
+          if (current === undefined)
+            this.#choices.setQueueStatus(control.sessionId, attempt.id, "undelivered");
+          else this.#setQueueStatus(current, attempt.id, "undelivered");
         }
+        this.#queuedOutcome(control, attempt, failure);
       },
       (error: unknown) => {
-        try {
-          this.#queuedOutcome(
-            control,
-            attempt,
-            error instanceof Error ? error : new Error("The message outcome is unknown."),
-          );
-        } finally {
-          release();
-        }
+        this.#queuedOutcome(
+          control,
+          attempt,
+          error instanceof Error ? error : new Error("The message outcome is unknown."),
+        );
       },
     );
     return receipt.id;
@@ -1381,28 +1170,13 @@ export class ChatService {
     if (status === "undelivered" && !control.driver.closed) this.#scheduleDrive(control);
   }
 
-  /**
-   * A terminal sharing the agent is a second writer on the same conversation; it may have chosen
-   * its own model or effort. A prompt carrying a Corral choice cannot apply it there, and the
-   * agent's default is not that choice. A prompt without one keeps the old shared path.
-   */
-  #sharedTerminalAttached(control: TurnControl): boolean {
-    if (!control.sharedTerminal) return false;
-    return typeof control.terminalLive === "function"
-      ? control.terminalLive()
-      : control.terminalLive;
-  }
-
-  #blocked(control: TurnControl, options: { ignoreSharedTerminal?: boolean } = {}): boolean {
+  #blocked(control: TurnControl): boolean {
     return (
-      control.handoffPending ||
       control.initialPending ||
       control.attempt !== null ||
-      (!options.ignoreSharedTerminal && this.#sharedTerminalAttached(control)) ||
       (control.scope.kind === "opencode" &&
-        (this.#openCodeReservations.has(control.sessionId) ||
-          (control.server !== undefined &&
-            this.#unknownModelWrites.get(control.sessionId) === control.server))) ||
+        control.server !== undefined &&
+        this.#unknownModelWrites.get(control.sessionId) === control.server) ||
       control.queue.some(
         (entry) =>
           entry.status === "uncertain" ||
@@ -1414,12 +1188,10 @@ export class ChatService {
 
   /**
    * What a new prompt or queued row captures: the session's explicit choice, or the model the live
-   * frontend confirmed. After a handoff the native session is in charge, so no override is captured
-   * until the user chooses a model again.
+   * frontend confirmed.
    */
   #entrySelection(control: TurnControl): ChatModelSelection | null {
     if (control.selection !== null) return control.selection;
-    if (control.inheritNative) return null;
     return appliedSelection(control.driver);
   }
 
@@ -1485,8 +1257,7 @@ export class ChatService {
         return;
       }
       // Only a prompt this chat frontend already recorded is withheld. A resume alone is not
-      // evidence of delivery: a handoff from the terminal has no entry here, and the driver has
-      // reported the agent's own history empty, so the prompt never got through.
+      // evidence of delivery: no entry here means the prompt never got through.
       if (control.queue.some((entry) => entry.id === initialId(sessionId))) {
         this.#surfaceError(
           control,
@@ -1961,9 +1732,7 @@ export class ChatService {
       const agent = subject.kind === "shell" ? "a shell" : `the ${subject.kind} agent`;
       throw new ChatUnavailableError(`${agent} has no chat driver`, "no-driver");
     }
-    // A live frontend answers whatever view the session currently shows: a `both-live` driver's
-    // chat stays addressable while the main area shows its terminal (C1), and for a `handoff-only`
-    // driver the two views cannot both exist, so this changes nothing there.
+    // A live frontend answers for its session before the stored view is consulted.
     const driver = this.#drivers.get(subject.sessionId);
     if (driver !== undefined && !driver.closed) return driver;
     if (subject.view !== "chat")

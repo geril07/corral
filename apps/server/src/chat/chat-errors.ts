@@ -12,13 +12,6 @@ export class ChatUnavailableError extends Error {
   }
 }
 
-export class OpenCodeInterlockError extends ChatUnavailableError {
-  constructor(message: string) {
-    super(message, "turn-unconfirmed");
-    this.name = "OpenCodeInterlockError";
-  }
-}
-
 export class ChatVariantUnconfirmedError extends ChatUnavailableError {
   readonly variant: string;
 

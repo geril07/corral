@@ -815,8 +815,8 @@ export function piChatArgs(facts: ChatLaunchFacts): string[] {
 }
 
 /**
- * pi as one chat driver. Its terminal view is `handoff-only`: pi has no session-file lock, so a
- * chat frontend and a TUI on one session would corrupt the file.
+ * pi as one chat driver. pi has no session-file lock, so Corral never lets a chat frontend and a
+ * TUI share one session.
  * Its dialogs are the contract's user requests, its events carry status, and the model in effect
  * reports the thinking levels it takes.
  */
@@ -828,7 +828,6 @@ export const piChatDriver: ChatDriverRegistration = {
     approvals: true,
     modelSwitch: true,
     reasoningLevels: true,
-    terminalView: "handoff-only",
   },
   args: piChatArgs,
   create: (launch) => new PiDriver(launch),

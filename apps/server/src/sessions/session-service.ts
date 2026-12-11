@@ -12,7 +12,6 @@ import type {
   TerminalSize,
 } from "@corral/protocol/rpc";
 import { normalizeLabel } from "@corral/protocol/label";
-import { terminalToChatRefusal } from "@corral/protocol/session-view";
 import type { StatusReport } from "@corral/protocol/status-report";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
@@ -59,7 +58,6 @@ import {
   LaunchSpawnError,
   LaunchViewUnsupportedError,
   SessionNotFoundError,
-  SessionViewBusyError,
   ShellPromptError,
   TerminalCloseFailedError,
 } from "./errors.ts";
@@ -115,8 +113,8 @@ interface Live {
   /** The terminal leg's launch token: its OSC reports and the HTTP status report carry it. */
   statusToken: string;
   /**
-   * The chat leg's launch token. It is separate on purpose: a both-live session has two frontends,
-   * and opening the terminal must not rotate the identity the live chat driver reports with.
+   * The chat leg's launch token, kept apart from the terminal's so neither leg's reports can be
+   * read as the other's.
    */
   chatStatusToken: string;
   /** Once this launch has had an HTTP report accepted, its OSC 7501 reports no longer change the status. */
@@ -157,7 +155,6 @@ export class SessionService {
   readonly #tasks: TaskStore;
   readonly #terminals: TerminalRegistry;
   readonly #chat: ChatService;
-  readonly #beforeOpenCodeTerminal: ((sessionId: string) => Promise<void>) | undefined;
   readonly #live = new Map<string, Live>();
   readonly #statusUrl: (sessionId: string) => string;
   readonly #tuiIdentityUrl: (sessionId: string) => string;
@@ -198,8 +195,6 @@ export class SessionService {
     terminals: TerminalRegistry;
     /** The chat frontends; a `view: "chat"` session launches here instead of a PTY. */
     chat: ChatService;
-    /** Test barrier after the terminal reservation, before the launch begins. */
-    beforeOpenCodeTerminal?: (sessionId: string) => Promise<void>;
     /** Where an agent of this session POSTs its status; resolved at launch, when the server is listening. */
     statusUrl: (sessionId: string) => string;
     /** Where this launch's TUI plugin reports its active route; resolved at launch. */
@@ -226,7 +221,6 @@ export class SessionService {
     this.#taskEvents = options.taskEvents;
     this.#terminals = options.terminals;
     this.#chat = options.chat;
-    this.#beforeOpenCodeTerminal = options.beforeOpenCodeTerminal;
     this.#statusUrl = options.statusUrl;
     this.#tuiIdentityUrl = options.tuiIdentityUrl;
     this.#openCode = options.openCode;
@@ -522,8 +516,6 @@ export class SessionService {
     return this.#queue.run(async () => {
       const stored = this.#stored(id);
       if (stored.state === "running") throw new AlreadyRunningError(id);
-      if (stored.kind === "opencode" && stored.view === "terminal")
-        this.#chat.reserveOpenCodeTerminal(id, this.#openCodeServers.address)();
       // Starting work in a settled task is new work: the task becomes active before the restart,
       // so no client keeps the session it is watching marked as shelved.
       this.#activate(stored.taskId);
@@ -567,176 +559,12 @@ export class SessionService {
     if (this.#tasks.get(taskId)?.state === "settled") this.#taskEvents.taskActivated(taskId);
   }
 
-  /**
-   * Changes the session's view without recreating its row. Both-live drivers attach the other
-   * frontend to the same agent server; switching to chat waits for that attach and then retires an
-   * idle terminal leg, while switching back opens a fresh terminal client on the same conversation.
-   * Handoff-only drivers stop the previous frontend before starting the next on the same agent
-   * session id.
-   *
-   * During a handoff from chat, a working turn is aborted first so the transcript settles before exit.
-   * The conversation is the agent's, so history survives the frontend; in-flight output and pending
-   * requests do not, which is what the confirmation in the client says. A handoff whose second
-   * start fails leaves the session `stopped` (and settled, so a dead session does not keep its task
-   * in "working") in the target view with the launch error, so `restart` (or `setView` back) is the
-   * retry; a stopped session only records the view its next start opens in. A running session
-   * switches views like any other, whatever its task's shelf state: settling is metadata, so it
-   * never blocks a frontend that is already live.
-   *
-   * Asking for the view the session already has touches nothing: two windows on one session, or a
-   * second `prefix v` before the first one's answer arrives, would otherwise kill and respawn a
-   * perfectly good frontend.
-   */
-  setView(id: string, view: SessionView, size: TerminalSize): Promise<Session> {
-    return this.#queue.run(async () => {
-      const stored = this.#stored(id);
-      const target = this.#viewFor(stored.kind, view);
-      if (stored.view === target) return this.#withTerminal(stored);
-      await this.#requireViewSwitchAvailable(stored, target);
-      if (stored.state === "running" && this.#bothLive(stored.kind)) {
-        // This agent's two frontends are clients of one server, so a view can be added beside the
-        // live one. The session keeps one tab; the stored view says which frontend the main area
-        // shows. A chat attach retires an idle terminal once it has joined the same conversation;
-        // the terminal view is then a fresh client, not the retired PTY.
-        const chatWasLive = this.#live.get(id)?.chat ?? false;
-        const terminalWasAlive = this.#terminalAlive(id);
-        const attached = target === "chat" ? chatWasLive : terminalWasAlive;
-        try {
-          if (!attached) {
-            await this.#launch(
-              { ...stored, view: target },
-              size,
-              "resume",
-              // A switch attaches to a conversation the other view already opened; the task prompt
-              // belongs to the start that began it and must not be handed over again.
-              null,
-              undefined,
-              // Chat's own readiness is what proves it joined the terminal's conversation before
-              // that terminal may be retired.
-              target === "chat",
-            );
-          }
-          if (target === "chat") await this.#chat.whenReady(id);
-        } catch (error) {
-          if (target === "chat" && !chatWasLive) await this.#rollbackChatAttach(id);
-          const failure =
-            error instanceof ChatLaunchError
-              ? new LaunchSpawnError(stored.kind, error.message)
-              : error;
-          const reason = launchFailureReason(failure);
-          this.#launchErrors.set(id, reason);
-          console.error(
-            `corral-server: could not open the ${target} view of session ${stored.id} (${stored.kind}): ${reason}`,
-            launchDiagnostic(failure),
-          );
-          throw failure;
-        }
-        if (target === "chat" && terminalWasAlive) {
-          // A terminal can report new work while the other frontend is attaching.
-          try {
-            await this.#requireViewSwitchAvailable(stored, target);
-          } catch (error) {
-            if (!chatWasLive) await this.#rollbackChatAttach(id);
-            throw error;
-          }
-        }
-        if (target === "chat") {
-          // The native conversation may have changed model while the terminal was shown. Read it
-          // before anything can drain or send on the choice stored before the handoff. The final
-          // readiness check and the retirement run inside that serialized window: a terminal that
-          // starts work during the read refuses the handoff before its saved choice is dropped.
-          // They stay separate callbacks so chat re-checks its frontend after the awaited check
-          // and retires in the same tick, rather than closing a PTY on behalf of a dead driver.
-          try {
-            await this.#chat.reconcileHandoff(id, {
-              beforeCommit: terminalWasAlive
-                ? async () => {
-                    await this.#requireViewSwitchAvailable(stored, target);
-                  }
-                : undefined,
-              retire: terminalWasAlive
-                ? async () => {
-                    await this.#retireTerminal(id);
-                  }
-                : undefined,
-            });
-          } catch (error) {
-            if (!chatWasLive) await this.#rollbackChatAttach(id);
-            throw error;
-          }
-        }
-        this.#store.setView(id, target);
-        const activity = this.#live.get(id)?.openCodeActivity;
-        if (target === "terminal" && activity !== undefined)
-          this.#setOpenCodeTerminalStatus(id, activity.status);
-        this.#changes.notify();
-        return this.#withTerminal(this.#stored(id));
-      }
-      if (stored.state === "running") {
-        const prompt = this.#taskPrompt(stored) ?? null;
-        if (stored.view === "chat") await this.#chat.abortWorking(id);
-        await this.#halt(id);
-        try {
-          await this.#launch({ ...stored, view: target }, size, "resume", prompt);
-        } catch (error) {
-          const reason = launchFailureReason(error);
-          this.#store.setView(id, target);
-          this.#launchErrors.set(id, reason);
-          // The second frontend never started, so what the first one reported no longer holds:
-          // a `working` status on a stopped session would keep its task in "Working" forever.
-          this.#settle(id);
-          this.#changes.notify();
-          console.error(
-            `corral-server: could not hand session ${stored.id} over to ${target} (${stored.kind}): ${reason}`,
-            launchDiagnostic(error),
-          );
-          throw error;
-        }
-      }
-      this.#store.setView(id, target);
-      this.#changes.notify();
-      return this.#withTerminal(this.#stored(id));
-    });
-  }
-
-  async #requireViewSwitchAvailable(stored: StoredSession, target: SessionView): Promise<void> {
-    if (target !== "chat" || !this.#terminalAlive(stored.id)) return;
-    const activity = this.#live.get(stored.id)?.openCodeActivity;
-    const observed = activity === undefined ? undefined : await activity.confirm();
-    if (!this.#terminalAlive(stored.id)) return;
-    const report = this.#chat.hasPendingTerminalRequests(stored.id)
-      ? ({ state: "blocked" } as const)
-      : observed;
-    const reason = terminalToChatRefusal({
-      view: stored.view,
-      state: stored.state,
-      status: report
-        ? statusFromReport(report, Date.now())
-        : (this.#statuses.get(stored.id) ?? null),
-      ...(observed === null ? { terminalActivityUnconfirmed: true } : {}),
-    });
-    if (reason !== undefined) throw new SessionViewBusyError(reason);
-    // Structured chat resumes the conversation Corral stored. The TUI can be showing another one
-    // after /resume, and retiring that PTY would hand chat to a conversation the user left.
-    if (stored.kind === "opencode") {
-      const terminalTarget = this.terminalChatTarget(stored.id);
-      if (
-        stored.agentSessionId === null ||
-        terminalTarget?.kind !== "available" ||
-        terminalTarget.conversationId !== stored.agentSessionId
-      )
-        throw new SessionViewBusyError(
-          "The terminal is showing a different conversation, or its route is not confirmed. Continue in the terminal.",
-        );
-    }
-  }
-
   stop(id: string): Promise<Session> {
     return this.#queue.run(async () => {
       const stored = this.#stored(id);
       // A turn that is still running is aborted before the frontend goes, so the agent records
-      // the aborted turn it already wrote instead of losing it to an exit. Bounded like a
-      // handoff's abort; the stop itself is what removes the frontend.
+      // the aborted turn it already wrote instead of losing it to an exit. Bounded, so a child
+      // that ignores the abort cannot park the queue; the stop itself removes the frontend.
       await this.#chat.abortWorking(id);
       await this.#halt(id);
       if (stored.state === "running") this.#settle(id);
@@ -1017,9 +845,6 @@ export class SessionService {
       ...stored,
       terminalId: live?.terminalId ?? null,
       status: this.#statuses.get(stored.id) ?? null,
-      ...(stored.view === "terminal" && live?.openCodeActivity?.status === null
-        ? { terminalActivityUnconfirmed: true }
-        : {}),
       launchError: this.#launchErrors.get(stored.id) ?? null,
     };
   }
@@ -1054,14 +879,6 @@ export class SessionService {
 
   #agentEnabled(kind: AgentKind): boolean {
     return this.#config.state().config.agents[kind].enabled.value;
-  }
-
-  /** Whether this agent's chat driver declares both views live at once (C1's OpenCode). */
-  #bothLive(kind: SessionKind): boolean {
-    if (kind === "shell") return false;
-    return this.#chat
-      .capabilities()
-      .some((each) => each.kind === kind && each.terminalView === "both-live");
   }
 
   /**
@@ -1151,27 +968,6 @@ export class SessionService {
     how: "start" | "resume",
     prompt: string | null = null,
     privateLaunch?: PrivateLaunchSpec | null,
-    existingConversation = false,
-  ): Promise<void> {
-    const release =
-      stored.kind === "opencode" && stored.view === "terminal"
-        ? this.#chat.reserveOpenCodeTerminal(stored.id, this.#openCodeServers.address)
-        : undefined;
-    try {
-      if (release !== undefined) await this.#beforeOpenCodeTerminal?.(stored.id);
-      await this.#launchReserved(stored, size, how, prompt, privateLaunch, existingConversation);
-    } finally {
-      release?.();
-    }
-  }
-
-  async #launchReserved(
-    stored: StoredSession,
-    size: TerminalSize,
-    how: "start" | "resume",
-    prompt: string | null,
-    privateLaunch: PrivateLaunchSpec | null | undefined,
-    existingConversation: boolean,
   ): Promise<void> {
     const adapter = stored.kind === "shell" ? undefined : AGENTS[stored.kind];
     // node-pty does not throw for a missing cwd: the child prints `chdir(2) failed` and exits 1.
@@ -1213,7 +1009,6 @@ export class SessionService {
         resumable,
         prompt,
         sensitiveValues,
-        existingConversation,
       );
       return;
     }
@@ -1397,21 +1192,12 @@ export class SessionService {
     resume: boolean,
     prompt: string | null,
     sensitiveValues: readonly string[],
-    existingConversation: boolean,
   ): Promise<void> {
     const command = spec.command;
     env["CORRAL_STATUS_URL"] = this.#statusUrl(stored.id);
     env["CORRAL_STATUS_TOKEN"] = statusToken;
     if (!isExecutable(command, env["PATH"])) throw new AgentNotFoundError(command);
     const previous = this.#live.get(stored.id);
-    if (kind === "opencode" && previous?.standaloneOpenCode) {
-      // That terminal writes the same conversation through a server of its own; a second server
-      // here would be a second writer. Stopping the session drops the flag, and the next start
-      // tries the shared server again.
-      throw new ChatLaunchError(
-        "this session runs on OpenCode's own private server; stop it and start it again to open chat",
-      );
-    }
     const owner = openCodeOwner("chat", stored.id);
     let server: { url: string; password: string } | undefined;
     try {
@@ -1456,23 +1242,11 @@ export class SessionService {
         agentSessionId: stored.agentSessionId,
         // The decision `#launch` already made for this launch, shared with the terminal leg.
         how: resume ? "resume" : "start",
-        // A handoff attaches to the conversation the other view already opened; the driver refuses
-        // rather than starting a new one, which would discard that conversation.
-        ...(existingConversation ? { existingConversation: true } : {}),
         prompt,
         ...(server === undefined ? {} : { server }),
-        // A live terminal leg can answer a request this chat driver does not render (a permissions
-        // prompt or an elicitation); a chat-only session has nobody else, so the driver refuses it
-        // visibly instead of leaving the turn waiting. Asked per request: the terminal may `/quit`
-        // after this launch, and a dead one must not swallow the refusal.
-        terminalLive: () => this.#terminalAlive(stored.id),
         onStatus: (status) => {
           const current = this.#live.get(stored.id);
-          if (
-            current?.chat &&
-            current.chatStatusToken === statusToken &&
-            (current.openCodeActivity === undefined || this.#store.get(stored.id)?.view === "chat")
-          )
+          if (current?.chat && current.chatStatusToken === statusToken)
             this.#setStatus(stored.id, status);
         },
         onExit: (reason) => {
@@ -1520,12 +1294,10 @@ export class SessionService {
         // The terminal keeps its place in the registry and this session's id: an exited terminal
         // is still listed until it is closed or the session starts again.
         await this.#openCodeServers.release(openCodeOwner("terminal", sessionId));
-        if (live.chat && !this.#terminalAlive(sessionId)) this.#chat.terminalExited(sessionId);
       } else {
         live.chat = false;
         await this.#openCodeServers.release(openCodeOwner("chat", sessionId));
       }
-      // A both-live session keeps its other frontend; only the last leg ending settles it.
       if (!live.chat && !this.#terminalAlive(sessionId)) {
         if (live.terminalId === null) this.#live.delete(sessionId);
         this.#settle(sessionId);
@@ -1565,36 +1337,6 @@ export class SessionService {
       );
       this.#store.setState(stored.id, "stopped");
     }
-  }
-
-  /**
-   * Releases only the chat frontend this request attached. The terminal it was meant to replace
-   * stays as it was, with its PTY, activity observer and owners intact.
-   */
-  async #rollbackChatAttach(id: string): Promise<void> {
-    await this.#chat.stop(id);
-    await this.#openCodeServers.release(openCodeOwner("chat", id));
-    const live = this.#live.get(id);
-    if (live !== undefined) live.chat = false;
-  }
-
-  /**
-   * Retires the terminal leg after chat has joined the same conversation: the PTY, the observer
-   * that reports its activity and that leg's server ownership. The session row and the native
-   * conversation stay. `terminalId` is cleared before the close, so a delayed exit report from
-   * this PTY can never match — and act on — a terminal opened later.
-   */
-  async #retireTerminal(id: string): Promise<void> {
-    const live = this.#live.get(id);
-    const terminalId = live?.terminalId;
-    if (live === undefined || terminalId === null || terminalId === undefined) return;
-    live.terminalId = null;
-    live.openCodeActivity?.close();
-    live.openCodeActivity = undefined;
-    live.openCodeServer = undefined;
-    await this.#terminals.close(terminalId);
-    await this.#openCodeServers.release(openCodeOwner("terminal", id));
-    this.#tuiIdentityChanges.notify();
   }
 
   /** Kills the session's frontend, closes its terminal and ends the search for its id. */

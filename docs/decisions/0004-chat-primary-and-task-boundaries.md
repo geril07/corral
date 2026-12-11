@@ -42,9 +42,8 @@ Apply this boundary to workspaces and MCP:
 ## Consequences
 
 New agent-facing features default to the task layer or structured chat. Contributors and agents
-should not expand `terminal ↔ chat` parity when adding capabilities; existing dual-view mechanics in
-[Architecture](../architecture.md#terminal-and-chat) stay as currently implemented until explicitly
-changed.
+should not expand `terminal ↔ chat` parity when adding capabilities. The dual-view mechanics this
+decision left in place were removed by issue #410: `Session.view` is now fixed at creation.
 
 The exact MCP tool shape for worktree creation/attachment and task-level checkout UI are designed
 separately on top of these boundaries.

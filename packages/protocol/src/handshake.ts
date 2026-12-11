@@ -8,7 +8,7 @@ import { z } from "zod";
  * 29 is the final keybinding-related break: configuration ownership moved to raw `keys` overrides
  * and the protocol no longer carries `ActionId` or the client defaults.
  */
-export const PROTOCOL_VERSION = 30;
+export const PROTOCOL_VERSION = 31;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

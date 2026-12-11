@@ -1038,40 +1038,6 @@ test("a multibyte character split across SSE chunks stays whole", async () => {
   }
 });
 
-test("a chat handoff refuses a TUI that resumed another conversation", async () => {
-  const { api, session } = await openCodeSession();
-  const store = terminalChat(api, session.id);
-  const terminal = await server.attach(session.terminalId!);
-  try {
-    await identified(store);
-    const native = await fakeServer();
-    const other = "ses_handoffother00000000000";
-    await createNativeSession(native, other);
-    await seedNativeMessages(native, other, ["from the other conversation"]);
-    terminal.type(`resume ${other}\n`);
-    await untilStore(
-      store,
-      () => texts(store, "user-message").includes("from the other conversation"),
-      "the resumed conversation",
-    );
-    await expect(
-      api.sessions.setView({ id: session.id, view: "chat", size: SIZE }),
-    ).rejects.toMatchObject({
-      code: "BAD_REQUEST",
-      data: { message: expect.stringContaining("different conversation") },
-    });
-    const current = (await sessionsOf(api)).find((candidate) => candidate.id === session.id);
-    expect(current).toMatchObject({
-      view: "terminal",
-      terminalId: session.terminalId,
-      state: "running",
-    });
-  } finally {
-    terminal.close();
-    store.close();
-  }
-});
-
 test("the model and variant shown are the last confirmed values, and a new conversation inherits none", async () => {
   const { api, session } = await openCodeSession();
   const store = terminalChat(api, session.id);

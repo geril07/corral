@@ -151,46 +151,6 @@ test("a failed restart of a settled task leaves it active and the session stoppe
   expect(await launchesOf(agents, "pi", 1)).toHaveLength(1);
 });
 
-test("setView on a running session of a settled task opens the other view and starts nothing new", async () => {
-  const { api, task } = await addTask(server, "View switch");
-  const claude = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
-  await launchesOf(agents, "claude", 1);
-  await api.tasks.setState({ id: task.id, state: "settled" });
-
-  const changed = await api.sessions.setView({ id: claude.id, view: "chat", size: SIZE });
-
-  // A view switch is navigation, not new work: the shelf state and the agent conversation stay.
-  expect(changed).toMatchObject({
-    id: claude.id,
-    view: "chat",
-    state: "running",
-    agentSessionId: claude.agentSessionId,
-  });
-  expect(await taskStateOf(api, task.id)).toBe("settled");
-  expect(await launchesOf(agents, "claude", 2)).toHaveLength(2);
-  await api.sessions.stop({ id: claude.id });
-});
-
-test("setView on a stopped session of a settled task records the view and starts nothing", async () => {
-  const { api, task } = await addTask(server, "View only");
-  const claude = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
-  await launchesOf(agents, "claude", 1);
-  await api.sessions.stop({ id: claude.id });
-  await api.tasks.setState({ id: task.id, state: "settled" });
-
-  const changed = await api.sessions.setView({ id: claude.id, view: "chat", size: SIZE });
-
-  expect(changed).toMatchObject({
-    id: claude.id,
-    view: "chat",
-    state: "stopped",
-    terminalId: null,
-  });
-  expect(await taskStateOf(api, task.id)).toBe("settled");
-  expect(await api.terminals.list()).toEqual([]);
-  expect(await launchesOf(agents, "claude", 1)).toHaveLength(1);
-});
-
 test("setting the state a task already has does nothing", async () => {
   const { api, task } = await addTask(server, "Same");
   const pi = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });

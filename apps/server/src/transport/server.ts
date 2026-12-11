@@ -128,8 +128,6 @@ export function startServer(options: {
   modelCatalogTimeoutMs?: number;
   /** Test seam for Claude's SDK metadata probe; production uses the installed Agent SDK. */
   claudeSdk?: ClaudeSdk;
-  /** Test barrier for the reserved OpenCode terminal launch. */
-  beforeOpenCodeTerminal?: (sessionId: string) => Promise<void>;
   /** Test seam for `POST /auth/pair` rate limiting; production uses 10 attempts per 5 minutes. */
   pairRateLimit?: PairRateLimitOptions;
   /**
@@ -265,9 +263,6 @@ export function startServer(options: {
     tasks: taskStore,
     terminals,
     chat,
-    ...(options.beforeOpenCodeTerminal === undefined
-      ? {}
-      : { beforeOpenCodeTerminal: options.beforeOpenCodeTerminal }),
     statusUrl: (sessionId) => `${agentOrigin}${statusReportPath(sessionId)}`,
     tuiIdentityUrl: (sessionId) => `${agentOrigin}${tuiIdentityPath(sessionId)}`,
     openCode: OpenCodeIntegration.install(dataDir),

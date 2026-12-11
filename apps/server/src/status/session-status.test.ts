@@ -70,30 +70,6 @@ test("codex reports without waiting for a probe", async () => {
   await watcher.stop();
 });
 
-test("a busy handoff-only terminal is left running until its agent reports idle", async () => {
-  const { api, task, session, client, watcher } = await startAgent("pi");
-  await api.tasks.setState({ id: task.id, state: "settled" });
-  client.type(`osc ${reportBody({ state: "working" })}\n`);
-  await watcher.until((status) => status?.state === "working", "working");
-  const change = { id: session.id, view: "chat", size: SIZE } as const;
-
-  await expect(api.sessions.setView(change)).rejects.toMatchObject({ code: "BAD_REQUEST" });
-  expect(await sessionsOf(api)).toEqual([
-    expect.objectContaining({ view: "terminal", state: "running", terminalId: session.terminalId }),
-  ]);
-  expect(await launchesOf(agents, "pi", 1)).toHaveLength(1);
-
-  client.type(`osc ${reportBody({ state: "idle" })}\n`);
-  await watcher.until((status) => status?.state === "idle", "idle on the original terminal");
-  expect(await api.sessions.setView(change)).toMatchObject({
-    view: "chat",
-    state: "running",
-    agentSessionId: session.agentSessionId,
-    terminalId: null,
-  });
-  await watcher.stop();
-});
-
 test("a blocked subagent makes the session blocked with its kind and message; clearing it restores the root", async () => {
   const { client, watcher } = await startAgent("claude");
 

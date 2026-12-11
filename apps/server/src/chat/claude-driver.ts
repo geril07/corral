@@ -75,7 +75,7 @@ export const CLAUDE_SDK: ClaudeSdk = {
 };
 
 /**
- * One Claude Code chat session through the Claude Agent SDK, `handoff-only`.
+ * One Claude Code chat session through the Claude Agent SDK.
  *
  * The SDK runs the user's own `claude` (the launch's `command`, `agents.claude.command` or
  * `PATH`): `pathToClaudeCodeExecutable` names it, the version gate refuses an install below the
@@ -95,7 +95,7 @@ export const CLAUDE_SDK: ClaudeSdk = {
  * - `stop` closes the query (stdin EOF, the CLI exits in order), waits to the deadline, then kills
  *   the process group. The child is spawned through `spawnClaudeCodeProcess` so its pid can be
  *   recorded as the session's writer (`ChatWriterClaim`), which is what keeps a restarted server or
- *   a terminal handoff from starting a second writer.
+ *   another frontend from starting a second writer.
  *
  * The transcript stays the agent's: Corral stores no history and exposes no transcript.
  */
@@ -916,10 +916,7 @@ function claudeChatArgs(): string[] {
   return [];
 }
 
-/**
- * Claude Code as a chat driver. The SDK and the TUI cannot attach to one session at once, so
- * `prefix v` uses serial stop-and-start and the terminal leg is `claude --resume <id>`.
- */
+/** Claude Code as a chat driver; the SDK owns a session's conversation for its whole run. */
 export const claudeChatDriver: ChatDriverRegistration = {
   requiresPreparationSignal: true,
   capabilities: {
@@ -928,7 +925,6 @@ export const claudeChatDriver: ChatDriverRegistration = {
     approvals: true,
     modelSwitch: true,
     reasoningLevels: true,
-    terminalView: "handoff-only",
   },
   args: claudeChatArgs,
   create: (launch) => new ClaudeDriver(launch),

@@ -32,4 +32,3 @@ export {
 export { describeLaunchError } from "./launch-error.ts";
 export { compactLaunchLabel, launchFacts } from "./launch-summary.ts";
 export { StoppedSession } from "./stopped-session.tsx";
-export { SwitchViewDialog } from "./switch-view-dialog.tsx";

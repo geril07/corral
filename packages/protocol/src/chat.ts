@@ -452,16 +452,6 @@ export const ChatStreamMessage = z.discriminatedUnion("type", [
 export type ChatStreamMessage = z.infer<typeof ChatStreamMessage>;
 
 /**
- * How a terminal view can live next to chat, declared per driver
- * (architecture.md, **Terminal and chat**).
- * `both-live`: the terminal and the chat are two clients of one live agent (OpenCode);
- * `view-only-terminal`: chat works, and a terminal may watch but not write (none yet);
- * `handoff-only`: one writer at a time, so switching view stops the frontend (pi, Claude Code).
- */
-export const ChatTerminalView = z.enum(["both-live", "view-only-terminal", "handoff-only"]);
-export type ChatTerminalView = z.infer<typeof ChatTerminalView>;
-
-/**
  * One agent's chat driver and what it can do, as declared by the driver (protocol 10). It is data,
  * not a runtime question to the agent: the UI enables a control from it instead of offering one
  * that would be refused. `steer`/`followUp` are the two modes of `chat.send` while a turn runs: a
@@ -480,6 +470,5 @@ export const ChatDriverCapabilities = z.object({
   reasoningLevels: z.boolean(),
   /** Whether the model control is OpenCode's named variant or `Default`, not a thinking level. */
   variants: z.boolean().optional(),
-  terminalView: ChatTerminalView,
 });
 export type ChatDriverCapabilities = z.infer<typeof ChatDriverCapabilities>;

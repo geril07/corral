@@ -43,8 +43,8 @@ export function chatDriverFor(
 }
 
 /**
- * Asks `chat.capabilities` once per connection: the list is a build fact that changes within one
- * protocol version (B4's view handoff, B5's pickers), so a client asks again whenever the socket
+ * Asks `chat.capabilities` once per connection: the list is a build fact that changes between
+ * server builds (a driver lands, pickers are added), so a client asks again whenever the socket
  * comes back instead of caching it across servers. The answer is kept while disconnected, so a
  * reconnecting client does not lose an offer it already showed. A failure is reportable and
  * retryable on the same connection; it never removes an answer already received.

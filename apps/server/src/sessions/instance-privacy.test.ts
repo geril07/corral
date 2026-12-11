@@ -21,7 +21,6 @@ const failingPi: ChatDriverRegistration = {
     approvals: false,
     modelSwitch: false,
     reasoningLevels: false,
-    terminalView: "handoff-only",
   },
   args: () => [],
   create: (launch) => {

@@ -5,15 +5,7 @@ import { describeSessionState } from "@corral/client/session-state";
 import { sessionLabels } from "@corral/client/session-labels";
 import type { ActionId, ResolvedKeymap } from "@corral/client/resolve-keymap";
 import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
-import type {
-  AgentKind,
-  Session,
-  SessionView,
-  Task,
-  TerminalInfo,
-  TerminalSize,
-} from "@corral/protocol/rpc";
-import { terminalToChatRefusal } from "@corral/protocol/session-view";
+import type { AgentKind, Session, Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
 import {
   useCallback,
   useEffect,
@@ -25,7 +17,6 @@ import {
 } from "react";
 import { ADD_SESSION_SELECTOR, requestAreaFocus } from "../../common/focus/index.ts";
 import {
-  Button,
   DropdownMenuItem,
   firstFocusable,
   VisualIconButton,
@@ -48,19 +39,12 @@ import {
   type ChatTranscriptStore,
 } from "../chat/index.ts";
 import {
-  ACTION_LABELS,
   actionAvailability as availabilityOf,
   bindingOf,
   formatBinding,
   type ActionAvailability,
 } from "../keymap/index.ts";
-import {
-  CHAT_SUPPORT_CHECK_FAILED,
-  CHAT_SUPPORT_CHECK_PENDING,
-  describeLaunchError,
-  StoppedSession,
-  SwitchViewDialog,
-} from "../sessions/index.ts";
+import { describeLaunchError, StoppedSession } from "../sessions/index.ts";
 import { TerminalView } from "../terminal/index.ts";
 import { RenameDialog, type RenameTarget } from "../workspace/index.ts";
 import {
@@ -93,62 +77,10 @@ function terminalLabel(terminal: TerminalInfo): string {
   const folder = terminal.cwd.replace(/\/+$/, "").split("/").pop() || "/";
   return `${program} · ${folder}`;
 }
-type ViewOffer = { label: string } & (
-  | { target: SessionView; live: boolean; reason?: undefined; retry?: undefined }
-  | { target: SessionView; reason: string; retry?: undefined }
-  | { target?: undefined; reason: string; retry?: () => void }
-);
-
-/** The view `prefix v` offers this session, or the reason the action is unavailable. */
-function viewOffer(
-  session: Session,
-  drivers: readonly { kind: AgentKind; terminalView: string }[],
-  capabilitiesReady: boolean,
-  capabilitiesFailed: boolean,
-  retryCapabilities: () => void,
-  terminals: ReadonlyMap<string, TerminalInfo>,
-): ViewOffer {
-  const genericLabel = ACTION_LABELS["switch-view"];
-  if (session.kind === "shell")
-    return { label: genericLabel, reason: "A shell runs in a terminal only." };
-  if (!capabilitiesReady)
-    return capabilitiesFailed
-      ? {
-          label: genericLabel,
-          reason: CHAT_SUPPORT_CHECK_FAILED,
-          retry: retryCapabilities,
-        }
-      : { label: genericLabel, reason: CHAT_SUPPORT_CHECK_PENDING };
-  const driver = drivers.find((candidate) => candidate.kind === session.kind);
-  if (driver === undefined)
-    return {
-      label: genericLabel,
-      reason: `The ${session.kind} agent has no chat driver in this build.`,
-    };
-  const target = session.view === "chat" ? "terminal" : "chat";
-  const live = driver.terminalView === "both-live";
-  // This is the structured-chat handoff, not the terminal-backed presentation: the former hands
-  // off to a separate chat, the latter shows the running TUI's own conversation.
-  const label = target === "chat" ? "Continue in a separate chat" : "Terminal";
-  if (session.terminalId !== null && !terminals.get(session.terminalId)?.exit) {
-    const reason = terminalToChatRefusal(session);
-    if (reason !== undefined) return { label, target, reason };
-  }
-  return { label, target, live };
-}
 
 type DialogOrigin = "menu" | "key";
 
 type DialogState =
-  | {
-      kind: "switch-view";
-      session: Session;
-      target: SessionView;
-      working: boolean;
-      waiting: boolean;
-      closingTerminal: boolean;
-      origin: DialogOrigin;
-    }
   | { kind: "chat-model"; session: Session }
   | { kind: "chat-reasoning"; session: Session }
   | { kind: "rename"; target: RenameTarget; origin: DialogOrigin };
@@ -217,7 +149,6 @@ export function useTaskWorkspace({
     modelRefresh?: boolean | undefined;
     reasoningLevels: boolean;
     variants?: boolean | undefined;
-    terminalView: string;
   }[];
   capabilitiesReady: boolean;
   /** The latest capabilities question failed; `drivers` may then be an earlier answer. */
@@ -243,8 +174,9 @@ export function useTaskWorkspace({
     [change],
   );
   const chatDrafts = useChatDrafts();
-  // A presentation choice, not `Session.view`: the terminal keeps running and `setView` never
-  // sees this. Keyed by session id so switching tabs or opening Settings does not stop the TUI.
+  // A presentation choice, not the session's record: the terminal keeps running while the overlay
+  // shows its conversation. Keyed by session id so switching tabs or opening Settings does not stop
+  // the TUI.
   const [terminalChats, setTerminalChats] = useState<ReadonlySet<string>>(() => new Set());
   // Send attempts outlive the mounted composer and a reload: the recovery store persists them
   // beside drafts from a previous conversation binding.
@@ -284,31 +216,13 @@ export function useTaskWorkspace({
     [],
   );
   const [failureState, setFailureState] = useState<
-    | {
-        taskId: string | undefined;
-        message: string;
-        /** A local recovery for the refused action, never a switch on its own. */
-        retry?: (() => void) | undefined;
-      }
-    | undefined
+    { taskId: string | undefined; message: string } | undefined
   >();
   const taskFailure = failureState?.taskId === taskId ? failureState : undefined;
-  const failure =
-    taskFailure?.retry === undefined
-      ? taskFailure?.message
-      : capabilitiesReady
-        ? undefined
-        : capabilitiesFailed
-          ? taskFailure.message
-          : CHAT_SUPPORT_CHECK_PENDING;
-  const failureRetry = capabilitiesFailed && !capabilitiesReady ? taskFailure?.retry : undefined;
+  const failure = taskFailure?.message;
   const setFailure = useCallback(
-    (message: string | undefined, retry?: () => void) =>
-      setFailureState(
-        message === undefined
-          ? undefined
-          : { taskId: taskIdRef.current, message, ...(retry === undefined ? {} : { retry }) },
-      ),
+    (message: string | undefined) =>
+      setFailureState(message === undefined ? undefined : { taskId: taskIdRef.current, message }),
     [],
   );
   const fitSize = useRef<TerminalSize>(DEFAULT_SIZE);
@@ -640,115 +554,6 @@ export function useTaskWorkspace({
     [actionGroup, layout, select],
   );
 
-  const setView = useCallback(
-    async (session: Session, target: SessionView) => {
-      setFailure(undefined);
-      try {
-        await client.connection.api.sessions.setView({
-          id: session.id,
-          view: target,
-          size: fitSize.current,
-        });
-        setDialog(undefined);
-        focusPane(session.id === companionSession?.id ? "companion" : "main");
-      } catch (error) {
-        report(error);
-      }
-    },
-    [client, companionSession, focusPane, report, setDialog, setFailure],
-  );
-
-  const switchSession = useCallback(
-    async (session: Session, origin: DialogOrigin = "key") => {
-      const offer = viewOffer(
-        session,
-        drivers,
-        capabilitiesReady,
-        capabilitiesFailed,
-        retryCapabilities,
-        terminalById,
-      );
-      if (offer.reason !== undefined) {
-        setFailure(offer.reason, offer.retry);
-        return;
-      }
-      // A both-live switch to chat retires an idle live terminal after chat attaches. Ask first:
-      // the terminal's unsent input cannot be carried over, and Cancel must leave it untouched.
-      const terminal =
-        session.terminalId === null ? undefined : terminalById.get(session.terminalId);
-      const liveTerminal =
-        session.terminalId !== null && (terminal === undefined || terminal.exit === null);
-      if (
-        offer.live &&
-        session.state === "running" &&
-        session.view === "terminal" &&
-        liveTerminal
-      ) {
-        setDialog({
-          kind: "switch-view",
-          session,
-          target: offer.target,
-          working: false,
-          waiting: false,
-          closingTerminal: true,
-          origin,
-        });
-        return;
-      }
-      if (!offer.live && session.view === "chat" && session.state === "running") {
-        const chat =
-          session.id === mainSession?.id
-            ? mainChat
-            : session.id === companionSession?.id
-              ? companionChat
-              : undefined;
-        const snapshot = chat?.store.getSnapshot();
-        const working = snapshot?.state.turn === "working";
-        const waiting =
-          snapshot?.items.some(
-            (item) => item.kind === "user-request" && item.status === "pending",
-          ) ?? false;
-        // Only the active tab in each group has an open chat store. A menu action on another
-        // running chat cannot know its turn, so it asks instead of claiming the turn is idle.
-        if (snapshot === undefined || working || waiting) {
-          setDialog({
-            kind: "switch-view",
-            session,
-            target: offer.target,
-            working,
-            waiting,
-            closingTerminal: false,
-            origin,
-          });
-          return;
-        }
-      }
-      await setView(session, offer.target);
-    },
-    [
-      capabilitiesFailed,
-      capabilitiesReady,
-      companionChat,
-      companionSession?.id,
-      drivers,
-      mainChat,
-      mainSession?.id,
-      retryCapabilities,
-      setDialog,
-      setFailure,
-      setView,
-      terminalById,
-    ],
-  );
-
-  const switchActive = useCallback(() => {
-    if (focusedSession === undefined) {
-      setFailure("Select an agent session.");
-      return;
-    }
-    void switchSession(focusedSession);
-  }, [focusedSession, setFailure, switchSession]);
-
   const toggleTerminalChat = useCallback((session: Session) => {
     setTerminalChats((current) => {
       const next = new Set(current);
@@ -845,7 +650,6 @@ export function useTaskWorkspace({
   const runAction = useCallback(
     (action: string) => {
       if (action === "new-terminal") void startShell();
-      else if (action === "switch-view") switchActive();
       else if (action === "close-tab") closeFocused();
       else if (action === "toggle-companion") toggleGroup();
       else if (action === "move-tab") move();
@@ -887,7 +691,6 @@ export function useTaskWorkspace({
       startShell,
       step,
       setDialog,
-      switchActive,
       toggleGroup,
     ],
   );
@@ -902,7 +705,6 @@ export function useTaskWorkspace({
     const result: Record<string, string> = {};
     const actions: ActionId[] = [
       "new-terminal",
-      "switch-view",
       "close-tab",
       "toggle-companion",
       "move-tab",
@@ -982,14 +784,6 @@ export function useTaskWorkspace({
         const label = labels.get(session.id) ?? session.kind;
         const badge = described.badge === undefined ? undefined : described.badge;
         const stateWord = badge ?? (shown === undefined ? undefined : describeStatus(shown));
-        const offer = viewOffer(
-          session,
-          drivers,
-          capabilitiesReady,
-          capabilitiesFailed,
-          retryCapabilities,
-          terminalById,
-        );
         return [
           {
             id,
@@ -1010,28 +804,6 @@ export function useTaskWorkspace({
                   <DropdownMenuItem onClick={() => void restartSession(session)}>
                     {described.action ?? "Restart"} {label}
                   </DropdownMenuItem>
-                )}
-                {offer.target !== undefined && (
-                  <DropdownMenuItem
-                    availability={
-                      offer.reason === undefined
-                        ? { enabled: true }
-                        : { enabled: false, reason: offer.reason }
-                    }
-                    onClick={() => void switchSession(session, "menu")}
-                  >
-                    {offer.label}
-                  </DropdownMenuItem>
-                )}
-                {offer.retry !== undefined && (
-                  <>
-                    <div className="max-w-64 px-1.5 py-1 text-xs whitespace-normal text-muted-foreground">
-                      {offer.reason}
-                    </div>
-                    <DropdownMenuItem closeOnClick={false} onClick={offer.retry}>
-                      Retry chat support
-                    </DropdownMenuItem>
-                  </>
                 )}
                 <DropdownMenuItem
                   onClick={() =>
@@ -1316,22 +1088,6 @@ export function useTaskWorkspace({
   const dialogs =
     task === undefined ? null : (
       <>
-        {dialog?.kind === "switch-view" && (
-          <SwitchViewDialog
-            session={dialog.session}
-            target={dialog.target}
-            working={dialog.working}
-            waiting={dialog.waiting}
-            closingTerminal={dialog.closingTerminal}
-            finalFocus={
-              dialog.origin === "menu"
-                ? () => firstFocusable(tabFocus(dialog.session.id)) ?? false
-                : undefined
-            }
-            onSwitch={() => setView(dialog.session, dialog.target)}
-            onClose={() => setDialog(undefined)}
-          />
-        )}
         {(dialog?.kind === "chat-model" || dialog?.kind === "chat-reasoning") &&
           (() => {
             const chat = chatFor(dialog.session);
@@ -1419,17 +1175,6 @@ export function useTaskWorkspace({
           `This task has only ${focusedSessionCount} session${focusedSessionCount === 1 ? "" : "s"}.`,
         );
   };
-  const focusedOffer =
-    focusedSession === undefined
-      ? undefined
-      : viewOffer(
-          focusedSession,
-          drivers,
-          capabilitiesReady,
-          capabilitiesFailed,
-          retryCapabilities,
-          terminalById,
-        );
   const actionAvailability: Partial<Record<ActionId, ActionAvailability>> = {
     "new-terminal": availabilityOf(hasTask, "Select a task first."),
     "restart-session":
@@ -1459,18 +1204,6 @@ export function useTaskWorkspace({
       focusedChat !== undefined,
       "Only a running chat session has a reasoning control.",
     ),
-    "switch-view":
-      focusedOffer === undefined
-        ? availabilityOf(false, "Select an agent session.")
-        : focusedOffer.reason === undefined
-          ? { enabled: true }
-          : {
-              enabled: false,
-              reason: focusedOffer.reason,
-              ...(focusedOffer.retry === undefined
-                ? {}
-                : { retry: { label: "Retry chat support", run: focusedOffer.retry } }),
-            },
     "close-tab": availabilityOf(focusedTab !== undefined, "Select an agent session."),
     "toggle-companion": { enabled: true },
     "move-tab": availabilityOf(focusedTab !== undefined, "Select an agent session."),
@@ -1492,11 +1225,6 @@ export function useTaskWorkspace({
       failure === undefined ? null : (
         <div className="visual-workspace-alert flex flex-wrap items-center gap-2" role="alert">
           <span>{failure}</span>
-          {failureRetry !== undefined && (
-            <Button size="sm" variant="outline" onClick={failureRetry}>
-              Retry
-            </Button>
-          )}
         </div>
       ),
     main:

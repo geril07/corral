@@ -78,7 +78,6 @@ const recordingClaude: ChatDriverRegistration = {
     approvals: true,
     modelSwitch: false,
     reasoningLevels: false,
-    terminalView: "handoff-only",
   },
   args: () => [],
   create: (launch) => {
@@ -102,46 +101,39 @@ beforeEach(() => {
   launches.length = 0;
 });
 
-/**
- * A task whose primary Claude session runs in the terminal with no prompt. Its id exists but no
- * transcript does — the exact shape the P1 review reproduced.
- */
-async function terminalClaudeTask() {
+test("a chat restart starts without a transcript and resumes once one exists", async () => {
   const { project } = await addProject(server);
   const api = await server.rpc();
   const task = await api.tasks.create({
     projectId: project.id,
     title: "Resume wiring",
-    agent: { kind: "claude", view: "terminal" },
+    agent: { kind: "claude", view: "chat" },
     workspace: { type: "main-worktree" },
   });
   const session = (await sessionsOf(api)).find((each) => each.id === task.primarySessionId)!;
-  const terminal = await server.attach(session.terminalId!);
-  await terminal.waitForScreen("fake claude ready");
-  return { api, task, session };
-}
+  expect(session).toMatchObject({ view: "chat", state: "running" });
+  expect(launches).toEqual([{ how: "start", agentSessionId: session.agentSessionId }]);
 
-test("a chat launch resumes only when the agent has a transcript, and the terminal leg agrees", async () => {
-  const { api, task, session } = await terminalClaudeTask();
-
-  // A `setView` into chat launches with `how: "resume"`. With no transcript the launch must become
-  // a start under the same id, not an SDK resume of a missing conversation.
-  const opened = await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
-  expect(opened).toMatchObject({
+  // Nothing wrote a transcript yet: a restart starts a new conversation under the same id rather
+  // than resuming a conversation the agent never stored.
+  await api.sessions.stop({ id: session.id });
+  const restarted = await api.sessions.restart({ id: session.id, size: SIZE });
+  expect(restarted).toMatchObject({
     view: "chat",
     state: "running",
     agentSessionId: session.agentSessionId,
   });
-  expect(launches).toEqual([{ how: "start", agentSessionId: session.agentSessionId }]);
-
-  // Write the transcript the first prompt would have written; the same request is now a resume.
-  writeClaudeTranscript(agents.claudeConfigDir, task.workspacePath, session.agentSessionId!);
-  const back = await api.sessions.setView({ id: session.id, view: "terminal", size: SIZE });
-  const resumed = await server.attach(back.terminalId!);
-  await resumed.waitForScreen("fake claude ready");
-  await api.sessions.setView({ id: session.id, view: "chat", size: SIZE });
-
   expect(launches).toEqual([
+    { how: "start", agentSessionId: session.agentSessionId },
+    { how: "start", agentSessionId: session.agentSessionId },
+  ]);
+
+  // The transcript the first turn would have written; the same restart is now a resume.
+  writeClaudeTranscript(agents.claudeConfigDir, session.launchCwd, session.agentSessionId!);
+  await api.sessions.stop({ id: session.id });
+  await api.sessions.restart({ id: session.id, size: SIZE });
+  expect(launches).toEqual([
+    { how: "start", agentSessionId: session.agentSessionId },
     { how: "start", agentSessionId: session.agentSessionId },
     { how: "resume", agentSessionId: session.agentSessionId },
   ]);

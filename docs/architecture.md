@@ -67,10 +67,11 @@ cannot apply receive backpressure to WebSockets, and terminal output must not bl
 traffic. On attach, the server sends a terminal snapshot before live output. The
 [snapshot decision](decisions/0001-terminal-snapshots.md) records the tradeoff.
 
-Terminal and chat are views of the same agent session, not separate conversations. The server
-projects native protocols into Corral's chat contract for clients to render; the native agent's
-session remains the conversation, not a second authoritative transcript. A task's initial prompt
-must not be repeated on resume, which could cause the agent to redo work.
+Structured chat and terminal agents are two ways to run one agent conversation, chosen per session:
+a chat session projects the native protocol into Corral's chat contract, and a terminal session is a
+PTY client of the CLI. A session's view is fixed at creation, so the two never share a live session.
+The native agent's session remains the conversation, not a second authoritative transcript. A task's
+initial prompt must not be repeated on resume, which could cause the agent to redo work.
 
 Chat model and reasoning changes and prompts are ordered per live frontend across clients. A
 model-and-reasoning choice may partly succeed: its streamed state is marked pending until both
@@ -93,9 +94,10 @@ is distinct from a transport failure, which may have delivered the prompt. The
 server never retries an uncertain prompt automatically. A crash or frontend exit leaves in-flight
 text visible, distinguishing unknown delivery from accepted delivery with an unknown boundary.
 Stopping a frontend is not proof that a shared native server stopped its turn. On pi's exclusive
-handoff, the previous writer is stopped before a replacement opens the session. The replacement may
-unblock later turns only after a generation-checked native idle probe; this neither attributes the
-old prompt to a history item nor proves its outcome or reverses side effects. Its text and delivery
+frontend, a restart or replacement stops the previous writer before the replacement opens the
+session. The replacement may unblock later turns only after a generation-checked native idle probe;
+this neither attributes the old prompt to a history item nor proves its outcome or reverses side
+effects. Its text and delivery
 uncertainty stay visible, and formerly queued messages are not restarted. A busy or unanswered probe,
 and shared native servers without a correlated recovery boundary, remain blocked. Claude Code 2.1.330 echoed prompt UUIDs in
 two isolated turns with a local model stub; a version or turn without an echo remains unconfirmed.
@@ -128,19 +130,14 @@ distinct from an untouched variant and from an unknown one. Because startup mode
 precede asynchronous plugin loading, two equal snapshots are reported as partial rather than as
 proof that a model disappeared.
 
-Native agent behavior determines whether views can attach to one live agent server or must hand
-off serially. A handoff-only driver must stop the previous writer before starting the next; pi,
-for example, does not lock its session file. Switching such a busy session can lose in-flight
-state. For a both-live driver, two frontends may instead be clients of the same agent server.
-Switching such a session from an idle terminal to chat waits for chat's own readiness before the
-terminal leg is closed, so a failed attach leaves the terminal as it was; the terminal view then
-starts a fresh client on the same conversation. That attach also reads the native session's current
-model, because the terminal may have changed it while chat was not shown. The native model wins over
-the choice saved before the terminal; the saved next-turn choice is dropped from live and durable
-state, while queued rows keep the selection each captured. If the native model cannot be read, the
-session reports no model and later sends inherit the native session without a model or effort
-override. An explicit choice made after the handoff applies normally. Use the driver's declared
-capabilities rather than applying one rule to every agent.
+Native agent behavior still decides what a single frontend can do, but no view change moves a live
+session between frontends: an existing conversation cannot be driven as chat when it runs in a
+terminal, or the reverse. A chat driver therefore never shares a session with a TUI, and because pi
+does not lock its session file, Corral's own writer claim (`ChatWriterClaim`) is what keeps a second
+writer from starting. The terminal-backed chat overlay is only a presentation of the terminal's own
+conversation
+([`terminal-chat-view.tsx`](../apps/web/src/modules/chat/terminal-chat-view.tsx)); it neither changes
+the stored view nor makes structured chat live beside the PTY.
 
 OpenCode shares one server among sessions of a Corral run. The first client starts it with that
 launch's command, working directory and environment; subsequent clients join it. Sessions use
@@ -150,14 +147,11 @@ handling must account for this shared process. See
 [`opencode-server.ts`](../apps/server/src/chat/opencode-server.ts) and
 [`chat-driver.ts`](../apps/server/src/chat/chat-driver.ts).
 
-An OpenCode terminal launch and chat prompt dispatch reserve the session against each other until
-the terminal is live or the dispatch's receipt has answered (accepted, refused or unknown). Unknown
-prompt delivery remains a durable refusal to open the terminal, including without a chat frontend.
-An ambiguous model-switch response is different: the prompt was not sent, but a late native write
+An ambiguous OpenCode model-switch response means the prompt was not sent, but a late native write
 may still change the session. An unexpected 2xx answer to the 204-only switch is that case, not a
-refusal. Both terminal launch and later chat dispatch are refused for that native server generation.
-The shared server's exit, not frontend exit or a later read, ends that model-write uncertainty. The
-204 completion boundary is based on the OpenCode 2.2.5 source, not a cross-version promise.
+refusal. Later chat dispatch is refused for that native server generation. The shared server's exit,
+not frontend exit or a later read, ends that uncertainty. The 204 completion boundary is based on
+the OpenCode 2.2.5 source, not a cross-version promise.
 
 ## Workspace data
 
@@ -253,8 +247,8 @@ dev startup link includes the fragment and must be treated as a secret. See
 [`bootstrap.ts`](../packages/client/src/bootstrap.ts) and
 [`server-endpoint.ts`](../packages/protocol/src/server-endpoint.ts).
 
-The native servers used for live handoff have their own local boundaries: OpenCode listens on
-loopback with its per-run password. This does not isolate code running as the same OS user. See
+OpenCode's native server has its own local boundary: OpenCode listens on loopback with its per-run
+password. This does not isolate code running as the same OS user. See
 [`opencode-server.ts`](../apps/server/src/chat/opencode-server.ts).
 
 Chat-supplied file paths are untrusted. File reads stay inside the task workspace, are bounded and

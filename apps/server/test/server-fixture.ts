@@ -24,7 +24,6 @@ export function useServer(
     chat?: Parameters<typeof startServer>[0]["chat"];
     modelCatalogTimeoutMs?: number;
     claudeSdk?: Parameters<typeof startServer>[0]["claudeSdk"];
-    beforeOpenCodeTerminal?: (sessionId: string) => Promise<void>;
     /** Synthetic principals for scope and revocation tests. */
     admissionFactory?: Parameters<typeof startServer>[0]["admissionFactory"];
     /** The bind address; a test that watches launch URLs passes `0.0.0.0`. */
@@ -55,9 +54,6 @@ export function useServer(
         ? {}
         : { modelCatalogTimeoutMs: fixture.modelCatalogTimeoutMs }),
       ...(fixture.claudeSdk === undefined ? {} : { claudeSdk: fixture.claudeSdk }),
-      ...(fixture.beforeOpenCodeTerminal === undefined
-        ? {}
-        : { beforeOpenCodeTerminal: fixture.beforeOpenCodeTerminal }),
       ...(fixture.admissionFactory === undefined
         ? {}
         : { admissionFactory: fixture.admissionFactory }),

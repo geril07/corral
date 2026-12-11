@@ -18,7 +18,7 @@ import type { ClaudeSdk, ClaudeSdkQuery } from "../../src/chat/claude-driver.ts"
  *
  * When `spawnChild` is on, the fake calls the driver's `spawnClaudeCodeProcess` hook with a
  * placeholder child that reads stdin (the real SDK's contract for that hook), so the driver records
- * a real pid as the session's writer and a stop/handoff test observes real process death. The fake
+ * a real pid as the session's writer and a stop test observes real process death. The fake
  * never talks to that child; it stands in for the CLI process, not for its protocol.
  */
 export class FakeClaudeSdk implements ClaudeSdk {
@@ -60,7 +60,7 @@ export class FakeClaudeSdk implements ClaudeSdk {
       crash?: string;
       /**
        * Never read the driver's input, as a transport that is not consuming would: a test can then
-       * hold a message inside Corral's own queue and stop the frontend before the handoff.
+       * hold a message inside Corral's own queue and stop the frontend before it is sent.
        */
       holdPrompt?: boolean;
       /** What the fake does when a user message arrives; the default answers text and a result. */

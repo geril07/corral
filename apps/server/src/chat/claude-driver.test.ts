@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -37,9 +36,8 @@ import {
   toolResult,
 } from "../../test/fake-agents/fake-claude-sdk.ts";
 import { processExists } from "../../test/session-helpers.ts";
-import { writeClaudeTranscript } from "../../test/claude-transcripts.ts";
 
-const agents = useFakeAgents();
+useFakeAgents();
 const COMMAND = join(FAKE_BIN, "claude");
 const SESSION_ID = "11111111-2222-4333-8444-555555555555";
 
@@ -814,110 +812,6 @@ test("a message the frontend stops before the SDK takes it is refused, not left 
   }
 });
 
-/**
- * The handoff path through the service: chat, then the fake TUI `claude --resume <id>`, then chat
- * again. The writer record is the one-writer rule, and the transcript's user message is what stops
- * the task prompt from being sent a second time.
- */
-test("a handoff to the TUI on the same id leaves one writer and sends no prompt on the way back", async () => {
-  const root = await mkdtemp(join(tmpdir(), "corral-claude-handoff-"));
-  const sdks: FakeClaudeSdk[] = [];
-  const chat = new ChatService({
-    dataDir: root,
-    drivers: {
-      claude: {
-        ...claudeChatDriver,
-        create: (launch) => {
-          // The transcript decides: the first launch has none, the resume's has the user's message.
-          const sdk = new FakeClaudeSdk({
-            spawnChild: true,
-            history: launch.how === "resume" ? [sessionMessage("user", "u1", "Do the thing")] : [],
-          });
-          sdks.push(sdk);
-          return new ClaudeDriver(launch, sdk);
-        },
-      },
-    },
-    timeouts: { dialogTimeoutMs: 2000, readyTimeoutMs: 5000, exitGraceMs: 400, writerWaitMs: 2000 },
-  });
-  const sessionId = "corral-session-handoff";
-  const cwd = join(root, "workspace");
-  await mkdir(cwd, { recursive: true });
-  const statuses: AgentStatus[] = [];
-  const exitReasons: (string | null)[] = [];
-  try {
-    await chat.launch({
-      sessionId,
-      kind: "claude",
-      command: COMMAND,
-      cwd,
-      env: processEnv(),
-      model: null,
-      provider: null,
-      agentSessionId: SESSION_ID,
-      how: "start",
-      prompt: "Do the thing",
-      onStatus: (status) => statuses.push(status),
-      onExit: (reason) => exitReasons.push(reason),
-    });
-    // The launch's own prompt went to the fake SDK, and the fake spawned a real placeholder CLI
-    // whose pid the driver recorded as the session's writer.
-    const pid = await untilPidFile(root, sessionId);
-    expect(processExists(pid)).toBe(true);
-    await sdks[0]!.onlyQuery.whenPrompted(1);
-
-    await chat.stop(sessionId);
-    // The chat writer is gone before the terminal leg starts: one writer at a time.
-    await until(() => !processExists(pid), "the chat child's exit");
-    expect(existsSync(writerPath(join(root, "chat"), sessionId))).toBe(false);
-
-    // The TUI leg, on the same id, as the session service starts it: `claude --resume <id>`.
-    writeClaudeTranscript(process.env["CLAUDE_CONFIG_DIR"]!, cwd, SESSION_ID);
-    const tui = await runTui(cwd, SESSION_ID);
-    try {
-      const launches = await agents.launches();
-      const resume = launches.find(
-        (launch) => launch.agent === "claude" && launch.argv[0] === "--resume",
-      );
-      expect(resume?.argv).toEqual(["--resume", SESSION_ID]);
-      expect(resume?.pid).not.toBe(pid);
-      expect(processExists(resume!.pid)).toBe(true);
-      expect(processExists(pid)).toBe(false);
-    } finally {
-      tui.stdin.end("exit\n");
-      await tui.exited;
-    }
-
-    // Back to chat: the transcript already has the user's message, so the resume sends no prompt.
-    await chat.launch({
-      sessionId,
-      kind: "claude",
-      command: COMMAND,
-      cwd,
-      env: processEnv(),
-      model: null,
-      provider: null,
-      agentSessionId: SESSION_ID,
-      how: "resume",
-      prompt: "Do the thing",
-      onStatus: (status) => statuses.push(status),
-      onExit: (reason) => exitReasons.push(reason),
-    });
-    const resumed = sdks[1]!;
-    await resumed.whenHistoryRead();
-    await new Promise((settle) => setTimeout(settle, 0));
-    expect(resumed.options[0]?.resume).toBe(SESSION_ID);
-    expect(resumed.onlyQuery.received).toHaveLength(0);
-    // The chat is one writer again, and the only reason chat ended was the stop the user asked for.
-    expect(await untilPidFile(root, sessionId)).toBeGreaterThan(0);
-    await chat.stop(sessionId);
-    expect(exitReasons.filter((reason) => reason !== null)).toEqual([]);
-  } finally {
-    await chat.closeAll();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
 async function workspace(root: string): Promise<string> {
   const path = join(root, "workspace");
   await mkdir(path, { recursive: true });
@@ -932,23 +826,6 @@ async function untilPidFile(root: string, sessionId: string): Promise<number> {
     typeof record === "object" && record !== null ? Reflect.get(record, "pid") : undefined;
   if (typeof pid !== "number") throw new Error("the writer record has no pid");
   return pid;
-}
-
-async function runTui(
-  cwd: string,
-  id: string,
-): Promise<{ stdin: NodeJS.WritableStream; exited: Promise<void> }> {
-  const child = spawn(COMMAND, ["--resume", id], { cwd, env: processEnv(), stdio: "pipe" });
-  const stdin = child.stdin;
-  if (stdin === null) throw new Error("the fake TUI has no stdin");
-  const exited = new Promise<void>((settle) => child.once("exit", () => settle()));
-  let ready = "";
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => (ready += chunk));
-  // The journal is written before the fake prints its ready line, so this is also the barrier that
-  // makes the launch visible to the assertions below.
-  await until(() => ready.includes("fake claude ready"), "the fake TUI's readiness");
-  return { stdin, exited };
 }
 
 test("a live chat writer is stopped before a terminal launch can start", async () => {

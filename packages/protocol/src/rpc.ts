@@ -583,8 +583,6 @@ export const Session = z.object({
    * persisted across a server restart.
    */
   status: AgentStatus.nullable(),
-  /** The live terminal's native activity has not been confirmed. */
-  terminalActivityUnconfirmed: z.literal(true).optional(),
   /**
    * The user's name for the session, shown instead of the natural label (its kind); `null`
    * means none. Persisted, so it survives stop, restart, settling and a server restart.
@@ -1190,32 +1188,6 @@ export const contract = {
       .errors(sessionNotFound)
       .input(z.object({ id: SessionId, label: Label.nullable() }))
       .output(Session),
-    /**
-     * Moves a session between terminal and chat. A handoff-only driver stops the live frontend
-     * before starting the other; a both-live driver attaches chat to the same agent server and then
-     * closes an idle terminal, while a switch back opens a fresh terminal client. The session keeps
-     * its id, label and tab. A live terminal reporting work or a pending request cannot switch to
-     * chat. A handoff to the terminal can end an in-flight turn or request.
-     * Chat requires a driver and cannot be used by a shell. On a stopped session only the stored
-     * view changes; a failed handoff start leaves it stopped with `launchError`. A settled task
-     * follows the same rules as an active one.
-     */
-    setView: authenticated
-      .errors({
-        ...sessionNotFound,
-        ...badRequest,
-        AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
-        ...launchRefused,
-      })
-      .input(
-        z.object({
-          id: SessionId,
-          view: SessionView,
-          /** The grid a terminal target opens with; a chat target ignores it, as `start` does. */
-          size: TerminalSize,
-        }),
-      )
-      .output(Session),
     /** Yields all sessions now and after every change. */
     watch: authenticated.output(eventIterator(z.array(Session))),
   },
@@ -1224,8 +1196,7 @@ export const contract = {
      * What this server build can show as chat, and what each agent's driver can do (protocol 10). A
      * build fact, not a session's state, so a client asks once per connection (the list changes when
      * a driver lands). `kind` is the agent; the flags enable or disable the controls that would use
-     * them, and `terminalView` says whether a terminal can be open beside the chat or only instead
-     * of it (architecture.md, **Terminal and chat**).
+     * them.
      */
     capabilities: authenticated.output(z.object({ drivers: z.array(ChatDriverCapabilities) })),
     /**

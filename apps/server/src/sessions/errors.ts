@@ -15,8 +15,6 @@ export class AlreadyRunningError extends Error {
   }
 }
 
-export class SessionViewBusyError extends Error {}
-
 export class AgentNotFoundError extends Error {
   readonly command: string;
   constructor(command: string) {
