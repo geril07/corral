@@ -173,7 +173,7 @@ export function VisualSearchAction({
 }) {
   return (
     <CompactTooltip label={label} shortcut={shortcut}>
-      <button type="button" className="visual-sidebar-row" onClick={onClick}>
+      <button type="button" aria-label={label} className="visual-sidebar-row" onClick={onClick}>
         <Icon name="find" />
         <span className="visual-sidebar-label">{label}</span>
       </button>

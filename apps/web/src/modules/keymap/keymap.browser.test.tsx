@@ -334,13 +334,15 @@ test("an action opened from the palette takes focus from the closing palette", a
   await taskWithShell(client, project.id, "Palette destination");
 
   await prefixThen(" ");
-  await userEvent.keyboard("find task");
+  await userEvent.keyboard("search tasks and messages");
   await userEvent.keyboard("{Enter}");
 
   await expect.element(palette()).not.toBeInTheDocument();
-  const find = page.getByRole("dialog", { name: "Find task" });
+  const find = page.getByRole("dialog", { name: "Search tasks and messages" });
   await expect.element(find).toBeVisible();
-  await expect.element(find.getByRole("combobox", { name: "Search tasks" })).toHaveFocus();
+  await expect
+    .element(find.getByRole("combobox", { name: "Search tasks and messages" }))
+    .toHaveFocus();
 });
 
 test("the palette's next and previous task rows move the selection", async () => {

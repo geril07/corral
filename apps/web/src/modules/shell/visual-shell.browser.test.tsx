@@ -936,7 +936,7 @@ test("the toggle hides the sidebar, stays available in the main surface, and its
 test("Search sits in the sidebar action row and answers its prefix chord", async () => {
   const onFindTask = vi.fn<() => void>();
   const { unmount } = await render(<Harness onFindTask={onFindTask} />);
-  const search = page.getByRole("button", { name: "Search tasks…" });
+  const search = page.getByRole("button", { name: "Search tasks and messages" });
   await expect.element(search).toBeVisible();
   await userEvent.click(search);
   expect(onFindTask).toHaveBeenCalledOnce();
@@ -944,6 +944,35 @@ test("Search sits in the sidebar action row and answers its prefix chord", async
   await prefixThen("f");
   expect(onFindTask).toHaveBeenCalledTimes(2);
   await unmount();
+});
+
+test("at the 100 px floor one search row stays reachable and names both indexes in its tooltip", async () => {
+  localStorage.setItem("corral.visual-sidebar-width", "100");
+  try {
+    const { container, unmount } = await render(<Harness onFindTask={() => undefined} />);
+    const aside = container.querySelector<HTMLElement>(".visual-shell-sidebar");
+    if (aside === null) throw new Error("sidebar frame is missing");
+    await expect.poll(() => Math.round(aside.getBoundingClientRect().width)).toBe(100);
+
+    // The two truncated buttons are gone; the one row keeps its full accessible name under the
+    // visual truncation and says which content it searches.
+    const searches = container.querySelectorAll<HTMLElement>(
+      '[aria-label="Search tasks and messages"]',
+    );
+    expect(searches).toHaveLength(1);
+    const search = searches[0]!;
+    const box = search.getBoundingClientRect();
+    expect(box.width).toBeGreaterThan(0);
+    expect(box.right).toBeLessThanOrEqual(window.innerWidth);
+
+    await userEvent.hover(search);
+    const tooltip = page.getByRole("tooltip");
+    await expect.element(tooltip).toMatchTextContent("Search tasks and messages");
+    await expect.element(tooltip).toMatchTextContent("f");
+    await unmount();
+  } finally {
+    localStorage.setItem("corral.visual-sidebar-width", "320");
+  }
 });
 
 test("unavailable actions say why in the compact tooltip and never claim to run", async () => {

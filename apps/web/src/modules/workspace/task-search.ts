@@ -3,9 +3,9 @@ import type { VisualTaskRow } from "../../common/ui/index.ts";
 /**
  * The finder's rows in the sidebar's own order when the query is empty, and the best match first
  * when it is not. A query is a plain AND of whitespace-separated words; every word must appear in
- * the title, the branch, the project name or the word `settled`. Ranking follows the best field
- * each word hit — title before branch before project — and equal scores keep the caller's order,
- * so active rows stay ahead of settled ones.
+ * the title, the branch, the project name, its status label or the word `settled`. Ranking follows
+ * the best field each word hit — title before branch before project before state — and equal
+ * scores keep the caller's order, so active rows stay ahead of settled ones.
  */
 export function searchTasks(query: string, rows: readonly VisualTaskRow[]): VisualTaskRow[] {
   const words = query
@@ -38,6 +38,7 @@ function matchScore(word: string, row: VisualTaskRow): number {
   if (title.includes(word)) return 60;
   if (row.copyBranch?.toLowerCase().includes(word)) return 40;
   if (row.project.toLowerCase().includes(word)) return 20;
+  if (row.status?.label?.toLowerCase().includes(word)) return 10;
   if (row.settled === true && word === "settled") return 10;
   return 0;
 }

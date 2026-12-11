@@ -9,8 +9,8 @@ import { App } from "../../../test/render-app.tsx";
 
 const { newClient } = realServerClients();
 
-const findDialog = () => page.getByRole("dialog", { name: "Find task" });
-const searchInput = () => findDialog().getByRole("combobox", { name: "Search tasks" });
+const findDialog = () => page.getByRole("dialog", { name: "Search tasks and messages" });
+const searchInput = () => findDialog().getByRole("combobox", { name: "Search tasks and messages" });
 const rowFor = (title: string) => page.getByRole("button", { name: new RegExp(title) });
 const stateOf = (client: CorralClient, id: string) =>
   client.tasks.getSnapshot().tasks.find((task) => task.id === id)?.state;
@@ -41,9 +41,9 @@ async function projectWithTasks(client: CorralClient, titles: readonly string[])
   return tasks;
 }
 
-/** The sidebar's own opener, so the test covers the row and the finder together. */
+/** The sidebar's own opener, so the test covers the row and the search together. */
 async function openFinder(): Promise<void> {
-  await page.getByRole("button", { name: "Search tasks…" }).click();
+  await page.getByRole("button", { name: "Search tasks and messages" }).click();
   await expect.element(findDialog()).toBeVisible();
 }
 
@@ -54,13 +54,19 @@ test("the sidebar search filters the watched tasks, Enter opens the chosen one, 
   await vi.waitFor(() =>
     expect(page.getByRole("button", { name: /Fix login/ }).elements()).toHaveLength(1),
   );
+  const selectedRow =
+    document.querySelector<HTMLElement>('[data-task-id][aria-current="true"]') ??
+    document.querySelector<HTMLElement>("[data-task-id]");
+  if (selectedRow === null) throw new Error("the shell has no task row to return to");
 
   await openFinder();
   await expect.element(searchInput()).toHaveFocus();
 
-  // Escape is the finder's only way out besides choosing a row.
+  // Escape is the search's only way out besides choosing a row, and the keyboard goes back to
+  // the shell's current task row rather than the closed field.
   await userEvent.keyboard("{Escape}");
   await expect.element(findDialog()).not.toBeInTheDocument();
+  await expect.poll(() => document.activeElement === selectedRow).toBe(true);
 
   await openFinder();
   await userEvent.keyboard("login");
