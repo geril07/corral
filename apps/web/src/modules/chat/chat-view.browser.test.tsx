@@ -879,7 +879,8 @@ test("a driver without follow-up turns Ctrl/Cmd+Enter into steer", async () => {
   const composer = page.getByRole("textbox", { name: "Message" });
   await expect.element(composer).toHaveFocus();
 
-  // Codex's declaration changes the chord, not the control: Stop stays reachable.
+  // The synthetic driver's missing follow-up changes the chord, not the control: Stop stays
+  // reachable.
   await expect.element(page.getByRole("button", { name: "Stop" })).toBeVisible();
 
   // Plain Enter still steers; the chord is the same action rather than a refused follow-up.

@@ -226,19 +226,19 @@ test("a chat session renders its tab and lane, and prefix . reaches chat.abort",
         {
           ...session,
           id: "second-chat",
-          kind: "codex",
-          agentSessionId: "codex-seeded",
+          kind: "claude",
+          agentSessionId: "claude-seeded",
           createdAt: 2,
         },
       ],
     });
-    await page.getByRole("tab", { name: /^codex/ }).click();
+    await page.getByRole("tab", { name: /^claude/ }).click();
     await expect.element(composer).toHaveValue("");
-    await composer.fill("Unsent codex draft");
+    await composer.fill("Unsent claude draft");
     await page.getByRole("tab", { name: /^pi/ }).click();
     await expect.element(composer).toHaveValue("Unsent pi draft");
-    await page.getByRole("tab", { name: /^codex/ }).click();
-    await expect.element(composer).toHaveValue("Unsent codex draft");
+    await page.getByRole("tab", { name: /^claude/ }).click();
+    await expect.element(composer).toHaveValue("Unsent claude draft");
     await page.getByRole("tab", { name: /^pi/ }).click();
     await expect.element(composer).toHaveValue("Unsent pi draft");
 
@@ -292,7 +292,7 @@ test("a chat session renders its tab and lane, and prefix . reaches chat.abort",
   }
 });
 
-test("Codex steers with Enter and queues with Ctrl+Enter, like pi", async () => {
+test("OpenCode steers with Enter and queues with Ctrl+Enter, like pi", async () => {
   const { client, real, tasks, sessions, send, chatStore, chatSession } = seededClient();
   const { repo } = await appWithProject(client);
   const project = await vi.waitFor(() => {
@@ -304,7 +304,7 @@ test("Codex steers with Enter and queues with Ctrl+Enter, like pi", async () => 
   // The real server's answer, not a client guess by agent kind.
   await vi.waitFor(() => {
     const kinds = client.chatCapabilities.getSnapshot().drivers.map((driver) => driver.kind);
-    expect(kinds).toEqual(expect.arrayContaining(["codex", "pi"]));
+    expect(kinds).toEqual(expect.arrayContaining(["opencode", "pi"]));
   });
 
   const task: Task = {
@@ -324,13 +324,13 @@ test("Codex steers with Enter and queues with Ctrl+Enter, like pi", async () => 
     snoozedAt: null,
     createdAt: 1,
   };
-  const codexSession: Session = {
+  const openCodeSession: Session = {
     id: chatSession,
     taskId: task.id,
     launchCwd: "/tmp/workspace",
-    kind: "codex",
+    kind: "opencode",
     view: "chat",
-    agentSessionId: "codex-seeded",
+    agentSessionId: "opencode-seeded",
     terminalId: null,
     state: "running",
     status: null,
@@ -340,7 +340,7 @@ test("Codex steers with Enter and queues with Ctrl+Enter, like pi", async () => 
     createdAt: 1,
   };
   const piSession: Session = {
-    ...codexSession,
+    ...openCodeSession,
     id: "chat-seeded-pi",
     kind: "pi",
     agentSessionId: "pi-seeded",
@@ -349,32 +349,32 @@ test("Codex steers with Enter and queues with Ctrl+Enter, like pi", async () => 
 
   try {
     tasks.set({ loaded: true, tasks: [task] });
-    sessions.set({ loaded: true, sessions: [codexSession, piSession] });
+    sessions.set({ loaded: true, sessions: [openCodeSession, piSession] });
 
     await openSeededTask("Follow-up mode");
     await expect
-      .element(page.getByRole("tab", { name: /^codex/ }))
+      .element(page.getByRole("tab", { name: /^opencode/ }))
       .toHaveAttribute("aria-selected", "true");
     const composer = page.getByRole("textbox", { name: "Message" });
 
-    // Plain Enter steers the active Codex turn.
-    await composer.fill("Steer the Codex turn");
+    // Plain Enter steers the active OpenCode turn.
+    await composer.fill("Steer the OpenCode turn");
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() =>
       expect(send).toHaveBeenCalledWith({
         sessionId: chatSession,
-        text: "Steer the Codex turn",
+        text: "Steer the OpenCode turn",
         mode: "steer",
       }),
     );
     await expect.element(composer).toHaveValue("");
 
-    await composer.fill("Queue for Codex");
+    await composer.fill("Queue for OpenCode");
     await userEvent.keyboard("{Control>}{Enter}{/Control}");
     await vi.waitFor(() =>
       expect(send).toHaveBeenLastCalledWith({
         sessionId: chatSession,
-        text: "Queue for Codex",
+        text: "Queue for OpenCode",
         mode: "follow-up",
       }),
     );
@@ -394,12 +394,12 @@ test("Codex steers with Enter and queues with Ctrl+Enter, like pi", async () => 
     chatStore.close();
     // Seeded sessions never reached a driver: no fake agent child was launched for either id.
     const launches = await agentLaunches();
-    expect(launches.some((launch) => launch.argv.includes("codex-seeded"))).toBe(false);
+    expect(launches.some((launch) => launch.argv.includes("opencode-seeded"))).toBe(false);
     expect(launches.some((launch) => launch.argv.includes("pi-seeded"))).toBe(false);
   }
 });
 
-test("an unknown capability queues a follow-up, and a loaded Codex answer turns the chord into steer", async () => {
+test("an unknown capability queues a follow-up, and a loaded answer turns the chord into steer", async () => {
   const capabilities = new Store<ChatCapabilitiesSnapshot>({
     loaded: false,
     failed: false,
@@ -445,9 +445,9 @@ test("an unknown capability queues a follow-up, and a loaded Codex answer turns 
     id: chatSession,
     taskId: task.id,
     launchCwd: "/tmp/workspace",
-    kind: "codex",
+    kind: "pi",
     view: "chat",
-    agentSessionId: "codex-seeded",
+    agentSessionId: "pi-seeded",
     terminalId: null,
     state: "running",
     status: null,
@@ -456,14 +456,14 @@ test("an unknown capability queues a follow-up, and a loaded Codex answer turns 
     launchError: null,
     createdAt: 1,
   };
-  const codex: ChatDriverCapabilities = {
-    kind: "codex",
+  const pi: ChatDriverCapabilities = {
+    kind: "pi",
     steer: true,
     followUp: false,
     approvals: true,
     modelSwitch: false,
     reasoningLevels: false,
-    terminalView: "both-live",
+    terminalView: "handoff-only",
   };
 
   try {
@@ -485,7 +485,7 @@ test("an unknown capability queues a follow-up, and a loaded Codex answer turns 
 
     // The loaded record changes the chord in place; the chat stays selected and keeps its draft.
     await composer.fill("Keep this while the answer loads");
-    capabilities.set({ loaded: true, failed: false, drivers: [codex] });
+    capabilities.set({ loaded: true, failed: false, drivers: [pi] });
     await expect.element(composer).toHaveValue("Keep this while the answer loads");
     await userEvent.keyboard("{Control>}{Enter}{/Control}");
     await vi.waitFor(() =>

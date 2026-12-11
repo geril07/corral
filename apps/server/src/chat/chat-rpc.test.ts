@@ -327,16 +327,6 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
         terminalView: "handoff-only",
       },
       {
-        kind: "codex",
-        steer: true,
-        followUp: true,
-        approvals: true,
-        modelSwitch: true,
-        modelRefresh: true,
-        reasoningLevels: true,
-        terminalView: "both-live",
-      },
-      {
         kind: "pi",
         steer: true,
         followUp: true,
@@ -865,17 +855,18 @@ test("the view is validated, and chat refuses a terminal session, a stopped one 
     code: "LAUNCH_VIEW_UNSUPPORTED",
     data: { kind: "shell", view: "chat" },
   });
-  // Every agent this build ships has a chat driver, so only a shell is refused; the no-driver
-  // branch is covered where the registry can be narrowed (`chat-driver.test.ts`). Codex now opens
-  // a chat session beside its app-server.
-  const codex = await api.sessions.start({
-    taskId: task.id,
-    kind: "codex",
-    view: "chat",
-    size: SIZE,
+  // A shell and an agent this build has no chat driver for are refused before anything starts.
+  await expect(
+    api.sessions.start({
+      taskId: task.id,
+      kind: "codex",
+      view: "chat",
+      size: SIZE,
+    }),
+  ).rejects.toMatchObject({
+    code: "LAUNCH_VIEW_UNSUPPORTED",
+    data: { kind: "codex", view: "chat" },
   });
-  expect(codex).toMatchObject({ kind: "codex", view: "chat" });
-  await api.sessions.stop({ id: codex.id });
 
   const terminal = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   expect(terminal.view).toBe("terminal");

@@ -361,7 +361,6 @@ test("Codex catalog discovery uses a separate metadata server without creating a
     id: "stub-model",
     name: "Stub Model",
     reasoningLevels: ["low", "medium", "high"],
-    defaultReasoningEffort: "medium",
   });
   const launches = await agents.launches();
   expect(launches).toHaveLength(1);
@@ -382,35 +381,7 @@ test("Codex discovery names the implicit OpenAI provider when native config omit
   expect(catalog.models[0]?.provider).toBe("openai");
 });
 
-test("Codex thinking memory is shared across clients once confirmed and survives restart", async () => {
-  const { project } = await addProject(server, "codex memory");
-  const a = await server.rpc();
-  const b = await server.rpc();
-  const input = {
-    scope: { kind: "codex" as const, profileId: null },
-    context: { projectId: project.id },
-  };
-  const model = { provider: "stub", id: "stub-two" };
-  expect((await a.models.catalog(input)).status).toBe("ready");
-  expect(await b.models.thinking({ scope: input.scope, model })).toEqual({
-    level: null,
-    variant: null,
-  });
-
-  seedConfirmedMemory(server.dataDir, input.scope, model, "high");
-  await expect(b.models.thinking({ scope: input.scope, model })).resolves.toEqual({
-    level: "high",
-    variant: null,
-  });
-  await server.restart();
-  const resumed = await server.rpc();
-  await expect(resumed.models.thinking({ scope: input.scope, model })).resolves.toEqual({
-    level: "high",
-    variant: null,
-  });
-});
-
-test("Codex discovery and thinking memory remain isolated by profile", async () => {
+test("Codex discovery remains isolated by profile", async () => {
   const { project } = await addProject(server, "codex profiles");
   vi.stubEnv("CODEX_PROFILE_ONE", "codex-one-secret");
   vi.stubEnv("CODEX_PROFILE_TWO", "codex-two-secret");
@@ -445,22 +416,12 @@ test("Codex discovery and thinking memory remain isolated by profile", async () 
     scope: codexScope(profileId),
     context: { projectId: project.id },
   });
-  const model = { provider: "stub", id: "stub-two" };
   const catalogs = await Promise.all([
     api.models.catalog(input("one")),
     api.models.catalog(input("two")),
   ]);
   expect(catalogs.map((catalog) => catalog.status)).toEqual(["ready", "ready"]);
   expect(JSON.stringify(catalogs)).not.toContain("-secret");
-  seedConfirmedMemory(server.dataDir, codexScope("one"), model, "high");
-  expect(await api.models.thinking({ scope: codexScope("one"), model })).toEqual({
-    level: "high",
-    variant: null,
-  });
-  expect(await api.models.thinking({ scope: codexScope("two"), model })).toEqual({
-    level: null,
-    variant: null,
-  });
   expect(
     (await agents.launches())
       .map((launch) => launch.envSentinels["DISCOVERY_ACCOUNT"])

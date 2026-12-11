@@ -386,8 +386,8 @@ export const MAX_COMMIT_MESSAGE = 8192;
 export const MAX_PULL_REQUEST_TITLE = 256;
 
 /**
- * A level or variant explicitly chosen before a chat starts. A level applies to pi, Claude and
- * Codex; a variant applies to OpenCode, whose named variants are not thinking levels.
+ * A level or variant explicitly chosen before a chat starts. A level applies to pi and Claude; a
+ * variant applies to OpenCode, whose named variants are not thinking levels.
  */
 export const ChatLaunchThinking = z.object({
   model: ChatModelRef,
@@ -565,8 +565,8 @@ export const Session = z.object({
   view: SessionView,
   /**
    * The agent's own session id, used to resume it. Set at start for agents that accept one
-   * (Claude Code, pi, OpenCode); discovered after start for Codex, so `null` until then.
-   * Always `null` for a shell.
+   * (Claude Code, pi, OpenCode); discovered after start for a terminal Codex, so `null` until
+   * then. Always `null` for a shell.
    */
   agentSessionId: z.string().nullable(),
   /** The live or exited terminal running it; `null` when stopped. */

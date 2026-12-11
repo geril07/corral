@@ -95,8 +95,8 @@ export class AgentToolSessions implements SessionToolAccess {
   ): { env: Record<string, string>; claudeArgs: string[] } {
     const url = this.#mcpUrl();
     if (url === "") throw new Error("the MCP endpoint is not listening");
-    // A second leg of a live session (Codex's chat joining a live terminal) must keep the
-    // credential the running process already has; only a launch after a stop registers anew.
+    // A second leg of a live session must keep the credential the running process already has;
+    // only a launch after a stop registers anew.
     const current = this.#bySession.get(sessionId);
     if (current?.active === true && current.taskId === taskId && current.launchCwd === launchCwd)
       return {

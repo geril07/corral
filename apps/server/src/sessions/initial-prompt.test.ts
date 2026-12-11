@@ -10,7 +10,6 @@ import { useFakeAgents } from "../../test/fake-agents.ts";
 import { launchesOf } from "../../test/session-helpers.ts";
 import { ProjectStore } from "../projects/project-store.ts";
 import { TaskStore } from "../tasks/task-store.ts";
-import { CodexServers } from "../chat/codex-server.ts";
 import { OpenCodeServers } from "../chat/opencode-server.ts";
 import { OpenCodeIntegration } from "../status/opencode-integration.ts";
 import { OpenCodeTuiIdentity } from "../chat/opencode-tui-identity.ts";
@@ -45,7 +44,6 @@ function openServer(): void {
     openCode: OpenCodeIntegration.install(dataDir),
     openCodeTuiIdentity: OpenCodeTuiIdentity.install(dataDir),
     openCodeServers: new OpenCodeServers({ dataDir }),
-    codexServers: new CodexServers({ dataDir }),
     secrets: { get: () => undefined, sha256: () => undefined },
     // A start and a resume read no profile; a config without profiles makes asking for one
     // fail loudly. The launch reads `agents` for the command, which is the empty defaults.

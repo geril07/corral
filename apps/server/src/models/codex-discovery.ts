@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { codexChatSupport } from "../agents/codex-version.ts";
+import { codexCatalogSupport } from "../agents/codex-version.ts";
 import {
   recordWriter,
   releasePreviousWriter,
@@ -14,7 +14,7 @@ export async function readCodexCatalog(
   launch: CatalogLaunch,
   active: Set<() => Promise<void>>,
 ): Promise<NativeCatalog> {
-  const support = await codexChatSupport(launch.command, launch.env);
+  const support = await codexCatalogSupport(launch.command, launch.env);
   if (!support.supported) throw new Error("unsupported Codex version");
   const path = writerPath(launch.recordDir, "codex-metadata");
   await releasePreviousWriter(path);
@@ -149,7 +149,7 @@ export async function readCodexCatalog(
       typeof config === "object" && config !== null && "model_provider" in config
         ? config.model_provider
         : null;
-    // With no configured provider, 0.166.0's thread/start reports its implicit OpenAI provider.
+    // With no configured provider, the metadata server reports its implicit OpenAI provider.
     const provider = launch.provider ?? (typeof reported === "string" ? reported : "openai");
     const models = await readCodexModels(provider, (params) => call("model/list", params));
     return { models, partial: false };

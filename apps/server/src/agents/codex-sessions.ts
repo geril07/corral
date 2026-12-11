@@ -18,10 +18,10 @@ export function codexHome(env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * Whether this Codex home holds the rollout of `id`. It is the durable conversation: `thread/start`
- * through the app-server (or the TUI) creates a thread, but only a turn writes the file, so an id
- * without one cannot be resumed. Synchronous, like Claude's transcript check, because it answers a
- * launch's `resumable` question before any argv is built.
+ * Whether this Codex home holds the rollout of `id`. It is the durable conversation: the TUI
+ * creates a thread, but only a turn writes the file, so an id without one cannot be resumed.
+ * Synchronous, like Claude's transcript check, because it answers a launch's `resumable` question
+ * before any argv is built.
  *
  * Codex thread ids are UUIDv7, so the first 48 bits carry the millisecond they were created at and
  * the file can only be under that day (with one day of slack for the local-time directory names):

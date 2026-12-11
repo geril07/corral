@@ -4,8 +4,8 @@ import { AgentKind } from "./config.ts";
 /**
  * Corral's own chat contract: the server owns the state of an agent
  * session shown as chat and streams it as one snapshot followed by sequenced events. Clients
- * render that; a provider protocol (pi's RPC mode, OpenCode, Claude Code or Codex) never
- * leaves the server's driver.
+ * render that; a provider protocol (pi's RPC mode, OpenCode or Claude Code) never leaves the
+ * server's driver.
  *
  * Items have stable ids. The snapshot is the whole timeline; later events replace an item by id,
  * append streamed text to one, or replace the session-level state. Sequence numbers are per
@@ -285,8 +285,6 @@ export const ChatModel = ChatModelRef.extend({
   name: z.string().min(1),
   /** Absent when unknown; an empty array means the model has no selectable reasoning levels. */
   reasoningLevels: z.array(z.string()).optional(),
-  /** Catalog default, when the native agent reports one; not necessarily the active setting. */
-  defaultReasoningEffort: z.string().min(1).max(128).optional(),
   /**
    * Named request overlays the agent offers for this model. `Default` is always offered by agents
    * whose control is a variant and is not repeated here; a custom variant named `Default` remains
@@ -456,7 +454,7 @@ export type ChatStreamMessage = z.infer<typeof ChatStreamMessage>;
 /**
  * How a terminal view can live next to chat, declared per driver
  * (architecture.md, **Terminal and chat**).
- * `both-live`: the terminal and the chat are two clients of one live agent (OpenCode, Codex);
+ * `both-live`: the terminal and the chat are two clients of one live agent (OpenCode);
  * `view-only-terminal`: chat works, and a terminal may watch but not write (none yet);
  * `handoff-only`: one writer at a time, so switching view stops the frontend (pi, Claude Code).
  */

@@ -224,11 +224,6 @@ export class ModelCatalogService {
           )
             safe.reasoningLevels = model.reasoningLevels;
           if (
-            model.defaultReasoningEffort !== undefined &&
-            !secrets.some((secret) => model.defaultReasoningEffort!.includes(secret))
-          )
-            safe.defaultReasoningEffort = model.defaultReasoningEffort;
-          if (
             model.variants !== undefined &&
             !model.variants.some((variant) => secrets.some((secret) => variant.includes(secret)))
           )

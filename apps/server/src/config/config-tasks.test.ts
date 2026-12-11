@@ -184,7 +184,7 @@ test("a project's agent that contradicts its profile is reported there too", () 
 test("a profile from another layer that contradicts the project's agent is reported there", () => {
   const projectProfile = parse({
     ...PROFILE,
-    tasks: { agent: "codex" },
+    tasks: { agent: "codex", view: "terminal" },
     projects: { [REPO]: { profile: "gateway" } },
   });
   expect(projectProfile.config.tasks.agent).toEqual({ value: "codex", source: "global" });
@@ -209,7 +209,7 @@ test("a profile from another layer that contradicts the project's agent is repor
   const projectAgent = parse({
     ...PROFILE,
     tasks: { profile: "gateway" },
-    projects: { [REPO]: { agent: "codex" } },
+    projects: { [REPO]: { agent: "codex", view: "terminal" } },
   });
   expect(projectAgent.config.projects[REPO]?.agent).toEqual({
     value: null,
@@ -304,7 +304,7 @@ test("an opencode naming agent is dropped with the reason, so naming stays off",
 
 test("a rejected tasks entry drops only itself", () => {
   const { config, problems } = parse({
-    tasks: { agent: "codex", workspace: "new-worktree", model: "not a model!" },
+    tasks: { agent: "codex", view: "terminal", workspace: "new-worktree", model: "not a model!" },
   });
 
   expect(config.tasks.agent).toEqual({ value: "codex", source: "global" });
@@ -394,7 +394,13 @@ test("resolution runs built-in default, then tasks, then the project's table", (
     projects: { [REPO]: { branchPrefix: "app/" } },
   });
 
-  expect(problems).toEqual([]);
+  expect(problems).toEqual([
+    {
+      severity: "warning",
+      path: "tasks.view",
+      message: "the codex agent has no chat driver, so this view opens in the terminal",
+    },
+  ]);
   expect(config.tasks.agent).toEqual({ value: "codex", source: "global" });
   expect(config.projects[REPO]).toEqual({
     agent: { value: "codex", source: "global" },
@@ -404,7 +410,7 @@ test("resolution runs built-in default, then tasks, then the project's table", (
     worktreeRoot: { value: "/srv/worktrees", source: "global" },
     branchPrefix: { value: "app/", source: "project" },
     slugMode: { value: "title", source: "default" },
-    view: { value: "chat", source: "default" },
+    view: { value: "terminal", source: "default" },
   });
   // The global task defaults are untouched by a project override.
   expect(config.tasks.branchPrefix).toEqual({ value: "corral/", source: "global" });
@@ -432,7 +438,7 @@ test("one project's override does not leak into another project or the global de
 
 test("a project's invalid entry drops only that entry", () => {
   const { config, problems } = parse({
-    tasks: { agent: "codex" },
+    tasks: { agent: "codex", view: "terminal" },
     projects: { [REPO]: { workspace: "somewhere", model: "gpt-5-codex" } },
   });
 

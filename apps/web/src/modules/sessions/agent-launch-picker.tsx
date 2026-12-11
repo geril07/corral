@@ -164,8 +164,7 @@ export function AgentLaunchPicker({
       : menu.all.find(
           (model) => model.provider === expectedRef.provider && model.id === expectedRef.id,
         );
-  const supportsThinking =
-    selection.kind === "pi" || selection.kind === "claude" || selection.kind === "codex";
+  const supportsThinking = selection.kind === "pi" || selection.kind === "claude";
   const supportsVariants = selection.kind === "opencode";
   const choiceValues = (
     model: { reasoningLevels?: string[] | undefined; variants?: string[] | undefined } | undefined,
@@ -309,9 +308,7 @@ export function AgentLaunchPicker({
             ...selection,
             model: value,
             expectedModel:
-              selection.kind === "pi" ||
-              selection.kind === "claude" ||
-              (selection.kind === "codex" && thinkingEnabled)
+              selection.kind === "pi" || selection.kind === "claude"
                 ? { provider: reported.provider, id: reported.id }
                 : undefined,
             thinking: remembered,

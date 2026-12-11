@@ -40,9 +40,49 @@ import { join } from "node:path";
 import { claudeTranscriptExists, writeClaudeTranscript } from "../claude-transcripts.ts";
 import { writeRollout } from "../rollouts.ts";
 import { isRecord } from "../json.ts";
-import { FAKE_CODEX_MODELS, startFakeCodexServer } from "./fake-codex-server.ts";
 import { runFakeOpenCodeServer } from "./fake-opencode-server.ts";
 import { startFakePiRpc } from "./fake-pi-rpc.ts";
+
+const FAKE_CODEX_MODELS = [
+  {
+    id: "stub-model",
+    model: "stub-model",
+    displayName: "Stub Model",
+    hidden: false,
+    supportedReasoningEfforts: [
+      { reasoningEffort: "low", description: "" },
+      { reasoningEffort: "medium", description: "" },
+      { reasoningEffort: "high", description: "" },
+    ],
+  },
+  {
+    id: "stub-two",
+    model: "stub-two",
+    displayName: "Stub Two",
+    hidden: false,
+    supportedReasoningEfforts: [
+      { reasoningEffort: "low", description: "" },
+      { reasoningEffort: "high", description: "" },
+    ],
+  },
+  {
+    id: "stub-three",
+    model: "stub-three",
+    displayName: "Stub Three",
+    hidden: false,
+    supportedReasoningEfforts: [
+      { reasoningEffort: "off", description: "" },
+      { reasoningEffort: "medium", description: "" },
+    ],
+  },
+  {
+    id: "stub-plain",
+    model: "stub-plain",
+    displayName: "Stub Plain",
+    hidden: false,
+    supportedReasoningEfforts: [],
+  },
+];
 
 const [name, ...argv] = process.argv.slice(2);
 
@@ -89,21 +129,8 @@ if (claudeFlag === "--resume" && claudeId && !claudeTranscriptExists(claudeConfi
 
 // `codex app-server` is a server, not a conversation: it writes no rollout of its own.
 const startsConversation = name === "codex" && !argv.includes("resume") && argv[0] !== "app-server";
-// A Codex TUI with `--remote` is a client: the socket must be there, and the launch journals it so
-// a test can say the terminal attached to the session's app-server rather than starting its own.
-const codexRemote = name === "codex" ? argumentValue(argv, "--remote") : undefined;
-if (codexRemote?.startsWith("unix://") && !existsSync(codexRemote.slice("unix://".length))) {
-  console.error(`fake codex: --remote socket ${codexRemote} does not exist`);
-  process.exit(3);
-}
 const rolloutMode = process.env["FAKE_CODEX_ROLLOUT"] ?? "eager";
 const rolloutId = startsConversation ? randomUUID() : undefined;
-
-// A Codex TUI with `--remote` is a client of the session's app-server, as the real one is: it
-// resumes the argv's thread or starts one, so a chat attaching later has a conversation to adopt.
-if (codexRemote?.startsWith("unix://")) {
-  void attachCodexTui(codexRemote.slice("unix://".length), argumentValue(argv, "resume"));
-}
 
 // What the real OpenCode would load from the inline config the server hands it.
 function openCodePlugin(): { configContent: string; pluginDir?: string; pluginPresent: boolean } {
@@ -138,7 +165,6 @@ if (logFile) {
     cwd: process.cwd(),
     pid: process.pid,
     rolloutId,
-    ...(codexRemote === undefined ? {} : { remote: codexRemote }),
     env: {
       CORRAL_SESSION_ID: process.env["CORRAL_SESSION_ID"],
       CORRAL_TASK_ID: process.env["CORRAL_TASK_ID"],
@@ -156,56 +182,42 @@ if (logFile) {
   appendFileSync(logFile, `${JSON.stringify(launch)}\n`);
 }
 
-// `codex app-server --listen unix://PATH`: the v2 subset the Codex chat driver and its terminal
-// leg speak (C3). It stays in this process until it is killed; the journal keeps its threads.
+// `codex app-server` without `--listen`: the JSON-RPC metadata surface model discovery reads. It
+// is not a conversation and writes no rollout; it stays until stdin closes.
 if (name === "codex" && subcommandOf(argv) === "app-server") {
-  const listen = argumentValue(argv, "--listen");
-  if (listen === undefined) {
-    const { createInterface } = await import("node:readline");
-    const input = createInterface({ input: process.stdin });
-    input.on("line", (line) => {
-      const frame: unknown = JSON.parse(line);
-      if (!isRecord(frame) || typeof frame["id"] !== "number") return;
-      if (
-        frame["method"] === "model/list" &&
-        process.env["CODEX_HOME"] !== undefined &&
-        existsSync(join(process.env["CODEX_HOME"], "catalog-error"))
-      ) {
-        process.stdout.write(JSON.stringify({ id: frame["id"], error: {} }) + "\n");
-        return;
-      }
-      const result =
-        frame["method"] === "initialize"
-          ? {}
-          : frame["method"] === "config/read"
-            ? {
-                config: {
-                  model_provider:
-                    process.env["FAKE_CODEX_DEFAULT_PROVIDER"] === "1" ? null : "stub",
-                },
-              }
-            : frame["method"] === "model/list"
-              ? { data: FAKE_CODEX_MODELS, nextCursor: null }
-              : undefined;
-      process.stdout.write(
-        JSON.stringify(
-          result === undefined ? { id: frame["id"], error: {} } : { id: frame["id"], result },
-        ) + "\n",
-      );
-    });
-    await new Promise<void>((resolve) => input.once("close", resolve));
-    process.exit(0);
-  }
-  if (!listen.startsWith("unix://")) {
-    console.error("fake codex: app-server needs --listen unix://PATH");
-    process.exit(2);
-  }
-  const socketPath = listen.slice("unix://".length);
-  await startFakeCodexServer({
-    socketPath,
-    journal: process.env["FAKE_CODEX_SERVER_LOG"] ?? `${socketPath}.journal`,
+  const { createInterface } = await import("node:readline");
+  const input = createInterface({ input: process.stdin });
+  input.on("line", (line) => {
+    const frame: unknown = JSON.parse(line);
+    if (!isRecord(frame) || typeof frame["id"] !== "number") return;
+    if (
+      frame["method"] === "model/list" &&
+      process.env["CODEX_HOME"] !== undefined &&
+      existsSync(join(process.env["CODEX_HOME"], "catalog-error"))
+    ) {
+      process.stdout.write(JSON.stringify({ id: frame["id"], error: {} }) + "\n");
+      return;
+    }
+    const result =
+      frame["method"] === "initialize"
+        ? {}
+        : frame["method"] === "config/read"
+          ? {
+              config: {
+                model_provider: process.env["FAKE_CODEX_DEFAULT_PROVIDER"] === "1" ? null : "stub",
+              },
+            }
+          : frame["method"] === "model/list"
+            ? { data: FAKE_CODEX_MODELS, nextCursor: null }
+            : undefined;
+    process.stdout.write(
+      JSON.stringify(
+        result === undefined ? { id: frame["id"], error: {} } : { id: frame["id"], result },
+      ) + "\n",
+    );
   });
-  await new Promise(() => {});
+  await new Promise<void>((resolve) => input.once("close", resolve));
+  process.exit(0);
 }
 
 // `opencode serve`: the v2 API the chat driver speaks. It stays in this process until it is
@@ -295,43 +307,6 @@ if (name === "pi" && rpcModeRequested(argv)) {
   startFakePiRpc(argv);
 } else {
   startTuiFake();
-}
-
-/**
- * Opens the TUI's thread on the app-server, the one thing the terminal leg owns before any turn.
- * Server requests are the real TUI's dialogs; this stub does not render them, which is also how a
- * handoff test leaves one for chat to refuse after the terminal goes.
- */
-async function attachCodexTui(socketPath: string, resumeId: string | undefined): Promise<void> {
-  const { WebSocket: Client } = await import("ws");
-  const socket = new Client(`ws+unix://${socketPath}:/`, { handshakeTimeout: 5000 });
-  let initialized = false;
-  const send = (frame: Record<string, unknown>) => {
-    if (socket.readyState === Client.OPEN) socket.send(JSON.stringify(frame));
-  };
-  socket.on("error", () => undefined);
-  socket.on("open", () =>
-    send({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: { clientInfo: { name: "fake-tui", version: "0.166.0" } },
-    }),
-  );
-  socket.on("message", (data: Buffer) => {
-    let frame: unknown;
-    try {
-      frame = JSON.parse(data.toString());
-    } catch {
-      return;
-    }
-    if (initialized || typeof frame !== "object" || frame === null || Array.isArray(frame)) return;
-    if ((frame as { id?: unknown }).id !== 1) return;
-    initialized = true;
-    if (resumeId !== undefined)
-      send({ jsonrpc: "2.0", id: 2, method: "thread/resume", params: { threadId: resumeId } });
-    else send({ jsonrpc: "2.0", id: 2, method: "thread/start", params: { cwd: process.cwd() } });
-  });
 }
 
 /** `--mode rpc`, wherever it stands among the launch arguments. */

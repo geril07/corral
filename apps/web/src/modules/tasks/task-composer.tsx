@@ -528,17 +528,21 @@ export function TaskComposer({
             launchProblem({ ...agent, model: "" }, profiles, config.agents) !== undefined
           }
           footer={
-            chatUnknown ? (
+            support === "supported" ? undefined : (
               <ChatSupportNotice
                 support={support}
                 failed={capabilitiesFailed}
                 onRetry={onRetryCapabilities}
-                action={{
-                  label: "Use Terminal",
-                  onClick: () => onDraftChange({ ...draft, surface: "terminal" }),
-                }}
+                action={
+                  chatUnknown
+                    ? {
+                        label: "Use Terminal",
+                        onClick: () => onDraftChange({ ...draft, surface: "terminal" }),
+                      }
+                    : undefined
+                }
               />
-            ) : undefined
+            )
           }
         />
       )}

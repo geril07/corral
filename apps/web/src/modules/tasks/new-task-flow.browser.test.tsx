@@ -125,34 +125,35 @@ test("a new Claude task offers its discovered model and effort before the first 
   expect(client.sessions.getSnapshot().sessions).toHaveLength(sessionsBefore);
 });
 
-test("a new Codex task captures a model and effort before its first message", async () => {
+test("a new Codex task is terminal only and keeps its selected model on the launch", async () => {
   const { client, project } = await appWithProject(newClient());
+  await vi.waitFor(() => expect(client.chatCapabilities.getSnapshot().loaded).toBe(true));
   await openDraft(project.name);
   await picker(/^Agent /).click();
   const models = page.getByRole("dialog", { name: "Agent and model" });
   await models.getByRole("radio", { name: "codex", exact: true }).click();
+  await vi.waitFor(() => expect(models.element().textContent).toContain("Stub Two"));
+  await expect.element(models).toMatchTextContent("Terminal only");
   await models.getByRole("option", { name: /Stub Two/ }).click();
   await expect.element(models).not.toBeInTheDocument();
-  await composer()
-    .getByRole("button", { name: /^Reasoning/ })
-    .click();
-  await models.getByRole("button", { name: "high", exact: true }).click();
-  await expect.element(composer().getByRole("button", { name: "Reasoning high" })).toBeVisible();
+
   await promptField().fill("First Codex selection");
   await userEvent.keyboard("{Enter}");
-  await expect
-    .element(page.getByRole("log", { name: "Chat transcript" }))
-    .toMatchTextContent("First Codex selection");
-  const task = client.tasks
-    .getSnapshot()
-    .tasks.find((entry) => entry.title === "First Codex selection");
+  // No chat lane: the task's primary session is the plain CLI with the prompt as its first turn.
+  await expect.element(page.getByRole("log", { name: "Chat transcript" })).not.toBeInTheDocument();
+
+  const task = await vi.waitFor(() => {
+    const found = client.tasks
+      .getSnapshot()
+      .tasks.find((entry) => entry.title === "First Codex selection");
+    if (found === undefined) throw new Error("the task is not in the list yet");
+    return found;
+  });
   const session = client.sessions
     .getSnapshot()
-    .sessions.find((entry) => entry.id === task?.primarySessionId);
-  expect(session?.launch).toMatchObject({
-    model: "stub-two",
-    expectedModel: { provider: "stub", id: "stub-two" },
-  });
+    .sessions.find((entry) => entry.id === task.primarySessionId);
+  expect(session).toMatchObject({ kind: "codex", view: "terminal" });
+  expect(session?.launch).toMatchObject({ model: "stub-two" });
 });
 
 test("each project's own defaults prefill the composer and name the agent the task starts", async () => {
@@ -232,6 +233,7 @@ test("a disabled agent disappears from the pickers and the task starts one still
   await vi.waitFor(() =>
     expect(client.config.getSnapshot().config.agents.claude.enabled.value).toBe(false),
   );
+  await vi.waitFor(() => expect(client.chatCapabilities.getSnapshot().loaded).toBe(true));
 
   await openDraft(project.name);
   // The default falls to the first agent still offered; claude is not in the list at all.

@@ -101,12 +101,6 @@ interface TurnControl {
   /** The agent and profile a thinking level is remembered under; fixed for the session. */
   scope: ChatChoiceScope;
   selection: ChatModelSelection | null;
-  /**
-   * How `selection` was made: a fresh explicit choice, a remembered preference, or a value loaded
-   * without provenance (a restart, or a row written before this build). Codex may fall back to its
-   * native default only for a remembered level; an explicit one is refused instead.
-   */
-  selectionSource: SelectionSource;
   /** Increments when a client explicitly chooses; a handoff does not drop a choice made during it. */
   selectionRevision: number;
   /** The part of `selection` the live driver has not confirmed; never persisted. */
@@ -153,8 +147,8 @@ interface TurnControl {
   handoffPending: boolean;
   /**
    * A reconciled handoff leaves the native model in charge until the user chooses one. Prompts and
-   * queued rows then carry no model or effort override, so an OpenCode variant or a Codex effort is
-   * not rewritten merely because chat attached.
+   * queued rows then carry no model or effort override, so an OpenCode variant is not rewritten
+   * merely because chat attached.
    */
   inheritNative: boolean;
   unsubscribe: () => void;
@@ -215,12 +209,6 @@ export class ChatService {
   readonly #choices: ChatChoiceStore;
   readonly #memoryEpochs = new Map<string, number>();
   /**
-   * The provenance of a launch's stored selection, written before the frontend exists. It lives
-   * only until `#startTurns` reads it: a later launch of the same session has no proof of how the
-   * stored value was chosen, so it is treated as unknown rather than guessed from the memory.
-   */
-  readonly #selectionSources = new Map<string, SelectionSource>();
-  /**
    * An explicit level whose native confirmation has not arrived yet, by session. It is written to
    * the shared memory only when the live driver confirms the same choice; a refusal, a catalog
    * check, a remembered level or a newer memory write never produces one.
@@ -268,15 +256,8 @@ export class ChatService {
     remember: boolean,
   ): void {
     this.#choices.setSelection(sessionId, selection);
-    this.#selectionSources.set(sessionId, remember ? "explicit" : "remembered");
     if (!remember) return;
-    // Codex has no exact confirmation to wait for: its explicit launch choice is the user's
-    // remembered preference immediately. pi, Claude and OpenCode remember only after the live
-    // driver confirms the value.
-    if (scope.kind === "codex" && selection.level !== null) {
-      this.rememberLevel(scope, selection.model, selection.level);
-      return;
-    }
+    // pi, Claude and OpenCode remember only after the live driver confirms the value.
     if ((scope.kind === "pi" || scope.kind === "claude") && selection.level !== null) {
       this.#armPendingMemory(scope, sessionId, selection);
       return;
@@ -287,7 +268,6 @@ export class ChatService {
 
   cancelInitialSelection(sessionId: string): void {
     this.#pendingMemory.delete(sessionId);
-    this.#selectionSources.delete(sessionId);
   }
 
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {
@@ -341,12 +321,6 @@ export class ChatService {
     explicit: boolean,
   ): void {
     if (!explicit) return;
-    // Codex remembers the explicit preference immediately, even if the agent later refuses it.
-    // That is a preference, not proof of application.
-    if (control.scope.kind === "codex" && selection.level !== null) {
-      this.rememberLevel(control.scope, selection.model, selection.level);
-      return;
-    }
     if (selection.level === null && selection.variant === undefined) return;
     // A driver that only validates against a catalog has no native confirmation to wait for.
     if (driver.prepareSelection !== undefined && control.scope.kind !== "opencode") return;
@@ -475,17 +449,10 @@ export class ChatService {
         if (this.#drivers.get(sessionId) === driver) this.#scheduleRecovery(sessionId);
       },
       model: request.model,
-      provider: request.provider,
       ...(request.expectedModel === undefined ? {} : { expectedModel: request.expectedModel }),
       agentSessionId: request.agentSessionId,
       ...(request.server === undefined ? {} : { server: request.server }),
-      ...(request.socket === undefined ? {} : { socket: request.socket }),
       ...(request.terminalLive === undefined ? {} : { terminalLive: request.terminalLive }),
-      ...(request.onAgentSessionId === undefined
-        ? {}
-        : {
-            onAgentSessionId: (agentSessionId: string) => request.onAgentSessionId!(agentSessionId),
-          }),
       writer,
       ...this.#timeouts,
       onStatus: (status) => request.onStatus(status),
@@ -610,7 +577,6 @@ export class ChatService {
         this.#requireLiveHandoffFrontend(sessionId, control, driver);
         if (control.selectionRevision === revision) {
           control.selection = null;
-          control.selectionSource = "unknown";
           // A successful attach adopts the native state; a failed one never reaches here, so a
           // choice that was live before the terminal stays durable instead of being lost.
           this.#choices.clearSelection(sessionId);
@@ -764,7 +730,6 @@ export class ChatService {
           issue = await this.#applySelection(control, control.selection, {
             strict: false,
             forDispatch: true,
-            allowRememberedFallback: true,
           });
         } catch (error) {
           if (error instanceof ChatVariantUnconfirmedError)
@@ -890,7 +855,6 @@ export class ChatService {
             ? { variant: memory.variant }
             : {}),
       };
-      // Codex remembers the explicit preference immediately, even if the value is refused below.
       // pi, Claude and OpenCode arm a write that only a native confirmation accepts.
       this.cancelInitialSelection(subject.sessionId);
       this.#pendingMemoryFor(control, driver, selection, explicit);
@@ -899,7 +863,6 @@ export class ChatService {
       if (control.selection === null || selectionKey(control.selection) !== selectionKey(selection))
         control.selectionIssue = null;
       control.selection = selection;
-      control.selectionSource = explicit ? "explicit" : "remembered";
       control.selectionRevision += 1;
       control.failedSelection = null;
       this.#choices.setSelection(subject.sessionId, selection);
@@ -913,10 +876,7 @@ export class ChatService {
         }
         return;
       }
-      const issue = await this.#applySelection(control, selection, {
-        strict: explicit,
-        allowRememberedFallback: true,
-      });
+      const issue = await this.#applySelection(control, selection, { strict: explicit });
       if (explicit && issue !== null) throw issueError(issue);
     });
   }
@@ -956,7 +916,6 @@ export class ChatService {
       if (control.selection === null || selectionKey(control.selection) !== selectionKey(selection))
         control.selectionIssue = null;
       control.selection = selection;
-      control.selectionSource = "explicit";
       control.selectionRevision += 1;
       control.failedSelection = null;
       this.#choices.setSelection(subject.sessionId, selection);
@@ -1001,11 +960,6 @@ export class ChatService {
         this.#choices.setQueueStatus(request.sessionId, entry.id, status);
       return Object.assign({}, entry, { status });
     });
-    // A selection this launch wrote has a known provenance; a stored one from an earlier run does
-    // not, and must not be read as a remembered preference merely because the memory still holds
-    // the same value.
-    const selectionSource = this.#selectionSources.get(request.sessionId) ?? "unknown";
-    this.#selectionSources.delete(request.sessionId);
     const control: TurnControl = {
       driver,
       sessionId: request.sessionId,
@@ -1015,7 +969,6 @@ export class ChatService {
       // captured selections and are not touched.
       selection:
         request.existingConversation === true ? null : this.#choices.selection(request.sessionId),
-      selectionSource: request.existingConversation === true ? "unknown" : selectionSource,
       selectionRevision: 0,
       selectionIssue: null,
       queue,
@@ -1189,10 +1142,7 @@ export class ChatService {
     const key = selectionKey(selection);
     if (control.failedSelection === key) return;
     try {
-      const issue = await this.#applySelection(control, selection, {
-        strict: false,
-        allowRememberedFallback: true,
-      });
+      const issue = await this.#applySelection(control, selection, { strict: false });
       if (issue === null) {
         control.failedSelection = null;
         return;
@@ -1434,8 +1384,7 @@ export class ChatService {
   /**
    * A terminal sharing the agent is a second writer on the same conversation; it may have chosen
    * its own model or effort. A prompt carrying a Corral choice cannot apply it there, and the
-   * agent's default is not that choice. A prompt without one keeps the old shared path, which
-   * Codex needs to route a pending request to the terminal.
+   * agent's default is not that choice. A prompt without one keeps the old shared path.
    */
   #sharedTerminalAttached(control: TurnControl): boolean {
     if (!control.sharedTerminal) return false;
@@ -1466,12 +1415,11 @@ export class ChatService {
   /**
    * What a new prompt or queued row captures: the session's explicit choice, or the model the live
    * frontend confirmed. After a handoff the native session is in charge, so no override is captured
-   * until the user chooses a model again. Codex already used the native path because an omitted
-   * effort must not inherit a level from the previous turn.
+   * until the user chooses a model again.
    */
   #entrySelection(control: TurnControl): ChatModelSelection | null {
     if (control.selection !== null) return control.selection;
-    if (control.inheritNative || control.scope.kind === "codex") return null;
+    if (control.inheritNative) return null;
     return appliedSelection(control.driver);
   }
 
@@ -1573,7 +1521,6 @@ export class ChatService {
       const issue = await this.#applySelection(control, control.selection, {
         strict: false,
         forDispatch: true,
-        allowRememberedFallback: true,
       });
       if (issue !== null) throw issueError(issue);
       if (this.#blocked(control) || control.driver.timeline.state.turn === "working")
@@ -1591,9 +1538,7 @@ export class ChatService {
   #restoreInitialLevel(control: TurnControl): void {
     if (
       control.resumed ||
-      (control.scope.kind !== "pi" &&
-        control.scope.kind !== "claude" &&
-        control.scope.kind !== "codex") ||
+      (control.scope.kind !== "pi" && control.scope.kind !== "claude") ||
       control.selection !== null
     )
       return;
@@ -1615,7 +1560,6 @@ export class ChatService {
     if (level === null || this.#levelOffer(control.driver, model, level) !== "offered") return;
     const selection = { model: { provider: model.provider, id: model.id }, level };
     control.selection = selection;
-    control.selectionSource = "remembered";
     this.#choices.setSelection(control.sessionId, selection);
     this.#publish(control);
   }
@@ -1676,7 +1620,7 @@ export class ChatService {
   async #applySelection(
     control: TurnControl,
     selection: ChatModelSelection | null,
-    options: { strict: boolean; forDispatch?: boolean; allowRememberedFallback?: boolean },
+    options: { strict: boolean; forDispatch?: boolean },
   ): Promise<ChatSelectionIssue | null> {
     if (selection === null) {
       if (control.selection === null) this.#setSelectionIssue(control, null);
@@ -1691,32 +1635,6 @@ export class ChatService {
     const record = (issue: ChatSelectionIssue | null) => {
       if (records) this.#setSelectionIssue(control, issue);
     };
-    // Codex has no confirmation to wait for and no safe invented level. If a remembered level is
-    // freshly gone, the user's model choice still runs on Codex's own default when the driver can
-    // establish it; the preference stays in memory and can return with a later catalog. A fresh
-    // explicit choice is never substituted, and a queued row is never prepared for another level:
-    // either would make the turn run (or claim to run) on a value the user did not choose.
-    if (
-      records &&
-      options.allowRememberedFallback === true &&
-      control.selectionSource === "remembered" &&
-      control.scope.kind === "codex" &&
-      !options.strict &&
-      selection.level !== null &&
-      this.#choices.rememberedLevel(control.scope, selection.model) === selection.level &&
-      this.#levelOffer(driver, selection.model, selection.level) === "removed"
-    ) {
-      const fallback: ChatModelSelection = { ...selection, level: null };
-      control.selection = fallback;
-      this.#choices.setSelection(control.sessionId, fallback);
-      driver.timeline.put({
-        kind: "notice",
-        id: `chat:codex-level:${control.sessionId}`,
-        text: `The remembered thinking level "${selection.level}" is unavailable; Codex's default is used.`,
-      });
-      this.#publish(control);
-      return this.#applySelection(control, fallback, { ...options, strict: false });
-    }
     if (driver.prepareSelection !== undefined) {
       try {
         await driver.prepareSelection(selection, { forDispatch: options.forDispatch === true });
@@ -2085,9 +2003,6 @@ function initialId(sessionId: string): string {
 
 /** What a live report says about one level: offered, freshly gone, or not yet confirmed. */
 type LevelOffer = "offered" | "removed" | "unconfirmed";
-
-/** Where the session's stored selection came from; only a remembered one may use a native default. */
-type SelectionSource = "explicit" | "remembered" | "unknown";
 
 /** The user-facing explanation of a selection part the live driver has not confirmed. */
 function mentionOf(issue: ChatSelectionIssue): string {

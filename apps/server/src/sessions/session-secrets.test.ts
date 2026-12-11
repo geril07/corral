@@ -170,7 +170,6 @@ function service(options: {
     openCode: {} as never,
     openCodeTuiIdentity: {} as never,
     openCodeServers: { release: async () => undefined } as never,
-    codexServers: { release: async () => undefined } as never,
     config,
     secrets: options.secrets ?? secrets({}),
     home: "/home/tester",

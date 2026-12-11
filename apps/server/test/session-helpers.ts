@@ -24,11 +24,13 @@ function isFrontend(launch: Launch): boolean {
   return launch.argv[index] !== "serve" && launch.argv[index] !== "app-server";
 }
 
-/** The agent argv without Corral's MCP config pair, for assertions about the agent's own flags. */
+/** The agent argv without Corral's MCP config pairs, for assertions about the agent's own flags. */
 function withoutToolArgs(argv: readonly string[]): string[] {
   const args: string[] = [];
   for (let index = 0; index < argv.length; index++) {
     if (argv[index] === "--mcp-config") index++;
+    else if (argv[index] === "-c" && (argv[index + 1]?.startsWith("mcp_servers.corral.") ?? false))
+      index++;
     else args.push(argv[index]!);
   }
   return args;
@@ -55,15 +57,6 @@ export async function launchesOf(
     .toBe(count);
   // Corral adds its scoped tool config to every launch; the agent-flag tests see what is left.
   return (await frontends()).map((launch) => ({ ...launch, argv: withoutToolArgs(launch.argv) }));
-}
-
-/**
- * The argv of a terminal frontend without C3's Codex app-server prefix (`--remote unix://…`).
- * The prefix is the session's app-server, which both legs share; tests about the agent's own
- * flags assert what is left.
- */
-export function frontendArgs(argv: readonly string[]): string[] {
-  return argv[0] === "--remote" && argv[1]?.startsWith("unix://") ? argv.slice(2) : [...argv];
 }
 
 /**

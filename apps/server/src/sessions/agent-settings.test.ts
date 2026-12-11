@@ -136,8 +136,8 @@ test("a task opens in its project's chat view for every agent with a driver", as
   const [chatLaunch] = await launchesOf(agents, "pi", 1);
   expect(chatLaunch?.argv).toContain("rpc");
 
-  // Every shipped agent now has a driver, so a chat view is usable for each; the no-driver
-  // fallback is covered where the driver set can be narrowed (`config-agents.test.ts`).
+  // An agent without a driver in this build opens its task in the terminal instead of keeping an
+  // unusable chat view; the config warning is covered where the driver set can be narrowed.
   const codexTask = await api.tasks.create({
     projectId: project.id,
     prompt: "Say hello too",
@@ -145,7 +145,7 @@ test("a task opens in its project's chat view for every agent with a driver", as
     workspace: { type: "main-worktree" },
   });
   const codexSession = await primarySession(codexTask.primarySessionId);
-  expect(codexSession).toMatchObject({ kind: "codex", view: "chat", state: "running" });
+  expect(codexSession).toMatchObject({ kind: "codex", view: "terminal", state: "running" });
 
   // No config warning: the file named no agent, so the composer (or this request) chooses one.
   const config = await api.config.watch();

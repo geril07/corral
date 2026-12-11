@@ -219,12 +219,12 @@ test("scratch primary view uses global defaults, never a project's override", as
   );
 });
 
-/** Writes `agents.codex.command` and waits until the running server has read the file. */
-async function writeCodexCommand(command: string): Promise<void> {
+/** Writes `agents.<kind>.command` and waits until the running server has read the file. */
+async function writeAgentCommand(kind: "codex" | "opencode", command: string): Promise<void> {
   mkdirSync(server.configDir, { recursive: true });
   writeFileSync(
     join(server.configDir, "settings.json"),
-    JSON.stringify({ agents: { codex: { command } } }),
+    JSON.stringify({ agents: { [kind]: { command } } }),
   );
   const api = await server.rpc();
   const updates = await api.config.watch();
@@ -232,11 +232,11 @@ async function writeCodexCommand(command: string): Promise<void> {
     await within(
       (async () => {
         for await (const raw of updates) {
-          if (ConfigState.parse(raw).config.agents.codex.command.value === command) return;
+          if (ConfigState.parse(raw).config.agents[kind].command.value === command) return;
         }
         throw new Error("config.watch ended");
       })(),
-      "the codex command",
+      `the ${kind} command`,
     );
   } finally {
     await updates.return?.();
@@ -838,25 +838,23 @@ test("removing a worktree task closes its session and the loose terminals in tha
 test("a project removal requested during the primary launch waits for the record and is refused, leaving the new session terminal whole", async () => {
   const { project, repo } = await addProject(server);
   const api = await server.rpc();
-  // The version check is the launch's first await after the task row exists. It holds the launch
-  // open, so the removal below is requested between the row insert and the session insert.
-  const marker = join(server.scratchDir, "codex-version-started");
-  const wrapper = join(server.scratchDir, "slow-codex");
-  writeFileSync(
-    wrapper,
-    `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  : > "${marker}"\n  sleep 3\nfi\nexec codex "$@"\n`,
-  );
+  // An OpenCode terminal launch awaits a fresh `opencode serve` before creating its PTY. The slow
+  // wrapper holds `tasks.create` open between the task row insert and that terminal, which is the
+  // race window the removal below needs.
+  const marker = join(server.scratchDir, "opencode-server-started");
+  const wrapper = join(server.scratchDir, "slow-opencode");
+  writeFileSync(wrapper, `#!/bin/sh\n: > "${marker}"\nsleep 3\nexec opencode "$@"\n`);
   chmodSync(wrapper, 0o755);
-  await writeCodexCommand(wrapper);
+  await writeAgentCommand("opencode", wrapper);
 
   const creating = api.tasks.create({
     projectId: project.id,
     title: "During launch",
-    agent: { kind: "codex", view: "terminal" },
+    agent: { kind: "opencode", view: "terminal" },
     workspace: { type: "new-branch" },
   });
   await expect
-    .poll(() => existsSync(marker), { timeout: 10_000, message: "the codex version check" })
+    .poll(() => existsSync(marker), { timeout: 10_000, message: "the opencode server" })
     .toBe(true);
   const removing = api.projects.remove({ id: project.id });
 

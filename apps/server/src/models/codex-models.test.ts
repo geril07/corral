@@ -1,7 +1,7 @@
 import { expect, test } from "vite-plus/test";
 import { readCodexModels } from "./codex-models.ts";
 
-test("Codex model pages preserve the native slug, offered efforts and default", async () => {
+test("Codex model pages preserve the native slug and offered efforts", async () => {
   const calls: unknown[] = [];
   const models = await readCodexModels("work", async (input) => {
     calls.push(input);
@@ -13,7 +13,6 @@ test("Codex model pages preserve the native slug, offered efforts and default", 
               model: "native-slug",
               displayName: "Native",
               hidden: false,
-              defaultReasoningEffort: "medium",
               supportedReasoningEfforts: [
                 { reasoningEffort: "low" },
                 { reasoningEffort: "medium" },
@@ -31,7 +30,6 @@ test("Codex model pages preserve the native slug, offered efforts and default", 
       provider: "work",
       name: "Native",
       reasoningLevels: ["low", "medium"],
-      defaultReasoningEffort: "medium",
     },
   ]);
 });

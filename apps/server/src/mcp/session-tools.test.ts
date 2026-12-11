@@ -51,7 +51,7 @@ test("a token is scoped to its launch, reused by the session's second leg, and d
   expect(first.env["CORRAL_MCP_TOKEN"]).toMatch(/^[A-Za-z0-9_-]{40,}$/);
   expect(registry.accessFor(first.env["CORRAL_MCP_TOKEN"]!)).toBeDefined();
 
-  // Codex's chat leg joins a live terminal: it must keep the credential that process already has.
+  // A second leg of a live session must keep the credential that process already has.
   const second = registry.begin("s", "t", "/launch");
   expect(second.env["CORRAL_MCP_TOKEN"]).toBe(first.env["CORRAL_MCP_TOKEN"]);
 

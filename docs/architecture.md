@@ -85,9 +85,9 @@ Initial, ordinary and queued prompts are recorded before dispatch. A later turn 
 need a delivery receipt and a reliable boundary; either may arrive first. A boundary correlated to
 the prompt also proves delivery if the receipt was lost. pi checks idle state after `agent_settled`,
 invalidating the check for new activity and waiting for compaction, retries and steer acknowledgements.
-Codex matches `turn/completed` to the `turn/start` response's turn ID; Claude matches the input UUID
-on its result. OpenCode matches inbox delivery to the prompt ID, then waits for a later durable
-execution outcome; shutdown interruption is not an outcome because the native execution may resume.
+Claude matches the input UUID on its result. OpenCode matches inbox delivery to the prompt ID, then
+waits for a later durable execution outcome; shutdown interruption is not an outcome because the
+native execution may resume.
 Missing or ambiguous evidence pauses later turns rather than treating a stale event as proof. A refusal
 is distinct from a transport failure, which may have delivered the prompt. The
 server never retries an uncertain prompt automatically. A crash or frontend exit leaves in-flight
@@ -104,24 +104,21 @@ A thinking level is remembered per agent, profile and model. For pi, Claude and 
 last explicitly chosen value the live agent confirmed: pi's read-back, Claude's accepted set
 command, or OpenCode's accepted model/variant write. A catalog answer, a refusal, a remembered or
 fallback value, an automatically reused selection, and a confirmation for another choice never
-replace it. Codex has no exact read-back for an effort, so its last explicit choice is stored as the
-user's preference immediately, even when it is later refused; that preference is not evidence of
-what ran. Rows written before that provenance existed stay as data but are not applied, so the queue
-and task records survive without an unconfirmed value becoming a choice. A level or variant the live
-driver no longer offers stays remembered without being applied or replaced, and a failed, partial or
-stale discovery is not evidence that it was removed. While the live report does not offer it, the
-session state says so and the server refuses to start a turn on that selection rather than
-delivering it on another value. For an unavailable remembered Codex level, the model-only turn uses
-Codex's own default where the driver can establish it safely; memory is kept. The choice is separate
-from the launch snapshot on purpose: the snapshot records how the conversation was opened, while
-these rows record what its next turn should run. pi resumes without the snapshot's model flags;
-otherwise the original launch choice can override the conversation's subsequent choice. A selection
-without an explicit or remembered level sends no thinking command; it does not claim that a native
-default is known or that an existing level was reset. Pi 1.5.2 and 1.6.0 reset to the configured
-native level when `set_model` runs, but the reported level rather than an assumed cross-version reset
-remains the evidence for the running model.
-Before starting a chat, an explicit level or variant is carried in the launch selection. pi, Claude
-and Codex apply it through the live driver before the first prompt; a remembered level is restored
+replace it. Rows written before that provenance existed stay as data but are not applied, so the
+queue and task records survive without an unconfirmed value becoming a choice. A level or variant
+the live driver no longer offers stays remembered without being applied or replaced, and a failed,
+partial or stale discovery is not evidence that it was removed. While the live report does not
+offer it, the session state says so and the server refuses to start a turn on that selection rather
+than delivering it on another value. The choice is separate from the launch snapshot on purpose:
+the snapshot records how the conversation was opened, while these rows record what its next turn
+should run. pi resumes without the snapshot's model flags; otherwise the original launch choice can
+override the conversation's subsequent choice. A selection without an explicit or remembered level
+sends no thinking command; it does not claim that a native default is known or that an existing
+level was reset. Pi 1.5.2 and 1.6.0 reset to the configured native level when `set_model` runs, but
+the reported level rather than an assumed cross-version reset remains the evidence for the running
+model.
+Before starting a chat, an explicit level or variant is carried in the launch selection. pi and
+Claude apply it through the live driver before the first prompt; a remembered level is restored
 only when the new frontend reports that it is offered. OpenCode carries the choice on the
 conversation and applies it immediately before the prompt. A session row and its selection precede
 frontend startup so a fast initial prompt cannot outrun their durable records.
@@ -130,15 +127,6 @@ names and the native `Default` (no overlay), never their headers or bodies. An e
 distinct from an untouched variant and from an unknown one. Because startup model snapshots can
 precede asynchronous plugin loading, two equal snapshots are reported as partial rather than as
 proof that a model disappeared.
-
-Codex 0.166.0's `turn/start` model and effort overrides affect subsequent turns as well. In an
-isolated local-provider probe, an omitted effort inherited the previous turn's explicit effort even
-after changing models. The app-server also forwarded both `off` and an arbitrary effort that its
-catalog did not offer; a successful turn start is therefore not validation of an effort. Codex
-validates a captured choice against its live model list before dispatch and sends it on that turn,
-without applying a later choice to a running turn or steer. Omission does not claim a reset to the
-catalog default. A model-only turn is refused when its inherited effort is unknown or not offered;
-the user can choose an offered effort. A configured launch with no selection stays native.
 
 Native agent behavior determines whether views can attach to one live agent server or must hand
 off serially. A handoff-only driver must stop the previous writer before starting the next; pi,
@@ -158,7 +146,7 @@ OpenCode shares one server among sessions of a Corral run. The first client star
 launch's command, working directory and environment; subsequent clients join it. Sessions use
 their own workspace for scoped API work, but the effects of each workspace's native OpenCode
 configuration on the shared server have not been established. Changing profile or workspace
-handling must account for this shared process. Codex instead uses a server per session. See
+handling must account for this shared process. See
 [`opencode-server.ts`](../apps/server/src/chat/opencode-server.ts) and
 [`chat-driver.ts`](../apps/server/src/chat/chat-driver.ts).
 
@@ -266,10 +254,8 @@ dev startup link includes the fragment and must be treated as a secret. See
 [`server-endpoint.ts`](../packages/protocol/src/server-endpoint.ts).
 
 The native servers used for live handoff have their own local boundaries: OpenCode listens on
-loopback with its per-run password; Codex uses a per-session Unix socket and a private directory,
-not an unauthenticated network listener. These do not isolate code running as the same OS user.
-See [`opencode-server.ts`](../apps/server/src/chat/opencode-server.ts) and
-[`codex-server.ts`](../apps/server/src/chat/codex-server.ts).
+loopback with its per-run password. This does not isolate code running as the same OS user. See
+[`opencode-server.ts`](../apps/server/src/chat/opencode-server.ts).
 
 Chat-supplied file paths are untrusted. File reads stay inside the task workspace, are bounded and
 are anchored to the inode checked after path resolution; a symlink or file swap between check and

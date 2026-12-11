@@ -17,12 +17,10 @@ import type { StatusReport } from "@corral/protocol/status-report";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { AGENTS } from "../agents/agents.ts";
-import { codexRemoteArgs } from "../agents/codex.ts";
-import { codexChatSupport } from "../agents/codex-version.ts";
+import { codexMcpArgs } from "../agents/codex.ts";
 import { openCodeServerArgs } from "../agents/opencode.ts";
 import type { ChatService } from "../chat/chat-service.ts";
 import { ChatLaunchError, type ChatSubject } from "../chat/chat-errors.ts";
-import type { CodexServers } from "../chat/codex-server.ts";
 import type { OpenCodeServerAddress, OpenCodeServers } from "../chat/opencode-server.ts";
 import { OpenCodeTerminalActivity } from "../chat/opencode-terminal-activity.ts";
 import { OpenCodeTuiIdentity } from "../chat/opencode-tui-identity.ts";
@@ -133,15 +131,6 @@ interface Live {
   openCodeServer?: OpenCodeServerAddress | undefined;
   /** This launch's identity-report token; a report from a previous terminal is refused. */
   tuiIdentityToken: string;
-  /**
-   * A Codex terminal leg that runs plain `codex` (its own managed daemon) because the tested
-   * app-server is not available: an untested CLI version, or a server that would not start.
-   * Chat refuses such a session for this run, because a second app-server would be a second
-   * writer on the same thread.
-   */
-  standaloneCodex: boolean;
-  /** Why chat is refused for a standalone Codex leg; visible as the refusal's sentence. */
-  codexChatReason: string | undefined;
 }
 
 export type StatusReportOutcome = "accepted" | "unknown-session" | "forbidden";
@@ -176,8 +165,6 @@ export class SessionService {
   readonly #openCodeTuiIdentity: OpenCodeTuiIdentity;
   /** The one `opencode serve` of this Corral run; both legs of an OpenCode session are its clients. */
   readonly #openCodeServers: OpenCodeServers;
-  /** One `codex app-server` per Codex session; both of that session's legs are its clients. */
-  readonly #codexServers: CodexServers;
   /** The current config, for the instance a new session names; never read to resume one. */
   readonly #config: Pick<ConfigWatcher, "state" | "resolveInstance">;
   /** Where a saved snapshot's `secretRef` entries resolve on every launch and restart. */
@@ -222,8 +209,6 @@ export class SessionService {
     openCodeTuiIdentity: OpenCodeTuiIdentity;
     /** The shared OpenCode server of this run; started lazily, stopped with its last client. */
     openCodeServers: OpenCodeServers;
-    /** The per-session Codex app-servers; started lazily, stopped with each session's last client. */
-    codexServers: CodexServers;
     /** The current config, for the instance a new session names. Never read to resume one. */
     config: Pick<ConfigWatcher, "state" | "resolveInstance">;
     /** The host's secret store; a launch resolves its saved `secretRef` entries through it. */
@@ -247,7 +232,6 @@ export class SessionService {
     this.#openCode = options.openCode;
     this.#openCodeTuiIdentity = options.openCodeTuiIdentity;
     this.#openCodeServers = options.openCodeServers;
-    this.#codexServers = options.codexServers;
     this.#config = options.config;
     this.#secrets = options.secrets;
     this.#home = options.home ?? homedir();
@@ -334,15 +318,15 @@ export class SessionService {
       stored.launch = this.#launchSnapshot(kind, profile, choice);
       const thinking = choice.thinking;
       // OpenCode has no model launch flag: a pre-launch model choice is carried on the
-      // conversation and applied before the first prompt. pi, Claude and Codex name the model on
-      // their launch flag, so the flag and the catalog choice must agree.
+      // conversation and applied before the first prompt. pi and Claude name the model on their
+      // launch flag, so the flag and the catalog choice must agree.
       const expected =
         choice.expectedModel ??
         (kind === "opencode" && thinking !== undefined ? thinking.model : undefined);
       if (expected !== undefined) {
         const model = stored.launch?.model;
         const launchMatches =
-          (kind === "pi" || kind === "claude" || kind === "codex") &&
+          (kind === "pi" || kind === "claude") &&
           stored.view === "chat" &&
           model != null &&
           (model === expected.id || model === `${expected.provider}/${expected.id}`) &&
@@ -380,7 +364,7 @@ export class SessionService {
               kind,
               "This launch cannot apply the selected model and variant.",
             );
-        } else if (kind === "pi" || kind === "claude" || kind === "codex") {
+        } else if (kind === "pi" || kind === "claude") {
           if (
             stored.view !== "chat" ||
             thinking.level === undefined ||
@@ -397,19 +381,7 @@ export class SessionService {
           throw new LaunchSpawnError(kind, "This agent cannot select a level before launch.");
         }
       }
-      // Codex records the explicit launch preference before any refusal; the other agents wait
-      // for the live driver to confirm the value.
-      if (kind === "codex" && thinking?.level !== undefined && thinking.remembered !== true)
-        this.#chat.rememberLevel(
-          { kind, profileId: profile?.id ?? null },
-          thinking.model,
-          thinking.level,
-        );
-      if (
-        (kind === "codex" || kind === "claude") &&
-        thinking?.level !== undefined &&
-        thinking.remembered !== true
-      ) {
+      if (kind === "claude" && thinking?.level !== undefined && thinking.remembered !== true) {
         // A ready catalog is the pre-spawn refusal. A failed discovery is not evidence that the
         // level is gone, so it must not block an otherwise valid configured launch; the live
         // driver revalidates before the first prompt.
@@ -426,20 +398,15 @@ export class SessionService {
             (model) => model.provider === thinking.model.provider && model.id === thinking.model.id,
           );
           if (!selected?.reasoningLevels?.includes(thinking.level))
-            throw new LaunchSpawnError(
-              kind,
-              `The selected ${kind === "codex" ? "Codex" : "Claude"} thinking level was not confirmed.`,
-            );
+            throw new LaunchSpawnError(kind, "The selected thinking level was not confirmed.");
         }
       }
       // A launch that names a model but no level is the picker's remembered row: what it showed
-      // selected is what the first prompt must run. OpenCode's variant and Codex's explicitly
-      // chosen effort are the remembered values; whether the live agent still offers them is
-      // decided by its fresh report before dispatch, not assumed from the memory.
+      // selected is what the first prompt must run. OpenCode's variant is the remembered value;
+      // whether the live agent still offers it is decided by its fresh report before dispatch,
+      // not assumed from the memory.
       const remembered =
-        thinking === undefined &&
-        expected !== undefined &&
-        (kind === "codex" || kind === "opencode")
+        thinking === undefined && expected !== undefined && kind === "opencode"
           ? this.#chat.rememberedChoice({ kind, profileId: profile?.id ?? null }, expected)
           : undefined;
       const selectionThinking =
@@ -448,10 +415,8 @@ export class SessionService {
             ? undefined
             : {
                 model: expected!,
-                level: kind === "opencode" ? null : remembered.level,
-                ...(kind === "opencode" && remembered.variant !== null
-                  ? { variant: remembered.variant }
-                  : {}),
+                level: null,
+                ...(remembered.variant !== null ? { variant: remembered.variant } : {}),
               }
           : {
               model: thinking.model,
@@ -462,8 +427,7 @@ export class SessionService {
         stored,
         privateLaunch,
         kind !== "shell" &&
-          (selectionThinking !== undefined ||
-            ((kind === "codex" || kind === "opencode") && expected !== undefined))
+          (selectionThinking !== undefined || (kind === "opencode" && expected !== undefined))
           ? () =>
               this.#chat.initializeSelection(
                 stored.id,
@@ -573,7 +537,6 @@ export class SessionService {
       if (previous?.chat) {
         await this.#chat.stop(id);
         await this.#openCodeServers.release(openCodeOwner("chat", id));
-        await this.#codexServers.release(codexOwner("chat", id), id);
       }
       try {
         await this.#launch(stored, size, "resume", prompt);
@@ -1034,7 +997,6 @@ export class SessionService {
     );
     // Its clients are gone; nothing of this run may keep the server on the data directory.
     await this.#openCodeServers.closeAll();
-    await this.#codexServers.closeAll();
   }
 
   #stored(id: string): StoredSession {
@@ -1103,51 +1065,8 @@ export class SessionService {
   }
 
   /**
-   * One leg's registration as a client of this session's Codex app-server. Both legs name the same
-   * session, so the terminal and the chat driver share one process and one writer (`codex-server.ts`).
+   * One leg's registration as a client of the shared OpenCode server of this run.
    */
-  #codexServer(
-    leg: "chat" | "terminal",
-    stored: StoredSession,
-    command: string,
-    env: Record<string, string>,
-  ): Promise<{ socketPath: string }> {
-    return this.#codexServers.acquire(codexOwner(leg, stored.id), {
-      sessionId: stored.id,
-      command,
-      cwd: stored.launchCwd,
-      env,
-      onExit: (reason) => {
-        if (this.#shuttingDown) return;
-        // Only a crash gets here (an expected stop is silent, `codex-server.ts`). The TUI keeps
-        // "Reconnecting to server…" forever (measured), so a session
-        // whose app-server is gone has no frontend worth keeping: the terminal leg is closed, and
-        // its recorded exit settles the session through the same path a stop uses.
-        this.#launchErrors.set(stored.id, reason);
-        this.#changes.notify();
-        void this.#queue.run(async () => {
-          const live = this.#live.get(stored.id);
-          if (live === undefined) return;
-          if (live.terminalId !== null) {
-            await this.#terminals.close(live.terminalId);
-            // A closed terminal records no exit (`TerminalSession` skips `#recordExit` once it is
-            // closed), so the session is settled here rather than through `whenExitRecorded`.
-            live.terminalId = null;
-          }
-          await this.#codexServers.release(codexOwner("terminal", stored.id), stored.id);
-          if (!live.chat) {
-            await live.discovery?.finish();
-            live.discovery = undefined;
-            this.#live.delete(stored.id);
-            this.#settle(stored.id);
-          }
-          this.#changes.notify();
-        });
-      },
-    });
-  }
-
-  /** One leg's registration as a client of the shared OpenCode server of this run. */
   #openCodeServer(
     leg: "chat" | "terminal",
     stored: StoredSession,
@@ -1277,18 +1196,11 @@ export class SessionService {
     // terminal leg, and a revert to the raw `how` is caught by the service test.
     const recordedConversationId = stored.agentSessionId;
     const liveBefore = this.#live.get(stored.id);
-    // The app-server is the authority while it is live: a chat leg's thread, or a terminal client
-    // that has not written its first turn yet, is in that process's memory even when no rollout
-    // file exists. Only a session that has to start a new server asks the disk, so a both-live
-    // switch never opens a second conversation beside the live one.
-    const codexServerLive =
-      stored.kind === "codex" &&
-      (liveBefore?.chat === true || this.#codexServers.socketOf(stored.id) !== undefined);
     const resumable =
       adapter !== undefined &&
       how === "resume" &&
       recordedConversationId !== null &&
-      (codexServerLive || (adapter.hasConversation?.(recordedConversationId, env) ?? true));
+      (adapter.hasConversation?.(recordedConversationId, env) ?? true);
     if (stored.view === "chat") {
       // A chat view is only created for an agent with a driver, and a shell never has one.
       if (stored.kind === "shell") throw new LaunchViewUnsupportedError(stored.kind, stored.view);
@@ -1309,8 +1221,6 @@ export class SessionService {
     const previous = liveBefore;
     let standalone = previous?.standaloneOpenCode ?? false;
     let openCodeServer: OpenCodeServerAddress | undefined;
-    let standaloneCodex = false;
-    let codexChatReason: string | undefined;
     // The conversation this terminal leg opens: the recorded one when it can be resumed, else none
     // (a new one, whose id Codex assigns and the launch then looks for).
     let conversationId: string | null = null;
@@ -1333,9 +1243,9 @@ export class SessionService {
       env["CORRAL_STATUS_TOKEN"] = statusToken;
       if (!isExecutable(command, env["PATH"])) throw new AgentNotFoundError(command);
       input.command = command;
-      // Codex assigns a new id to a conversation it starts, and a thread `thread/start` created but
-      // no turn wrote is not durable: a recorded id with no rollout is forgotten, and
-      // the launch below starts a new conversation and looks for its rollout.
+      // Codex assigns a new id to a conversation it starts, and a conversation with no turn writes
+      // no rollout: a recorded id with no rollout is forgotten, and the launch below starts a new
+      // conversation and looks for its rollout.
       conversationId = resumable ? stored.agentSessionId : null;
       if (!resumable && stored.kind === "codex" && stored.agentSessionId !== null) {
         this.#store.setAgentSessionId(stored.id, null);
@@ -1345,6 +1255,9 @@ export class SessionService {
         // The instance's own flags first, the same order native model discovery uses; every flag
         // after them belongs to Corral's adapter and cannot be taken over by the instance.
         ...spec!.args,
+        // Codex reads root -c overrides before its subcommand; the bearer is named by environment
+        // variable, so the token itself never becomes an argv word.
+        ...(stored.kind === "codex" ? codexMcpArgs(env) : []),
         ...adapter.launchArgs(stored.launch?.model ?? null, stored.launch?.provider ?? null),
         ...(resumable && recordedConversationId !== null
           ? adapter.resumeArgs(recordedConversationId)
@@ -1387,37 +1300,6 @@ export class SessionService {
         const identity = this.#openCodeTuiIdentity.launch(env, stored.launchCwd);
         if (identity) Object.assign(env, identity.env);
       }
-      if (stored.kind === "codex") {
-        // Measured: a plain `codex` starts its own managed daemon, and
-        // a thread another app-server holds is read-only there. The terminal is therefore a client
-        // of this session's app-server (`--remote unix://…`), the same one chat attaches to — that
-        // is what makes the two views live at once. An untested CLI keeps the plain launch, and
-        // chat refuses with its reason. With a chat frontend already live, a plain terminal launch
-        // would be a second writer, so the launch fails instead of falling back.
-        const chatLive = this.#live.get(stored.id)?.chat === true;
-        const support = await codexChatSupport(command, env);
-        if (!support.supported) {
-          if (chatLive) throw new LaunchSpawnError(stored.kind, support.reason);
-          standaloneCodex = true;
-          codexChatReason = support.reason;
-        } else {
-          try {
-            const server = await this.#codexServer("terminal", stored, command, env);
-            args = [...codexRemoteArgs(server.socketPath), ...args];
-          } catch (error) {
-            if (error instanceof ChatLaunchError)
-              throw new LaunchSpawnError(stored.kind, error.message);
-            const reason = redactLaunchError(error, sensitiveValues);
-            if (chatLive)
-              throw new LaunchSpawnError(
-                stored.kind,
-                `chat is live on this session but its Codex app-server could not be reached (${reason}); stop the session and start it again`,
-              );
-            standaloneCodex = true;
-            codexChatReason = `this session's Codex app-server could not start (${reason}); stop it and start it again to open chat`;
-          }
-        }
-      }
       input.args = args;
     }
     input.env = env;
@@ -1442,7 +1324,6 @@ export class SessionService {
     } catch (error) {
       // The pool client was acquired before the PTY existed; a spawn that failed leaves it behind.
       await this.#openCodeServers.release(openCodeOwner("terminal", stored.id));
-      await this.#codexServers.release(codexOwner("terminal", stored.id), stored.id);
       throw new LaunchSpawnError(stored.kind, redactLaunchError(error, sensitiveValues));
     }
     if (previous === undefined) this.#statuses.delete(stored.id);
@@ -1454,10 +1335,6 @@ export class SessionService {
             since: spawnedAt,
             claimedIds: () => this.#store.agentSessionIds("codex"),
             onFound: (agentSessionId) => {
-              // A chat frontend that started its own thread (and stored its id) wins: the rollout
-              // this search finds is the terminal's, not the conversation the session now runs.
-              // Checked here, not only before the search starts, because the final look can run
-              // after chat reported its id.
               if (adoptDiscoveredAgentSessionId(this.#store, stored.id, agentSessionId))
                 this.#changes.notify();
             },
@@ -1475,8 +1352,6 @@ export class SessionService {
       standaloneOpenCode: standalone,
       ...(openCodeServer === undefined ? {} : { openCodeServer }),
       tuiIdentityToken,
-      standaloneCodex,
-      codexChatReason,
     };
     live.terminalId = info.id;
     live.discovery = discovery;
@@ -1485,8 +1360,6 @@ export class SessionService {
     live.standaloneOpenCode = standalone;
     live.openCodeServer = openCodeServer;
     live.tuiIdentityToken = tuiIdentityToken;
-    live.standaloneCodex = standaloneCodex;
-    live.codexChatReason = codexChatReason;
     this.#live.set(stored.id, live);
     this.#tuiIdentityChanges.notify();
     live.openCodeActivity?.close();
@@ -1539,34 +1412,10 @@ export class SessionService {
         "this session runs on OpenCode's own private server; stop it and start it again to open chat",
       );
     }
-    if (kind === "codex" && previous?.standaloneCodex) {
-      // The live terminal writes the thread through an app-server of its own (or a plain managed
-      // daemon); a second one here would be a second writer. Stopping the session drops the flag.
-      throw new ChatLaunchError(
-        previous.codexChatReason ??
-          "this session runs on Codex's own server; stop it and start it again to open chat",
-      );
-    }
-    // A terminal leg may still be looking for its rollout. A chat frontend that opens first starts
-    // its own thread and stores that id, and the late discovery must not overwrite it; finishing the
-    // search before chat starts is what makes that deterministic (its `onFound` is guarded too).
-    // If the search did find the terminal's conversation, chat adopts it instead of starting one.
-    if (kind === "codex" && previous?.discovery !== undefined) {
-      const discovery = previous.discovery;
-      previous.discovery = undefined;
-      await discovery.finish();
-    }
     const owner = openCodeOwner("chat", stored.id);
-    const codexOwnerId = codexOwner("chat", stored.id);
     let server: { url: string; password: string } | undefined;
-    let socket: string | undefined;
     try {
       if (kind === "opencode") server = await this.#openCodeServer("chat", stored, command, env);
-      if (kind === "codex") {
-        const support = await codexChatSupport(command, env);
-        if (!support.supported) throw new ChatLaunchError(support.reason);
-        socket = (await this.#codexServer("chat", stored, command, env)).socketPath;
-      }
     } catch (error) {
       throw new LaunchSpawnError(
         stored.kind,
@@ -1585,8 +1434,6 @@ export class SessionService {
       standaloneOpenCode: false,
       openCodeServer: undefined,
       tuiIdentityToken: statusToken,
-      standaloneCodex: false,
-      codexChatReason: undefined,
     };
     live.chat = true;
     live.chatStatusToken = statusToken;
@@ -1614,17 +1461,11 @@ export class SessionService {
         ...(existingConversation ? { existingConversation: true } : {}),
         prompt,
         ...(server === undefined ? {} : { server }),
-        ...(socket === undefined ? {} : { socket }),
-        // A live terminal leg can answer a request the chat driver does not render (a permissions
-        // profile, an elicitation); a chat-only session has nobody else, so the driver refuses it
+        // A live terminal leg can answer a request this chat driver does not render (a permissions
+        // prompt or an elicitation); a chat-only session has nobody else, so the driver refuses it
         // visibly instead of leaving the turn waiting. Asked per request: the terminal may `/quit`
         // after this launch, and a dead one must not swallow the refusal.
         terminalLive: () => this.#terminalAlive(stored.id),
-        // Codex assigns the thread id; the session row learns it from the frontend.
-        onAgentSessionId: (agentSessionId) => {
-          this.#store.setAgentSessionId(stored.id, agentSessionId);
-          this.#changes.notify();
-        },
         onStatus: (status) => {
           const current = this.#live.get(stored.id);
           if (
@@ -1636,14 +1477,12 @@ export class SessionService {
         },
         onExit: (reason) => {
           void this.#openCodeServers.release(owner);
-          void this.#codexServers.release(codexOwnerId, stored.id);
           if (reason !== null) this.#launchErrors.set(stored.id, reason);
           void this.#exitedByItself(stored.id, live, { chatStatusToken: statusToken });
         },
       });
     } catch (error) {
       await this.#openCodeServers.release(owner);
-      await this.#codexServers.release(codexOwnerId, stored.id);
       throw new LaunchSpawnError(
         stored.kind,
         error instanceof ChatLaunchError
@@ -1681,12 +1520,10 @@ export class SessionService {
         // The terminal keeps its place in the registry and this session's id: an exited terminal
         // is still listed until it is closed or the session starts again.
         await this.#openCodeServers.release(openCodeOwner("terminal", sessionId));
-        await this.#codexServers.release(codexOwner("terminal", sessionId), sessionId);
         if (live.chat && !this.#terminalAlive(sessionId)) this.#chat.terminalExited(sessionId);
       } else {
         live.chat = false;
         await this.#openCodeServers.release(openCodeOwner("chat", sessionId));
-        await this.#codexServers.release(codexOwner("chat", sessionId), sessionId);
       }
       // A both-live session keeps its other frontend; only the last leg ending settles it.
       if (!live.chat && !this.#terminalAlive(sessionId)) {
@@ -1737,7 +1574,6 @@ export class SessionService {
   async #rollbackChatAttach(id: string): Promise<void> {
     await this.#chat.stop(id);
     await this.#openCodeServers.release(openCodeOwner("chat", id));
-    await this.#codexServers.release(codexOwner("chat", id), id);
     const live = this.#live.get(id);
     if (live !== undefined) live.chat = false;
   }
@@ -1758,7 +1594,6 @@ export class SessionService {
     live.openCodeServer = undefined;
     await this.#terminals.close(terminalId);
     await this.#openCodeServers.release(openCodeOwner("terminal", id));
-    await this.#codexServers.release(codexOwner("terminal", id), id);
     this.#tuiIdentityChanges.notify();
   }
 
@@ -1774,14 +1609,12 @@ export class SessionService {
       // The database release happens even when the driver already did it from `onExit`: it then
       // waits for the stop in flight, so an immediate restart cannot join a dying server.
       await this.#openCodeServers.release(openCodeOwner("chat", id));
-      await this.#codexServers.release(codexOwner("chat", id), id);
     }
     if (live.terminalId !== null) {
       live.openCodeActivity?.close();
       live.openCodeServer = undefined;
       await this.#terminals.close(live.terminalId);
       await this.#openCodeServers.release(openCodeOwner("terminal", id));
-      await this.#codexServers.release(codexOwner("terminal", id), id);
     }
     await live.discovery?.finish();
     this.#live.delete(id);
@@ -1815,9 +1648,8 @@ export class SessionService {
 }
 
 /**
- * Stores a conversation id a rollout search found, unless the row already has one. A chat frontend
- * that opened its own thread stores its id first; the terminal's late discovery must not take the
- * session over. Returns whether anything was stored.
+ * Stores a conversation id a rollout search found, unless the row already has one. Returns whether
+ * anything was stored.
  */
 export function adoptDiscoveredAgentSessionId(
   store: {
@@ -1853,9 +1685,4 @@ function terminalBinding(
     .update("\0")
     .update(serverUrl)
     .digest("base64url");
-}
-
-/** The same, for the per-session Codex app-server the two legs of one session share. */
-function codexOwner(leg: "chat" | "terminal", sessionId: string): string {
-  return `${leg}:${sessionId}`;
 }

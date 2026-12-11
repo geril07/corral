@@ -409,6 +409,29 @@ test("the token is required, cannot be reused by another session, and dies with 
   expect((await callTool(fresh, worktree)).status).toBe(200);
 });
 
+test("a terminal codex session gets the MCP config as root overrides without the token in argv", async () => {
+  const { api, task } = await addTask(server, "Codex MCP", "main-worktree");
+  const session = await api.sessions.start({ taskId: task.id, kind: "codex", size: SIZE });
+  await launchesOf(agents, "codex", 1);
+
+  const expected = [
+    "-c",
+    `mcp_servers.corral.url=${JSON.stringify(mcpUrl())}`,
+    "-c",
+    'mcp_servers.corral.bearer_token_env_var="CORRAL_MCP_TOKEN"',
+  ];
+  const first = (await agents.launches()).find((entry) => entry.agent === "codex")!;
+  expect(first.argv.slice(0, expected.length)).toEqual(expected);
+  expect(first.argv.join(" ")).not.toContain(tokenOf(first));
+
+  await api.sessions.stop({ id: session.id });
+  await api.sessions.restart({ id: session.id, size: SIZE });
+  await launchesOf(agents, "codex", 2);
+  const resumed = (await agents.launches()).filter((entry) => entry.agent === "codex")[1]!;
+  expect(resumed.argv.slice(0, expected.length)).toEqual(expected);
+  expect(resumed.argv.join(" ")).not.toContain(tokenOf(resumed));
+});
+
 /** A repository that is not the task's project. */
 function initUnrelated(): string {
   const repo = join(server.scratchDir, "unrelated");

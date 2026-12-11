@@ -8,7 +8,6 @@ const NativePage = z.object({
         model: z.string().min(1).max(512),
         displayName: z.string().max(1024),
         hidden: z.boolean(),
-        defaultReasoningEffort: z.string().min(1).max(128),
         supportedReasoningEfforts: z
           .array(z.object({ reasoningEffort: z.string().min(1).max(128) }))
           .max(128),
@@ -18,9 +17,9 @@ const NativePage = z.object({
   nextCursor: z.string().min(1).max(1024).nullable().optional(),
 });
 
-export type CodexModel = ChatModel & { defaultReasoningEffort: string };
+export type CodexModel = ChatModel;
 
-/** The server's model slug is the value `turn/start` accepts; its separate id is not that contract. */
+/** The server's native model slug is the id a launch flag accepts; its separate id is not. */
 export async function readCodexModels(
   provider: string | null,
   request: (params: { cursor?: string }) => Promise<unknown>,
@@ -41,7 +40,6 @@ export async function readCodexModels(
         id: entry.model,
         name: entry.displayName || entry.model,
         reasoningLevels: entry.supportedReasoningEfforts.map((option) => option.reasoningEffort),
-        defaultReasoningEffort: entry.defaultReasoningEffort,
       });
     }
     cursor = page.nextCursor ?? undefined;

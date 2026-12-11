@@ -79,12 +79,6 @@ export interface ChatLaunchRequest {
    */
   server?: { url: string; password: string };
   /**
-   * A unix socket of an agent server this launch's frontends attach to (C3's Codex app-server).
-   * It is the same process the session's terminal leg attaches to, which is what makes the two
-   * views live at once; the session service starts it and the terminal leg gets the same path.
-   */
-  socket?: string;
-  /**
    * Whether a terminal frontend of this session is live beside the chat frontend. A request the
    * chat driver does not render (a permissions profile, an elicitation) can be left to that
    * terminal only when there is one; a chat-only session must refuse it visibly instead of leaving
@@ -92,11 +86,6 @@ export interface ChatLaunchRequest {
    * request: a terminal that `/quit`ed after the chat launch is gone, not live.
    */
   terminalLive?: boolean | (() => boolean);
-  /**
-   * The agent assigned the conversation id (Codex's thread id); the session service stores it in
-   * `Session.agentSessionId`. Agents that accept a caller-chosen id never call this.
-   */
-  onAgentSessionId?(agentSessionId: string): void;
   onStatus(status: AgentStatus): void;
   /** The frontend is gone; `reason` is null for a stop the server asked for. */
   onExit(reason: string | null): void;
@@ -131,10 +120,6 @@ export type ChatLaunchFacts = Pick<
  * conversation is the shared server's, and the pool's process record is the one-writer record.
  * Its terminal leg is a client of the same pool record; the session's two legs are one writer
  * because the server is the conversation, not because of a per-session pid.
- *
- * C3's Codex app-server is one process per session, so its record is per session too:
- * `<dataDir>/chat/codex-server-<session>.json`, written and released by `codex-server.ts` (the
- * pool), again through this module. The Codex driver is a client and reports nothing here.
  */
 export interface ChatWriterClaim {
   record(pid: number): void;
@@ -194,17 +179,8 @@ export interface ChatDriverLaunch {
   agentSessionId: string | null;
   /** The shared server this frontend is a client of, when its agent has one; see `ChatLaunchRequest`. */
   server?: { url: string; password: string };
-  /** The unix socket of the agent server this frontend is a client of; see `ChatLaunchRequest`. */
-  socket?: string;
-  /**
-   * The provider the launch chose, the same value the terminal's own flags carry. A driver whose
-   * agent takes it on the conversation (Codex's `thread/start`) sends it there.
-   */
-  provider?: string | null;
   /** Whether a terminal leg is live beside this frontend; see `ChatLaunchRequest.terminalLive`. */
   terminalLive?: boolean | (() => boolean);
-  /** Reports the conversation id the agent assigned, once; see `ChatLaunchRequest`. */
-  onAgentSessionId?(agentSessionId: string): void;
   /** The record of the process holding this session's conversation; see `ChatWriterClaim`. */
   writer: ChatWriterClaim;
   onStatus(status: AgentStatus): void;
@@ -238,7 +214,8 @@ export interface ChatSendReceipt {
 /**
  * One live chat frontend, whatever the agent behind it. `ChatService` owns the session id, the
  * writer record and the sequence floor around it, and decides every client-visible refusal; a
- * driver owns the child (or the socket), the conversation and the projection into the timeline.
+ * driver owns the child (or its client connection), the conversation and the projection into the
+ * timeline.
  *
  * Rules a driver inherits rather than re-implements:
  * - it never starts a second frontend on one session id (the service refuses the launch first);

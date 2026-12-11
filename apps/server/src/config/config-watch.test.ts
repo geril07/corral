@@ -43,12 +43,12 @@ test("config.watch does not expose literal environment values or malformed JSON 
   expect(invalid.problems).not.toEqual([]);
   expect(JSON.stringify(invalid)).not.toContain(secret);
 });
-/** The host facts the fake agents on `PATH` give: all found, and every agent has a chat driver. */
+/** The host facts the fake agents on `PATH` give: all found, and every chat-capable agent has a driver. */
 const availability = () =>
   AgentKind.options.map((kind) => ({
     kind,
     found: true,
-    chatDriver: true,
+    chatDriver: kind !== "codex",
   }));
 
 /** Subscribes and consumes the state the server yields on subscription. */

@@ -15,7 +15,7 @@ import { useFakeAgents } from "../../test/fake-agents.ts";
 import { claudeTranscriptExists } from "../../test/claude-transcripts.ts";
 import { addTask } from "../../test/project-fixture.ts";
 import { useServer, within } from "../../test/server-fixture.ts";
-import { frontendArgs, launchesOf, sessionsOf, tuiLaunchesOf } from "../../test/session-helpers.ts";
+import { launchesOf, sessionsOf, tuiLaunchesOf } from "../../test/session-helpers.ts";
 
 const server = useServer();
 const agents = useFakeAgents();
@@ -144,7 +144,7 @@ test("a profile chooses a Codex model and native provider, and resume keeps both
     profileId: "codex",
   });
   const [launch] = await launchesOf(agents, "codex", 1);
-  expect(frontendArgs(launch!.argv)).toEqual(["-m", "gpt-5-codex", "-c", "model_provider=openai"]);
+  expect(launch!.argv).toEqual(["-m", "gpt-5-codex", "-c", "model_provider=openai"]);
   await expect
     .poll(
       async () => (await sessionsOf(api)).find((entry) => entry.id === session.id)?.agentSessionId,
@@ -156,7 +156,7 @@ test("a profile chooses a Codex model and native provider, and resume keeps both
 
   await api.sessions.stop({ id: session.id });
   const restarted = await api.sessions.restart({ id: session.id, size: SIZE });
-  expect(frontendArgs((await launchesOf(agents, "codex", 2))[1]!.argv)).toEqual([
+  expect((await launchesOf(agents, "codex", 2))[1]!.argv).toEqual([
     "-m",
     "gpt-5-codex",
     "-c",
@@ -488,10 +488,7 @@ test("a profile can move an agent's config home, and Codex discovery stays where
 
   await api.sessions.stop({ id: session.id });
   await api.sessions.restart({ id: session.id, size: SIZE });
-  expect(frontendArgs((await launchesOf(agents, "codex", 2))[1]!.argv)).toEqual([
-    "resume",
-    launch!.rolloutId,
-  ]);
+  expect((await launchesOf(agents, "codex", 2))[1]!.argv).toEqual(["resume", launch!.rolloutId]);
 });
 
 test("a failed manual restart returns the typed error and leaves a visible reason", async () => {
@@ -556,12 +553,7 @@ test("profileId plus a model override keeps the profile identity, provider and e
   });
   const [launch] = await launchesOf(agents, "codex", 1);
 
-  expect(frontendArgs(launch!.argv)).toEqual([
-    "-m",
-    "gpt-5-codex-mini",
-    "-c",
-    "model_provider=work",
-  ]);
+  expect(launch!.argv).toEqual(["-m", "gpt-5-codex-mini", "-c", "model_provider=work"]);
   expect(launch!.envSentinels).toEqual({ OPENAI_API_KEY: "test-openai-key" });
   expect(session.launch).toEqual({
     kind: "codex",
@@ -685,12 +677,7 @@ test("a profile revision pins the definition the caller saw; a changed profile s
     expectedProfileRevision: profileB.revision,
   });
   const [launch] = await launchesOf(agents, "codex", 1);
-  expect(frontendArgs(launch!.argv)).toEqual([
-    "-m",
-    "gpt-5-codex-mini",
-    "-c",
-    "model_provider=work-b",
-  ]);
+  expect(launch!.argv).toEqual(["-m", "gpt-5-codex-mini", "-c", "model_provider=work-b"]);
   expect(launch!.envSentinels).toEqual({ OPENAI_API_KEY: "key-b" });
   expect(session.launch).toEqual({
     kind: "codex",

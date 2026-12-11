@@ -5,7 +5,7 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import { FAKE_BIN, useFakeAgents } from "../../test/fake-agents.ts";
 import { addTask } from "../../test/project-fixture.ts";
 import { useServer } from "../../test/server-fixture.ts";
-import { frontendArgs, launchesOf, sessionsOf, tuiLaunchesOf } from "../../test/session-helpers.ts";
+import { launchesOf, sessionsOf, tuiLaunchesOf } from "../../test/session-helpers.ts";
 
 const server = useServer();
 const agents = useFakeAgents();
@@ -93,9 +93,10 @@ test(
       "--session",
       opencode.agentSessionId,
     ]);
-    expect(
-      frontendArgs((await launchesOf(agents, "codex", 2, RESTART_TIMEOUT_MS))[1]!.argv),
-    ).toEqual(["resume", codexLaunch!.rolloutId]);
+    expect((await launchesOf(agents, "codex", 2, RESTART_TIMEOUT_MS))[1]!.argv).toEqual([
+      "resume",
+      codexLaunch!.rolloutId,
+    ]);
   },
   RESTART_TIMEOUT_MS,
 );
@@ -161,10 +162,7 @@ test("a Codex rollout written just before the server stops is not lost", async (
 
   const restored = (await sessionsOf(await server.rpc()))[0]!;
   expect(restored).toMatchObject({ state: "running", agentSessionId: launch!.rolloutId });
-  expect(frontendArgs((await launchesOf(agents, "codex", 2))[1]!.argv)).toEqual([
-    "resume",
-    launch!.rolloutId,
-  ]);
+  expect((await launchesOf(agents, "codex", 2))[1]!.argv).toEqual(["resume", launch!.rolloutId]);
 });
 
 test("a session that cannot start on restore becomes stopped, the others still start, and the server comes up", async () => {

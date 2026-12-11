@@ -42,7 +42,6 @@ import type { ClaudeSdk } from "../chat/claude-driver.ts";
 import { SqliteChatChoices } from "../chat/sqlite-chat-choices.ts";
 import { ChangesService } from "../changes/changes-service.ts";
 import { PullRequestStore } from "../changes/pull-request-store.ts";
-import { CodexServers } from "../chat/codex-server.ts";
 import { OpenCodeServers } from "../chat/opencode-server.ts";
 import { watchConfigFile } from "../config/config-watcher.ts";
 import { configNaming } from "../config/naming.ts";
@@ -226,21 +225,6 @@ export function startServer(options: {
             : { exitGraceMs: options.chat.exitGraceMs }),
         }),
   });
-  // One `codex app-server` per Codex session: the chat driver and the terminal leg are clients of
-  // it, so the two views are live at once and the process is the session's writer (C3).
-  const codexServers = new CodexServers({
-    dataDir,
-    ...(options.chat === undefined
-      ? {}
-      : {
-          ...(options.chat.readyTimeoutMs === undefined
-            ? {}
-            : { readyTimeoutMs: options.chat.readyTimeoutMs }),
-          ...(options.chat.exitGraceMs === undefined
-            ? {}
-            : { exitGraceMs: options.chat.exitGraceMs }),
-        }),
-  });
   const secrets = new SecretStore(secretsDirPath(dataDir));
   const config = watchConfigFile(settingsFilePath(resolveConfigDir(process.env, home)), {
     dataDir,
@@ -289,7 +273,6 @@ export function startServer(options: {
     openCode: OpenCodeIntegration.install(dataDir),
     openCodeTuiIdentity: OpenCodeTuiIdentity.install(dataDir),
     openCodeServers,
-    codexServers,
     config,
     secrets,
     home,

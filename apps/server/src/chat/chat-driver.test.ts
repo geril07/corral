@@ -639,7 +639,6 @@ test("a driver is one registry entry: it answers chat.capabilities and starts th
     // The record is the driver's declaration, the kind is the registry's key.
     expect(recordsOf(chat.capabilities())).toEqual([
       "claude:both-live:modelSwitch,reasoningLevels",
-      "codex:both-live:steer,followUp,approvals,modelSwitch,modelRefresh,reasoningLevels",
       "pi:handoff-only:steer,followUp,approvals,modelSwitch,reasoningLevels",
       "opencode:both-live:steer,followUp,approvals,modelSwitch,variants",
     ]);
@@ -2116,21 +2115,18 @@ test("a model change completing after the frontend stops cannot append to its cl
 
 test("the registry refuses an agent kind this build has no driver for", async () => {
   const harness = echoRegistry();
-  // A build without the Codex driver: the registry is the one fact the service consults.
-  const registry = { ...harness.registry };
-  delete registry.codex;
-  const chat = chatService({ ...harness, registry });
+  const chat = chatService(harness);
   try {
-    // `codex` is an agent kind without a driver here: the refusal names it, nothing is claimed.
+    // `codex` is an agent kind this build has no driver for: the refusal names it, nothing is
+    // claimed.
     await expect(chat.launch(request("echo-2", "codex"))).rejects.toThrow(ChatLaunchError);
     await expect(chat.launch(request("echo-2", "codex"))).rejects.toThrow(
       "the codex agent has no chat driver in this build",
     );
     expect(harness.started).toHaveLength(0);
-    // The build's own registry ships claude, codex, pi and opencode; the seam is what added claude.
+    // The build's own registry ships claude, pi and opencode; the seam is what added claude.
     expect(recordsOf(chatService().capabilities())).toEqual([
       "claude:handoff-only:steer,followUp,approvals,modelSwitch,reasoningLevels",
-      "codex:both-live:steer,followUp,approvals,modelSwitch,modelRefresh,reasoningLevels",
       "pi:handoff-only:steer,followUp,approvals,modelSwitch,reasoningLevels",
       "opencode:both-live:steer,followUp,approvals,modelSwitch,variants",
     ]);

@@ -20,26 +20,16 @@ export const codex: AgentAdapter = {
   startArgs: () => [],
   resumeArgs: (id) => ["resume", id],
   promptArgs: (prompt) => ["--", prompt],
-  // Codex cannot be told an id, and `thread/start` alone writes no rollout: an id with no file is a
-  // conversation that never got a turn, so `resume <id>` would fail and the launch starts fresh.
+  // Codex cannot be told an id, and a conversation with no turn writes no rollout: an id with no
+  // file is a conversation that never got a turn, so `resume <id>` would fail and the launch
+  // starts fresh.
   hasConversation: (agentSessionId, env) => codexHasRollout(codexHome(env), agentSessionId),
 };
 
 /**
- * The per-session app-server both of a Codex session's frontends attach to (C3, measured): the
- * chat driver is a JSON-RPC client of this socket and the terminal is a second client, which is
- * what makes the two views live at once. `--listen unix://PATH` is the measured form; a managed
- * daemon (`codex` with no `--remote`) is never used, because it outlives the session and its
- * threads belong to whoever loaded them first.
- */
-export function codexServerArgs(socketPath: string, overrides: readonly string[] = []): string[] {
-  return [...overrides, "app-server", "--listen", `unix://${socketPath}`];
-}
-
-/**
- * The scoped worktree tool as a per-session app-server config override. The bearer is named by
- * environment variable so it never enters argv, and an app-server without Corral's URL
- * (`CORRAL_MCP_URL`) gets no server at all.
+ * The scoped worktree tool as root config overrides. The bearer is named by environment variable
+ * so it never enters argv, and a launch without Corral's URL (`CORRAL_MCP_URL`) gets no server at
+ * all. Codex reads these before its subcommand, so they stay ahead of `resume` and the prompt.
  */
 export function codexMcpArgs(env: NodeJS.ProcessEnv): string[] {
   const url = env["CORRAL_MCP_URL"];
@@ -50,9 +40,4 @@ export function codexMcpArgs(env: NodeJS.ProcessEnv): string[] {
     "-c",
     'mcp_servers.corral.bearer_token_env_var="CORRAL_MCP_TOKEN"',
   ];
-}
-
-/** Root flags that make the TUI a client of `socketPath` instead of starting its own server. */
-export function codexRemoteArgs(socketPath: string): string[] {
-  return ["--remote", `unix://${socketPath}`];
 }

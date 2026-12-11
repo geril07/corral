@@ -31,7 +31,7 @@ export interface ChatChoiceStore {
   clearSelection(sessionId: string): void;
   /** The level last explicitly chosen and confirmed for this scope and model, or `null`. */
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null;
-  /** Records an explicit level; confirmed for pi/Claude/OpenCode, a preference for Codex. */
+  /** Records an explicit level; confirmed for pi, Claude and OpenCode. */
   rememberLevel(scope: ChatChoiceScope, model: ChatModelRef, level: string): void;
   /** The OpenCode variant last explicitly chosen and confirmed for this scope and model. */
   rememberedVariant(scope: ChatChoiceScope, model: ChatModelRef): ChatVariantChoice | null;

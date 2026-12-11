@@ -327,36 +327,36 @@ test("effective task defaults and naming appear with the layer each came from", 
     expect(client.config.getSnapshot().config.tasks.agent.value).toBe("codex"),
   );
 
-  await expect
-    .element(await section("Defaults"))
-    .toMatchTextContent(
-      sequence(
-        "Agent",
-        "codex",
-        "global",
-        "Launch profile",
-        "none",
-        "default",
-        "Model",
-        "agent default",
-        "default",
-        "Workspace",
-        "new-worktree",
-        "global",
-        "Worktree root",
-        "/srv/corral/worktrees",
-        "global",
-        "Branch prefix",
-        "corral/",
-        "global",
-        "Slug mode",
-        "generated",
-        "global",
-        "View",
-        "chat",
-        "default",
-      ),
-    );
+  await expect.element(await section("Defaults")).toMatchTextContent(
+    sequence(
+      "Agent",
+      "codex",
+      "global",
+      "Launch profile",
+      "none",
+      "default",
+      "Model",
+      "agent default",
+      "default",
+      "Workspace",
+      "new-worktree",
+      "global",
+      "Worktree root",
+      "/srv/corral/worktrees",
+      "global",
+      "Branch prefix",
+      "corral/",
+      "global",
+      "Slug mode",
+      "generated",
+      "global",
+      // codex has no chat driver in this build, so the configured chat default resolves to the
+      // terminal for the agent the settings name.
+      "View",
+      "terminal",
+      "default",
+    ),
+  );
 
   const naming = await section("Naming");
   await expect
@@ -461,7 +461,7 @@ test("a project table whose path is not an added project says so on its own page
   expect(unknownRow?.querySelector(".settings-source")?.textContent).toBe("project");
 });
 
-test("the Agents section names each agent, its command, whether it is found and its chat driver", async () => {
+test("the Agents section names each agent, its command, whether it is found and its chat support", async () => {
   const client = newClient();
   await writeConfig({
     agents: { pi: { command: "/nonexistent/pi" }, claude: { enabled: false } },
@@ -484,10 +484,10 @@ test("the Agents section names each agent, its command, whether it is found and 
     .toMatchTextContent(
       sequence("claude", "claude", "default command", "found", "chat driver", "disabled"),
     );
-  // Every agent in this build has a chat driver.
+  // This build ships no chat driver for codex, so Settings reports it as terminal only.
   await expect
     .element(agents)
-    .toMatchTextContent(sequence("codex", "codex", "default command", "found", "chat driver"));
+    .toMatchTextContent(sequence("codex", "codex", "default command", "found", "terminal only"));
   await expect.element(agents).toMatchTextContent("an absolute path that replaces the PATH lookup");
 
   await writeConfig(null);
