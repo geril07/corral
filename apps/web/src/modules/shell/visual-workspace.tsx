@@ -8,7 +8,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useDeadline } from "../../common/hooks/use-deadline.ts";
 import { useNow } from "../../common/hooks/use-now.ts";
 import { firstFocusable, toast, type VisualDraftRow } from "../../common/ui/index.ts";
-import { ChatSearchDialog } from "../chat/index.ts";
 import type { ChatSearchResult } from "@corral/protocol/rpc";
 import { ConnectionRecoveryDialog, useConnection, useCorralClient } from "../connection/index.ts";
 import { bindingOf, ConfigProblemsDialog, useConfig } from "../keymap/index.ts";
@@ -25,7 +24,7 @@ import {
   workspaceGoneNotice,
   type TaskComposerDraft,
 } from "../tasks/index.ts";
-import { FindTaskDialog, RenameDialog, type RenameTarget } from "../workspace/index.ts";
+import { RenameDialog, SearchDialog, type RenameTarget } from "../workspace/index.ts";
 import {
   draftForProject,
   draftHasContent,
@@ -137,8 +136,7 @@ export function VisualWorkspace({
   );
   const [addingProject, setAddingProject] = useState(false);
   const [projectChoice, setProjectChoice] = useState(false);
-  const [finding, setFinding] = useState(false);
-  const [searchingChats, setSearchingChats] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [chatReveal, setChatReveal] = useState<
     | {
         taskId: string;
@@ -224,8 +222,8 @@ export function VisualWorkspace({
   // Overlay openers are read at invocation: a status notice can disappear while its dialog is open.
   const connectionOpener = useRef<HTMLElement | null>(null);
   const configOpener = useRef<HTMLElement | null>(null);
-  // A finder choice hands the keyboard to the new pane; a cancel returns to the shell.
-  const findChosen = useRef(false);
+  // A search choice hands the keyboard to the new pane; a cancel returns to the shell.
+  const searchChosen = useRef(false);
 
   const removeRead = useRef<AbortController | undefined>(undefined);
   const removeSucceeded = useRef(false);
@@ -308,11 +306,6 @@ export function VisualWorkspace({
   const findTaskShortcut = useMemo(
     () => (findTaskBinding === null ? undefined : { prefix, binding: findTaskBinding }),
     [findTaskBinding, prefix],
-  );
-  const searchChatBinding = bindingOf(keymap, "search-chats");
-  const searchChatShortcut = useMemo(
-    () => (searchChatBinding === null ? undefined : { prefix, binding: searchChatBinding }),
-    [prefix, searchChatBinding],
   );
   const settingsShortcut = useMemo(
     () => (settingsBinding === null ? undefined : { prefix, binding: settingsBinding }),
@@ -733,6 +726,12 @@ export function VisualWorkspace({
     [selectTask],
   );
 
+  // One stable function: the dialog debounces on its identity, so a re-render must not restart it.
+  const searchMessages = useCallback(
+    (query: string) => client.connection.api.chat.search({ query }).then((page) => page.results),
+    [client],
+  );
+
   const createTask = useCallback(
     (input: CreateTaskInput) => {
       const submitted = activeDraft;
@@ -919,7 +918,6 @@ export function VisualWorkspace({
         shortcut={shortcut}
         newTaskShortcut={newTaskShortcut}
         findTaskShortcut={findTaskShortcut}
-        searchChatShortcut={searchChatShortcut}
         settingsShortcut={settingsShortcut}
         renameShortcut={renameShortcut}
         removeShortcut={removeShortcut}
@@ -937,8 +935,7 @@ export function VisualWorkspace({
         onSelectTask={selectTask}
         onAddProject={() => setAddingProject(true)}
         onNewTask={chooseProjectFirst}
-        onFindTask={() => setFinding(true)}
-        onSearchChats={() => setSearchingChats(true)}
+        onFindTask={() => setSearching(true)}
         onOpenSettings={onOpenSettings}
         drafts={draftRows}
         activeDraftId={activeDraft?.id}
@@ -1014,8 +1011,7 @@ export function VisualWorkspace({
           active &&
           !addingProject &&
           !projectChoice &&
-          !finding &&
-          !searchingChats &&
+          !searching &&
           !composerModal &&
           !creating &&
           rename === undefined &&
@@ -1040,31 +1036,26 @@ export function VisualWorkspace({
         }}
       />
       {taskWorkspace.dialogs}
-      {searchingChats && (
-        <ChatSearchDialog
-          search={(query) =>
-            client.connection.api.chat.search({ query }).then((page) => page.results)
-          }
-          taskTitle={(id) => tasks.tasks.find((candidate) => candidate.id === id)?.title}
-          onSelect={selectChatHit}
-          onClose={() => setSearchingChats(false)}
-        />
-      )}
-      {finding && (
-        <FindTaskDialog
+      {searching && (
+        <SearchDialog
           rows={listedRows}
+          searchMessages={searchMessages}
           onOpen={(id) => {
-            findChosen.current = true;
+            searchChosen.current = true;
             selectTask(id);
           }}
-          // A chosen task's pane owns the keyboard; a cancel returns to the shell's current row
+          onReveal={(hit) => {
+            searchChosen.current = true;
+            selectChatHit(hit);
+          }}
+          // A chosen row's pane owns the keyboard; a cancel returns to the shell's current row
           // or tab, because the search control is not a live target after the dialog closes.
           finalFocus={() =>
-            findChosen.current ? false : (listFocus.current?.fallbackElement() ?? false)
+            searchChosen.current ? false : (listFocus.current?.fallbackElement() ?? false)
           }
           onClose={() => {
-            findChosen.current = false;
-            setFinding(false);
+            searchChosen.current = false;
+            setSearching(false);
           }}
         />
       )}

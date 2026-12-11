@@ -35,7 +35,7 @@ const SIDEBAR_SELECTORS: readonly string[] = [
   "[data-draft-id]",
   "[data-task-id]",
   '[aria-label="New task"]',
-  '[aria-label="Search tasks…"]',
+  '[aria-label="Search tasks and messages"]',
 ];
 
 /** Where a bare area move lands: the list's current row, the pane, or the message's control. */

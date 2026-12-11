@@ -9,6 +9,7 @@ const row = (
     project?: string;
     branch?: string;
     settled?: boolean;
+    status?: VisualTaskRow["status"];
   } = {},
 ): VisualTaskRow => {
   const project = options.project ?? "corral";
@@ -21,6 +22,7 @@ const row = (
     hasSource: false,
     ...(options.branch === undefined ? {} : { copyBranch: options.branch }),
     ...(options.settled === true ? { settled: true } : {}),
+    ...(options.status === undefined ? {} : { status: options.status }),
     metadata: {
       project,
       ...(options.branch === undefined ? {} : { branch: options.branch }),
@@ -62,6 +64,20 @@ test("every word must match somewhere: a multiword query is an AND", () => {
   expect(titles(searchTasks("flow fix", rows))).toEqual(["Fix login flow", "Fix logout flow"]);
   expect(titles(searchTasks("login corral", rows))).toEqual(["Login flow", "Fix login flow"]);
   expect(titles(searchTasks("fix   missing", rows))).toEqual([]);
+});
+
+test("a status label finds its row below title, branch and project matches", () => {
+  const rows = [
+    row("working", "A task", { status: { tone: "working", label: "Working" } }),
+    row("blocked", "Another task", { status: { tone: "blocked", label: "Blocked", time: "2m" } }),
+    row("title", "Working notes"),
+    row("idle", "Third task", { status: { tone: "neutral", label: "Idle", muted: true } }),
+  ];
+
+  expect(titles(searchTasks("working", rows))).toEqual(["Working notes", "A task"]);
+  expect(titles(searchTasks("blocked", rows))).toEqual(["Another task"]);
+  expect(titles(searchTasks("idle", rows))).toEqual(["Third task"]);
+  expect(titles(searchTasks("done", rows))).toEqual([]);
 });
 
 test("a title word start outranks a title substring, which outranks branch and project", () => {
