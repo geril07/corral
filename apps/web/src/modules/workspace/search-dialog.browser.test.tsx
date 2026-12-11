@@ -19,6 +19,7 @@ const row = (
     project?: string;
     branch?: string | null;
     settled?: boolean;
+    snoozed?: boolean;
     status?: VisualTaskRow["status"];
     activityAge?: string;
   } = {},
@@ -35,6 +36,7 @@ const row = (
     hasSource: false,
     ...(branch === null ? {} : { copyBranch: branch }),
     ...(options.settled === true ? { settled: true } : {}),
+    ...(options.snoozed === true ? { snoozed: true } : {}),
     ...(options.status === undefined ? {} : { status: options.status }),
     activityAt,
     activityAge: options.activityAge ?? "1h",
@@ -231,6 +233,34 @@ test("a settled row is listed and opens as it is, and a subagent hit keeps its s
 
   expect(onReveal).toHaveBeenCalledExactlyOnceWith(found);
   expect(onReveal.mock.calls[0]?.[0].subagentId).toBe("child-2");
+});
+
+test("a snoozed task is listed, opens from its row, and reveals its message hit", async () => {
+  const snoozed = row("t1", "Nap work", { snoozed: true });
+  const found = hit({ taskId: "t1", snippet: "nap break" });
+  const onOpen = vi.fn<(id: string) => void>();
+  const onReveal = vi.fn<(value: ChatSearchResult) => void>();
+  const searchMessages = vi.fn<() => Promise<ChatSearchResult[]>>(async () => [found]);
+
+  const first = await render(
+    <SearchDialog {...props([snoozed], { searchMessages, onOpen, onReveal })} />,
+  );
+  await searchInput().fill("nap");
+  await expect.element(option(/nap break/)).toBeVisible();
+  await vi.waitFor(() => expect(highlighted()?.getAttribute("aria-label")).toMatch(/Nap work/));
+  await userEvent.keyboard("{Enter}");
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith("t1");
+  expect(onReveal).not.toHaveBeenCalled();
+  await first.unmount();
+
+  const reveal = vi.fn<(value: ChatSearchResult) => void>();
+  await render(<SearchDialog {...props([snoozed], { searchMessages, onReveal: reveal })} />);
+  await searchInput().fill("nap");
+  await expect.element(option(/nap break/)).toBeVisible();
+  await userEvent.keyboard("{ArrowDown}");
+  await vi.waitFor(() => expect(highlighted()?.getAttribute("aria-label")).toMatch(/nap break/));
+  await userEvent.keyboard("{Enter}");
+  expect(reveal).toHaveBeenCalledExactlyOnceWith(found);
 });
 
 test("a response for an older query never replaces results or redirects Enter", async () => {
