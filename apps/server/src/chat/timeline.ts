@@ -6,6 +6,7 @@ import type {
   ChatSessionState,
   ChatSnapshot,
   ChatStreamMessage,
+  ChatSubagentDescriptor,
 } from "@corral/protocol/chat";
 import { enforceItemBudget } from "./chat-budget.ts";
 import type { ChatItemWriteMeta, ChatTimelineStore } from "./chat-timeline-store.ts";
@@ -77,6 +78,8 @@ export class ChatTimeline {
   #state: ChatSessionState = emptyChatState();
   #entries: ChatSequencedItem[] = [];
   #indexById = new Map<string, number>();
+  /** Child descriptors of the main scope, seeded from SQLite and kept current by the host. */
+  #subagents: ChatSubagentDescriptor[] = [];
   #hasEvicted = false;
   #events: { sequence: number; event: ChatEvent }[] = [];
   #listeners = new Set<() => void>();
@@ -147,6 +150,24 @@ export class ChatTimeline {
     return this.#entries.length;
   }
 
+  /** The child conversations this timeline's snapshot advertises, in creation order. */
+  get subagents(): readonly ChatSubagentDescriptor[] {
+    return this.#subagents;
+  }
+
+  /** Loads persisted child descriptors without emitting events; used when the frontend attaches. */
+  seedSubagents(subagents: readonly ChatSubagentDescriptor[]): void {
+    this.#subagents = [...subagents];
+  }
+
+  /** Creates or replaces a child descriptor and streams the change to the main watch. */
+  putSubagent(subagent: ChatSubagentDescriptor): void {
+    const index = this.#subagents.findIndex((entry) => entry.id === subagent.id);
+    this.#subagents =
+      index === -1 ? [...this.#subagents, subagent] : this.#subagents.with(index, subagent);
+    this.#emit({ type: "subagent", subagent });
+  }
+
   /** The item with this id in the hot tail window, or undefined. */
   item(id: string): ChatItem | undefined {
     const index = this.#indexById.get(id);
@@ -173,6 +194,7 @@ export class ChatTimeline {
       items: tailItems,
       hasOlder,
       oldestSeq,
+      subagents: [...this.#subagents],
     };
   }
 

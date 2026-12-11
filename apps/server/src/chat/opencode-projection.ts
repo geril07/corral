@@ -50,7 +50,7 @@ interface PendingRequest {
   requestId: string;
 }
 
-const PERMISSION_OPTIONS: ChatRequestOption[] = [
+export const OPENCODE_PERMISSION_OPTIONS: ChatRequestOption[] = [
   { value: "once", label: "Allow once" },
   {
     value: "always",
@@ -59,6 +59,44 @@ const PERMISSION_OPTIONS: ChatRequestOption[] = [
   },
   { value: "reject", label: "Reject" },
 ] as const;
+
+/** The decision a `chat.respond` answer sends to OpenCode's permission reply. */
+export function openCodePermissionDecision(value: ChatAnswer): string {
+  if (typeof value === "boolean") return value ? "once" : "reject";
+  return value === "always" || value === "reject" || value === "once" ? value : "reject";
+}
+
+/**
+ * A child's permission request as a parent-scope item. The title names the child, so a reader of
+ * the main transcript knows whose tool call is waiting; the child's own timeline is not paused.
+ */
+export function openCodePermissionItem(
+  itemId: string,
+  data: Record<string, unknown>,
+  now: number,
+  dialogTimeoutMs: number,
+  childTitle: string | null,
+): ChatUserRequest | null {
+  const requestId = stringOf(data["id"]);
+  if (requestId === undefined) return null;
+  const action = stringOf(data["action"]) ?? "permission";
+  const resources = stringsOf(data["resources"]);
+  const message = stringOf(data["message"]);
+  const title = (message ?? `${action} ${resources.join(", ")}`).trim();
+  const base = title === "" ? "Permission requested" : title;
+  return {
+    kind: "user-request",
+    id: itemId,
+    request: "select",
+    title: childTitle === null ? base : `${childTitle}: ${base}`,
+    body: resources.length === 0 ? null : resources.join(", "),
+    options: [...OPENCODE_PERMISSION_OPTIONS],
+    placeholder: null,
+    prefill: null,
+    expiresAt: now + dialogTimeoutMs,
+    status: "pending",
+  };
+}
 
 /**
  * Turns OpenCode's v2 session stream into the chat contract (`packages/protocol/src/chat.ts`):
@@ -318,16 +356,7 @@ export class OpenCodeProjection {
     const item = this.#timeline.item(itemId);
     if (pending === undefined || item?.kind !== "user-request" || item.status !== "pending")
       return undefined;
-    const decision =
-      typeof value === "boolean"
-        ? value
-          ? "once"
-          : "reject"
-        : value === "always" || value === "reject"
-          ? value
-          : value === "once"
-            ? "once"
-            : "reject";
+    const decision = openCodePermissionDecision(value);
     this.#requests.delete(itemId);
     this.#timeline.put({ ...item, status: "answered", answer: value });
     return { requestId: pending.requestId, decision };
@@ -536,26 +565,11 @@ export class OpenCodeProjection {
     if (requestId === undefined) return null;
     const itemId = requestItemId(requestId);
     if (this.#requests.has(itemId)) return null;
-    const action = stringOf(data["action"]) ?? "permission";
-    const resources = stringsOf(data["resources"]);
-    const message = stringOf(data["message"]);
-    const title = (message ?? `${action} ${resources.join(", ")}`).trim();
-    const expiresAt = this.#now() + this.#dialogTimeoutMs;
-    const item: ChatUserRequest = {
-      kind: "user-request",
-      id: itemId,
-      request: "select",
-      title: title === "" ? "Permission requested" : title,
-      body: resources.length === 0 ? null : resources.join(", "),
-      options: [...PERMISSION_OPTIONS],
-      placeholder: null,
-      prefill: null,
-      expiresAt,
-      status: "pending",
-    };
+    const item = openCodePermissionItem(itemId, data, this.#now(), this.#dialogTimeoutMs, null);
+    if (item === null) return null;
     this.#requests.set(itemId, { requestId });
     this.#timeline.put(item);
-    return { type: "request-opened", itemId, requestId, expiresAt };
+    return { type: "request-opened", itemId, requestId, expiresAt: item.expiresAt ?? 0 };
   }
 
   /** Marks one request answered; returns its item id, or null when it was not pending. */

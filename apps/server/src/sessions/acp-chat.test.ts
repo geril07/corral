@@ -71,7 +71,7 @@ async function settledAnswer(
       if (item?.kind === "assistant-message" || item?.kind === "reasoning") {
         items.set(item.id, { ...item, text: item.text + value.event.text });
       }
-    } else {
+    } else if (value.event.type === "state") {
       state = value.event.state;
     }
     const visible = [...items.values()].some(predicate);

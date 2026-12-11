@@ -8,6 +8,7 @@ import type {
   ChatRememberedChoice,
   ChatSequencedItem,
   ChatStreamMessage,
+  ChatSubagentDescriptor,
   ChatSwitchTarget,
   ChatTurnState,
   ChatVariantChoice,
@@ -38,6 +39,7 @@ import {
 import { reconcileNativeHistory } from "./chat-reconcile.ts";
 import { MemoryChatRunStore, type ChatRunStore } from "./chat-runs.ts";
 import { ChatSelectionManager } from "./chat-selection.ts";
+import { SqliteChatSubagentHost, type ChatSubagentHost } from "./subagent-host.ts";
 import {
   MemoryChatTimelineStore,
   type ChatHistoryQuery,
@@ -110,6 +112,8 @@ export interface ChatServiceOptions {
  */
 export class ChatService {
   readonly #drivers = new Map<string, ChatDriver>();
+  /** The live frontend's child conversations, by session; closed when its driver exits. */
+  readonly #subagents = new Map<string, ChatSubagentHost>();
   readonly #mutations = new WeakMap<ChatDriver, SerialQueue>();
   /**
    * The drivers this service can start, by agent kind. Production passes the build's registry;
@@ -278,13 +282,23 @@ export class ChatService {
     const prevMin = this.#minSequenceStart.get(sessionId) ?? 0;
     const startAt = Math.max(prevMin, scope.nextSeq, Date.now());
     this.#minSequenceStart.set(sessionId, startAt + 1);
+    const runId = request.runId ?? this.#runs.active(sessionId)?.id ?? null;
     const timeline = new ChatTimeline({
       startAt,
       epoch: scope.epoch,
       scopeId: scope.id,
-      runId: request.runId ?? this.#runs.active(sessionId)?.id ?? null,
+      runId,
       store: this.#timelines,
     });
+    // A cold snapshot and a resumed frontend both start from the child descriptors SQLite holds.
+    timeline.seedSubagents(this.#timelines.listSubagents(sessionId));
+    const subagents = new SqliteChatSubagentHost({
+      sessionId,
+      store: this.#timelines,
+      root: timeline,
+      runId,
+    });
+    this.#subagents.set(sessionId, subagents);
     // The changes read model listens here rather than on a repository watcher: a tool call is the
     // one signal the server has that an agent touched its workspace (a terminal agent has none).
     timeline.observeItems((item) => {
@@ -297,9 +311,11 @@ export class ChatService {
     /** Every way out of a frontend, including a driver that threw where it promised `onExit`. */
     const exit = (reason: string | null) => {
       if (this.#drivers.get(sessionId) === driver) this.#drivers.delete(sessionId);
+      if (this.#subagents.get(sessionId) === subagents) this.#subagents.delete(sessionId);
       this.#selections.cancelInitialSelection(sessionId);
       const preserveQueue = this.#preserveQueueOnStop.delete(sessionId);
       this.#turns.detach(sessionId, driver, { preserveQueue });
+      subagents.close();
       timeline.close();
       this.#minSequenceStart.set(
         sessionId,
@@ -346,6 +362,7 @@ export class ChatService {
         ? {}
         : { onAgentSessionId: (agentSessionId) => request.onAgentSessionId?.(agentSessionId) }),
       ...(request.server === undefined ? {} : { server: request.server }),
+      subagents,
       writer,
       ...this.#timeouts,
       onStatus: (status) => request.onStatus(status),
@@ -400,6 +417,7 @@ export class ChatService {
   forget(sessionId: string): void {
     this.#lastExit.delete(sessionId);
     this.#minSequenceStart.delete(sessionId);
+    this.#subagents.delete(sessionId);
     this.#timelines.deleteSessionAttachments(sessionId);
   }
 
@@ -531,8 +549,33 @@ export class ChatService {
     after: number | undefined,
     signal: AbortSignal | undefined,
     epoch?: string,
+    subagentId?: string,
   ): AsyncGenerator<ChatStreamMessage> {
-    return this.#frontend(subject).timeline.watch(after, signal, epoch);
+    const driver = this.#frontend(subject);
+    if (subagentId === undefined) return driver.timeline.watch(after, signal, epoch);
+    const child = this.#subagents.get(subject.sessionId)?.watch(subagentId, after, signal, epoch);
+    if (child === undefined) {
+      throw new ChatUnavailableError(
+        "this child conversation is not live; read it with chat.history",
+        "exited",
+      );
+    }
+    return child;
+  }
+
+  /** `chat.subagents`: persisted child descriptors, with or without a live frontend. */
+  subagents(subject: ChatSubject): { subagents: ChatSubagentDescriptor[] } {
+    if (subject.kind === "shell" || this.#registry[subject.kind] === undefined) {
+      const agent = subject.kind === "shell" ? "a shell" : `the ${subject.kind} agent`;
+      throw new ChatUnavailableError(`${agent} has no chat driver`, "no-driver");
+    }
+    if (subject.view !== "chat") {
+      throw new ChatUnavailableError("this session runs in a terminal, not in chat", "no-driver");
+    }
+    const live = this.#drivers.get(subject.sessionId);
+    if (live !== undefined && !live.closed) live.timeline.flush();
+    this.#subagents.get(subject.sessionId)?.flush();
+    return { subagents: this.#timelines.listSubagents(subject.sessionId) };
   }
 
   /**

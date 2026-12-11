@@ -35,6 +35,7 @@ import type {
   ChatTimeouts,
 } from "./chat-driver.ts";
 import { ClaudeProjection, type ClaudeAction } from "./claude-projection.ts";
+import { ClaudeSubagentTracker } from "./claude-subagents.ts";
 import { readNativeHistory, type ChatNativeHistory } from "./chat-reconcile.ts";
 import type { ChatTimeline } from "./timeline.ts";
 
@@ -105,6 +106,7 @@ export class ClaudeDriver implements ChatDriver {
   readonly #request: ClaudeDriverRequest;
   readonly #sdk: ClaudeSdk;
   readonly #projection: ClaudeProjection;
+  readonly #subagents: ClaudeSubagentTracker | undefined;
   readonly #input = new PromptQueue();
   /**
    * Sent messages the CLI has not named back yet, keyed by the uuid this driver gave each one. The
@@ -138,9 +140,17 @@ export class ClaudeDriver implements ChatDriver {
     this.#ready.promise.catch(() => undefined);
     // The service's timeline, built from the scope's persisted state.
     this.timeline = request.timeline;
+    this.#subagents =
+      request.subagents === undefined
+        ? undefined
+        : new ClaudeSubagentTracker(request.subagents, {
+            now: () => Date.now(),
+            dialogTimeoutMs: request.dialogTimeoutMs,
+          });
     this.#projection = new ClaudeProjection(this.timeline, {
       now: () => Date.now(),
       dialogTimeoutMs: request.dialogTimeoutMs,
+      ...(this.#subagents === undefined ? {} : { subagents: this.#subagents }),
     });
   }
 
@@ -178,6 +188,7 @@ export class ClaudeDriver implements ChatDriver {
         new ClaudeProjection(timeline, {
           now: () => Date.now(),
           dialogTimeoutMs: this.#request.dialogTimeoutMs,
+          ...(this.#subagents === undefined ? {} : { subagents: this.#subagents }),
         }).loadHistory(messages);
       },
       (item) => item.id,

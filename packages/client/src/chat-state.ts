@@ -3,6 +3,7 @@ import type {
   ChatItem,
   ChatSessionState,
   ChatStreamMessage,
+  ChatSubagentDescriptor,
 } from "@corral/protocol/chat";
 import type { ChatHistoryOutput, ChatUnavailableReason } from "@corral/protocol/rpc";
 
@@ -35,6 +36,8 @@ export interface ChatStoreSnapshot {
   failure: ChatFailure | null;
   /** True only after a message from the current watch attempt arrived; a reconnecting or cold view is not live. */
   live: boolean;
+  /** Child conversations the main session reports; a child store's own snapshot is empty. */
+  subagents: readonly ChatSubagentDescriptor[];
 }
 
 /** The chat of a session before anything has arrived: idle, no items. */
@@ -61,6 +64,7 @@ export const initialChatSnapshot: ChatStoreSnapshot = {
   loadingOlder: false,
   failure: null,
   live: false,
+  subagents: [],
 };
 
 /** `applied` carries the next snapshot; `resync` means the stream was not contiguous. */
@@ -87,6 +91,9 @@ export function applyChatHistoryPage(
       oldestSeq: page.oldestSeq,
       loadingOlder: false,
       failure: null,
+      // Child descriptors are not part of a history page; a cold main view keeps what
+      // `chat.subagents` already loaded instead of dropping the pill and cards.
+      subagents: current.subagents,
     };
   }
   const existingIds = new Set(current.items.map((item) => item.id));
@@ -150,6 +157,7 @@ export function applyChatMessage(
         loadingOlder: current.loadingOlder,
         failure: null,
         live: current.live,
+        subagents: snap.subagents,
       },
     };
   }
@@ -168,6 +176,7 @@ export function applyChatMessage(
           sequence: message.sequence,
           state: applied.state,
           items: applied.items,
+          subagents: applied.subagents ?? current.subagents,
         },
       };
 }
@@ -176,7 +185,13 @@ export function applyChatMessage(
 function applyChatEvent(
   current: ChatStoreSnapshot,
   event: ChatEvent,
-): { state: ChatSessionState; items: readonly ChatItem[] } | undefined {
+):
+  | {
+      state: ChatSessionState;
+      items: readonly ChatItem[];
+      subagents?: readonly ChatSubagentDescriptor[];
+    }
+  | undefined {
   switch (event.type) {
     case "item":
       return { state: current.state, items: replaceOrAppend(current.items, event.item) };
@@ -193,6 +208,17 @@ function applyChatEvent(
     }
     case "state":
       return { state: event.state, items: current.items };
+    case "subagent": {
+      const index = current.subagents.findIndex((entry) => entry.id === event.subagent.id);
+      return {
+        state: current.state,
+        items: current.items,
+        subagents:
+          index === -1
+            ? [...current.subagents, event.subagent]
+            : current.subagents.with(index, event.subagent),
+      };
+    }
   }
   // Every event type is handled above; this only spells out the impossible path for the linter.
   return undefined;

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { ChatItem, type ChatSequencedItem } from "@corral/protocol/chat";
+import { ChatItem, ChatSubagentDescriptor, type ChatSequencedItem } from "@corral/protocol/chat";
 import {
   CHAT_HISTORY_DEFAULT_LIMIT,
   CHAT_HISTORY_MAX_LIMIT,
@@ -76,6 +76,21 @@ export interface ChatTailPage {
 export interface ChatTimelineStore {
   getOrCreateRootScope(sessionId: string): ChatScopeRecord;
   getScope(sessionId: string, subagentId?: string): ChatScopeRecord | undefined;
+  /** Creates a child scope row (`subagent_id` set) or returns the existing one. */
+  getOrCreateChildScope(
+    sessionId: string,
+    subagentId: string,
+    origin: ChatSubagentDescriptor["origin"],
+    descriptor: string,
+  ): ChatScopeRecord;
+  /** Replaces a child scope's origin and descriptor JSON; the timeline itself is untouched. */
+  updateScopeDescriptor(
+    scopeId: number,
+    origin: ChatSubagentDescriptor["origin"],
+    descriptor: string,
+  ): void;
+  /** Every child scope of one session, parsed from its stored descriptor and in creation order. */
+  listSubagents(sessionId: string): ChatSubagentDescriptor[];
   hasPersistedItems(sessionId: string, subagentId?: string): boolean;
   putItem(scopeId: number, item: ChatItem, meta?: ChatItemWriteMeta): ChatItemWriteResult;
   updateItemPayload(scopeId: number, item: ChatItem): ChatItem;
@@ -131,6 +146,17 @@ function parseStoredItem(payload: string): ChatItem {
   return ChatItem.parse(JSON.parse(payload));
 }
 
+/** A child scope with no descriptor yet (or a shape an older build wrote) is not listed. */
+function parseSubagentDescriptor(value: unknown): ChatSubagentDescriptor | null {
+  if (typeof value !== "string") return null;
+  try {
+    const parsed = ChatSubagentDescriptor.safeParse(JSON.parse(value));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 function scopeFromRow(row: Record<string, unknown>): ChatScopeRecord {
   const origin = row["origin"];
   const subagentId = row["subagent_id"];
@@ -155,7 +181,10 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
 
   readonly #selectRootScope: StatementSync;
   readonly #selectChildScope: StatementSync;
+  readonly #selectChildScopes: StatementSync;
   readonly #insertRootScope: StatementSync;
+  readonly #insertChildScope: StatementSync;
+  readonly #updateScopeDescriptor: StatementSync;
   readonly #selectScopeNextSeq: StatementSync;
   readonly #bumpScopeNextSeq: StatementSync;
   readonly #selectItemSeq: StatementSync;
@@ -188,9 +217,22 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
          FROM chat_scopes
         WHERE session_id = ? AND subagent_id = ?`,
     );
+    this.#selectChildScopes = db.prepare(
+      `SELECT id, session_id, subagent_id, origin, epoch, next_seq, descriptor, updated_at
+         FROM chat_scopes
+        WHERE session_id = ? AND subagent_id IS NOT NULL
+        ORDER BY id ASC`,
+    );
     this.#insertRootScope = db.prepare(
       `INSERT INTO chat_scopes (session_id, subagent_id, origin, epoch, next_seq, descriptor, updated_at)
        VALUES (?, NULL, NULL, ?, 1, NULL, ?)`,
+    );
+    this.#insertChildScope = db.prepare(
+      `INSERT INTO chat_scopes (session_id, subagent_id, origin, epoch, next_seq, descriptor, updated_at)
+       VALUES (?, ?, ?, ?, 1, ?, ?)`,
+    );
+    this.#updateScopeDescriptor = db.prepare(
+      `UPDATE chat_scopes SET origin = ?, descriptor = ?, updated_at = ? WHERE id = ?`,
     );
     this.#selectScopeNextSeq = db.prepare(`SELECT next_seq FROM chat_scopes WHERE id = ?`);
     this.#bumpScopeNextSeq = db.prepare(
@@ -285,6 +327,41 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
       throw new Error(`failed to read created chat scope for session ${sessionId}`);
     }
     return created;
+  }
+
+  getOrCreateChildScope(
+    sessionId: string,
+    subagentId: string,
+    origin: ChatSubagentDescriptor["origin"],
+    descriptor: string,
+  ): ChatScopeRecord {
+    const existing = this.getScope(sessionId, subagentId);
+    if (existing !== undefined) return existing;
+    const now = this.#now();
+    const epoch = randomUUID();
+    this.#insertChildScope.run(sessionId, subagentId, origin, epoch, descriptor, now);
+    const created = this.getScope(sessionId, subagentId);
+    if (created === undefined) {
+      throw new Error(`failed to read created child chat scope for session ${sessionId}`);
+    }
+    return created;
+  }
+
+  updateScopeDescriptor(
+    scopeId: number,
+    origin: ChatSubagentDescriptor["origin"],
+    descriptor: string,
+  ): void {
+    this.#updateScopeDescriptor.run(origin, descriptor, this.#now(), scopeId);
+  }
+
+  listSubagents(sessionId: string): ChatSubagentDescriptor[] {
+    const parsed: ChatSubagentDescriptor[] = [];
+    for (const row of this.#selectChildScopes.all(sessionId)) {
+      const descriptor = parseSubagentDescriptor(row["descriptor"]);
+      if (descriptor !== null) parsed.push(descriptor);
+    }
+    return parsed;
   }
 
   hasPersistedItems(sessionId: string, subagentId?: string): boolean {
@@ -488,6 +565,50 @@ export class MemoryChatTimelineStore implements ChatTimelineStore {
     this.#scopes.set(id, { record, items: [], indexById: new Map() });
     this.#byKey.set(this.#key(sessionId, null), id);
     return record;
+  }
+
+  getOrCreateChildScope(
+    sessionId: string,
+    subagentId: string,
+    origin: ChatSubagentDescriptor["origin"],
+    descriptor: string,
+  ): ChatScopeRecord {
+    const existing = this.getScope(sessionId, subagentId);
+    if (existing !== undefined) return existing;
+    const id = this.#nextScopeId++;
+    const record: ChatScopeRecord = {
+      id,
+      sessionId,
+      subagentId,
+      origin,
+      epoch: randomUUID(),
+      nextSeq: 1,
+      descriptor,
+      updatedAt: this.#now(),
+    };
+    this.#scopes.set(id, { record, items: [], indexById: new Map() });
+    this.#byKey.set(this.#key(sessionId, subagentId), id);
+    return record;
+  }
+
+  updateScopeDescriptor(
+    scopeId: number,
+    origin: ChatSubagentDescriptor["origin"],
+    descriptor: string,
+  ): void {
+    const scope = this.#scopes.get(scopeId);
+    if (scope === undefined) return;
+    scope.record = { ...scope.record, origin, descriptor, updatedAt: this.#now() };
+  }
+
+  listSubagents(sessionId: string): ChatSubagentDescriptor[] {
+    const parsed: ChatSubagentDescriptor[] = [];
+    for (const scope of this.#scopes.values()) {
+      if (scope.record.sessionId !== sessionId || scope.record.subagentId === null) continue;
+      const descriptor = parseSubagentDescriptor(scope.record.descriptor);
+      if (descriptor !== null) parsed.push(descriptor);
+    }
+    return parsed.toSorted((left, right) => left.createdAt - right.createdAt);
   }
 
   hasPersistedItems(sessionId: string, subagentId?: string): boolean {

@@ -1,4 +1,9 @@
-import type { ChatAnswer, ChatItem, ChatTurnState } from "@corral/protocol/chat";
+import type {
+  ChatAnswer,
+  ChatItem,
+  ChatSubagentDescriptor,
+  ChatTurnState,
+} from "@corral/protocol/chat";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { ContentLane } from "../../common/ui/index.ts";
 import {
@@ -14,6 +19,7 @@ import {
 } from "react";
 import { chatRows, terminalAssistantIds, type ChatRow } from "./chat-rows.ts";
 import { TranscriptRow } from "./chat-items.tsx";
+import { SubagentCard } from "./subagent-card.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 
 export interface ChatTimelineProps {
@@ -57,6 +63,9 @@ export interface ChatTimelineProps {
   onLoadOlder?: (() => Promise<void> | void) | undefined;
   /** Retries a failed provider switch inline from its divider. */
   onRetrySwitch?: (() => Promise<void>) | undefined;
+  /** The main session's child conversations, drawn as cards beside their spawning call. */
+  subagents?: readonly ChatSubagentDescriptor[] | undefined;
+  onOpenSubagent?: ((id: string) => void) | undefined;
 }
 
 export interface ChatTimelineLocalRow {
@@ -66,6 +75,8 @@ export interface ChatTimelineLocalRow {
 
 type TimelineRow = ChatRow | ({ kind: "local" } & ChatTimelineLocalRow);
 
+const NO_SUBAGENTS: readonly ChatSubagentDescriptor[] = [];
+
 /** The way back to the newest row, for the control above the composer. */
 export interface ChatTimelineScroll {
   /**
@@ -74,6 +85,25 @@ export interface ChatTimelineScroll {
    * transcript next, not to the body.
    */
   scrollToEnd: () => HTMLElement | null;
+}
+
+/** A tool row's item id is the driver's form; a descriptor names the provider's own tool id. */
+function isCallRow(row: TimelineRow, toolCallId: string): boolean {
+  if (row.kind === "tool") {
+    return (
+      row.call.id === toolCallId ||
+      row.call.id === `tool:${toolCallId}` ||
+      row.call.id.endsWith(`:${toolCallId}`)
+    );
+  }
+  if (row.kind === "item" && row.item.kind === "tool-call") {
+    return (
+      row.item.id === toolCallId ||
+      row.item.id === `tool:${toolCallId}` ||
+      row.item.id.endsWith(`:${toolCallId}`)
+    );
+  }
+  return false;
 }
 
 function atEnd(node: HTMLElement): boolean {
@@ -114,14 +144,31 @@ export function ChatTimeline({
   loadingOlder = false,
   onLoadOlder,
   onRetrySwitch,
+  subagents = NO_SUBAGENTS,
+  onOpenSubagent,
 }: ChatTimelineProps) {
-  const rows = useMemo(
-    (): TimelineRow[] => [
+  const rows = useMemo((): TimelineRow[] => {
+    const base: TimelineRow[] = [
       ...chatRows({ items, turn, turnStartedAt, turnEndedAt }),
       ...(localRows ?? []).map((row): TimelineRow => ({ kind: "local", ...row })),
-    ],
-    [items, localRows, turn, turnStartedAt, turnEndedAt],
-  );
+    ];
+    if (subagents.length === 0 || onOpenSubagent === undefined) return base;
+    const merged = [...base];
+    for (const subagent of subagents) {
+      const row: TimelineRow = {
+        kind: "local",
+        key: `subagent:${subagent.id}`,
+        content: <SubagentCard subagent={subagent} onOpen={onOpenSubagent} />,
+      };
+      const anchor =
+        subagent.toolCallId === null
+          ? -1
+          : merged.findIndex((entry) => isCallRow(entry, subagent.toolCallId!));
+      if (anchor === -1) merged.push(row);
+      else merged.splice(anchor + 1, 0, row);
+    }
+    return merged;
+  }, [items, localRows, turn, turnStartedAt, turnEndedAt, subagents, onOpenSubagent]);
   // The actions row belongs to each turn's answer; the projection's rows put it under the last
   // assistant message the same way (`hiddenKeys`).
   const actionsFor = useMemo(() => terminalAssistantIds(items), [items]);

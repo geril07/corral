@@ -47,6 +47,7 @@ export function recorded(
         items: items.map((item, index) => ({ seq: index + 1, item })),
         hasOlder: false,
         oldestSeq: items.length > 0 ? 1 : null,
+        subagents: [],
       },
     },
     ...events.map((each, index) => event(index + 1, each)),

@@ -121,6 +121,7 @@ function seededClient(
     oldestSeq: null,
     loadingOlder: false,
     failure: null,
+    subagents: [],
   });
   const chatStore: ChatStore = {
     subscribe: chatState.subscribe,

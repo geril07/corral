@@ -35,6 +35,11 @@ export interface ChatSessionHandle {
   switchProvider: (target: ChatSwitchTarget, text: string, mode?: ChatSendMode) => Promise<void>;
   /** Retries a failed provider-switch cutover without duplicating the handoff wrapper. */
   retrySwitch: () => Promise<void>;
+  /** The child conversation whose timeline replaces the main one, if any. */
+  subagentId: string | null;
+  subagentStore: ChatStore | undefined;
+  openSubagent: (id: string) => void;
+  closeSubagent: () => void;
 }
 
 /**
@@ -62,6 +67,23 @@ export function useChatSession(
     store?.setWatching(running);
   }, [store, running]);
   useEffect(() => () => store?.close(), [store]);
+  const [subagentId, setSubagentId] = useState<string | null>(null);
+  useEffect(() => {
+    setSubagentId(null);
+  }, [sessionId]);
+  const runningRef = useRef(running);
+  runningRef.current = running;
+  const subagentStore = useMemo(
+    () =>
+      sessionId === undefined || subagentId === null
+        ? undefined
+        : client.openChat(sessionId, { watch: runningRef.current, subagentId }),
+    [client, sessionId, subagentId],
+  );
+  useEffect(() => {
+    subagentStore?.setWatching(running);
+  }, [subagentStore, running]);
+  useEffect(() => () => subagentStore?.close(), [subagentStore]);
   const [pendingAborts, setPendingAborts] = useState<ReadonlySet<string>>(() => new Set());
   const abortPending = useRef(new Set<string>());
   const aborting = sessionId !== undefined && pendingAborts.has(sessionId);
@@ -162,6 +184,10 @@ export function useChatSession(
         setReasoning,
         switchProvider,
         retrySwitch,
+        subagentId,
+        subagentStore,
+        openSubagent: setSubagentId,
+        closeSubagent: () => setSubagentId(null),
       };
 }
 

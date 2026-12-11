@@ -340,6 +340,7 @@ function noticeSnapshot(message: string): ChatStreamMessage {
       items: [{ seq: 1, item }],
       hasOlder: false,
       oldestSeq: 1,
+      subagents: [],
     },
   };
 }
@@ -360,6 +361,7 @@ function loadingSnapshot(): ChatStreamMessage {
       items: [{ seq: 1, item }],
       hasOlder: false,
       oldestSeq: 1,
+      subagents: [],
     },
   };
 }

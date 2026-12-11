@@ -201,6 +201,7 @@ const RPC_REQUIRED_SCOPES = {
   "sessions.watch": "read",
   "chat.capabilities": "read",
   "chat.history": "read",
+  "chat.subagents": "read",
   "chat.watch": "read",
   "chat.send": "write",
   "chat.abort": "write",
@@ -979,11 +980,24 @@ export function createRpcRouter({
               : chatError(error, errors),
         ),
       ),
+      subagents: os.chat.subagents.handler(({ input, errors }) =>
+        translating(
+          () => {
+            const subject = sessions.chatSubject(input.sessionId);
+            if (!subject) throw new SessionNotFoundError(input.sessionId);
+            return chat.subagents(subject);
+          },
+          (error) =>
+            error instanceof SessionNotFoundError
+              ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
+              : chatError(error, errors),
+        ),
+      ),
       watch: os.chat.watch.handler(({ input, errors, signal }) => {
         const subject = sessions.chatSubject(input.sessionId);
         if (!subject) throw errors.SESSION_NOT_FOUND({ data: { id: input.sessionId } });
         return translating(
-          () => chat.watch(subject, input.after, signal, input.epoch),
+          () => chat.watch(subject, input.after, signal, input.epoch, input.subagentId),
           (error) => chatError(error, errors),
         );
       }),

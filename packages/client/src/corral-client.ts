@@ -123,6 +123,7 @@ export function createCorralClient(options: CorralClientOptions): CorralClient {
           watch: (input, signal) =>
             connection.api.chat.watch(input, signal === undefined ? undefined : { signal }),
           history: (input) => connection.api.chat.history(input),
+          subagents: (input) => connection.api.chat.subagents(input),
         },
         sessionId,
         chatOptions,

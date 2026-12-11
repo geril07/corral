@@ -74,7 +74,10 @@ Each task owns at most one main agent session (`tasks.primary_session_id`) along
 shell terminals; attempting to start a second independent agent session on the same task is refused
 (`TASK_AGENT_EXISTS`). For structured chat, the server owns a persistent projected timeline in
 `corral.db` (`chat_scopes`, `chat_items`, `chat_attachments`, and `chat_runs`), with per-scope
-`epoch` and monotonic `next_seq` replacing the former `sequence-floor.ts` files. Switching providers
+`epoch` and monotonic `next_seq` replacing the former `sequence-floor.ts` files. A provider-native
+subagent is a child `chat_scopes` row (`origin = 'provider_native'`, descriptor on the row) with its
+own items, registered by the driver that reports it; it never adds a `sessions` row, its parent
+scope cascades on deletion, and `chat.subagents` reads the tree without launching a driver. Switching providers
 inside a structured chat (`chat.switchProvider`) stages the target provider until the next message
 (or queues behind a working turn in `chat_queue`), preflights the target before stopping the live
 driver, ends the prior `chat_runs` row, inserts `ordinal + 1` under the same `session_id`, appends a

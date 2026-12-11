@@ -147,6 +147,7 @@ test("cold open renders persisted history without calling chat.watch, and sendin
               items: [...all, { seq: 5, item: newUser }, { seq: 6, item: newReply }],
               hasOlder: false,
               oldestSeq: 1,
+              subagents: [],
             },
           });
           pushLive!({

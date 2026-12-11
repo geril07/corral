@@ -4,6 +4,7 @@ import type {
   ChatReasoning,
   ChatSessionState,
   ChatStreamMessage,
+  ChatSubagentDescriptor,
   ChatToolCall,
 } from "@corral/protocol/chat";
 import type { ChatWatchInput } from "@corral/protocol/rpc";
@@ -139,7 +140,12 @@ const snapshot = (
   sequence: number,
   state: ChatSessionState,
   items: ChatItem[],
-  options: { epoch?: string; hasOlder?: boolean; oldestSeq?: number | null } = {},
+  options: {
+    epoch?: string;
+    hasOlder?: boolean;
+    oldestSeq?: number | null;
+    subagents?: ChatSubagentDescriptor[];
+  } = {},
 ): ChatStreamMessage => ({
   type: "snapshot",
   snapshot: {
@@ -149,6 +155,7 @@ const snapshot = (
     items: items.map((item, index) => ({ seq: index + 1, item })),
     hasOlder: options.hasOlder ?? false,
     oldestSeq: options.oldestSeq ?? (items.length > 0 ? 1 : null),
+    subagents: options.subagents ?? [],
   },
 });
 
@@ -496,5 +503,40 @@ test("cold open loads persisted history without calling chat.watch, supports loa
   } finally {
     store.close();
     for (const s of streams) s.end();
+  }
+});
+
+test("subagent snapshot entries and events keep the descriptors current", async () => {
+  const chat = fakeChat();
+  try {
+    await waitFor(() => expect(chat.calls).toHaveLength(1));
+    const running: ChatSubagentDescriptor = {
+      id: "toolu_1",
+      parentSubagentId: null,
+      origin: "provider_native",
+      kind: "claude",
+      runId: null,
+      toolCallId: "toolu_1",
+      title: "Explore",
+      subtitle: null,
+      status: "running",
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    chat.streams[0]!.push(snapshot(1, idle, [], { subagents: [running] }));
+    await waitFor(() => expect(chat.store.getSnapshot().loaded).toBe(true));
+    expect(chat.store.getSnapshot().subagents).toEqual([running]);
+
+    chat.streams[0]!.push(
+      event(2, {
+        type: "subagent",
+        subagent: { ...running, status: "completed", updatedAt: 2 },
+      }),
+    );
+    await waitFor(() => expect(chat.store.getSnapshot().subagents[0]?.status).toBe("completed"));
+    expect(chat.store.getSnapshot().subagents).toHaveLength(1);
+  } finally {
+    chat.store.close();
+    for (const stream of chat.streams) stream.end();
   }
 });

@@ -2,6 +2,8 @@ import type { ChatStreamMessage } from "@corral/protocol/chat";
 import type {
   ChatHistoryInput,
   ChatHistoryOutput,
+  ChatSubagentsInput,
+  ChatSubagentsOutput,
   ChatWatchInput,
   SessionId,
 } from "@corral/protocol/rpc";
@@ -27,6 +29,8 @@ export interface ChatSource {
   watch(input: ChatWatchInput, signal?: AbortSignal): Promise<AsyncIterable<ChatStreamMessage>>;
   /** `chat.history`; fetches persisted pages for cold open and backward pagination. */
   history?(input: ChatHistoryInput): Promise<ChatHistoryOutput>;
+  /** `chat.subagents`; lists child conversations for a cold main view. */
+  subagents?(input: ChatSubagentsInput): Promise<ChatSubagentsOutput>;
 }
 
 export interface ChatStoreOptions {
@@ -36,6 +40,8 @@ export interface ChatStoreOptions {
    * launches, then call `setWatching(true)` if the session resumes.
    */
   watch?: boolean | undefined;
+  /** Follows one child conversation's scope instead of the session's main timeline. */
+  subagentId?: string | undefined;
 }
 
 export interface ChatStore extends ReadableStore<ChatStoreSnapshot> {
@@ -66,6 +72,7 @@ export function createChatStore(
   options?: ChatStoreOptions,
 ): ChatStore {
   const store = new Store<ChatStoreSnapshot>(initialChatSnapshot);
+  const subagentId = options?.subagentId;
   let watching = options?.watch ?? true;
   let closed = false;
   /** The follow allowed to write; a reconnect, mode switch, or `close` replaces it. */
@@ -80,11 +87,20 @@ export function createChatStore(
     let run!: Promise<void>;
     run = (async () => {
       try {
-        const page = await source.history!({ sessionId });
+        const [page, listing] = await Promise.all([
+          source.history!({
+            sessionId,
+            ...(subagentId === undefined ? {} : { subagentId }),
+          }),
+          subagentId === undefined && source.subagents !== undefined
+            ? source.subagents({ sessionId })
+            : Promise.resolve(undefined),
+        ]);
         if (closed) return;
         // If live mode took over while this cold fetch was in flight, do not clobber live state.
         if (watching && store.getSnapshot().live) return;
-        store.set(applyChatHistoryPage(store.getSnapshot(), page, "initial"));
+        const applied = applyChatHistoryPage(store.getSnapshot(), page, "initial");
+        store.set(listing === undefined ? applied : { ...applied, subagents: listing.subagents });
       } catch (error) {
         if (closed || watching) return;
         const failure = failureOf(error);
@@ -108,7 +124,11 @@ export function createChatStore(
     let run!: Promise<void>;
     run = (async () => {
       try {
-        const page = await source.history!({ sessionId, beforeSeq });
+        const page = await source.history!({
+          sessionId,
+          beforeSeq,
+          ...(subagentId === undefined ? {} : { subagentId }),
+        });
         if (closed) return;
         store.set(applyChatHistoryPage(store.getSnapshot(), page, "older"));
       } catch (error) {
@@ -148,9 +168,10 @@ export function createChatStore(
     const { sequence, epoch } = store.getSnapshot();
     const input: ChatWatchInput =
       resyncing || sequence === null
-        ? { sessionId }
+        ? { sessionId, ...(subagentId === undefined ? {} : { subagentId }) }
         : {
             sessionId,
+            ...(subagentId === undefined ? {} : { subagentId }),
             after: sequence,
             ...(epoch === null ? {} : { epoch }),
           };

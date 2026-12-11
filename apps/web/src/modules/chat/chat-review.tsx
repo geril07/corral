@@ -392,6 +392,7 @@ function fixtureStore(state: ChatSessionState, items: readonly ChatItem[]): Chat
     oldestSeq: items.length > 0 ? 1 : null,
     loadingOlder: false,
     failure: null,
+    subagents: [],
   };
   return {
     getSnapshot: () => snapshot,

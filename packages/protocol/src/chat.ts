@@ -452,6 +452,26 @@ export const ChatSessionState = z.object({
 });
 export type ChatSessionState = z.infer<typeof ChatSessionState>;
 
+/**
+ * A provider-native or Corral-managed child conversation in its own `chat_scopes` row. The
+ * descriptor is stored on the scope, so `chat.subagents` answers without a live driver. `id` is
+ * the child's stable identity: a Claude task's spawning tool-use id, an OpenCode child session id.
+ */
+export const ChatSubagentDescriptor = z.object({
+  id: z.string().min(1),
+  parentSubagentId: z.string().min(1).nullable(),
+  origin: z.enum(["provider_native", "corral_managed"]),
+  kind: AgentKind,
+  runId: z.string().min(1).nullable(),
+  toolCallId: z.string().min(1).nullable(),
+  title: z.string().min(1).nullable(),
+  subtitle: z.string().min(1).nullable(),
+  status: z.enum(["running", "completed", "failed", "canceled"]),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type ChatSubagentDescriptor = z.infer<typeof ChatSubagentDescriptor>;
+
 /** One change to a session's chat, in sequence order. */
 export const ChatEvent = z.discriminatedUnion("type", [
   z.object({
@@ -476,6 +496,11 @@ export const ChatEvent = z.discriminatedUnion("type", [
     /** Replaces the whole session state; it is small and never partial. */
     state: ChatSessionState,
   }),
+  z.object({
+    type: z.literal("subagent"),
+    /** A child conversation was created or changed; replaces the descriptor with the same `id`. */
+    subagent: ChatSubagentDescriptor,
+  }),
 ]);
 export type ChatEvent = z.infer<typeof ChatEvent>;
 
@@ -499,6 +524,11 @@ export const ChatSnapshot = z.object({
   hasOlder: z.boolean(),
   /** Lowest `seq` included in `items`, or `null` when `items` is empty. */
   oldestSeq: z.number().int().positive().nullable(),
+  /**
+   * The session's child conversations. A subagent snapshot carries none of its own; the main
+   * snapshot is where a client learns which children exist.
+   */
+  subagents: z.array(ChatSubagentDescriptor),
 });
 export type ChatSnapshot = z.infer<typeof ChatSnapshot>;
 

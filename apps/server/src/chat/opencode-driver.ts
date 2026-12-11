@@ -29,6 +29,7 @@ import {
   newOpenCodeMessageId,
   type OpenCodeAction,
 } from "./opencode-projection.ts";
+import { OpenCodeSubagentTracker } from "./opencode-subagents.ts";
 import { openCodeAuthHeaders } from "./opencode-server.ts";
 import { readNativeHistory, type ChatNativeHistory } from "./chat-reconcile.ts";
 import { ServerSentEvents } from "./server-sent-events.ts";
@@ -36,6 +37,18 @@ import type { ChatTimeline } from "./timeline.ts";
 
 /** What OpenCode's chat frontend is started with: the launch, its server and the deadlines. */
 export interface OpenCodeDriverRequest extends ChatDriverLaunch, ChatTimeouts {}
+
+/** Child events whose outcome changes the session's aggregate status. */
+const CHILD_STATUS_EVENTS = new Set([
+  "session.execution.started",
+  "session.execution.succeeded",
+  "session.execution.interrupted",
+  "session.execution.failed",
+  "session.step.started",
+  "session.step.failed",
+  "session.idle",
+  "session.deleted",
+]);
 
 /** How many hydrate/reconnect attempts a dead server gets before the frontend is reported gone. */
 const RECONNECT_ATTEMPTS = 3;
@@ -97,6 +110,7 @@ export class OpenCodeDriver implements ChatDriver {
   readonly timeline: ChatTimeline;
   readonly #request: OpenCodeDriverRequest;
   readonly #projection: OpenCodeProjection;
+  readonly #subagents: OpenCodeSubagentTracker | undefined;
   readonly #requestTimers = new Map<string, NodeJS.Timeout>();
   readonly #ready = Promise.withResolvers<void>();
   #closed = false;
@@ -126,6 +140,35 @@ export class OpenCodeDriver implements ChatDriver {
       now: () => Date.now(),
       dialogTimeoutMs: request.dialogTimeoutMs,
     });
+    this.#subagents =
+      request.subagents === undefined || request.agentSessionId === null
+        ? undefined
+        : new OpenCodeSubagentTracker(request.subagents, request.agentSessionId, this.timeline, {
+            now: () => Date.now(),
+            dialogTimeoutMs: request.dialogTimeoutMs,
+            children: async (parentId) =>
+              arrayField(
+                await this.#json("GET", `/api/session?parentID=${encodeURIComponent(parentId)}`),
+                "data",
+              ) ?? [],
+            session: async (id) => {
+              const body = await this.#json("GET", `/api/session/${encodeURIComponent(id)}`);
+              return recordField(body, "data") ?? body;
+            },
+            history: (id) => this.#history(id),
+            permissions: async (id) =>
+              arrayField(
+                await this.#json("GET", `/api/session/${encodeURIComponent(id)}/permission`),
+                "data",
+              ) ?? [],
+            reply: async (childId, requestId, decision) => {
+              await this.#json(
+                "POST",
+                `/api/session/${encodeURIComponent(childId)}/permission/${encodeURIComponent(requestId)}/reply`,
+                { decision },
+              );
+            },
+          });
   }
 
   /** Resolves once the server answered the session and its transcript; rejects when it exits. */
@@ -190,6 +233,7 @@ export class OpenCodeDriver implements ChatDriver {
     if (this.#closed) return;
     this.#stopping = true;
     this.#clearTimers();
+    this.#subagents?.close();
     for (const itemId of this.#projection.expireAll()) this.#clearRequestTimer(itemId);
     this.#finish(null);
   }
@@ -279,6 +323,10 @@ export class OpenCodeDriver implements ChatDriver {
 
   /** Answers a permission request; throws when the item is not waiting for one. */
   respond(itemId: string, value: ChatAnswer): void {
+    if (this.#subagents?.respond(itemId, value) === true) {
+      this.#report({ state: "working" });
+      return;
+    }
     const answer = this.#projection.answer(itemId, value);
     if (answer === undefined) throw new ChatRequestUnknownError(itemId);
     this.#clearRequestTimer(itemId);
@@ -668,6 +716,9 @@ export class OpenCodeDriver implements ChatDriver {
       for (const request of arrayField(permissions, "data") ?? []) {
         this.#onEvent({ type: "permission.asked", data: request });
       }
+      // Existing child sessions predate this attach; their events may not replay, so their
+      // transcripts are rebuilt from the server and their descriptors enter SQLite now.
+      await this.#subagents?.hydrate();
       if (!this.#hydrated) this.#hydrated = true;
       this.#clearReadyTimer();
       this.#ready.resolve();
@@ -675,7 +726,8 @@ export class OpenCodeDriver implements ChatDriver {
       if (skipHistory && this.timeline.state.turn === "idle") {
         this.timeline.setState({ turn: "settled" });
       }
-      if (last === "failed") this.#report({ state: "error" });
+      if (this.#subagents?.anyRunning() === true) this.#report({ state: "working" });
+      else if (last === "failed") this.#report({ state: "error" });
       else if (last === "interrupted") this.#report({ state: "idle" });
       else if (isBusy(this.timeline.state.turn)) this.#report({ state: "working" });
       else this.#report({ state: "done" });
@@ -744,10 +796,35 @@ export class OpenCodeDriver implements ChatDriver {
     if (this.#closed) return;
     const type = typeOfEvent(event);
     if (type === undefined) return;
-    if (type === "session.created" || type === "session.deleted") return;
     const data = recordOf(recordField(event, "data"));
     if (data === undefined) return;
-    if (stringField(data, "sessionID") !== this.#session()) return;
+    const sessionId = stringField(data, "sessionID");
+    if (type === "session.created") {
+      if (sessionId !== undefined && sessionId !== this.#session()) {
+        void this.#subagents?.observeCreated(sessionId);
+      }
+      return;
+    }
+    if (type === "session.deleted") {
+      if (
+        sessionId !== undefined &&
+        sessionId !== this.#session() &&
+        this.#subagents?.onEvent(type, data, replay) === true
+      )
+        this.#reportChildStatus();
+      return;
+    }
+    if (sessionId !== this.#session()) {
+      if (sessionId === undefined) return;
+      if (this.#subagents?.onEvent(type, data, replay) === true) {
+        if (CHILD_STATUS_EVENTS.has(type)) this.#reportChildStatus();
+        return;
+      }
+      // An event arrived before its `session.created`; reading the session tells whether it is a
+      // child of this tree.
+      void this.#subagents?.observeCreated(sessionId);
+      return;
+    }
     const durable = recordOf(recordField(event, "durable"));
     const sequence = durable?.["seq"];
     if (
@@ -799,10 +876,28 @@ export class OpenCodeDriver implements ChatDriver {
     }
   }
 
+  /**
+   * A child's execution changed the session's aggregate: it keeps the task Working while any child
+   * runs, and settles it once the main turn is done and every child has finished.
+   */
+  #reportChildStatus(): void {
+    if (this.#subagents?.anyRunning() === true) {
+      this.#report({ state: "working" });
+      return;
+    }
+    if (this.timeline.state.turn === "settled") this.#report({ state: "done" });
+  }
+
   #apply(action: OpenCodeAction): void {
     switch (action.type) {
       case "status":
-        this.#report(action);
+        // The main turn may settle while a background child keeps working; the task stays Working
+        // until the last child finishes.
+        this.#report(
+          action.state === "done" && this.#subagents?.anyRunning() === true
+            ? { state: "working" }
+            : action,
+        );
         break;
       case "request-opened": {
         this.#requestTimers.set(
@@ -845,6 +940,7 @@ export class OpenCodeDriver implements ChatDriver {
     if (this.#closed) return;
     this.#closed = true;
     this.#ready.reject(new Error(reason ?? "the opencode chat frontend stopped"));
+    this.#subagents?.close();
     this.#clearTimers();
     this.#clearReadyTimer();
     void this.#body?.cancel().catch(() => undefined);

@@ -22,6 +22,7 @@ export function mountTwoPageFixture(element: HTMLElement, beforeReserve?: () => 
     oldestSeq: null,
     loadingOlder: false,
     failure: null,
+    subagents: [],
   });
   let count = 0;
   let payload: string | undefined;

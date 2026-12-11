@@ -25,6 +25,7 @@ test("uncertain text stays local to its target and can be copied, discarded and 
     oldestSeq: null,
     loadingOlder: false,
     failure: null,
+    subagents: [],
   });
   let rejectSend: (error: Error) => void = () => {};
   const send = vi.fn<() => Promise<void>>(
@@ -254,6 +255,7 @@ function mountTerminalChat(options: {
     oldestSeq: null,
     loadingOlder: false,
     failure: null,
+    subagents: [],
   });
   const send = vi.fn<
     (input: { sessionId: string; text: string; binding: string }) => Promise<void>

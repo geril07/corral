@@ -42,6 +42,7 @@ import { variantChoiceKey, variantChoiceLabel } from "../../common/chat-variants
 import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
 import { ChatContextMeter } from "./chat-context.tsx";
 import { ChatFocusContext } from "./chat-focus.ts";
+import { ChatSubagentView, SubagentPill } from "./chat-subagents.tsx";
 import { pendingRequest } from "./chat-rows.ts";
 import {
   ChatTimeline,
@@ -143,6 +144,11 @@ export interface ChatViewProps {
    */
   memory: ChatTranscriptStore;
   autoFocus?: boolean | undefined;
+  /** The child conversation shown instead of the main timeline, when the user drilled in. */
+  subagentId?: string | null | undefined;
+  subagentStore?: ChatStore | undefined;
+  onOpenSubagent?: ((id: string) => void) | undefined;
+  onCloseSubagent?: (() => void) | undefined;
 }
 
 /**
@@ -180,6 +186,10 @@ export function ChatView({
   files,
   memory,
   autoFocus = true,
+  subagentId = null,
+  subagentStore,
+  onOpenSubagent,
+  onCloseSubagent,
 }: ChatViewProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   // The composer is the next turn's choice; an answer and the running turn keep the model they
@@ -535,6 +545,21 @@ export function ChatView({
       </div>
     ) : undefined;
 
+  const openSubagent =
+    subagentId === null || subagentId === undefined
+      ? undefined
+      : snapshot.subagents.find((entry) => entry.id === subagentId);
+  if (openSubagent !== undefined && subagentStore !== undefined && onCloseSubagent !== undefined) {
+    return (
+      <ChatSubagentView
+        subagent={openSubagent}
+        store={subagentStore}
+        files={files}
+        onBack={onCloseSubagent}
+      />
+    );
+  }
+
   return (
     <LocalLinks files={files} texts={texts}>
       {/* The transcript sits above the composer's dock, as in OpenCode's session screen: nothing
@@ -565,6 +590,8 @@ export function ChatView({
               loadingOlder={snapshot.loadingOlder}
               onLoadOlder={() => void store.loadOlder()}
               onRetrySwitch={onRetrySwitch}
+              subagents={snapshot.subagents}
+              onOpenSubagent={onOpenSubagent}
             />
           </ChatFocusContext.Provider>
         </div>
@@ -576,6 +603,9 @@ export function ChatView({
           }
         >
           <ContentLane className="pointer-events-auto relative gap-2">
+            {snapshot.subagents.length > 0 && onOpenSubagent !== undefined && (
+              <SubagentPill subagents={snapshot.subagents} onOpen={onOpenSubagent} />
+            )}
             {snapshot.failure !== null && (
               <Alert variant="destructive">
                 <AlertDescription>{snapshot.failure.message}</AlertDescription>

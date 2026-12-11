@@ -9,6 +9,7 @@ import {
   ChatRememberedChoice,
   ChatSequencedItem,
   ChatStreamMessage,
+  ChatSubagentDescriptor,
   ChatSwitchTarget,
   ChatVariantChoice,
 } from "./chat.ts";
@@ -622,6 +623,11 @@ export type ChatSendMode = z.infer<typeof ChatSendMode>;
 export const ChatWatchInput = z.object({
   sessionId: SessionId,
   /**
+   * The child conversation to follow instead of the session's main timeline. The child keeps its
+   * own `epoch`/sequence; a stopped session still uses `chat.history` for it.
+   */
+  subagentId: z.string().min(1).optional(),
+  /**
    * The last sequence the client applied. The server replays the events after it, or starts with a
    * fresh tail snapshot when it no longer has them; omit it to ask for a snapshot outright.
    */
@@ -630,6 +636,18 @@ export const ChatWatchInput = z.object({
   epoch: z.string().min(1).optional(),
 });
 export type ChatWatchInput = z.infer<typeof ChatWatchInput>;
+
+/** What `chat.subagents` takes: the session whose child conversations are listed. */
+export const ChatSubagentsInput = z.object({
+  sessionId: SessionId,
+});
+export type ChatSubagentsInput = z.infer<typeof ChatSubagentsInput>;
+
+/** Every child conversation of a session, read from `chat_scopes` without a driver launch. */
+export const ChatSubagentsOutput = z.object({
+  subagents: z.array(ChatSubagentDescriptor),
+});
+export type ChatSubagentsOutput = z.infer<typeof ChatSubagentsOutput>;
 
 /** Default and maximum page sizes for `chat.history`. */
 export const CHAT_HISTORY_DEFAULT_LIMIT = 50;
@@ -1276,6 +1294,15 @@ export const contract = {
       .errors({ ...sessionNotFound, ...chatUnavailable })
       .input(ChatHistoryInput)
       .output(ChatHistoryOutput),
+    /**
+     * Lists the session's provider-native and Corral-managed child conversations from `chat_scopes`.
+     * It reads persisted state only, so a stopped, exited or restarted session answers without
+     * launching a driver.
+     */
+    subagents: authenticated
+      .errors({ ...sessionNotFound, ...chatUnavailable })
+      .input(ChatSubagentsInput)
+      .output(ChatSubagentsOutput),
     /**
      * Yields the chat of one session: a snapshot first, then sequenced events. With `after` it
      * yields what the client missed instead, or a fresh snapshot when those events are gone.

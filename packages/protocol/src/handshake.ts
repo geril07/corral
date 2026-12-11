@@ -11,8 +11,10 @@ import { z } from "zod";
  * 35 adds `provider-switch` items, `chat.switchProvider`, `chat.retrySwitch`, and `TASK_AGENT_EXISTS`.
  * 36 adds `acp` to `AgentKind` with `acpAgents` in the config and `acpAgentId` on sessions, tasks
  * and switch targets; an older peer cannot decode a custom ACP agent.
+ * 37 adds child-scope `subagents` to snapshots and events, `chat.subagents`, and `subagentId` on
+ * `chat.watch`: an older peer cannot decode them.
  */
-export const PROTOCOL_VERSION = 36;
+export const PROTOCOL_VERSION = 37;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

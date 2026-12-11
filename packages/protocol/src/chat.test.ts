@@ -38,6 +38,7 @@ test("a snapshot carries the tail page, epoch, pagination metadata and the sessi
         selectionIssue: null,
         context: { usedTokens: 45_000, maxTokens: 200_000 },
       },
+      subagents: [],
       items: [
         {
           seq: 1,
@@ -120,6 +121,42 @@ test("events are distinguished by type and every item kind is accepted", () => {
   }
 });
 
+test("a subagent descriptor travels as an event and a snapshot field", () => {
+  const subagent = {
+    id: "toolu_1",
+    parentSubagentId: null,
+    origin: "provider_native" as const,
+    kind: "claude" as const,
+    runId: null,
+    toolCallId: "toolu_1",
+    title: "Explore",
+    subtitle: null,
+    status: "running" as const,
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  const event = ChatStreamMessage.parse({
+    type: "event",
+    sequence: 2,
+    event: { type: "subagent", subagent },
+  });
+  expect(event).toMatchObject({ type: "event", event: { type: "subagent", subagent } });
+  expect(
+    ChatStreamMessage.parse({
+      type: "snapshot",
+      snapshot: {
+        epoch: "epoch-1",
+        sequence: 0,
+        state: idle,
+        items: [],
+        hasOlder: false,
+        oldestSeq: null,
+        subagents: [subagent],
+      },
+    }),
+  ).toMatchObject({ type: "snapshot", snapshot: { subagents: [subagent] } });
+});
+
 test("a plan item is not part of the contract yet", () => {
   expect(ChatItem.safeParse({ kind: "plan", id: "p1", steps: [] }).success).toBe(false);
 });
@@ -143,6 +180,7 @@ test("a sequence must be a hole-free nonnegative integer where the stream needs 
         items: [],
         hasOlder: false,
         oldestSeq: null,
+        subagents: [],
       },
     }).success,
   ).toBe(false);

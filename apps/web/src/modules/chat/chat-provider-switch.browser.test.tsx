@@ -42,6 +42,7 @@ function createControlledStore(initialItems: ChatItem[]) {
         items: initialItems.map((item, idx) => ({ seq: idx + 1, item })),
         hasOlder: false,
         oldestSeq: initialItems.length > 0 ? 1 : null,
+        subagents: [],
       },
     },
   ];

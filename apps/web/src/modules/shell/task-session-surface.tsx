@@ -169,6 +169,10 @@ export function TaskSessionSurface({
         onCancelStagedSwitch={onCancelStagedSwitch}
         onSwitchProvider={chat.switchProvider}
         onRetrySwitch={chat.retrySwitch}
+        subagentId={chat.subagentId}
+        subagentStore={chat.subagentStore}
+        onOpenSubagent={chat.openSubagent}
+        onCloseSubagent={chat.closeSubagent}
       />
     );
   }

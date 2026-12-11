@@ -7,6 +7,7 @@ import type {
 } from "@corral/protocol/chat";
 import type { AgentKind, AgentStatus, ChatSendMode } from "@corral/protocol/rpc";
 import type { ChatNativeHistory } from "./chat-reconcile.ts";
+import type { ChatSubagentHost } from "./subagent-host.ts";
 import type { ChatTimeline } from "./timeline.ts";
 
 /**
@@ -187,6 +188,12 @@ export interface ChatDriverLaunch {
   onAgentSessionId?(agentSessionId: string): void;
   /** The shared server this frontend is a client of, when its agent has one; see `ChatLaunchRequest`. */
   server?: { url: string; password: string };
+  /**
+   * The live frontend's child conversations. A provider that reports subagents opens one here and
+   * streams its items into the child timeline; a provider without them gets undefined and emits no
+   * child scopes.
+   */
+  subagents?: ChatSubagentHost | undefined;
   /** The record of the process holding this session's conversation; see `ChatWriterClaim`. */
   writer: ChatWriterClaim;
   onStatus(status: AgentStatus): void;

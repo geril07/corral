@@ -5,6 +5,9 @@ import type {
   PermissionResult,
   PermissionUpdate,
   SDKMessage,
+  SDKTaskNotificationMessage,
+  SDKTaskStartedMessage,
+  SDKTaskUpdatedMessage,
   SessionMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ChatTimeline } from "./timeline.ts";
@@ -24,6 +27,27 @@ export interface ClaudeProjectionOptions {
   now: () => number;
   /** How long a permission request waits for an answer before the server stops waiting. */
   dialogTimeoutMs: number;
+  /** The driver's child conversations, when the SDK reports subagents. */
+  subagents?: ClaudeSubagentSink | undefined;
+  /** The spawning tool-use id whose sidechain this projection owns; absent on the main loop. */
+  ownerToolUseId?: string | undefined;
+}
+
+/**
+ * The subagent side of a Claude projection. Task frames create and settle descriptors; a sidechain
+ * message names the spawning tool call and is projected into that child's own timeline, which keeps
+ * its context reading apart from the main loop's.
+ */
+export interface ClaudeSubagentSink {
+  /** Applies a task lifecycle frame; `true` when it named an agent (not a background shell). */
+  task(
+    message: SDKTaskStartedMessage | SDKTaskUpdatedMessage | SDKTaskNotificationMessage,
+  ): boolean;
+  /** The projection for the child a sidechain message's `parent_tool_use_id` names. */
+  child(toolUseId: string): ClaudeProjection | undefined;
+  /** A user-ended main turn cancels foreground children; backgrounded ones keep running. */
+  cancelForeground(): void;
+  anyRunning(): boolean;
 }
 
 /** One `canUseTool` call, as the projection needs it to ask the user. */
@@ -84,6 +108,8 @@ export class ClaudeProjection {
   readonly #now: () => number;
   readonly #pending = new Map<string, PendingPermission>();
   readonly #dialogTimeoutMs: number;
+  readonly #subagents: ClaudeSubagentSink | undefined;
+  readonly #ownerToolUseId: string | undefined;
   /** The model list, as `supportedModels()` reports it, keyed by the value `setModel` sends. */
   #modelInfo = new Map<string, ModelInfo>();
   /** The content blocks of the assistant message streaming now, in arrival order. */
@@ -100,6 +126,8 @@ export class ClaudeProjection {
     this.#timeline = timeline;
     this.#now = options.now;
     this.#dialogTimeoutMs = Math.max(1, options.dialogTimeoutMs);
+    this.#subagents = options.subagents;
+    this.#ownerToolUseId = options.ownerToolUseId;
     // Seed from the persisted sequence floor so resumed runs never collide with stored item ids.
     this.#nextId = Math.max(0, timeline.nextSeq - 1);
   }
@@ -264,6 +292,12 @@ export class ClaudeProjection {
 
   /** One SDK message; returns what the driver must do about it. */
   apply(message: SDKMessage): ClaudeAction[] {
+    // A sidechain frame belongs to the child its parent tool use names; a nested child's frame is
+    // routed again from that child's own projection, never applied to the main loop's state.
+    const parent = parentToolUseIdOf(message);
+    if (parent !== null && parent !== this.#ownerToolUseId) {
+      return this.#subagents?.child(parent)?.apply(message) ?? [];
+    }
     switch (message.type) {
       case "system":
         return this.#system(message);
@@ -290,9 +324,14 @@ export class ClaudeProjection {
     for (const message of messages) {
       const body = recordOf(message.message);
       if (body === undefined) continue;
+      const parent = message.parent_tool_use_id;
+      if (parent !== null && parent !== this.#ownerToolUseId) {
+        this.#subagents?.child(parent)?.loadHistory([message]);
+        continue;
+      }
       if (message.type === "assistant") {
         // A subagent's messages measure their own conversation, not this one.
-        if (message.parent_tool_use_id === null) this.#recordHistoryUsage(body);
+        if (parent === null) this.#recordHistoryUsage(body);
         this.#historyAssistant(message.uuid, body);
       } else if (message.type === "user") this.#historyUser(message.uuid, body);
     }
@@ -382,6 +421,19 @@ export class ClaudeProjection {
   }
 
   #system(message: Extract<SDKMessage, { type: "system" }>): ClaudeAction[] {
+    if (
+      message.subtype === "task_started" ||
+      message.subtype === "task_updated" ||
+      message.subtype === "task_notification"
+    ) {
+      const named = this.#subagents?.task(message) ?? false;
+      if (!named) return [];
+      // A child finishing is not the main turn finishing: while Claude still generates, the
+      // session stays working, and a background child keeps it working after the turn settled.
+      const working =
+        this.#subagents?.anyRunning() === true || this.#timeline.state.turn === "working";
+      return [{ type: "status", state: working ? "working" : "done" }];
+    }
     if (message.subtype === "init") {
       // The frame carries the resolved model and effort; the driver applies them to the state. The
       // turn is the driver's to report: init can arrive after the first prompt is already running.
@@ -628,7 +680,13 @@ export class ClaudeProjection {
     this.#streamMessageId = undefined;
     if (message.subtype === "success" && !message.is_error) {
       this.#timeline.setState({ turn: "settled" });
-      actions.push({ type: "status", state: "done" });
+      // A main turn that ends leaves foreground children canceled; a backgrounded one keeps
+      // running and its `task_notification` settles it later.
+      this.#subagents?.cancelForeground();
+      actions.push({
+        type: "status",
+        state: this.#subagents?.anyRunning() === true ? "working" : "done",
+      });
       return actions;
     }
     const detail =
@@ -638,6 +696,8 @@ export class ClaudeProjection {
             .map((error) => error.trim())
             .filter(Boolean)
             .join("; ") || `Claude ended the turn (${message.subtype})`;
+    // A failed main turn ends its foreground children too; a backgrounded one keeps running.
+    this.#subagents?.cancelForeground();
     this.error(detail);
     this.#timeline.setState({ turn: "error" });
     actions.push({ type: "status", state: "error" });
@@ -683,6 +743,12 @@ export class ClaudeProjection {
   error(text: string): void {
     this.#timeline.put({ kind: "error", id: `error:${(this.#nextId += 1)}`, text });
   }
+}
+
+/** The spawning tool call a sidechain frame names; `null` on the main loop and on task frames. */
+function parentToolUseIdOf(message: SDKMessage): string | null {
+  if (!("parent_tool_use_id" in message)) return null;
+  return message.parent_tool_use_id ?? null;
 }
 
 function permissionItemId(toolUseID: string): string {

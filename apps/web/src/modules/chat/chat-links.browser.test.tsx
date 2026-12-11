@@ -90,6 +90,7 @@ function streamingChatStore(items: readonly ChatItem[]): {
     oldestSeq: items.length > 0 ? 1 : null,
     loadingOlder: false,
     failure: null,
+    subagents: [],
   });
   return {
     store: {
