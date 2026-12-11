@@ -835,7 +835,8 @@ test("the Reload agent palette row is disabled while the turn is working", async
     .getByRole("dialog", { name: "Command palette" })
     .getByRole("option", { name: /^Reload agent/ });
   await expect.element(row).toBeVisible();
-  expect(row.element().getAttribute("aria-disabled")).toBe("true");
+  // The chat's live watch may not have reported the pending turn yet when the palette opens.
+  await expect.element(row).toHaveAttribute("aria-disabled", "true");
   expect(row.element().querySelector("[data-palette-reason]")?.textContent).toBe(
     "The turn is still working.",
   );

@@ -150,3 +150,39 @@ export function companionWidthFor(preferred: number, available: number): number 
   const { min, max } = companionRange(available);
   return Math.round(Math.max(min, Math.min(preferred, max)));
 }
+
+/**
+ * The working area's measured width and the companion width the frame can show. A resize is
+ * clamped to the rendered range before it is stored, so a later frame does not jump.
+ */
+export function useCompanionSplit(
+  layout: TaskTabLayout | undefined,
+  change: (update: (current: TaskTabLayout) => TaskTabLayout) => void,
+) {
+  const [available, setAvailable] = useState(() => Math.max(0, window.innerWidth - 336));
+  useLayoutEffect(() => {
+    const node = document.querySelector<HTMLElement>(".visual-workspace-body");
+    if (node === null) return undefined;
+    const measure = () => setAvailable(node.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  const companionWidth = companionWidthFor(
+    layout?.companionWidth ?? COMPANION_DEFAULT_WIDTH,
+    available,
+  );
+  const companionLimits = companionRange(available);
+  const resizeCompanion = useCallback(
+    (next: number) => {
+      const width = Math.max(companionLimits.min, Math.min(companionLimits.max, Math.round(next)));
+      change((current) =>
+        current.companionWidth === width ? current : { ...current, companionWidth: width },
+      );
+    },
+    [change, companionLimits.max, companionLimits.min],
+  );
+  return { available, companionWidth, companionLimits, resizeCompanion };
+}

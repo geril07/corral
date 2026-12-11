@@ -1,41 +1,24 @@
 import { describeStatus, sessionStatus } from "@corral/client/agent-status";
 import type { CorralClient } from "@corral/client/corral-client";
-import { describeError } from "@corral/client/rpc-errors";
 import { describeSessionState } from "@corral/client/session-state";
-import { sessionLabels } from "@corral/client/session-labels";
+import { describeError } from "@corral/client/rpc-errors";
 import type { ActionId, ResolvedKeymap } from "@corral/client/resolve-keymap";
+import { sessionLabels } from "@corral/client/session-labels";
 import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
 import type { AgentKind, Session, Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ADD_SESSION_SELECTOR, requestAreaFocus } from "../../common/focus/index.ts";
 import {
-  Alert,
-  AlertDescription,
-  Button,
   DropdownMenuItem,
-  firstFocusable,
   VisualIconButton,
   VisualTabPanel,
-  VisualTabStrip,
   VisualWorkspaceGroups,
   toast,
-  type VisualTabDrop,
   type VisualTabItem,
 } from "../../common/ui/index.ts";
 import {
-  ChatChoiceDialog,
-  ChatView,
   chatTranscriptStore,
   reconcileTranscriptMemory,
-  TerminalChatView,
   terminalRecovery,
   useChatSession,
   useChatTurn,
@@ -46,54 +29,54 @@ import {
 import {
   actionAvailability as availabilityOf,
   bindingOf,
-  formatBinding,
   type ActionAvailability,
 } from "../keymap/index.ts";
-import { describeLaunchError, StoppedSession } from "../sessions/index.ts";
+import { describeLaunchError } from "../sessions/index.ts";
 import { TerminalView } from "../terminal/index.ts";
-import { RenameDialog, type RenameTarget } from "../workspace/index.ts";
+import { useChatDrafts } from "./use-chat-drafts.ts";
+import { useCompanionSplit, useTaskTabLayout } from "./use-task-tabs.ts";
+import { useTaskShortcuts } from "./use-task-shortcuts.ts";
+import { useTaskTabActions } from "./use-task-tab-actions.ts";
 import {
   activeTab,
   addTab,
-  closeTab,
-  COMPANION_DEFAULT_WIDTH,
-  focusGroup as focusLayoutGroup,
-  moveTab,
-  selectTab,
-  sessionTabAt,
-  stepTab,
   tabId,
   tabNumber,
   tabsInGroup,
-  toggleExpanded,
+  focusGroup as focusLayoutGroup,
   type TaskTabGroup,
 } from "./task-tabs.ts";
-import { companionRange, companionWidthFor, useTaskTabLayout } from "./use-task-tabs.ts";
-import { useChatDrafts } from "./use-chat-drafts.ts";
+import { TaskDialogs, type DialogOrigin, type DialogState } from "./task-dialogs.tsx";
+import { TaskSessionSurface } from "./task-session-surface.tsx";
+import { TaskTabStrip, terminalLabel } from "./task-tab-strip.tsx";
 
 const DEFAULT_SIZE: TerminalSize = { cols: 80, rows: 24 };
 const MAIN_PANE_ID = "task-main-pane";
 const COMPANION_PANE_ID = "task-companion-pane";
 
-/** A loose terminal's tab label: its own name, else the program and the folder it runs in. */
-function terminalLabel(terminal: TerminalInfo): string {
-  if (terminal.label) return terminal.label;
-  const program = terminal.command.split("/").pop() || terminal.command;
-  const folder = terminal.cwd.replace(/\/+$/, "").split("/").pop() || "/";
-  return `${program} · ${folder}`;
-}
-
-type DialogOrigin = "menu" | "key";
-
-type DialogState =
-  | { kind: "chat-model"; session: Session }
-  | { kind: "chat-reasoning"; session: Session }
-  | { kind: "rename"; target: RenameTarget; origin: DialogOrigin };
-
-interface PendingSessionTab {
-  sessionId: string;
-  owner: Pick<Task, "id" | "primarySessionId">;
-  group: TaskTabGroup;
+/** One group's strip and panel; the pane's content is rendered by the working area. */
+function TaskGroupPane({
+  id,
+  labelledBy,
+  top,
+  bottom,
+  children,
+}: {
+  id: string;
+  labelledBy: string | undefined;
+  top: ReactNode;
+  bottom: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      {top}
+      <VisualTabPanel id={id} labelledBy={labelledBy} fill>
+        <div className="visual-workspace-pane">{children}</div>
+      </VisualTabPanel>
+      {bottom}
+    </>
+  );
 }
 
 export interface TaskWorkspaceController {
@@ -105,20 +88,6 @@ export interface TaskWorkspaceController {
   prefixEnabled: boolean;
   /** What the palette and a refused chord say about the actions this controller dispatches. */
   actionAvailability: Readonly<Partial<Record<ActionId, ActionAvailability>>>;
-}
-
-/** The group's selected tab, then its add control: a live place when the opener is gone. */
-function groupFallback(group: TaskTabGroup): HTMLElement | null {
-  const node = document.querySelector<HTMLElement>(
-    group === "companion"
-      ? ".visual-workspace-group-companion"
-      : ".visual-workspace-group:not(.visual-workspace-group-companion)",
-  );
-  return (
-    node?.querySelector<HTMLElement>('[data-tab-id][aria-selected="true"]') ??
-    node?.querySelector<HTMLElement>('[aria-label="Add session"]') ??
-    null
-  );
 }
 
 /** The task's sessions, its device-local layout and every pane the working area mounts. */
@@ -190,10 +159,6 @@ export function useTaskWorkspace({
       return updated;
     });
   }, []);
-  // A presentation choice, not the session's record: the terminal keeps running while the overlay
-  // shows its conversation. Keyed by session id so switching tabs or opening Settings does not stop
-  // the TUI.
-  const [terminalChats, setTerminalChats] = useState<ReadonlySet<string>>(() => new Set());
   // Send attempts outlive the mounted composer and a reload: the recovery store persists them
   // beside drafts from a previous conversation binding.
   const terminalSubmissionActions = useMemo(
@@ -214,7 +179,6 @@ export function useTaskWorkspace({
     }),
     [],
   );
-  const [pendingTabs, setPendingTabs] = useState<readonly PendingSessionTab[]>([]);
   // Scroll offset and open folds per session, beside the draft: a tab switch unmounts the pane.
   const [transcriptMemory, setTranscriptMemory] = useState<
     ReadonlyMap<string, ChatTranscriptStore>
@@ -242,16 +206,10 @@ export function useTaskWorkspace({
     [],
   );
   const fitSize = useRef<TerminalSize>(DEFAULT_SIZE);
-  // A terminal id whose tab was just added: the watch may not list it for a frame, and cleanup
-  // must not treat that gap as "closed elsewhere".
-  const pendingTerminals = useRef(new Set<string>());
-  const mainPane = useRef<HTMLDivElement>(null);
-  const companionPane = useRef<HTMLDivElement>(null);
   const mainModelAnchor = useRef<HTMLButtonElement>(null);
   const mainReasoningAnchor = useRef<HTMLButtonElement>(null);
   const companionModelAnchor = useRef<HTMLButtonElement>(null);
   const companionReasoningAnchor = useRef<HTMLButtonElement>(null);
-  const [available, setAvailable] = useState(() => Math.max(0, window.innerWidth - 336));
 
   const sessionById = useMemo(
     () => new Map(ofTask.map((session) => [session.id, session])),
@@ -291,42 +249,6 @@ export function useTaskWorkspace({
   const chatTurnOf = (session: Session) =>
     chatFor(session)?.store.getSnapshot().state.turn ?? "idle";
 
-  // A chat link belongs to the session whose conversation wrote it: preview, read and the editor
-  // use that session's launch directory, never the task's current (possibly attached) checkout.
-  const chatFilesBySession = useMemo(() => {
-    const bySession = new Map<string, ChatFiles>();
-    if (task === undefined) return bySession;
-    const owner = { id: task.id, primarySessionId: task.primarySessionId };
-    for (const session of [mainSession, companionSession]) {
-      if (session === undefined) continue;
-      const scope = { sessionId: session.id };
-      // oxlint-disable-next-line react/refs -- the refs are read by these callbacks when the user acts, not while rendering
-      bySession.set(session.id, {
-        resolve: async (paths) =>
-          (await client.connection.api.files.resolve({ scope, paths: [...paths] })).results,
-        read: (path) => client.connection.api.files.read({ scope, path }),
-        open: async (path, line, column) => {
-          const opened = await client.connection.api.files.openEditor({
-            scope,
-            path,
-            size: fitSize.current,
-            ...(line === undefined ? {} : { line }),
-            ...(column === undefined ? {} : { column }),
-          });
-          pendingTerminals.current.add(opened.terminalId);
-          changeFor(owner, (current) =>
-            addTab(current, {
-              kind: "terminal",
-              terminalId: opened.terminalId,
-              group: current.focused,
-            }),
-          );
-        },
-      });
-    }
-    return bySession;
-  }, [changeFor, client, mainSession, companionSession, task]);
-
   const report = useCallback(
     (error: unknown) => {
       setFailure(describeLaunchError(error) ?? describeError(error));
@@ -352,234 +274,63 @@ export function useTaskWorkspace({
     requestAreaFocus({ area: group, selector: ADD_SESSION_SELECTOR });
   }, []);
 
-  // The RPC reply and sessions.watch are independent: reconcile only after the watch knows the
-  // new session, or it can discard the requested group before that session is visible.
-  useEffect(() => {
-    const ready = pendingTabs.filter(({ sessionId }) =>
-      sessions.some((session) => session.id === sessionId),
-    );
-    if (ready.length === 0) return;
-    // oxlint-disable-next-line react/set-state-in-effect -- consume replies once the server watch sees them
-    setPendingTabs((previous) => previous.filter((entry) => !ready.includes(entry)));
-    for (const { sessionId, owner, group } of ready) {
-      changeFor(owner, (current) => addTab(current, { kind: "session", sessionId, group }));
-      if (taskIdRef.current === owner.id) focusPane(group, `session:${sessionId}`);
-    }
-  }, [changeFor, focusPane, pendingTabs, sessions]);
+  const tabActions = useTaskTabActions({
+    client,
+    task,
+    sessions,
+    ofTask,
+    terminals,
+    terminalsLoaded,
+    layout,
+    change,
+    changeFor,
+    focusGroup,
+    setFocusGroup,
+    focusPane,
+    focusTab,
+    focusAddSession,
+    taskIdRef,
+    setFailure,
+    report,
+    fitSize,
+  });
+  const { markPendingTerminal } = tabActions;
 
-  const startShell = useCallback(
-    async (group: TaskTabGroup = focusGroup) => {
-      if (task === undefined) return;
-      const owner = { id: task.id, primarySessionId: task.primarySessionId };
-      setFailure(undefined);
-      try {
-        const { id: sessionId } = await client.connection.api.sessions.start({
-          taskId: owner.id,
-          kind: "shell",
-          size: fitSize.current,
-        });
-        setPendingTabs((previous) => [...previous, { sessionId, owner, group }]);
-      } catch (error) {
-        if (taskIdRef.current === owner.id) report(error);
-      }
-    },
-    [client, focusGroup, report, setFailure, task],
-  );
-
-  /**
-   * Closing any tab except the primary ends its session first — a shell's process
-   * group or a chat driver stops, a running turn is aborted — and only then removes the view. The
-   * owning task is captured before the stop, so switching tasks during the abort grace still
-   * closes that task's tab and leaves the task now on screen alone.
-   */
-  const close = useCallback(
-    async (id: string) => {
-      if (layout === undefined || task === undefined) return;
-      const tab = layout.tabs.find((candidate) => tabId(candidate) === id);
-      if (tab === undefined) return;
-      if (tab.kind === "session" && tab.sessionId === task.primarySessionId) return;
-      const owner = { id: task.id, primarySessionId: task.primarySessionId };
-      const stillOnOwner = () => taskIdRef.current === owner.id;
-      if (stillOnOwner()) setFailure(undefined);
-      if (tab.kind === "session" && tab.sessionId !== undefined) {
-        try {
-          await client.connection.api.sessions.stop({ id: tab.sessionId });
-        } catch (error) {
-          if (stillOnOwner()) report(error);
-          return;
-        }
-      }
-      // A loose terminal is killed only while the server still lists it; one the watch has already
-      // dropped leaves nothing to close, and the tab just goes.
-      if (
-        tab.kind === "terminal" &&
-        tab.terminalId !== undefined &&
-        terminals.some((candidate) => candidate.id === tab.terminalId)
-      ) {
-        try {
-          await client.connection.api.terminals.close({ id: tab.terminalId });
-        } catch (error) {
-          if (stillOnOwner()) report(error);
-          return;
-        }
-      }
-      const after = closeTab(layout, id, owner.primarySessionId);
-      if (after === layout) return;
-      changeFor(owner, (current) => closeTab(current, id, owner.primarySessionId));
-      // The owning task is closed either way; only the task on screen owns the keyboard and the
-      // selection that the removal changes underneath it.
-      if (!stillOnOwner()) return;
-      const remaining = activeTab(after, tab.group);
-      if (remaining !== undefined) {
-        setFocusGroup(tab.group);
-        focusPane(tab.group, tabId(remaining));
-        return;
-      }
-      setFocusGroup(after.focused);
-      const remainingGroup = activeTab(after, after.focused);
-      if (remainingGroup !== undefined) focusPane(after.focused, tabId(remainingGroup));
-      else focusAddSession(after.focused);
-    },
-    [
-      changeFor,
-      client,
-      focusAddSession,
-      focusPane,
-      layout,
-      report,
-      setFailure,
-      setFocusGroup,
-      task,
-      terminals,
-    ],
-  );
-
-  const closeFocused = useCallback(() => {
-    if (layout === undefined || task === undefined) return;
-    const tab = activeTab(layout, focusGroup);
-    if (tab === undefined) return;
-    if (tab.kind === "session" && tab.sessionId === task.primarySessionId) {
-      setFailure("The primary session is not a closable view.");
-      return;
-    }
-    void close(tabId(tab));
-  }, [close, focusGroup, layout, setFailure, task]);
-
-  // A shell whose process is gone is over: close its tab instead of leaving a stopped pane and a
-  // restart notice. A failed launch keeps its tab, because that pane carries the reason the shell
-  // never started. Agents keep their tab — it is the conversation and the way back into it.
-  const closingExited = useRef(new Set<string>());
-  useEffect(() => {
-    if (task === undefined) return;
-    for (const session of ofTask) {
-      if (session.kind !== "shell" || session.id === task.primarySessionId) continue;
-      if (closingExited.current.has(session.id)) continue;
-      const terminal = terminals.find((candidate) => candidate.id === session.terminalId);
-      const over =
-        session.launchError == null && (session.state !== "running" || terminal?.exit != null);
-      if (!over) continue;
-      const tab = layout?.tabs.find(
-        (candidate) => candidate.kind === "session" && candidate.sessionId === session.id,
-      );
-      if (tab === undefined) continue;
-      closingExited.current.add(session.id);
-      void close(tabId(tab));
-    }
-  }, [close, layout, ofTask, task, terminals]);
-
-  // A loose terminal lives in the server's memory, not in the layout: once the watch no longer
-  // lists one, its tab has nothing to show. A terminal this view just created is exempt for the
-  // frame between `files.openEditor`'s reply and the watch that lists it.
-  useEffect(() => {
-    if (task === undefined || layout === undefined || !terminalsLoaded) return;
-    const present = new Set(terminals.map((terminal) => terminal.id));
-    for (const terminalId of pendingTerminals.current) {
-      if (present.has(terminalId)) pendingTerminals.current.delete(terminalId);
-    }
-    const stale = layout.tabs.filter(
-      (tab) =>
-        tab.kind === "terminal" &&
-        tab.terminalId !== undefined &&
-        !present.has(tab.terminalId) &&
-        !pendingTerminals.current.has(tab.terminalId),
-    );
-    if (stale.length === 0) return;
+  // A chat link belongs to the session whose conversation wrote it: preview, read and the editor
+  // use that session's launch directory, never the task's current (possibly attached) checkout.
+  const chatFilesBySession = useMemo(() => {
+    const bySession = new Map<string, ChatFiles>();
+    if (task === undefined) return bySession;
     const owner = { id: task.id, primarySessionId: task.primarySessionId };
-    changeFor(owner, (current) =>
-      stale.reduce((next, tab) => closeTab(next, tabId(tab), owner.primarySessionId), current),
-    );
-  }, [changeFor, layout, task, terminals, terminalsLoaded]);
-
-  const select = useCallback(
-    (id: string) => {
-      if (layout === undefined) return;
-      const tab = layout.tabs.find((candidate) => tabId(candidate) === id);
-      if (tab === undefined) return;
-      setFailure(undefined);
-      change((current) => selectTab(current, id));
-      setFocusGroup(tab.group);
-      focusPane(tab.group, id);
-    },
-    [change, focusPane, layout, setFailure, setFocusGroup],
-  );
-
-  const moveTo = useCallback(
-    (id: string, group: TaskTabGroup, index?: number) => {
-      if (layout === undefined) return;
-      const after = moveTab(layout, id, group, index);
-      if (after === layout) return;
-      setFailure(undefined);
-      change((current) => moveTab(current, id, group, index));
-      focusTab(id, group);
-    },
-    [change, focusTab, layout, setFailure],
-  );
-
-  const move = useCallback(() => {
-    if (layout === undefined) return;
-    const tab = activeTab(layout, focusGroup);
-    if (tab === undefined) return;
-    moveTo(tabId(tab), tab.group === "main" ? "companion" : "main");
-  }, [focusGroup, layout, moveTo]);
-
-  const dropTab = useCallback(
-    (drop: VisualTabDrop) => {
-      if (layout === undefined || drop.id === drop.over) return;
-      const items = tabsInGroup(layout, drop.group).filter((tab) => tabId(tab) !== drop.id);
-      const over = items.findIndex((tab) => tabId(tab) === drop.over);
-      const index = over < 0 ? items.length : over + (drop.after ? 1 : 0);
-      moveTo(drop.id, drop.group, index);
-    },
-    [layout, moveTo],
-  );
-
-  const step = useCallback(
-    (direction: 1 | -1) => {
-      if (layout === undefined) return;
-      const tab = stepTab(layout, actionGroup, direction);
-      if (tab === undefined) return;
-      select(tabId(tab));
-    },
-    [actionGroup, layout, select],
-  );
-
-  const selectNumber = useCallback(
-    (number: number) => {
-      if (layout === undefined) return;
-      const tab = sessionTabAt(layout, actionGroup, number);
-      if (tab !== undefined) select(tabId(tab));
-    },
-    [actionGroup, layout, select],
-  );
-
-  const toggleTerminalChat = useCallback((session: Session) => {
-    setTerminalChats((current) => {
-      const next = new Set(current);
-      if (next.has(session.id)) next.delete(session.id);
-      else next.add(session.id);
-      return next;
-    });
-  }, []);
+    for (const session of [mainSession, companionSession]) {
+      if (session === undefined) continue;
+      const scope = { sessionId: session.id };
+      // oxlint-disable-next-line react/refs -- the refs are read by these callbacks when the user acts, not while rendering
+      bySession.set(session.id, {
+        resolve: async (paths) =>
+          (await client.connection.api.files.resolve({ scope, paths: [...paths] })).results,
+        read: (path) => client.connection.api.files.read({ scope, path }),
+        open: async (path, line, column) => {
+          const opened = await client.connection.api.files.openEditor({
+            scope,
+            path,
+            size: fitSize.current,
+            ...(line === undefined ? {} : { line }),
+            ...(column === undefined ? {} : { column }),
+          });
+          markPendingTerminal(opened.terminalId);
+          changeFor(owner, (current) =>
+            addTab(current, {
+              kind: "terminal",
+              terminalId: opened.terminalId,
+              group: current.focused,
+            }),
+          );
+        },
+      });
+    }
+    return bySession;
+  }, [changeFor, client, mainSession, companionSession, markPendingTerminal, task]);
 
   const restartSession = useCallback(
     async (session: Session) => {
@@ -596,27 +347,6 @@ export function useTaskWorkspace({
     },
     [client, companionSession, focusPane, report, setFailure],
   );
-
-  const toggleGroup = useCallback(
-    (group: TaskTabGroup = focusGroup) => {
-      if (layout === undefined) return;
-      const next = toggleExpanded(layout, group);
-      if (next === layout) return;
-      change((current) => toggleExpanded(current, group));
-      const selected = activeTab(layout, group);
-      focusPane(group, selected === undefined ? undefined : tabId(selected));
-    },
-    [change, focusGroup, focusPane, layout],
-  );
-
-  const focusCompanion = useCallback(() => {
-    if (layout === undefined) return;
-    const other = focusGroup === "companion" ? "main" : "companion";
-    const tab = activeTab(layout, other) ?? tabsInGroup(layout, other)[0];
-    if (tab === undefined) return;
-    change((current) => focusLayoutGroup(current, other));
-    focusPane(other, tabId(tab));
-  }, [change, focusGroup, focusPane, layout]);
 
   const reloadSession = useCallback(
     async (session: Session) => {
@@ -690,126 +420,66 @@ export function useTaskWorkspace({
     [companionChat, companionSession?.id, mainChat, mainSession?.id, setDialog, setFailure],
   );
 
-  const runAction = useCallback(
-    (action: string) => {
-      if (action === "new-terminal") void startShell();
-      else if (action === "close-tab") closeFocused();
-      else if (action === "toggle-companion") toggleGroup();
-      else if (action === "move-tab") move();
-      else if (action === "focus-companion") focusCompanion();
-      else if (action === "next-session") step(1);
-      else if (action === "previous-session") step(-1);
-      else if (action === "restart-session" && focusedSession !== undefined)
-        void restartSession(focusedSession);
-      else if (action === "reload-session" && focusedSession !== undefined)
-        void reloadSession(focusedSession);
-      else if (action === "abort-turn") void abort();
-      else if (action === "change-model") openModelPicker(focusedSession);
-      else if (action === "change-reasoning") openReasoningPicker(focusedSession);
-      else if (action === "rename-session" && focusedSession !== undefined)
-        setDialog({
-          kind: "rename",
-          target: {
-            type: "session",
-            id: focusedSession.id,
-            name: labels.get(focusedSession.id) ?? focusedSession.kind,
-            value: focusedSession.label ?? "",
-          },
-          origin: "key",
-        });
-      else if (action.startsWith("session-")) {
-        const number = Number(action.slice("session-".length));
-        if (Number.isInteger(number)) selectNumber(number);
-      }
+  const renameSession = useCallback(
+    (session: Session, origin: DialogOrigin) => {
+      setDialog({
+        kind: "rename",
+        target: {
+          type: "session",
+          id: session.id,
+          name: labels.get(session.id) ?? session.kind,
+          value: session.label ?? "",
+        },
+        origin,
+      });
     },
-    [
-      abort,
-      closeFocused,
-      focusCompanion,
-      focusedSession,
-      labels,
-      move,
-      openModelPicker,
-      openReasoningPicker,
-      reloadSession,
-      restartSession,
-      selectNumber,
-      startShell,
-      step,
-      setDialog,
-      toggleGroup,
-    ],
+    [labels, setDialog],
   );
 
-  const runActionRef = useRef(runAction);
-  useLayoutEffect(() => {
-    runActionRef.current = runAction;
-  }, [runAction]);
-  const stableOnAction = useCallback((action: string) => runActionRef.current(action), []);
-
-  const bindings = useMemo(() => {
-    const result: Record<string, string> = {};
-    const actions: ActionId[] = [
-      "new-terminal",
-      "close-tab",
-      "toggle-companion",
-      "move-tab",
-      "focus-companion",
-      "next-session",
-      "previous-session",
-      "restart-session",
-      "reload-session",
-      "abort-turn",
-      "change-model",
-      "change-reasoning",
-      "rename-session",
-      "session-1",
-      "session-2",
-      "session-3",
-      "session-4",
-      "session-5",
-      "session-6",
-      "session-7",
-      "session-8",
-      "session-9",
-    ];
-    for (const action of actions) {
-      const chord = bindingOf(keymap, action);
-      if (typeof chord === "string") result[chord] = action;
-    }
-    return result;
-  }, [keymap]);
-
-  useLayoutEffect(() => {
-    const node = document.querySelector<HTMLElement>(".visual-workspace-body");
-    if (node === null) return undefined;
-    const measure = () => setAvailable(node.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-
-  const companionWidth = companionWidthFor(
-    layout?.companionWidth ?? COMPANION_DEFAULT_WIDTH,
-    available,
-  );
-  const companionLimits = companionRange(available);
-  // The handle starts from the rendered width; store the value the frame can actually show.
-  const resizeCompanion = useCallback(
-    (next: number) => {
-      const width = Math.max(companionLimits.min, Math.min(companionLimits.max, Math.round(next)));
-      change((current) =>
-        current.companionWidth === width ? current : { ...current, companionWidth: width },
-      );
+  const hasTask = task !== undefined;
+  const { prefix, actionAvailability } = useTaskShortcuts({
+    keymap,
+    hasTask,
+    layout,
+    focusGroup,
+    focusedSession,
+    focusedChat,
+    focusedTurn,
+    focusedTab,
+    handlers: {
+      newTerminal: () => void tabActions.startShell(),
+      closeTab: tabActions.closeFocused,
+      toggleCompanion: () => tabActions.toggleGroup(),
+      moveTab: tabActions.move,
+      focusCompanion: tabActions.focusCompanion,
+      stepSession: tabActions.step,
+      restartSession: () => {
+        if (focusedSession !== undefined) void restartSession(focusedSession);
+      },
+      reloadSession: () => {
+        if (focusedSession !== undefined) void reloadSession(focusedSession);
+      },
+      abortTurn: () => void abort(),
+      changeModel: () => openModelPicker(focusedSession),
+      changeReasoning: () => openReasoningPicker(focusedSession),
+      renameSession: () => {
+        if (focusedSession !== undefined) renameSession(focusedSession, "key");
+      },
+      selectSessionNumber: tabActions.selectNumber,
     },
-    [change, companionLimits.max, companionLimits.min],
-  );
+  });
+
+  const { companionWidth, companionLimits, resizeCompanion } = useCompanionSplit(layout, change);
 
   const mainHasTabs = layout !== undefined && tabsInGroup(layout, "main").length > 0;
   const companionHasTabs = layout !== undefined && tabsInGroup(layout, "companion").length > 0;
   const mainVisible = !companionHasTabs || (mainHasTabs && layout?.expanded !== "companion");
   const companionVisible = companionHasTabs && (!mainHasTabs || layout?.expanded !== "main");
+  const autoFocusIn = (group: TaskTabGroup) =>
+    focusGroup === group && (group === "main" ? mainVisible : companionVisible);
+  const canChooseAgent = Object.values(config.agents).some((agent) => agent.enabled.value);
+  const newTerminalBinding = bindingOf(keymap, "new-terminal");
+
   const sessionItems = (group: TaskTabGroup): VisualTabItem[] => {
     if (layout === undefined) return [];
     const paneId = group === "main" ? MAIN_PANE_ID : COMPANION_PANE_ID;
@@ -863,24 +533,13 @@ export function useTaskWorkspace({
                     {described.action ?? "Restart"} {label}
                   </DropdownMenuItem>
                 )}
-                <DropdownMenuItem
-                  onClick={() =>
-                    setDialog({
-                      kind: "rename",
-                      target: {
-                        type: "session",
-                        id: session.id,
-                        name: label,
-                        value: session.label ?? "",
-                      },
-                      origin: "menu",
-                    })
-                  }
-                >
+                <DropdownMenuItem onClick={() => renameSession(session, "menu")}>
                   Rename…
                 </DropdownMenuItem>
                 {session.id !== task?.primarySessionId && (
-                  <DropdownMenuItem onClick={() => void close(id)}>Close tab</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void tabActions.close(id)}>
+                    Close tab
+                  </DropdownMenuItem>
                 )}
               </>
             ),
@@ -903,7 +562,9 @@ export function useTaskWorkspace({
             title: terminal.exit === null ? label : `${label} · exited`,
             paneId,
             menu: (
-              <DropdownMenuItem onClick={() => void close(id)}>Close terminal</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void tabActions.close(id)}>
+                Close terminal
+              </DropdownMenuItem>
             ),
           },
         ];
@@ -921,7 +582,6 @@ export function useTaskWorkspace({
     });
   };
 
-  const newTerminalBinding = bindingOf(keymap, "new-terminal");
   const addSessionControl = (group: TaskTabGroup) => (
     <VisualIconButton
       label="Add session"
@@ -931,7 +591,7 @@ export function useTaskWorkspace({
           ? undefined
           : { prefix: keymap.prefix, binding: newTerminalBinding }
       }
-      onClick={() => void startShell(group)}
+      onClick={() => void tabActions.startShell(group)}
     />
   );
 
@@ -946,166 +606,57 @@ export function useTaskWorkspace({
       selected.state === "running" &&
       selectedTerminal !== undefined &&
       selectedTerminal.exit === null;
-    const terminalChatShown = selected !== undefined && terminalChats.has(selected.id);
     return (
-      <VisualTabStrip
-        label={group === "main" ? "Sessions" : "Companion tabs"}
-        items={sessionItems(group)}
+      <TaskTabStrip
+        group={group}
         position={position}
-        onSelect={select}
-        onClose={(id) => close(id)}
-        dragGroup={group}
+        items={sessionItems(group)}
         add={addSessionControl(group)}
-        actions={
-          terminalChatOffered || (mainHasTabs && companionHasTabs) ? (
-            <>
-              {terminalChatOffered && selected !== undefined && (
-                <VisualIconButton
-                  label={terminalChatShown ? "Terminal" : "Show terminal as chat"}
-                  icon={terminalChatShown ? "terminal" : "chat"}
-                  onClick={() => toggleTerminalChat(selected)}
-                />
-              )}
-              {mainHasTabs && companionHasTabs && (
-                <VisualIconButton
-                  label={layout?.expanded === group ? "Restore panel size" : "Maximize panel"}
-                  icon={layout?.expanded === group ? "minimize" : "maximize"}
-                  onClick={() => toggleGroup(group)}
-                />
-              )}
-            </>
-          ) : undefined
-        }
+        terminalChatOffered={terminalChatOffered}
+        terminalChatShown={selected !== undefined && tabActions.terminalChats.has(selected.id)}
+        onToggleTerminalChat={() => {
+          if (selected !== undefined) tabActions.toggleTerminalChat(selected);
+        }}
+        canMaximize={mainHasTabs && companionHasTabs}
+        expanded={layout?.expanded === group}
+        onToggleGroup={() => tabActions.toggleGroup(group)}
+        onSelect={tabActions.select}
+        onClose={(id) => void tabActions.close(id)}
       />
     );
   };
 
-  const sessionPane = (session: Session | undefined, group: TaskTabGroup): ReactNode => {
-    if (session === undefined) return null;
+  const sessionSurface = (session: Session, group: TaskTabGroup) => {
     const chat = chatFor(session);
-    const terminal = terminals.find((candidate) => candidate.id === session.terminalId);
-    // The exit effect closes this tab; render nothing for the frame before it does. A failed
-    // launch keeps its stopped pane, which is where the reason is shown.
-    const shellOver =
-      session.kind === "shell" &&
-      session.launchError == null &&
-      (session.state !== "running" || terminal?.exit != null);
-    if (shellOver) return null;
-    if (
-      terminalChats.has(session.id) &&
-      session.view === "terminal" &&
-      session.state === "running" &&
-      session.kind === "opencode" &&
-      terminal !== undefined &&
-      terminal.exit === null
-    ) {
-      const files = chatFilesBySession.get(session.id);
-      if (files === undefined) return null;
-      return (
-        <TerminalChatView
-          key={`terminal-chat:${session.id}`}
-          client={client}
-          session={session}
-          draft={chatDrafts}
-          files={files}
-          memory={memories.get(session.id) ?? chatTranscriptStore()}
-          autoFocus={focusGroup === group && (group === "main" ? mainVisible : companionVisible)}
-          submissionActions={terminalSubmissionActions}
-        />
-      );
-    }
-    if (session.view === "chat" && session.kind !== "shell" && chat !== undefined) {
-      const driver = drivers.find((candidate) => candidate.kind === session.kind);
-      const files = chatFilesBySession.get(session.id);
-      if (files === undefined) return null;
-      const running = session.state === "running";
-      const stoppedState = running ? undefined : describeSessionState(session);
-      const stoppedNotice =
-        stoppedState === undefined ? undefined : (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            {session.launchError != null && (
-              <div className="w-full">
-                <Alert variant="destructive">
-                  <AlertDescription>{session.launchError}</AlertDescription>
-                </Alert>
-              </div>
-            )}
-            {stoppedState.badge !== undefined && (
-              <span role="status" className="capitalize">
-                {stoppedState.badge}
-              </span>
-            )}
-            {stoppedState.action !== undefined && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void restartSession(session)}
-              >
-                {stoppedState.action}
-              </Button>
-            )}
-          </div>
-        );
-      return (
-        <ChatView
-          key={session.id}
-          store={chat.store}
-          memory={memories.get(session.id) ?? chatTranscriptStore()}
-          draft={chatDrafts.get(session.id)}
-          autoFocus={focusGroup === group && (group === "main" ? mainVisible : companionVisible)}
-          onDraftChange={(update) => chatDrafts.change(session.id, update)}
-          files={files}
-          agent={session.kind}
-          followUp={driver?.followUp}
-          variants={driver?.variants ?? false}
-          modelControls={running}
-          canAbort={running}
-          deliveryNotice={stoppedNotice}
-          modelPickerAnchor={group === "main" ? mainModelAnchor : companionModelAnchor}
-          reasoningPickerAnchor={group === "main" ? mainReasoningAnchor : companionReasoningAnchor}
-          canChooseAgent={Object.values(config.agents).some((agent) => agent.enabled.value)}
-          aborting={chat.aborting}
-          onSend={chat.send}
-          onCancelQueued={chat.cancelQueued}
-          onAbort={chat.abort}
-          onRespond={chat.respond}
-          onChangeModel={() => openModelPicker(session)}
-          onChangeReasoning={() => openReasoningPicker(session)}
-          stagedSwitch={stagedSwitches.get(session.id) ?? null}
-          onCancelStagedSwitch={() => setStagedSwitch(session.id, null)}
-          onSwitchProvider={chat.switchProvider}
-          onRetrySwitch={chat.retrySwitch}
-        />
-      );
-    }
-    if (terminal !== undefined && session.view === "terminal") {
-      const restartHint = bindingOf(keymap, "restart-session");
-      return (
-        <TerminalView
-          key={terminal.id}
-          client={client}
-          terminal={terminal}
-          onFit={rememberFitSize}
-          autoFocus={focusGroup === group && (group === "main" ? mainVisible : companionVisible)}
-          exitHint={
-            `${describeSessionState(session).note ?? ""} ${
-              restartHint === null ? "" : `Press ${formatBinding(keymap, "restart-session")}.`
-            }`.trim() || undefined
-          }
-        />
-      );
-    }
-    if (session.state !== "running") {
-      return (
-        <StoppedSession
-          key={session.id}
-          session={session}
-          onRestart={() => void restartSession(session)}
-        />
-      );
-    }
-    return null;
+    const terminal = session.terminalId === null ? undefined : terminalById.get(session.terminalId);
+    return (
+      <TaskSessionSurface
+        key={session.id}
+        client={client}
+        session={session}
+        autoFocus={autoFocusIn(group)}
+        chat={chat}
+        files={chatFilesBySession.get(session.id)}
+        memory={memories.get(session.id) ?? chatTranscriptStore()}
+        draft={chatDrafts.get(session.id)}
+        onDraftChange={(update) => chatDrafts.change(session.id, update)}
+        chatDrafts={chatDrafts}
+        driver={drivers.find((candidate) => candidate.kind === session.kind)}
+        canChooseAgent={canChooseAgent}
+        stagedSwitch={stagedSwitches.get(session.id) ?? null}
+        onCancelStagedSwitch={() => setStagedSwitch(session.id, null)}
+        terminalChat={tabActions.terminalChats.has(session.id)}
+        submissionActions={terminalSubmissionActions}
+        terminal={terminal}
+        keymap={keymap}
+        onRestart={() => void restartSession(session)}
+        onFit={rememberFitSize}
+        modelAnchor={group === "main" ? mainModelAnchor : companionModelAnchor}
+        reasoningAnchor={group === "main" ? mainReasoningAnchor : companionReasoningAnchor}
+        onChangeModel={() => openModelPicker(session)}
+        onChangeReasoning={() => openReasoningPicker(session)}
+      />
+    );
   };
 
   const terminalPane = (terminal: TerminalInfo, group: TaskTabGroup) => (
@@ -1114,215 +665,54 @@ export function useTaskWorkspace({
       client={client}
       terminal={terminal}
       onFit={rememberFitSize}
-      autoFocus={focusGroup === group && (group === "main" ? mainVisible : companionVisible)}
+      autoFocus={autoFocusIn(group)}
     />
   );
 
-  const groupPane = (group: TaskTabGroup) => {
+  const paneContent = (group: TaskTabGroup) => {
     const selected = group === "main" ? mainTab : companionTab;
     const session = group === "main" ? mainSession : companionSession;
     const terminal = group === "main" ? mainTerminal : companionTerminal;
-    return (
-      <>
-        {position === "top" && strip(group)}
-        <VisualTabPanel
-          id={group === "main" ? MAIN_PANE_ID : COMPANION_PANE_ID}
-          labelledBy={selected === undefined ? undefined : `tab-${tabId(selected)}`}
-          fill
-          panelRef={group === "main" ? mainPane : companionPane}
-        >
-          <div className="visual-workspace-pane">
-            {selected === undefined && group === "main" && !companionHasTabs ? (
-              <div className="visual-main-empty visual-workspace-empty">
-                {addSessionControl("main")}
-              </div>
-            ) : selected?.kind === "terminal" ? (
-              terminal === undefined ? null : (
-                terminalPane(terminal, group)
-              )
-            ) : (
-              sessionPane(session, group)
-            )}
-          </div>
-        </VisualTabPanel>
-        {position === "bottom" && strip(group)}
-      </>
-    );
-  };
-
-  // A menu-opened dialog returns to its tab; a keyboard-opened one lets Base UI return to the
-  // pane that had the keyboard, which is where a chord leaves it.
-  const tabFocus = (sessionId: string): HTMLElement | null => {
-    const tab = layout?.tabs.find(
-      (candidate) => candidate.kind === "session" && candidate.sessionId === sessionId,
-    );
-    const group = tab?.group ?? focusGroup;
-    return (
-      document.querySelector<HTMLElement>(
-        `[data-tab-id="${CSS.escape(`session:${sessionId}`)}"]`,
-      ) ?? groupFallback(group)
-    );
-  };
-  const targetFocus = (target: RenameTarget): HTMLElement | null => {
-    if (target.type === "session") return tabFocus(target.id);
-    if (target.type === "terminal")
+    if (selected === undefined && group === "main" && !companionHasTabs) {
       return (
-        document.querySelector<HTMLElement>(
-          `[data-tab-id="${CSS.escape(`terminal:${target.id}`)}"]`,
-        ) ?? groupFallback(focusGroup)
+        <div className="visual-main-empty visual-workspace-empty">{addSessionControl("main")}</div>
       );
-    return null;
+    }
+    if (selected?.kind === "terminal") {
+      return terminal === undefined ? null : terminalPane(terminal, group);
+    }
+    return session === undefined ? null : sessionSurface(session, group);
   };
 
-  const dialogs =
-    task === undefined ? null : (
-      <>
-        {(dialog?.kind === "chat-model" || dialog?.kind === "chat-reasoning") &&
-          (() => {
-            const liveSession = sessionById.get(dialog.session.id);
-            const chat = chatFor(liveSession);
-            if (
-              liveSession === undefined ||
-              liveSession.state !== "running" ||
-              chat === undefined ||
-              liveSession.kind === "shell"
-            )
-              return null;
-            const driver = drivers.find((candidate) => candidate.kind === liveSession.kind);
-            return (
-              <ChatChoiceDialog
-                store={chat.store}
-                kind={dialog.kind === "chat-model" ? "model" : "reasoning"}
-                agent={liveSession.kind}
-                launch={liveSession.launch}
-                profiles={profiles}
-                agents={config.agents}
-                chatDriverKinds={capabilitiesReady ? drivers.map((entry) => entry.kind) : undefined}
-                stagedSwitch={stagedSwitches.get(liveSession.id) ?? null}
-                onStageSwitch={(next) => setStagedSwitch(liveSession.id, next)}
-                levelsSupported={driver?.reasoningLevels ?? false}
-                variantsSupported={driver?.variants ?? false}
-                modelSwitchSupported={driver?.modelSwitch ?? false}
-                chatCapabilitiesUnknown={driver === undefined && !capabilitiesReady}
-                chatCapabilitiesFailed={capabilitiesFailed}
-                onRetryChatCapabilities={retryCapabilities}
-                anchor={
-                  dialog.session.id === companionSession?.id
-                    ? dialog.kind === "chat-model"
-                      ? companionModelAnchor
-                      : companionReasoningAnchor
-                    : dialog.kind === "chat-model"
-                      ? mainModelAnchor
-                      : mainReasoningAnchor
-                }
-                onSetModel={chat.setModel}
-                onSetReasoning={chat.setReasoning}
-                onRefreshModels={
-                  drivers.find((driver) => driver.kind === dialog.session.kind)?.modelRefresh
-                    ? () =>
-                        client.connection.api.chat.refreshModels({ sessionId: dialog.session.id })
-                    : undefined
-                }
-                onClose={() => setDialog(undefined)}
-              />
-            );
-          })()}
-        {dialog?.kind === "rename" && (
-          <RenameDialog
-            target={dialog.target}
-            finalFocus={
-              dialog.origin === "menu"
-                ? () => firstFocusable(targetFocus(dialog.target)) ?? false
-                : undefined
-            }
-            onSave={(name) => {
-              setDialog(undefined);
-              setFailure(undefined);
-              void client.connection.api.sessions
-                .setLabel({ id: dialog.target.id, label: name })
-                .catch(report);
-            }}
-            onClose={() => setDialog(undefined)}
-          />
-        )}
-      </>
-    );
-
-  const hasTask = task !== undefined;
-  const prefix = useMemo(
-    () =>
-      hasTask ? { bindings, onAction: stableOnAction } : { bindings: {}, onAction: stableOnAction },
-    [bindings, hasTask, stableOnAction],
+  const dialogs = (
+    <TaskDialogs
+      client={client}
+      taskOpen={task !== undefined}
+      dialog={dialog}
+      setDialog={setDialog}
+      setFailure={setFailure}
+      report={report}
+      sessionById={sessionById}
+      chatFor={chatFor}
+      drivers={drivers}
+      profiles={profiles}
+      config={config}
+      capabilitiesReady={capabilitiesReady}
+      capabilitiesFailed={capabilitiesFailed}
+      retryCapabilities={retryCapabilities}
+      stagedSwitches={stagedSwitches}
+      setStagedSwitch={setStagedSwitch}
+      companionSessionId={companionSession?.id}
+      anchors={{
+        mainModel: mainModelAnchor,
+        mainReasoning: mainReasoningAnchor,
+        companionModel: companionModelAnchor,
+        companionReasoning: companionReasoningAnchor,
+      }}
+      layout={layout}
+      focusGroup={focusGroup}
+    />
   );
-
-  const focusedSessionCount =
-    layout === undefined
-      ? 0
-      : tabsInGroup(layout, focusGroup).filter((tab) => tab.kind === "session").length;
-  // `focus-companion` moves to the other group; with no tabs there, its chord would be silent.
-  const otherGroupTabs =
-    layout === undefined
-      ? 0
-      : tabsInGroup(layout, focusGroup === "main" ? "companion" : "main").length;
-  const goToSession = (number: number): ActionAvailability => {
-    if (layout !== undefined && sessionTabAt(layout, focusGroup, number) !== undefined)
-      return { enabled: true };
-    return focusedSessionCount === 0
-      ? availabilityOf(false, "This task has no sessions.")
-      : availabilityOf(
-          false,
-          `This task has only ${focusedSessionCount} session${focusedSessionCount === 1 ? "" : "s"}.`,
-        );
-  };
-  const actionAvailability: Partial<Record<ActionId, ActionAvailability>> = {
-    "new-terminal": availabilityOf(hasTask, "Select a task first."),
-    "restart-session":
-      focusedSession === undefined
-        ? availabilityOf(false, "Select a session to restart.")
-        : availabilityOf(focusedSession.state !== "running", "This session is running."),
-    "reload-session":
-      focusedSession === undefined
-        ? availabilityOf(false, "Select a chat session to reload.")
-        : focusedSession.view !== "chat" || focusedSession.kind === "shell"
-          ? availabilityOf(false, "Only a chat session has an agent to reload.")
-          : availabilityOf(focusedTurn !== "working", "The turn is still working."),
-    "rename-session": availabilityOf(focusedSession !== undefined, "Select a session to rename."),
-    "next-session": availabilityOf(
-      layout !== undefined && stepTab(layout, focusGroup, 1) !== undefined,
-      "This task has fewer than two sessions.",
-    ),
-    "previous-session": availabilityOf(
-      layout !== undefined && stepTab(layout, focusGroup, -1) !== undefined,
-      "This task has fewer than two sessions.",
-    ),
-    "abort-turn":
-      focusedChat === undefined
-        ? availabilityOf(false, "Only a running chat session has a turn to abort.")
-        : focusedChat.aborting
-          ? availabilityOf(false, "This turn is stopping.")
-          : availabilityOf(focusedTurn === "working", "No turn is working in this chat session."),
-    "change-model": availabilityOf(
-      focusedChat !== undefined,
-      "Only a running chat session has a model control.",
-    ),
-    "change-reasoning": availabilityOf(
-      focusedChat !== undefined,
-      "Only a running chat session has a reasoning control.",
-    ),
-    "close-tab": availabilityOf(focusedTab !== undefined, "Select an agent session."),
-    "toggle-companion": { enabled: true },
-    "move-tab": availabilityOf(focusedTab !== undefined, "Select an agent session."),
-    "focus-companion": availabilityOf(otherGroupTabs > 0, "The other group has no tabs."),
-    "session-1": goToSession(1),
-    "session-2": goToSession(2),
-    "session-3": goToSession(3),
-    "session-4": goToSession(4),
-    "session-5": goToSession(5),
-    "session-6": goToSession(6),
-    "session-7": goToSession(7),
-    "session-8": goToSession(8),
-    "session-9": goToSession(9),
-  };
 
   return {
     draftStorageFailed: chatDrafts.storageFailed,
@@ -1335,8 +725,26 @@ export function useTaskWorkspace({
     main:
       layout === undefined ? null : (
         <VisualWorkspaceGroups
-          main={groupPane("main")}
-          companion={groupPane("companion")}
+          main={
+            <TaskGroupPane
+              id={MAIN_PANE_ID}
+              labelledBy={mainTab === undefined ? undefined : `tab-${tabId(mainTab)}`}
+              top={position === "top" ? strip("main") : undefined}
+              bottom={position === "bottom" ? strip("main") : undefined}
+            >
+              {paneContent("main")}
+            </TaskGroupPane>
+          }
+          companion={
+            <TaskGroupPane
+              id={COMPANION_PANE_ID}
+              labelledBy={companionTab === undefined ? undefined : `tab-${tabId(companionTab)}`}
+              top={position === "top" ? strip("companion") : undefined}
+              bottom={position === "bottom" ? strip("companion") : undefined}
+            >
+              {paneContent("companion")}
+            </TaskGroupPane>
+          }
           mainVisible={mainVisible}
           companionVisible={companionVisible}
           expanded={layout.expanded}
@@ -1345,7 +753,7 @@ export function useTaskWorkspace({
           max={companionLimits.max}
           onResize={resizeCompanion}
           onFocusGroup={setFocusGroup}
-          onDrop={dropTab}
+          onDrop={tabActions.dropTab}
         />
       ),
     dialogs,

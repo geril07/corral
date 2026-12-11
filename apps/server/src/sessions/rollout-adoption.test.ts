@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { adoptDiscoveredAgentSessionId } from "./session-service.ts";
+import { adoptDiscoveredAgentSessionId } from "./session-store.ts";
 
 /** The one field the helper reads and writes; the rest of the row is irrelevant here. */
 function storeWith(agentSessionId: string | null) {

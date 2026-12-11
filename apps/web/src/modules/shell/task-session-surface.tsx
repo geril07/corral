@@ -1,0 +1,193 @@
+import type { CorralClient } from "@corral/client/corral-client";
+import { describeSessionState } from "@corral/client/session-state";
+import type { ResolvedKeymap } from "@corral/client/resolve-keymap";
+import type { AgentKind, Session, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
+import type { ComponentProps, Dispatch, Ref, SetStateAction } from "react";
+import { Alert, AlertDescription, Button } from "../../common/ui/index.ts";
+import {
+  ChatView,
+  TerminalChatView,
+  type ChatFiles,
+  type ChatSessionHandle,
+  type ChatTranscriptStore,
+  type StagedProviderSwitch,
+} from "../chat/index.ts";
+import { bindingOf, formatBinding } from "../keymap/index.ts";
+import { StoppedSession } from "../sessions/index.ts";
+import { TerminalView } from "../terminal/index.ts";
+
+/** The capabilities the composer and the choice dialogs read for the focused agent. */
+export interface ChatDriverInfo {
+  kind: AgentKind;
+  followUp: boolean;
+  modelSwitch: boolean;
+  modelRefresh?: boolean | undefined;
+  reasoningLevels: boolean;
+  variants?: boolean | undefined;
+}
+
+export interface TaskSessionSurfaceProps {
+  client: CorralClient;
+  session: Session;
+  autoFocus: boolean;
+  chat: ChatSessionHandle | undefined;
+  files: ChatFiles | undefined;
+  memory: ChatTranscriptStore;
+  draft: string;
+  onDraftChange: Dispatch<SetStateAction<string>>;
+  chatDrafts: ComponentProps<typeof TerminalChatView>["draft"];
+  driver: ChatDriverInfo | undefined;
+  canChooseAgent: boolean;
+  stagedSwitch: StagedProviderSwitch | null;
+  onCancelStagedSwitch: () => void;
+  /** Showing the TUI's own conversation instead of the terminal: a presentation choice. */
+  terminalChat: boolean;
+  submissionActions: ComponentProps<typeof TerminalChatView>["submissionActions"];
+  terminal: TerminalInfo | undefined;
+  keymap: ResolvedKeymap;
+  onRestart: () => void;
+  onFit: (size: TerminalSize) => void;
+  modelAnchor?: Ref<HTMLButtonElement> | undefined;
+  reasoningAnchor?: Ref<HTMLButtonElement> | undefined;
+  onChangeModel: () => void;
+  onChangeReasoning: () => void;
+}
+
+/**
+ * One session tab's surface: its chat composer, its terminal-backed chat overlay, its terminal,
+ * or the stopped pane that names why it is not running. The tabs decide which one is mounted.
+ */
+export function TaskSessionSurface({
+  client,
+  session,
+  autoFocus,
+  chat,
+  files,
+  memory,
+  draft,
+  onDraftChange,
+  chatDrafts,
+  driver,
+  canChooseAgent,
+  stagedSwitch,
+  onCancelStagedSwitch,
+  terminalChat,
+  submissionActions,
+  terminal,
+  keymap,
+  onRestart,
+  onFit,
+  modelAnchor,
+  reasoningAnchor,
+  onChangeModel,
+  onChangeReasoning,
+}: TaskSessionSurfaceProps) {
+  // The exit effect closes a shell tab; render nothing for the frame before it does. A failed
+  // launch keeps its stopped pane, which is where the reason is shown.
+  const shellOver =
+    session.kind === "shell" &&
+    session.launchError == null &&
+    (session.state !== "running" || terminal?.exit != null);
+  if (shellOver) return null;
+  if (
+    terminalChat &&
+    session.view === "terminal" &&
+    session.state === "running" &&
+    session.kind === "opencode" &&
+    terminal !== undefined &&
+    terminal.exit === null
+  ) {
+    if (files === undefined) return null;
+    return (
+      <TerminalChatView
+        key={`terminal-chat:${session.id}`}
+        client={client}
+        session={session}
+        draft={chatDrafts}
+        files={files}
+        memory={memory}
+        autoFocus={autoFocus}
+        submissionActions={submissionActions}
+      />
+    );
+  }
+  if (session.view === "chat" && session.kind !== "shell" && chat !== undefined) {
+    if (files === undefined) return null;
+    const running = session.state === "running";
+    const stoppedState = running ? undefined : describeSessionState(session);
+    const stoppedNotice =
+      stoppedState === undefined ? undefined : (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {session.launchError != null && (
+            <div className="w-full">
+              <Alert variant="destructive">
+                <AlertDescription>{session.launchError}</AlertDescription>
+              </Alert>
+            </div>
+          )}
+          {stoppedState.badge !== undefined && (
+            <span role="status" className="capitalize">
+              {stoppedState.badge}
+            </span>
+          )}
+          {stoppedState.action !== undefined && (
+            <Button type="button" variant="outline" size="sm" onClick={onRestart}>
+              {stoppedState.action}
+            </Button>
+          )}
+        </div>
+      );
+    return (
+      <ChatView
+        key={session.id}
+        store={chat.store}
+        memory={memory}
+        draft={draft}
+        autoFocus={autoFocus}
+        onDraftChange={onDraftChange}
+        files={files}
+        agent={session.kind}
+        followUp={driver?.followUp}
+        variants={driver?.variants ?? false}
+        modelControls={running}
+        canAbort={running}
+        deliveryNotice={stoppedNotice}
+        modelPickerAnchor={modelAnchor}
+        reasoningPickerAnchor={reasoningAnchor}
+        canChooseAgent={canChooseAgent}
+        aborting={chat.aborting}
+        onSend={chat.send}
+        onCancelQueued={chat.cancelQueued}
+        onAbort={chat.abort}
+        onRespond={chat.respond}
+        onChangeModel={onChangeModel}
+        onChangeReasoning={onChangeReasoning}
+        stagedSwitch={stagedSwitch}
+        onCancelStagedSwitch={onCancelStagedSwitch}
+        onSwitchProvider={chat.switchProvider}
+        onRetrySwitch={chat.retrySwitch}
+      />
+    );
+  }
+  if (terminal !== undefined && session.view === "terminal") {
+    const restartHint = bindingOf(keymap, "restart-session");
+    return (
+      <TerminalView
+        key={terminal.id}
+        client={client}
+        terminal={terminal}
+        onFit={onFit}
+        autoFocus={autoFocus}
+        exitHint={
+          `${describeSessionState(session).note ?? ""} ${
+            restartHint === null ? "" : `Press ${formatBinding(keymap, "restart-session")}.`
+          }`.trim() || undefined
+        }
+      />
+    );
+  }
+  if (session.state !== "running") {
+    return <StoppedSession key={session.id} session={session} onRestart={onRestart} />;
+  }
+  return null;
+}

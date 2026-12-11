@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
-import type { SessionService, TuiIdentityReport } from "../sessions/session-service.ts";
+import type { SessionService } from "../sessions/session-service.ts";
+import type { TuiIdentityReport } from "../sessions/session-runtime.ts";
 
 const IDENTITY_PATH = /^\/sessions\/([^/]+)\/tui-identity$/;
 const MAX_BODY_BYTES = 8 * 1024;

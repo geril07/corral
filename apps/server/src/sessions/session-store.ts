@@ -196,3 +196,20 @@ export class SessionStore {
     this.#db.prepare("DELETE FROM sessions WHERE id = ?").run(id);
   }
 }
+
+/**
+ * Stores a conversation id a rollout search found, unless the row already has one. Returns whether
+ * anything was stored.
+ */
+export function adoptDiscoveredAgentSessionId(
+  store: {
+    get(sessionId: string): { agentSessionId: string | null } | undefined;
+    setAgentSessionId(sessionId: string, agentSessionId: string | null): void;
+  },
+  sessionId: string,
+  agentSessionId: string,
+): boolean {
+  if (store.get(sessionId)?.agentSessionId != null) return false;
+  store.setAgentSessionId(sessionId, agentSessionId);
+  return true;
+}
