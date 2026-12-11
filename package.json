@@ -4,11 +4,11 @@
   "type": "module",
   "scripts": {
     "prepare": "vp config --no-agent",
-    "check": "node scripts/check-web-ui.mjs && vp check && vp run -r typecheck",
+    "check": "node scripts/check-web-ui.mjs && vp check && pnpm typecheck",
     "verify": "pnpm check && pnpm test && pnpm test:browser && pnpm test:e2e",
     "fmt": "vp fmt",
     "lint": "vp lint",
-    "typecheck": "vp run -r typecheck",
+    "typecheck": "tsc --noEmit && vp run -r typecheck",
     "test": "vp test run --project node",
     "test:browser": "vp run --concurrency-limit 4 browser-all",
     "test:perf": "vp run -r test:perf",
