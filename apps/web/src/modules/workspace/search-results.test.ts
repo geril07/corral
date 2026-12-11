@@ -82,3 +82,10 @@ test("a subagent hit keeps its scope and a settled task is listed beside it", ()
   expect(message?.taskTitle).toBe("Old work");
   expect(taskSearchResults("settled", rows)).toHaveLength(1);
 });
+
+test("a snoozed task is searched like any other row and keeps its message hit", () => {
+  const snoozed: VisualTaskRow = { ...row("t1", "Nap work"), snoozed: true };
+
+  expect(taskSearchResults("nap", [snoozed])).toHaveLength(1);
+  expect(messageSearchResults([hit({ taskId: "t1" })], [snoozed])).toHaveLength(1);
+});

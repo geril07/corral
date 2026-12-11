@@ -54,15 +54,19 @@ test("the sidebar search filters the watched tasks, Enter opens the chosen one, 
   await vi.waitFor(() =>
     expect(page.getByRole("button", { name: /Fix login/ }).elements()).toHaveLength(1),
   );
+  const selectedRow =
+    document.querySelector<HTMLElement>('[data-task-id][aria-current="true"]') ??
+    document.querySelector<HTMLElement>("[data-task-id]");
+  if (selectedRow === null) throw new Error("the shell has no task row to return to");
 
   await openFinder();
   await expect.element(searchInput()).toHaveFocus();
 
   // Escape is the search's only way out besides choosing a row, and the keyboard goes back to
-  // the shell rather than the closed field.
+  // the shell's current task row rather than the closed field.
   await userEvent.keyboard("{Escape}");
   await expect.element(findDialog()).not.toBeInTheDocument();
-  await expect.poll(() => document.activeElement !== document.body).toBe(true);
+  await expect.poll(() => document.activeElement === selectedRow).toBe(true);
 
   await openFinder();
   await userEvent.keyboard("login");
