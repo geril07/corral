@@ -351,6 +351,7 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
         followUp: true,
         approvals: true,
         modelSwitch: true,
+        modelRefresh: true,
         reasoningLevels: false,
         variants: true,
       },
@@ -1665,7 +1666,13 @@ test("a choice made during a turn reaches the queued turn, while the steer stays
     await chat.until((view) => view.state.followUp.includes("second turn"), "the queue");
     expect(chat.state.queue?.find((entry) => entry.id === queuedId)).toMatchObject({
       text: "second turn",
-      selection: { model: { provider: "stub", id: "stub-2" }, level: "high" },
+      selection: {
+        kind: "pi",
+        profileId: null,
+        profileRevision: null,
+        model: { provider: "stub", id: "stub-2" },
+        level: "high",
+      },
       status: "queued",
     });
 
@@ -2094,7 +2101,13 @@ test("a restart keeps a queued message unsent and shows it when the session resu
     expect(resumed.state.queue).toContainEqual(
       expect.objectContaining({
         status: "undelivered",
-        selection: { model: { provider: "stub", id: "stub-2" }, level: "high" },
+        selection: {
+          kind: "pi",
+          profileId: null,
+          profileRevision: null,
+          model: { provider: "stub", id: "stub-2" },
+          level: "high",
+        },
       }),
     );
     expect(

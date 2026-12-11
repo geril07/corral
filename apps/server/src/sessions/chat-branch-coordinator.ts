@@ -56,9 +56,10 @@ function forkTarget(
     target: {
       kind: source.kind,
       profileId: source.launch?.profile?.id ?? null,
+      profileRevision: source.launch?.profile?.revision ?? null,
       acpAgentId: source.acpAgentId ?? null,
-      ...(model === undefined || source.kind === "acp" ? {} : { model }),
-      ...(stored?.level == null ? {} : { level: stored.level }),
+      model: source.kind === "acp" ? null : (model ?? null),
+      level: stored?.level ?? null,
       ...(stored?.variant == null ? {} : { variant: stored.variant }),
     },
     selection:

@@ -93,6 +93,9 @@ export async function launchChat(
         ? {}
         : { expectedModel: stored.launch.expectedModel }),
       profileId: stored.launch?.profile?.id ?? null,
+      ...(stored.launch?.profile?.revision === undefined
+        ? {}
+        : { profileRevision: stored.launch.profile.revision }),
       agentSessionId: stored.agentSessionId,
       // An ACP frontend assigns its own conversation id; both the session row and the active
       // `chat_runs` row keep it so a restart resumes the exact native ACP conversation.

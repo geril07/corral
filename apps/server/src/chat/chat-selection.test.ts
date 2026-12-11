@@ -2,7 +2,7 @@ import type { ChatModelRef, ChatModelSelection, ChatSessionState } from "@corral
 import { expect, test } from "vite-plus/test";
 import { MemoryChatChoices } from "./chat-choices.ts";
 import type { ChatDriver } from "./chat-driver.ts";
-import { ChatModelLevelError } from "./chat-errors.ts";
+import { ChatChoiceChangedError, ChatModelLevelError } from "./chat-errors.ts";
 import { ChatSelectionManager, type SelectionSessionContext } from "./chat-selection.ts";
 import { ChatTimeline } from "./timeline.ts";
 
@@ -144,6 +144,41 @@ test("applySelection skips an unavailable level in non-strict mode without calli
   expect(issue).toEqual({ level: "high", reason: "unavailable" });
   expect(context.selectionIssue).toEqual({ level: "high", reason: "unavailable" });
   expect(setReasoningCalls).toBe(0);
+});
+
+test("a concurrent remembered-choice change refuses the click instead of applying unseen settings", async () => {
+  const choices = new MemoryChatChoices();
+  const manager = new ChatSelectionManager(choices);
+  const scope = { kind: "pi" as const, profileId: null };
+  const model = { provider: "anthropic", id: "claude-sonnet" };
+  manager.rememberLevel(scope, model, "high");
+  const driver = fakeDriver({
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+    models: [{ provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" }],
+    reasoningLevels: ["low", "high"],
+  });
+  const context = makeContext(driver);
+  const registration = {
+    capabilities: {
+      steer: true,
+      followUp: true,
+      approvals: false,
+      modelSwitch: true,
+      reasoningLevels: true,
+    },
+    args: () => [],
+    create: () => driver,
+  };
+
+  await expect(
+    manager.setModel(context, registration, "pi", model, undefined, undefined, {
+      level: "low",
+      variant: null,
+    }),
+  ).rejects.toBeInstanceOf(ChatChoiceChangedError);
+  expect(context.selection).toBeNull();
+  expect(driver.state.model).toMatchObject({ id: "claude-sonnet" });
+  expect(manager.rememberedLevel(scope, model)).toBe("high");
 });
 
 test("unknown opencode model writes are scoped to the active server generation", () => {

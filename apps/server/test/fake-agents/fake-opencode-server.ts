@@ -478,7 +478,14 @@ export function runFakeOpenCodeServer(options: {
           json(response, 503, {});
           return;
         }
-        const limited = mode === "partial-error" || (mode === "growing" && modelReads === 1);
+        const delayed = /^delayed:(\d+)$/.exec(mode);
+        const delayedVariants = /^delayed-variants:(\d+)$/.exec(mode);
+        const variantsOmitted =
+          delayedVariants !== null && modelReads <= Number(delayedVariants[1]);
+        const limited =
+          mode === "partial-error" ||
+          (mode === "growing" && modelReads === 1) ||
+          (delayed !== null && modelReads <= Number(delayed[1]));
         json(response, 200, {
           location: { directory: process.cwd() },
           data:
@@ -490,8 +497,9 @@ export function runFakeOpenCodeServer(options: {
                     providerID: "stub",
                     name: "Stub Model",
                     enabled: true,
-                    variants:
-                      mode === "malformed-variants"
+                    variants: variantsOmitted
+                      ? []
+                      : mode === "malformed-variants"
                         ? [{ id: "balanced" }, { settings: {} }]
                         : mode === "single-variant"
                           ? [{ id: "solo" }]

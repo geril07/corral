@@ -140,7 +140,12 @@ export function TaskDialogs({
               acpAgents={config.acpAgents}
               chatDriverKinds={capabilitiesReady ? drivers.map((entry) => entry.kind) : undefined}
               stagedSwitch={stagedSwitches.get(liveSession.id) ?? null}
-              onStageSwitch={(next) => setStagedSwitch(liveSession.id, next)}
+              onStageSwitch={(next) => {
+                setStagedSwitch(liveSession.id, next);
+                void client.connection.api.chat
+                  .stageSwitch({ sessionId: liveSession.id, target: next?.target ?? null })
+                  .catch(report);
+              }}
               levelsSupported={driver?.reasoningLevels ?? false}
               variantsSupported={driver?.variants ?? false}
               modelSwitchSupported={driver?.modelSwitch ?? false}

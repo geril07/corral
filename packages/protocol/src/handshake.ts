@@ -19,8 +19,10 @@ import { z } from "zod";
  * cannot decode the task and session a fork returns.
  * 40 adds `attachmentIds` on `chat.send`/`chat.switchProvider`, attachment refs on user messages,
  * and the authenticated attachment HTTP routes: an older peer cannot decode or address them.
+ * 41 adds `chat.stageSwitch`, `stagedSwitch` on the chat state, and a complete `ChatTurnChoice`
+ * on staged targets and queued messages; an older server has no stage procedure.
  */
-export const PROTOCOL_VERSION = 40;
+export const PROTOCOL_VERSION = 41;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in
