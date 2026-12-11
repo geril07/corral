@@ -151,8 +151,13 @@ test("two instances of one agent launch their own executable, argv and environme
 
   // An auxiliary terminal in the same scratch workspace is not a session and keeps its own launch.
   const loose = await api.terminals.create({ cwd: task.workspacePath, size: SIZE });
+  const secondTask = await api.tasks.create({
+    projectId: null,
+    title: "Instance launch two",
+    workspace: { type: "scratch" },
+  });
   const second = await api.sessions.start({
-    taskId: task.id,
+    taskId: secondTask.id,
     kind: "pi",
     size: SIZE,
     profileId: "two",
@@ -160,7 +165,7 @@ test("two instances of one agent launch their own executable, argv and environme
   const secondLaunch = (await launchesOf(agents, "pi", 2))[1]!;
   expect(secondLaunch.argv).toEqual(["--verbose", "--session-id", second.agentSessionId]);
   expect(secondLaunch.envSentinels).toEqual({ INSTANCE_TOKEN: SECRET_TWO, INSTANCE_PROBE: "two" });
-  expect(secondLaunch.cwd).toBe(task.workspacePath);
+  expect(secondLaunch.cwd).toBe(secondTask.workspacePath);
   expect((await api.terminals.list()).find((terminal) => terminal.id === loose.id)).toMatchObject({
     cwd: task.workspacePath,
     sessionId: null,
@@ -232,7 +237,12 @@ test("a disabled or deleted instance refuses a new launch, while an existing ses
   await writeConfig(configFor(one, ["--no-skills"], "token-one"), (state) =>
     state.profiles.some((profile) => profile.id === "one"),
   );
-  const { api, task } = await addTask(server, "Keep resumable");
+  const { api, project, task } = await addTask(server, "Keep resumable");
+  const secondTask = await api.tasks.create({
+    projectId: project.id,
+    title: "Disabled check",
+    workspace: { type: "main-worktree" },
+  });
   const session = await api.sessions.start({
     taskId: task.id,
     kind: "pi",
@@ -246,7 +256,7 @@ test("a disabled or deleted instance refuses a new launch, while an existing ses
     state.profiles.some((profile) => profile.id === "one" && profile.enabled === false),
   );
   await expect(
-    api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE, profileId: "one" }),
+    api.sessions.start({ taskId: secondTask.id, kind: "pi", size: SIZE, profileId: "one" }),
   ).rejects.toMatchObject({
     code: "LAUNCH_FAILED",
     data: { kind: "pi", message: expect.stringContaining("disabled") },
@@ -261,7 +271,7 @@ test("a disabled or deleted instance refuses a new launch, while an existing ses
 
   await removeConfig((state) => state.profiles.length === 0);
   await expect(
-    api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE, profileId: "one" }),
+    api.sessions.start({ taskId: secondTask.id, kind: "pi", size: SIZE, profileId: "one" }),
   ).rejects.toMatchObject({ code: "LAUNCH_PROFILE_UNKNOWN", data: { id: "one" } });
   const afterDelete = await api.sessions.restart({ id: session.id, size: SIZE });
   expect(afterDelete.state).toBe("running");

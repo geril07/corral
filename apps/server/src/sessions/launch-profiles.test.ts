@@ -226,7 +226,12 @@ test("an OpenCode profile is env-only, and its TUI attaches to the run's server 
     },
     (config) => config.profiles.length === 1,
   );
-  const { api, task } = await addTask(server, "OpenCode choice");
+  const { api, project, task } = await addTask(server, "OpenCode choice");
+  const second = await api.tasks.create({
+    projectId: project.id,
+    title: "OpenCode model check",
+    workspace: { type: "main-worktree" },
+  });
   const session = await api.sessions.start({
     taskId: task.id,
     kind: "opencode",
@@ -246,7 +251,7 @@ test("an OpenCode profile is env-only, and its TUI attaches to the run's server 
 
   await expect(
     api.sessions.start({
-      taskId: task.id,
+      taskId: second.id,
       kind: "opencode",
       size: SIZE,
       profileId: "oc",
@@ -257,7 +262,12 @@ test("an OpenCode profile is env-only, and its TUI attaches to the run's server 
 });
 
 test("a model can be chosen without a profile; a shell or opencode refuses it", async () => {
-  const { api, task } = await addTask(server, "Model only");
+  const { api, project, task } = await addTask(server, "Model only");
+  const second = await api.tasks.create({
+    projectId: project.id,
+    title: "Model validation",
+    workspace: { type: "main-worktree" },
+  });
   const session = await api.sessions.start({
     taskId: task.id,
     kind: "claude",
@@ -283,7 +293,7 @@ test("a model can be chosen without a profile; a shell or opencode refuses it", 
     api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE, model: "any" }),
   ).rejects.toMatchObject({ code: "LAUNCH_MODEL_UNSUPPORTED", data: { kind: "shell" } });
   await expect(
-    api.sessions.start({ taskId: task.id, kind: "codex", size: SIZE, model: "bad model" }),
+    api.sessions.start({ taskId: second.id, kind: "codex", size: SIZE, model: "bad model" }),
   ).rejects.toMatchObject({ code: "LAUNCH_MODEL_INVALID", data: { kind: "codex" } });
   expect(await agents.launches()).toHaveLength(1);
 });
@@ -652,7 +662,12 @@ test("a profile revision pins the definition the caller saw; a changed profile s
     (config) => config.profiles.some((profile) => profile.revision !== revisionA),
   );
   const profileB = changed.profiles[0]!;
-  const { api, task } = await addTask(server, "Pinned revision");
+  const { api, project, task } = await addTask(server, "Pinned revision");
+  const second = await api.tasks.create({
+    projectId: project.id,
+    title: "Pinned revision errors",
+    workspace: { type: "main-worktree" },
+  });
 
   await expect(
     api.sessions.start({
@@ -689,7 +704,7 @@ test("a profile revision pins the definition the caller saw; a changed profile s
 
   await expect(
     api.sessions.start({
-      taskId: task.id,
+      taskId: second.id,
       kind: "codex",
       size: SIZE,
       profileId: "gone",
@@ -698,7 +713,7 @@ test("a profile revision pins the definition the caller saw; a changed profile s
   ).rejects.toMatchObject({ code: "LAUNCH_PROFILE_UNKNOWN", data: { id: "gone" } });
   await expect(
     api.sessions.start({
-      taskId: task.id,
+      taskId: second.id,
       kind: "claude",
       size: SIZE,
       expectedProfileRevision: profileB.revision,

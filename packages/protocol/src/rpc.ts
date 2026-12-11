@@ -9,6 +9,7 @@ import {
   ChatRememberedChoice,
   ChatSequencedItem,
   ChatStreamMessage,
+  ChatSwitchTarget,
   ChatVariantChoice,
 } from "./chat.ts";
 import { AgentKind, EnvEntry, TaskView, configContract } from "./config.ts";
@@ -652,6 +653,19 @@ export const ChatSendInput = z.object({
 });
 export type ChatSendInput = z.infer<typeof ChatSendInput>;
 
+export const ChatSwitchProviderInput = z.object({
+  sessionId: SessionId,
+  target: ChatSwitchTarget,
+  text: z.string().trim().min(1),
+  mode: ChatSendMode.optional(),
+});
+export type ChatSwitchProviderInput = z.infer<typeof ChatSwitchProviderInput>;
+
+export const ChatRetrySwitchInput = z.object({
+  sessionId: SessionId,
+});
+export type ChatRetrySwitchInput = z.infer<typeof ChatRetrySwitchInput>;
+
 export const ChatCancelQueuedInput = z.object({
   sessionId: SessionId,
   /** The `id` of a queued entry in the session's `queue`. */
@@ -1182,6 +1196,7 @@ export const contract = {
       .errors({
         ...taskNotFound,
         AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
+        TASK_AGENT_EXISTS: { data: z.object({ taskId: TaskId, sessionId: SessionId }) },
         ...launchRefused,
       })
       .input(
@@ -1350,6 +1365,33 @@ export const contract = {
       })
       .input(ChatSetReasoningInput)
       .output(z.void()),
+    /**
+     * Switches a structured chat session to another provider/profile on the next message,
+     * preserving the same `sessionId` and delivering a budgeted, redacted context handoff.
+     * When a turn is working, queues the switch boundary behind the active turn.
+     */
+    switchProvider: authenticated
+      .errors({
+        ...sessionNotFound,
+        ...chatUnavailable,
+        AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
+        ...launchRefused,
+      })
+      .input(ChatSwitchProviderInput)
+      .output(ChatItemId),
+    /**
+     * Retries a failed provider-switch cutover without duplicating the handoff wrapper or
+     * creating a second `provider-switch` divider.
+     */
+    retrySwitch: authenticated
+      .errors({
+        ...sessionNotFound,
+        ...chatUnavailable,
+        AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
+        ...launchRefused,
+      })
+      .input(ChatRetrySwitchInput)
+      .output(ChatItemId),
   },
   terminalChat: {
     /**

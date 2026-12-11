@@ -1,6 +1,11 @@
 import type { ChatStore } from "@corral/client/chat-store";
 import { describeError } from "@corral/client/rpc-errors";
-import type { ChatModelRef, ChatRememberedChoice, ChatVariantChoice } from "@corral/protocol/chat";
+import type {
+  ChatModelRef,
+  ChatRememberedChoice,
+  ChatSwitchTarget,
+  ChatVariantChoice,
+} from "@corral/protocol/chat";
 import { modelKey, modelVisible, orderModels } from "@corral/protocol/models";
 import { useModelPreferences } from "../settings/index.ts";
 import type { AgentSettings, LaunchProfile } from "@corral/protocol/config";
@@ -25,8 +30,12 @@ import {
 } from "../../common/chat-variants.ts";
 import { chatModelKey } from "./chat-choices.ts";
 
-/** A running chat keeps the agent that owns its native conversation; another one is a new chat. */
-const AGENT_SWITCH_HINT = "Switching agents in a running chat is not supported yet.";
+/** A staged provider/profile switch waiting for the user's next message in the composer. */
+export interface StagedProviderSwitch {
+  readonly key: string;
+  readonly label: string;
+  readonly target: ChatSwitchTarget;
+}
 
 export interface ChatChoiceDialogProps {
   store: ChatStore;
@@ -35,6 +44,12 @@ export interface ChatChoiceDialogProps {
   launch: LaunchSnapshot | null | undefined;
   profiles: readonly LaunchProfile[];
   agents: AgentSettings;
+  /** Agent kinds that have a structured chat driver in this server build. */
+  chatDriverKinds?: readonly AgentKind[] | undefined;
+  /** Staged provider switch currently pending in the composer, if any. */
+  stagedSwitch?: StagedProviderSwitch | null | undefined;
+  /** Stages (or clears, with `null`) a provider switch for the next message. */
+  onStageSwitch?: ((staged: StagedProviderSwitch | null) => void) | undefined;
   /** Whether the running driver supports changing reasoning. */
   levelsSupported: boolean;
   /** Whether the control is OpenCode's named variant instead of a thinking level. */
@@ -68,6 +83,9 @@ export function ChatChoiceDialog({
   launch,
   profiles,
   agents,
+  chatDriverKinds,
+  stagedSwitch = null,
+  onStageSwitch,
   levelsSupported,
   variantsSupported = false,
   modelSwitchSupported = true,
@@ -135,19 +153,47 @@ export function ChatChoiceDialog({
   const options = launchOptions(profiles, agents);
   // A profile this build no longer lists still names the running chat's own agent.
   if (!options.some((option) => launchKey(option) === currentKey)) options.unshift(current);
-  const instances = launchPickerInstances(options).map((item) =>
-    item.key === currentKey
-      ? item
-      : {
-          key: item.key,
-          kind: item.kind,
-          name: item.name,
-          detail: item.detail,
-          badge: item.badge,
-          disabled: true,
-          hint: AGENT_SWITCH_HINT,
-        },
-  );
+  const driverSet = chatDriverKinds === undefined ? undefined : new Set(chatDriverKinds);
+  const pickerInstances = launchPickerInstances(options);
+  const instances = pickerInstances.map((item) => {
+    if (item.key === currentKey) return item;
+    if (driverSet !== undefined && !driverSet.has(item.kind)) {
+      return {
+        ...item,
+        disabled: true,
+        hint: "This agent has no structured chat driver.",
+      };
+    }
+    return item;
+  });
+  const chooseInstance = (key: string) => {
+    if (key === currentKey) {
+      onStageSwitch?.(null);
+      if (stagedSwitch !== null) onClose();
+      return;
+    }
+    const option = options.find((candidate) => launchKey(candidate) === key);
+    const pickerItem = pickerInstances.find((candidate) => candidate.key === key);
+    if (option === undefined || pickerItem === undefined) return;
+    if (driverSet !== undefined && !driverSet.has(option.kind)) return;
+    const profileModel = option.profile?.model;
+    const modelRef: ChatModelRef | null =
+      profileModel != null
+        ? { provider: option.profile?.provider ?? null, id: profileModel }
+        : option.model !== ""
+          ? { provider: null, id: option.model }
+          : null;
+    onStageSwitch?.({
+      key,
+      label: pickerItem.name,
+      target: {
+        kind: option.kind,
+        profileId: option.profile?.id ?? null,
+        ...(modelRef === null ? {} : { model: modelRef }),
+      },
+    });
+    onClose();
+  };
   // The driver's own list is what this chat can run; the catalog only supplies order and favorites.
   const policy = preferences.policy;
   const shown = orderModels(
@@ -333,8 +379,8 @@ export function ChatChoiceDialog({
       restoreFocus="composer"
       focus={kind === "model" ? "search" : "thinking"}
       instances={instances}
-      instance={currentKey}
-      onInstance={() => undefined}
+      instance={stagedSwitch?.key ?? currentKey}
+      onInstance={chooseInstance}
       models={models}
       onModel={chooseModel}
       modelStatus={

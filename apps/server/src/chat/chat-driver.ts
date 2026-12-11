@@ -69,6 +69,8 @@ export interface ChatLaunchRequest {
    * session service persists it once, so a restart resumes the same native conversation.
    */
   onAgentSessionId?(agentSessionId: string): void;
+  /** Active `chat_runs.id` stamped onto every item written during this launch. */
+  runId?: string | null | undefined;
   /** A new conversation under the id, or the recorded one resumed. */
   how: "start" | "resume";
   /** A candidate first prompt; only a launch that finds no conversation hands it over. */

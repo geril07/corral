@@ -6,6 +6,7 @@ import type {
   ChatQueueStatus,
   ChatSelectionIssue,
   ChatSessionState,
+  ChatSwitchTarget,
   ChatTurnState,
 } from "@corral/protocol/chat";
 import { chatVariantMessageFailure } from "@corral/protocol/chat";
@@ -88,6 +89,8 @@ export interface TurnQueueOptions {
   /** Runs a boundary or recovery pass on the same serial queue as client mutations. */
   serialize: <T>(sessionId: string, driver: ChatDriver, job: () => Promise<T>) => Promise<T>;
   isCurrentDriver: (sessionId: string, driver: ChatDriver) => boolean;
+  /** Invoked when a queued provider-switch boundary reaches the head of the queue. */
+  onProviderSwitch?: (sessionId: string, entry: ChatQueuedMessage) => void | Promise<void>;
 }
 
 export interface TurnAttachOptions {
@@ -106,6 +109,7 @@ export class TurnQueue {
   readonly #boundaryWaitMs: number;
   readonly #serialize: TurnQueueOptions["serialize"];
   readonly #isCurrentDriver: TurnQueueOptions["isCurrentDriver"];
+  #onProviderSwitch: TurnQueueOptions["onProviderSwitch"];
 
   constructor(options: TurnQueueOptions) {
     this.#choices = options.choices;
@@ -113,6 +117,13 @@ export class TurnQueue {
     this.#boundaryWaitMs = options.boundaryWaitMs;
     this.#serialize = options.serialize;
     this.#isCurrentDriver = options.isCurrentDriver;
+    this.#onProviderSwitch = options.onProviderSwitch;
+  }
+
+  setProviderSwitchHandler(
+    handler: (sessionId: string, entry: ChatQueuedMessage) => void | Promise<void>,
+  ): void {
+    this.#onProviderSwitch = handler;
   }
 
   /**
@@ -179,12 +190,12 @@ export class TurnQueue {
    * Detaches a frontend that exited. Nothing was sent after it went away, so the queue must not
    * look runnable on the next launch; persisting is enough because no watcher remains.
    */
-  detach(sessionId: string, driver: ChatDriver): void {
+  detach(sessionId: string, driver: ChatDriver, options?: { preserveQueue?: boolean }): void {
     const control = this.#turns.get(sessionId);
     if (control === undefined || control.driver !== driver) return;
     control.unsubscribe();
     this.#turns.delete(sessionId);
-    this.#haltQueue(control, { surface: false });
+    if (options?.preserveQueue !== true) this.#haltQueue(control, { surface: false });
   }
 
   hasLiveControl(sessionId: string, driver: ChatDriver): boolean {
@@ -248,14 +259,18 @@ export class TurnQueue {
    */
   enqueue(sessionId: string, driver: ChatDriver, text: string): string {
     const control = this.#control(sessionId, driver);
+    const followsSwitch = control.queue.some(
+      (entry) => entry.status === "queued" && entry.switchTarget !== undefined,
+    );
     // The queue stores the choice the message is meant to run on. A level the live driver has
     // not confirmed is not that choice, so the message is refused instead of being queued with a
-    // value that would have to be substituted later.
-    if (control.selectionIssue !== null) throw issueError(control.selectionIssue);
+    // value that would have to be substituted later. Entries queued behind a pending provider
+    // switch run on the target provider rather than the current one's model.
+    if (!followsSwitch && control.selectionIssue !== null) throw issueError(control.selectionIssue);
     const message: ChatQueuedMessage = {
       id: `queued:${newId()}`,
       text,
-      selection: this.#entrySelection(control),
+      selection: followsSwitch ? null : this.#entrySelection(control),
       status: "queued",
     };
     this.#choices.enqueue(sessionId, message);
@@ -263,6 +278,32 @@ export class TurnQueue {
     this.#publish(control);
     // An idle frontend has no turn to wait for: this entry is the next turn and starts now.
     // A working one waits for the settled boundary.
+    if (driver.state.turn !== "working") this.#scheduleDrive(control);
+    return message.id;
+  }
+
+  /**
+   * Queues a provider-switch boundary behind an active turn. Entries queued before it run on the
+   * current provider; when this entry reaches the head at a settled boundary, the session cuts over
+   * to `switchTarget` and dispatches this message with a context handoff.
+   */
+  enqueueSwitch(
+    sessionId: string,
+    driver: ChatDriver,
+    text: string,
+    switchTarget: ChatSwitchTarget,
+  ): string {
+    const control = this.#control(sessionId, driver);
+    const message: ChatQueuedMessage = {
+      id: `queued:${newId()}`,
+      text,
+      selection: null,
+      switchTarget,
+      status: "queued",
+    };
+    this.#choices.enqueue(sessionId, message);
+    control.queue = [...control.queue, message];
+    this.#publish(control);
     if (driver.state.turn !== "working") this.#scheduleDrive(control);
     return message.id;
   }
@@ -574,6 +615,13 @@ export class TurnQueue {
   }
 
   async #runQueued(control: TurnControl, entry: ChatQueuedMessage): Promise<void> {
+    if (entry.switchTarget !== undefined) {
+      this.#removeQueued(control, entry.id);
+      if (this.#onProviderSwitch !== undefined) {
+        await this.#onProviderSwitch(control.sessionId, entry);
+      }
+      return;
+    }
     const driver = control.driver;
     let issue: ChatSelectionIssue | null;
     try {

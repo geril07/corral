@@ -1,4 +1,4 @@
-import { Session } from "@corral/protocol/rpc";
+import { Session, type AgentKind, type LaunchSnapshot } from "@corral/protocol/rpc";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { PrivateLaunchSpec } from "./private-launch.ts";
@@ -38,6 +38,14 @@ export class SessionStore {
 
   get(id: string): StoredSession | undefined {
     const row = this.#db.prepare(`SELECT ${COLUMNS} FROM sessions WHERE id = ?`).get(id);
+    return row && fromRow(row);
+  }
+
+  /** Returns the task's existing non-shell agent session, if any. */
+  agentSessionForTask(taskId: string): StoredSession | undefined {
+    const row = this.#db
+      .prepare(`SELECT ${COLUMNS} FROM sessions WHERE task_id = ? AND kind != 'shell' LIMIT 1`)
+      .get(taskId);
     return row && fromRow(row);
   }
 
@@ -134,6 +142,54 @@ export class SessionStore {
     this.#db
       .prepare("UPDATE sessions SET agent_session_id = ? WHERE id = ?")
       .run(agentSessionId, id);
+  }
+
+  /** Updates the session's active provider, native id, public launch snapshot, and private spec on provider switch. */
+  updateProviderSwitch(
+    id: string,
+    update: {
+      kind: AgentKind;
+      agentSessionId: string | null;
+      launch: LaunchSnapshot | null;
+      privateLaunch: PrivateLaunchSpec;
+    },
+  ): void {
+    this.#db
+      .prepare(
+        `UPDATE sessions
+            SET kind = ?, agent_session_id = ?, launch_spec = ?
+          WHERE id = ?`,
+      )
+      .run(
+        update.kind,
+        update.agentSessionId,
+        update.launch === null ? null : JSON.stringify(update.launch),
+        id,
+      );
+    this.setPrivateLaunch(id, update.privateLaunch);
+  }
+
+  /** Persists an in-place `chat.setModel` choice on the session's launch snapshot for status cards and restarts. */
+  updateLaunchModel(id: string, model: string | null, provider: string | null): void {
+    const existing = this.get(id);
+    if (existing === undefined || existing.kind === "shell") return;
+    const base: LaunchSnapshot = existing.launch ?? {
+      kind: existing.kind,
+      profile: null,
+      model: null,
+      provider: null,
+      env: [],
+    };
+    const next: LaunchSnapshot = {
+      kind: base.kind,
+      profile: base.profile,
+      model,
+      provider,
+      env: base.env,
+    };
+    this.#db
+      .prepare("UPDATE sessions SET launch_spec = ? WHERE id = ?")
+      .run(JSON.stringify(next), id);
   }
 
   delete(id: string): void {

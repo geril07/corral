@@ -72,6 +72,8 @@ export interface ChatTimelineStore {
    * owns; issue #405 passes the session's active run id here.
    */
   activeSegment(sessionId: string, runId?: string | null): ChatSegmentEntry[];
+  /** All active items of the root scope across all runs, oldest first (for context handoff). */
+  allActiveItems(sessionId: string): ChatSequencedItem[];
   history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput;
   deleteSessionAttachments(sessionId: string): void;
 }
@@ -133,6 +135,7 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
   readonly #updateItemPayload: StatementSync;
   readonly #selectAnyActive: StatementSync;
   readonly #selectSegment: StatementSync;
+  readonly #selectAllActive: StatementSync;
   readonly #selectOlderExists: StatementSync;
   readonly #selectTail: StatementSync;
   readonly #selectBefore: StatementSync;
@@ -189,6 +192,12 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
       `SELECT seq, payload, native_id
          FROM chat_items
         WHERE scope_id = ? AND retired_by IS NULL AND run_id IS ?
+        ORDER BY seq ASC`,
+    );
+    this.#selectAllActive = db.prepare(
+      `SELECT seq, payload
+         FROM chat_items
+        WHERE scope_id = ? AND retired_by IS NULL
         ORDER BY seq ASC`,
     );
     this.#selectOlderExists = db.prepare(
@@ -308,6 +317,15 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
         nativeId: typeof nativeId === "string" ? nativeId : null,
       };
     });
+  }
+
+  allActiveItems(sessionId: string): ChatSequencedItem[] {
+    const scope = this.getScope(sessionId);
+    if (scope === undefined) return [];
+    return this.#selectAllActive.all(scope.id).map((row) => ({
+      seq: Number(row["seq"]),
+      item: parseStoredItem(String(row["payload"])),
+    }));
   }
 
   history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput {
@@ -490,6 +508,15 @@ export class MemoryChatTimelineStore implements ChatTimelineStore {
     return scope.items
       .filter((entry) => entry.retiredBy === null && entry.runId === runId)
       .map((entry) => ({ seq: entry.seq, item: entry.item, nativeId: entry.nativeId }));
+  }
+
+  allActiveItems(sessionId: string): ChatSequencedItem[] {
+    const id = this.#byKey.get(this.#key(sessionId, null));
+    const scope = id === undefined ? undefined : this.#scopes.get(id);
+    if (scope === undefined) return [];
+    return scope.items
+      .filter((entry) => entry.retiredBy === null)
+      .map((entry) => ({ seq: entry.seq, item: entry.item }));
   }
 
   history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput {

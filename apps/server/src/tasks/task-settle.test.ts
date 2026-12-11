@@ -41,12 +41,9 @@ test("settling keeps every running session and its process; unsettling starts no
   const { api, task } = await addTask(server, "Done");
   const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   const claude = await startTalkingClaude(api, task.id);
-  const pi = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
   const [claudeLaunch] = await launchesOf(agents, "claude", 1);
-  const [piLaunch] = await launchesOf(agents, "pi", 1);
-  const stopped = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
-  await launchesOf(agents, "pi", 2);
-  await api.sessions.stop({ id: stopped.id });
+  const stoppedShell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
+  await api.sessions.stop({ id: stoppedShell.id });
   const terminalsBefore = await api.terminals.list();
 
   const settled = await api.tasks.setState({ id: task.id, state: "settled" });
@@ -59,13 +56,10 @@ test("settling keeps every running session and its process; unsettling starts no
   ).toEqual([
     [shell.id, "running", shell.terminalId, null],
     [claude.id, "running", claude.terminalId, claude.agentSessionId],
-    [pi.id, "running", pi.terminalId, pi.agentSessionId],
-    [stopped.id, "stopped", null, stopped.agentSessionId],
+    [stoppedShell.id, "stopped", null, null],
   ]);
   expect(await api.terminals.list()).toEqual(terminalsBefore);
   expect(processExists(claudeLaunch!.pid)).toBe(true);
-  expect(processExists(piLaunch!.pid)).toBe(true);
-  expect(await launchesOf(agents, "pi", 2)).toHaveLength(2);
 
   const active = await api.tasks.setState({ id: task.id, state: "active" });
 
@@ -76,12 +70,10 @@ test("settling keeps every running session and its process; unsettling starts no
   ).toEqual([
     [shell.id, "running", shell.terminalId, null],
     [claude.id, "running", claude.terminalId, claude.agentSessionId],
-    [pi.id, "running", pi.terminalId, pi.agentSessionId],
-    [stopped.id, "stopped", null, stopped.agentSessionId],
+    [stoppedShell.id, "stopped", null, null],
   ]);
   expect(await api.terminals.list()).toEqual(terminalsBefore);
   expect(await launchesOf(agents, "claude", 1)).toHaveLength(1);
-  expect(await launchesOf(agents, "pi", 2)).toHaveLength(2);
 });
 
 test("starting a shell or an agent in a settled task makes it active and starts it", async () => {
@@ -168,10 +160,10 @@ test("setting the state a task already has does nothing", async () => {
 });
 
 test("a settled task's running sessions restart with the server and the task stays settled", async () => {
+  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Sleeping");
   const claude = await startTalkingClaude(api, task.id);
-  const stopped = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
-  await launchesOf(agents, "pi", 1);
+  const stopped = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   await api.sessions.stop({ id: stopped.id });
   await api.tasks.setState({ id: task.id, state: "settled" });
 
@@ -188,7 +180,6 @@ test("a settled task's running sessions restart with the server and the task sta
     "--resume",
     claude.agentSessionId,
   ]);
-  expect(await launchesOf(agents, "pi", 1)).toHaveLength(1);
 });
 
 test("a settled task can be removed, sessions and all", async () => {

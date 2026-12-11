@@ -67,7 +67,9 @@ export function chatRows({
   turnEndedAt = null,
 }: ChatRowInput): ChatRow[] {
   const rows: ChatRow[] = [];
-  const firstTurn = items.findIndex((item) => item.kind === "user-message");
+  const firstTurn = items.findIndex(
+    (item) => item.kind === "user-message" || item.kind === "provider-switch",
+  );
   const start = firstTurn === -1 ? items.length : firstTurn;
   // A notice or an error before the first prompt belongs to no turn, but a run of calls still groups.
   rows.push(...projectRows(items.slice(0, start)));
@@ -76,6 +78,11 @@ export function chatRows({
   while (index < items.length) {
     const item = items[index];
     if (item === undefined) {
+      index += 1;
+      continue;
+    }
+    if (item.kind === "provider-switch") {
+      rows.push({ kind: "item", key: item.id, item });
       index += 1;
       continue;
     }
@@ -126,7 +133,7 @@ export function chatRows({
 function nextTurnStart(items: readonly ChatItem[], from: number): number {
   for (let index = from; index < items.length; index += 1) {
     const item = items[index];
-    if (item?.kind === "user-message") return index;
+    if (item?.kind === "user-message" || item?.kind === "provider-switch") return index;
   }
   return items.length;
 }

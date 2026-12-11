@@ -305,10 +305,22 @@ test("a repeated report is not a change: watchers hear nothing and updatedAt sta
 });
 
 test("every agent gets the status endpoint; an OpenCode TUI attaches to the run's server, no plugin", async () => {
-  const { api, task } = await addTask(server, "Env");
+  const { api, project, task } = await addTask(server, "Env");
   const kinds = ["claude", "codex", "pi", "opencode"] as const;
+  const tasks = [
+    task,
+    ...(await Promise.all(
+      kinds.slice(1).map((kind) =>
+        api.tasks.create({
+          projectId: project.id,
+          title: `Env ${kind}`,
+          workspace: { type: "main-worktree" },
+        }),
+      ),
+    )),
+  ];
   const sessions: Session[] = await Promise.all(
-    kinds.map((kind) => api.sessions.start({ taskId: task.id, kind, size: SIZE })),
+    kinds.map((kind, i) => api.sessions.start({ taskId: tasks[i]!.id, kind, size: SIZE })),
   );
   const launches = await Promise.all(
     kinds.map(async (kind) => (await tuiLaunchesOf(agents, kind, 1))[0]!),
@@ -332,9 +344,14 @@ test("every agent gets the status endpoint; an OpenCode TUI attaches to the run'
 });
 
 test("two OpenCode sessions share one server process, and neither TUI loads the plugin", async () => {
-  const { api, task } = await addTask(server, "Shared server");
+  const { api, project, task } = await addTask(server, "Shared server");
+  const second = await api.tasks.create({
+    projectId: project.id,
+    title: "Shared server 2",
+    workspace: { type: "main-worktree" },
+  });
   await api.sessions.start({ taskId: task.id, kind: "opencode", size: SIZE });
-  await api.sessions.start({ taskId: task.id, kind: "opencode", size: SIZE });
+  await api.sessions.start({ taskId: second.id, kind: "opencode", size: SIZE });
 
   const launches = await agents.launches();
   const serves = launches.filter(

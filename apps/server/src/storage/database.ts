@@ -92,10 +92,28 @@ export const MIGRATIONS: readonly Migration[] = [
      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
      text TEXT NOT NULL,
      selection TEXT,
+     switch_target TEXT,
      status TEXT NOT NULL,
      created_at INTEGER NOT NULL
    ) STRICT;
    CREATE INDEX chat_queue_by_session ON chat_queue(session_id);
+   CREATE TABLE chat_runs (
+     id TEXT PRIMARY KEY,
+     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+     ordinal INTEGER NOT NULL,
+     kind TEXT NOT NULL,
+     profile_id TEXT,
+     model TEXT,
+     provider TEXT,
+     agent_session_id TEXT,
+     launch_spec TEXT NOT NULL,
+     status TEXT NOT NULL,
+     handoff_meta TEXT,
+     created_at INTEGER NOT NULL,
+     ended_at INTEGER,
+     UNIQUE (session_id, ordinal)
+   ) STRICT;
+   CREATE INDEX chat_runs_by_session ON chat_runs(session_id, ordinal);
    CREATE TABLE chat_scopes (
      id INTEGER PRIMARY KEY,
      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,

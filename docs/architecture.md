@@ -70,17 +70,28 @@ traffic. On attach, the server sends a terminal snapshot before live output. The
 Structured chat and terminal agents are two ways to run one agent conversation, chosen per session:
 a chat session projects the native protocol into Corral's chat contract, and a terminal session is a
 PTY client of the CLI. A session's view is fixed at creation, so the two never share a live session.
-For structured chat, the server owns a persistent projected timeline in `corral.db` (`chat_scopes`,
-`chat_items`, and `chat_attachments`), with per-scope `epoch` and monotonic `next_seq` replacing the
-former `sequence-floor.ts` files. Stopped, exited, settled, and post-restart chat sessions cold-open
-directly from SQLite via paged `chat.history` with zero provider launches and no live `ChatTimeline`
-in RAM; sending a prompt to a stopped chat transparently resumes it. When a scope has no persisted
-items, attaching a driver imports native history once; ordinary resume skips re-importing history so
-persisted rows are never duplicated. An explicit `chat.reload` is the only reconciliation path: it
-reopens the provider driver to refresh its environment, then compares native prompt turns with the
-active run segment and appends only trailing turns. A diverged prefix (an external edit or rewind)
-leaves every saved item untouched; no focus, cold-open or timer path reconciles. Live timelines
-retain only a bounded hot tail in memory
+Each task owns at most one main agent session (`tasks.primary_session_id`) alongside arbitrary plain
+shell terminals; attempting to start a second independent agent session on the same task is refused
+(`TASK_AGENT_EXISTS`). For structured chat, the server owns a persistent projected timeline in
+`corral.db` (`chat_scopes`, `chat_items`, `chat_attachments`, and `chat_runs`), with per-scope
+`epoch` and monotonic `next_seq` replacing the former `sequence-floor.ts` files. Switching providers
+inside a structured chat (`chat.switchProvider`) stages the target provider until the next message
+(or queues behind a working turn in `chat_queue`), preflights the target before stopping the live
+driver, ends the prior `chat_runs` row, inserts `ordinal + 1` under the same `session_id`, appends a
+`provider-switch` divider, and delivers a budgeted, redacted `<chat-history-summary>` built from
+SQLite. Historical `chat_runs` are never resumed natively; switching back creates a new run with a
+fresh handoff. Post-cutover launch or dispatch failures mark the new run `failed` while keeping the
+conversation intact and retryable via `chat.retrySwitch` without duplicating the handoff wrapper.
+In-place `chat.setModel` updates `chat_runs.model` and the session's launch snapshot so restarts and
+status cards reflect the model that actually ran. Stopped, exited, settled, and post-restart chat
+sessions cold-open directly from SQLite via paged `chat.history` with zero provider launches and no
+live `ChatTimeline` in RAM; sending a prompt to a stopped chat transparently resumes it. When a
+scope has no persisted items, attaching a driver imports native history once; ordinary resume skips
+re-importing history so persisted rows are never duplicated. An explicit `chat.reload` is the only
+reconciliation path: it reopens the provider driver to refresh its environment, then compares native
+prompt turns strictly against the active `run_id` segment and appends only trailing turns. A
+diverged prefix (an external edit or rewind) leaves every saved item untouched; no focus, cold-open
+or timer path reconciles. Live timelines retain only a bounded hot tail in memory
 (`HOT_TAIL_LIMIT`), batch streaming text writes on a ~500 ms throttle (flushing immediately on item
 settle, turn end, or close), enforce per-item byte budgets before persistence and wire delivery, and
 drop from RAM when the driver stops or exits. Deleting a session or task cascades its timeline rows

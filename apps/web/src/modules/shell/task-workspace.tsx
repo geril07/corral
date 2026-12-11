@@ -41,6 +41,7 @@ import {
   useChatTurn,
   type ChatFiles,
   type ChatTranscriptStore,
+  type StagedProviderSwitch,
 } from "../chat/index.ts";
 import {
   actionAvailability as availabilityOf,
@@ -178,6 +179,17 @@ export function useTaskWorkspace({
     [change],
   );
   const chatDrafts = useChatDrafts();
+  const [stagedSwitches, setStagedSwitches] = useState<ReadonlyMap<string, StagedProviderSwitch>>(
+    () => new Map(),
+  );
+  const setStagedSwitch = useCallback((sessionId: string, next: StagedProviderSwitch | null) => {
+    setStagedSwitches((previous) => {
+      const updated = new Map(previous);
+      if (next === null) updated.delete(sessionId);
+      else updated.set(sessionId, next);
+      return updated;
+    });
+  }, []);
   // A presentation choice, not the session's record: the terminal keeps running while the overlay
   // shows its conversation. Keyed by session id so switching tabs or opening Settings does not stop
   // the TUI.
@@ -1060,6 +1072,10 @@ export function useTaskWorkspace({
           onRespond={chat.respond}
           onChangeModel={() => openModelPicker(session)}
           onChangeReasoning={() => openReasoningPicker(session)}
+          stagedSwitch={stagedSwitches.get(session.id) ?? null}
+          onCancelStagedSwitch={() => setStagedSwitch(session.id, null)}
+          onSwitchProvider={chat.switchProvider}
+          onRetrySwitch={chat.retrySwitch}
         />
       );
     }
@@ -1181,6 +1197,9 @@ export function useTaskWorkspace({
                 launch={liveSession.launch}
                 profiles={profiles}
                 agents={config.agents}
+                chatDriverKinds={capabilitiesReady ? drivers.map((entry) => entry.kind) : undefined}
+                stagedSwitch={stagedSwitches.get(liveSession.id) ?? null}
+                onStageSwitch={(next) => setStagedSwitch(liveSession.id, next)}
                 levelsSupported={driver?.reasoningLevels ?? false}
                 variantsSupported={driver?.variants ?? false}
                 modelSwitchSupported={driver?.modelSwitch ?? false}

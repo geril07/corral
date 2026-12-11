@@ -4,6 +4,7 @@ import {
   chatVariantMessageFailure,
   type ChatAnswer,
   type ChatQueueStatus,
+  type ChatSwitchTarget,
 } from "@corral/protocol/chat";
 import type { AgentKind, ChatSendMode } from "@corral/protocol/rpc";
 import {
@@ -38,6 +39,7 @@ import {
 } from "../../common/ui/index.ts";
 import { draftLeftAfterSend } from "./chat-draft.ts";
 import { variantChoiceKey, variantChoiceLabel } from "../../common/chat-variants.ts";
+import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
 import { ChatContextMeter } from "./chat-context.tsx";
 import { ChatFocusContext } from "./chat-focus.ts";
 import { pendingRequest } from "./chat-rows.ts";
@@ -105,6 +107,16 @@ export interface ChatViewProps {
   onChangeModel: () => void;
   /** Opens the reasoning-level chooser, likewise. */
   onChangeReasoning: () => void;
+  /** Provider switch staged for the next message in this composer, if any. */
+  stagedSwitch?: StagedProviderSwitch | null | undefined;
+  /** Cancels the staged provider switch and reverts to the current provider. */
+  onCancelStagedSwitch?: (() => void) | undefined;
+  /** Executes a staged provider switch when the user submits their next message. */
+  onSwitchProvider?:
+    | ((target: ChatSwitchTarget, text: string, mode?: ChatSendMode) => Promise<void>)
+    | undefined;
+  /** Retries a failed provider switch from the inline `provider-switch` divider. */
+  onRetrySwitch?: (() => Promise<void>) | undefined;
   /**
    * False for the terminal-backed view: the running TUI owns model and reasoning, so the composer
    * shows only the agent-confirmed values and offers no picker.
@@ -155,6 +167,10 @@ export function ChatView({
   onRespond,
   onChangeModel,
   onChangeReasoning,
+  stagedSwitch = null,
+  onCancelStagedSwitch,
+  onSwitchProvider,
+  onRetrySwitch,
   modelControls = true,
   canAbort = true,
   canSend = true,
@@ -374,7 +390,12 @@ export function ChatView({
     if (!canSend) return;
     const text = draft.trim();
     if (text === "" || sending) return;
-    if (mode === "steer" && steerDiffers && options.bypassSteerCheck !== true) {
+    if (
+      mode === "steer" &&
+      steerDiffers &&
+      stagedSwitch === null &&
+      options.bypassSteerCheck !== true
+    ) {
       setSteerChoice(selectionSignature);
       return;
     }
@@ -383,7 +404,12 @@ export function ChatView({
     setSending(true);
     setFailure(undefined);
     try {
-      await onSend(text, mode, submitted);
+      if (stagedSwitch !== null && onSwitchProvider !== undefined) {
+        await onSwitchProvider(stagedSwitch.target, text, working ? "follow-up" : "prompt");
+        onCancelStagedSwitch?.();
+      } else {
+        await onSend(text, mode, submitted);
+      }
       if (clearOnSend) {
         // Acceptance removes only the submitted draft: text inserted before, between or after it
         // stays. Any other in-place edit keeps the whole draft instead of losing what was written.
@@ -538,6 +564,7 @@ export function ChatView({
               hasOlder={snapshot.hasOlder}
               loadingOlder={snapshot.loadingOlder}
               onLoadOlder={() => void store.loadOlder()}
+              onRetrySwitch={onRetrySwitch}
             />
           </ChatFocusContext.Provider>
         </div>
@@ -591,6 +618,34 @@ export function ChatView({
               </div>
             )}
             {hints}
+            {stagedSwitch !== null && (
+              <div
+                role="status"
+                aria-label="Staged provider switch"
+                className="flex items-center gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground"
+              >
+                <AgentIcon kind={stagedSwitch.target.kind} size="chrome" />
+                <span className="min-w-0 truncate">
+                  Next turn:{" "}
+                  <span className="font-medium text-foreground">{stagedSwitch.label}</span>
+                  {stagedSwitch.target.model != null ? ` / ${stagedSwitch.target.model.id}` : ""}
+                </span>
+                {onCancelStagedSwitch !== undefined && (
+                  <span className="ml-auto">
+                    <IconButton
+                      label="Cancel provider switch"
+                      icon="close"
+                      size="icon-micro"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={(event) => {
+                        keepKeyboardInComposer(event);
+                        onCancelStagedSwitch();
+                      }}
+                    />
+                  </span>
+                )}
+              </div>
+            )}
             {steerChoiceOpen && (
               <div
                 role="group"

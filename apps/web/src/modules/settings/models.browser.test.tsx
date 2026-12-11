@@ -404,18 +404,13 @@ test("the chat picker refuses another agent and keeps its columns stable", async
     const before = await settledPickerGeometry();
 
     const other = dialog.getByRole("radio", { name: /^opencode/ });
-    await expect.element(other).toHaveAttribute("aria-disabled", "true");
-    await other.hover();
-    await expect
-      .element(page.getByRole("tooltip"))
-      .toHaveTextContent("Switching agents in a running chat is not supported yet.");
-    await other.click({ force: true });
-
+    await expect.element(other).not.toHaveAttribute("aria-disabled", "true");
     expectSamePickerGeometry(before, await settledPickerGeometry());
-    await expect.element(dialog).toBeVisible();
     await expect
       .element(dialog.getByRole("radio", { name: /^pi$/ }))
       .toHaveAttribute("aria-checked", "true");
+    await other.click();
+    await expect.element(dialog).not.toBeInTheDocument();
   } finally {
     await screen.unmount();
   }

@@ -306,8 +306,18 @@ test("a chat send reaches the same TUI process and its answer, and the TUI conti
 });
 
 test("two terminals in one directory keep two identities and two conversations", async () => {
-  const { api, taskId, session: a } = await openCodeSession();
-  const b = await api.sessions.start({ taskId, kind: "opencode", size: SIZE });
+  const { api, session: a } = await openCodeSession();
+  const tasksWatch = await api.tasks.watch();
+  const firstTasks = await tasksWatch.next();
+  await tasksWatch.return?.();
+  const projectId =
+    !firstTasks.done && firstTasks.value[0] !== undefined ? firstTasks.value[0].projectId : null;
+  const secondTask = await api.tasks.create({
+    projectId,
+    title: "Second terminal",
+    workspace: { type: "main-worktree" },
+  });
+  const b = await api.sessions.start({ taskId: secondTask.id, kind: "opencode", size: SIZE });
   const storeA = terminalChat(api, a.id);
   const storeB = terminalChat(api, b.id);
   try {

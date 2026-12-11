@@ -1,4 +1,8 @@
-export { ChatChoiceDialog, type ChatChoiceDialogProps } from "./chat-choice-dialog.tsx";
+export {
+  ChatChoiceDialog,
+  type ChatChoiceDialogProps,
+  type StagedProviderSwitch,
+} from "./chat-choice-dialog.tsx";
 export { ChatReview } from "./chat-review.tsx";
 export { TerminalChatView } from "./terminal-chat-view.tsx";
 export { terminalRecovery } from "./terminal-chat-recovery.ts";

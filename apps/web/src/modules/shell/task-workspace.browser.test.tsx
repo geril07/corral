@@ -323,22 +323,27 @@ test("a non-primary tab menu has one close action, which ends its session", asyn
 
 test("closing a running chat tab stops its driver and leaves the task state alone", async () => {
   const seeded = await seed();
+  const chatOnlyTask = await seeded.client.connection.api.tasks.create({
+    projectId: seeded.projectId,
+    title: "Chat tab close",
+    workspace: { type: "main-worktree" },
+  });
   const other = await seeded.client.connection.api.sessions.start({
-    taskId: seeded.task.id,
+    taskId: chatOnlyTask.id,
     kind: "pi",
     view: "chat",
     size: SIZE,
   });
-  await open(seeded);
-  await expect.poll(() => sessionTabs().getByRole("tab").elements().length).toBe(3);
+  await open({ href: `/?project=${seeded.projectId}&task=${chatOnlyTask.id}` });
+  await expect.poll(() => sessionTabs().getByRole("tab").elements().length).toBe(1);
 
-  const tab = sessionTabs().getByRole("tab").elements()[2]!;
+  const tab = sessionTabs().getByRole("tab").elements()[0]!;
   await userEvent.click(tab, { button: "right" });
   const menu = page.getByRole("menu", { name: /Session actions for pi/ });
   await expect.element(menu).toBeVisible();
   await menu.getByRole("menuitem", { name: "Close tab" }).click();
 
-  await expect.poll(() => sessionTabs().getByRole("tab").elements().length).toBe(2);
+  await expect.poll(() => sessionTabs().getByRole("tab").elements().length).toBe(0);
   await expect
     .poll(
       () =>
@@ -350,7 +355,9 @@ test("closing a running chat tab stops its driver and leaves the task state alon
     seeded.client.sessions.getSnapshot().sessions.find((session) => session.id === other.id)
       ?.terminalId,
   ).toBeNull();
-  const task = seeded.client.tasks.getSnapshot().tasks.find((entry) => entry.id === seeded.task.id);
+  const task = seeded.client.tasks
+    .getSnapshot()
+    .tasks.find((entry) => entry.id === chatOnlyTask.id);
   expect(task?.state).toBe("active");
 });
 

@@ -8,8 +8,9 @@ import { z } from "zod";
  * 29 is the final keybinding-related break: configuration ownership moved to raw `keys` overrides
  * and the protocol no longer carries `ActionId` or the client defaults.
  * 34 adds `antigravity` to `AgentKind`, which an older peer cannot decode in a config or session.
+ * 35 adds `provider-switch` items, `chat.switchProvider`, `chat.retrySwitch`, and `TASK_AGENT_EXISTS`.
  */
-export const PROTOCOL_VERSION = 34;
+export const PROTOCOL_VERSION = 35;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

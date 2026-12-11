@@ -99,6 +99,7 @@ import {
   LaunchSpawnError,
   LaunchViewUnsupportedError,
   SessionNotFoundError,
+  TaskAgentExistsError,
   TerminalCloseFailedError,
 } from "../sessions/errors.ts";
 import {
@@ -206,6 +207,8 @@ const RPC_REQUIRED_SCOPES = {
   "chat.cancelQueued": "write",
   "chat.refreshModels": "write",
   "chat.reload": "write",
+  "chat.switchProvider": "write",
+  "chat.retrySwitch": "write",
   "changes.watch": "read",
   "changes.files": "read",
   "changes.diff": "read",
@@ -891,6 +894,10 @@ export function createRpcRouter({
               return errors.TASK_NOT_FOUND({ data: { id: error.id } });
             if (error instanceof AgentNotFoundError)
               return errors.AGENT_NOT_FOUND({ data: { command: error.command } });
+            if (error instanceof TaskAgentExistsError)
+              return errors.TASK_AGENT_EXISTS({
+                data: { taskId: error.taskId, sessionId: error.sessionId },
+              });
             return launchError(error, errors);
           },
         ),
@@ -1074,6 +1081,30 @@ export function createRpcRouter({
             error instanceof SessionNotFoundError
               ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
               : chatError(error, errors),
+        ),
+      ),
+      switchProvider: os.chat.switchProvider.handler(({ input, errors }) =>
+        translating(
+          () => sessions.switchChatProvider(input.sessionId, input.target, input.text),
+          (error) => {
+            if (error instanceof SessionNotFoundError)
+              return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
+            if (error instanceof AgentNotFoundError)
+              return errors.AGENT_NOT_FOUND({ data: { command: error.command } });
+            return launchError(error, errors) ?? chatError(error, errors);
+          },
+        ),
+      ),
+      retrySwitch: os.chat.retrySwitch.handler(({ input, errors }) =>
+        translating(
+          () => sessions.retryChatProviderSwitch(input.sessionId),
+          (error) => {
+            if (error instanceof SessionNotFoundError)
+              return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
+            if (error instanceof AgentNotFoundError)
+              return errors.AGENT_NOT_FOUND({ data: { command: error.command } });
+            return launchError(error, errors) ?? chatError(error, errors);
+          },
         ),
       ),
     },

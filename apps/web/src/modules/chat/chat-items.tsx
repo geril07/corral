@@ -4,6 +4,7 @@ import type {
   ChatError,
   ChatModelRef,
   ChatNotice,
+  ChatProviderSwitch,
   ChatReasoning,
   ChatToolCall,
   ChatUserMessage,
@@ -260,6 +261,13 @@ function MessageActions({
   );
 }
 
+const LEADING_HANDOFF_WRAPPER = /^\s*<chat-history-summary>[\s\S]*?<\/chat-history-summary>\s*/;
+
+function visibleUserText(text: string): string {
+  const stripped = text.replace(LEADING_HANDOFF_WRAPPER, "");
+  return stripped.length > 0 ? stripped : text;
+}
+
 /** User text is what the user typed; it is not Markdown and keeps its line breaks. */
 export function UserMessageItem({
   item,
@@ -268,16 +276,17 @@ export function UserMessageItem({
   item: ChatUserMessage;
   onFailure: (message: string) => void;
 }) {
+  const displayText = visibleUserText(item.text);
   return (
     <div className="group/message flex flex-col items-end gap-1">
       <article
         aria-label="Your message"
         className="max-w-xl rounded-xl bg-layer-01 px-3 py-2 text-sm whitespace-pre-wrap"
       >
-        {item.text}
+        {displayText}
       </article>
       <div className="pe-1">
-        <MessageActions text={item.text} onFailure={onFailure} />
+        <MessageActions text={displayText} onFailure={onFailure} />
       </div>
     </div>
   );
@@ -699,6 +708,77 @@ export function ErrorItem({ item }: { item: ChatError }) {
   );
 }
 
+function formatSwitchEndpoint(kind: string, model: ChatModelRef | null): string {
+  if (model === null) return kind;
+  return `${kind} (${model.id})`;
+}
+
+/** Compact collapsible divider marking a provider switch and its handoff summary (or failure + Retry). */
+export function ProviderSwitchItem({
+  item,
+  expanded,
+  onToggle,
+  onRetrySwitch,
+}: {
+  item: ChatProviderSwitch;
+  expanded: boolean;
+  onToggle: () => void;
+  onRetrySwitch?: (() => Promise<void>) | undefined;
+}) {
+  const [retrying, setRetrying] = useState(false);
+  const failed = item.status === "failed";
+  const fromLabel = formatSwitchEndpoint(item.fromKind, item.fromModel);
+  const toLabel = formatSwitchEndpoint(item.toKind, item.toModel);
+  const handoffSummary =
+    item.handoff.includedItems === 0
+      ? "no prior history"
+      : item.handoff.omittedItems > 0
+        ? `${item.handoff.includedItems} items (${item.handoff.omittedItems} omitted)`
+        : `${item.handoff.includedItems} ${item.handoff.includedItems === 1 ? "item" : "items"}`;
+  const label = `${fromLabel} → ${toLabel} · ${handoffSummary}`;
+
+  return (
+    <div className="my-1 flex flex-col gap-1 border-y border-border/60 py-1">
+      <div className="flex items-center gap-2">
+        <ActivityRow
+          icon="diagnostics"
+          label={label}
+          expanded={expanded}
+          failed={failed}
+          onClick={onToggle}
+        />
+        {failed && onRetrySwitch !== undefined && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={retrying}
+            onClick={() => {
+              setRetrying(true);
+              void onRetrySwitch().finally(() => setRetrying(false));
+            }}
+          >
+            {retrying ? "Retrying…" : "Retry"}
+          </Button>
+        )}
+      </div>
+      {failed && item.error !== undefined && (
+        <p className="m-0 ps-6 text-xs text-destructive" role="alert">
+          {item.error}
+        </p>
+      )}
+      {expanded && (
+        <div className="ps-6 text-xs text-muted-foreground">
+          <p className="m-0">
+            Handoff: {item.handoff.includedItems} included, {item.handoff.omittedItems} omitted
+            {item.handoff.truncated ? " (truncated)" : ""}, {item.handoff.charCount} chars.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export interface TranscriptRowProps {
   row: ChatRow;
   /** The folds the user opened, keyed by turn or group id. */
@@ -716,6 +796,8 @@ export interface TranscriptRowProps {
    * (`terminalAssistantIds`). Absent, no message shows one.
    */
   actionsFor?: ReadonlySet<string> | undefined;
+  /** Retries a failed provider switch inline from its divider. */
+  onRetrySwitch?: (() => Promise<void>) | undefined;
 }
 
 /**
@@ -732,6 +814,7 @@ export function TranscriptRow({
   waiting,
   focusedRequest,
   actionsFor,
+  onRetrySwitch,
 }: TranscriptRowProps) {
   if (row.kind === "working") {
     return <WorkingItem startedAt={row.startedAt} waiting={waiting} />;
@@ -762,6 +845,7 @@ export function TranscriptRow({
               waiting={waiting}
               focusedRequest={focusedRequest}
               actionsFor={actionsFor}
+              onRetrySwitch={onRetrySwitch}
             />
           ) : null,
         )}
@@ -837,6 +921,15 @@ export function TranscriptRow({
       return <NoticeItem item={item} />;
     case "error":
       return <ErrorItem item={item} />;
+    case "provider-switch":
+      return (
+        <ProviderSwitchItem
+          item={item}
+          expanded={expanded.has(item.id)}
+          onToggle={() => onToggleFold(item.id)}
+          onRetrySwitch={onRetrySwitch}
+        />
+      );
     default:
       return null;
   }

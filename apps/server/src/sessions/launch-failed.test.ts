@@ -114,10 +114,15 @@ test("a real RPC LAUNCH_FAILED carries a redacted, useful diagnostic and no sent
   expect(failureMessage(restartError)).not.toContain("\n");
   expect(JSON.stringify(logs.at(-1))).not.toContain(SENTINEL);
 
+  const secondTask = await afterRestore.tasks.create({
+    projectId: null,
+    title: "Failed start check",
+    workspace: { type: "scratch" },
+  });
   let startError: unknown;
   try {
     await afterRestore.sessions.start({
-      taskId: task.id,
+      taskId: secondTask.id,
       kind: "claude",
       size: SIZE,
       profileId: "claude-gateway",

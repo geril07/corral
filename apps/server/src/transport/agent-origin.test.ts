@@ -11,7 +11,12 @@ const server = useServer({ host: "0.0.0.0" });
 const agents = useFakeAgents();
 
 test("agent callback URLs stay on the loopback listener when the client listener is wildcarded", async () => {
-  const { api, task } = await addTask(server, "Loopback callbacks");
+  const { api, project, task } = await addTask(server, "Loopback callbacks");
+  const secondTask = await api.tasks.create({
+    projectId: project.id,
+    title: "Loopback callbacks opencode",
+    workspace: { type: "main-worktree" },
+  });
 
   const claude = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
   const claudeLaunch = (await launchesOf(agents, "claude", 1))[0]!;
@@ -20,7 +25,11 @@ test("agent callback URLs stay on the loopback listener when the client listener
   expect(claudeStatus.pathname).toBe(`/sessions/${claude.id}/status`);
   expect(claudeLaunch.env.CORRAL_MCP_URL).toBe(`${server.agentUrl}/mcp`);
 
-  const opencode = await api.sessions.start({ taskId: task.id, kind: "opencode", size: SIZE });
+  const opencode = await api.sessions.start({
+    taskId: secondTask.id,
+    kind: "opencode",
+    size: SIZE,
+  });
   const opencodeTui = (await tuiLaunchesOf(agents, "opencode", 1))[0]!;
   expect(opencodeTui.env.CORRAL_TUI_IDENTITY_URL).toBe(
     `${server.agentUrl}/sessions/${opencode.id}/tui-identity`,

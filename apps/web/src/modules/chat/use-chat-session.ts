@@ -4,6 +4,7 @@ import type {
   ChatAnswer,
   ChatModelRef,
   ChatRememberedChoice,
+  ChatSwitchTarget,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import type { ChatSendMode, Session } from "@corral/protocol/rpc";
@@ -30,6 +31,10 @@ export interface ChatSessionHandle {
   ) => Promise<void>;
   /** Sets the reasoning level to one from `reasoningLevels`. */
   setReasoning: (level: string) => Promise<void>;
+  /** Switches providers on the next turn (or queues behind a working turn). */
+  switchProvider: (target: ChatSwitchTarget, text: string, mode?: ChatSendMode) => Promise<void>;
+  /** Retries a failed provider-switch cutover without duplicating the handoff wrapper. */
+  retrySwitch: () => Promise<void>;
 }
 
 /**
@@ -125,9 +130,39 @@ export function useChatSession(
     },
     [client, sessionId],
   );
+  const switchProvider = useCallback(
+    async (target: ChatSwitchTarget, text: string, mode?: ChatSendMode) => {
+      if (sessionId === undefined) return;
+      await client.connection.api.chat.switchProvider({
+        sessionId,
+        target,
+        text,
+        ...(mode === undefined ? {} : { mode }),
+      });
+      refresh();
+    },
+    [client, refresh, sessionId],
+  );
+  const retrySwitch = useCallback(async () => {
+    if (sessionId === undefined) return;
+    await client.connection.api.chat.retrySwitch({ sessionId });
+    refresh();
+  }, [client, refresh, sessionId]);
   return store === undefined || sessionId === undefined
     ? undefined
-    : { store, send, cancelQueued, abort, aborting, refresh, respond, setModel, setReasoning };
+    : {
+        store,
+        send,
+        cancelQueued,
+        abort,
+        aborting,
+        refresh,
+        respond,
+        setModel,
+        setReasoning,
+        switchProvider,
+        retrySwitch,
+      };
 }
 
 const NEVER_SUBSCRIBE = () => () => {};

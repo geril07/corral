@@ -1,9 +1,16 @@
+import type {
+  ChatModelRef,
+  ChatProviderSwitch,
+  ChatQueuedMessage,
+  ChatSwitchTarget,
+} from "@corral/protocol/chat";
 import { agentCommand, type AgentKind, type LaunchProfile } from "@corral/protocol/config";
 import type {
   AgentStatus,
   ChatLaunchThinking,
   ChatReloadOutput,
   CreateTerminalInput,
+  LaunchSnapshot,
   Session,
   SessionKind,
   SessionView,
@@ -17,8 +24,11 @@ import type { StatusReport } from "@corral/protocol/status-report";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { AGENTS } from "../agents/agents.ts";
+import { supportsModel } from "../agents/launch-capabilities.ts";
 import { codexMcpArgs } from "../agents/codex.ts";
 import { openCodeServerArgs } from "../agents/opencode.ts";
+import { buildChatHandoff, composeHandoffPrompt } from "../chat/chat-handoff.ts";
+import type { ChatRunHandoffMeta } from "../chat/chat-runs.ts";
 import type { ChatService } from "../chat/chat-service.ts";
 import {
   ChatLaunchError,
@@ -65,6 +75,7 @@ import {
   LaunchViewUnsupportedError,
   SessionNotFoundError,
   ShellPromptError,
+  TaskAgentExistsError,
   TerminalCloseFailedError,
 } from "./errors.ts";
 import { launchDiagnostic, launchFailureReason, redactLaunchError } from "./launch-diagnostics.ts";
@@ -138,6 +149,14 @@ interface Live {
 }
 
 export type StatusReportOutcome = "accepted" | "unknown-session" | "forbidden";
+
+interface PreflightSwitchResult {
+  readonly target: ChatSwitchTarget;
+  readonly profile: LaunchProfile | undefined;
+  readonly launch: LaunchSnapshot | null;
+  readonly privateLaunch: PrivateLaunchSpec;
+  readonly toModel: ChatModelRef | null;
+}
 
 /** What a TUI plugin reports about the route this Corral-managed terminal currently shows. */
 export interface TuiIdentityReport {
@@ -290,6 +309,12 @@ export class SessionService {
     keepFailedLaunch: boolean,
   ): Promise<Session> {
     const task = this.#task(taskId);
+    if (kind !== "shell") {
+      const existingAgent = this.#store.agentSessionForTask(taskId);
+      if (existingAgent !== undefined) {
+        throw new TaskAgentExistsError(taskId, existingAgent.id);
+      }
+    }
     this.#activate(taskId);
     // The requested view, until `#viewFor` resolves it. A task created with a view this build
     // cannot show keeps a stopped session with that view and the launch error (below), rather
@@ -734,6 +759,388 @@ export class SessionService {
     });
   }
 
+  /** Updates the persisted session snapshot when `chat.setModel` changes the model in place. */
+  recordChatModelChange(sessionId: string, model: ChatModelRef): void {
+    const stored = this.#store.get(sessionId);
+    if (stored === undefined || stored.kind === "shell") return;
+    this.#store.updateLaunchModel(sessionId, model.id, model.provider);
+    this.#changes.notify();
+  }
+
+  /**
+   * Switches a structured chat session to another provider/profile on the next message.
+   * Preflights the target before touching the active driver; queues behind a working turn.
+   */
+  switchChatProvider(sessionId: string, target: ChatSwitchTarget, text: string): Promise<string> {
+    return this.#queue.run(async () => {
+      const stored = this.#store.get(sessionId);
+      if (stored === undefined) throw new SessionNotFoundError(sessionId);
+      if (stored.view !== "chat" || stored.kind === "shell") {
+        throw new ChatUnavailableError("this session does not run as chat", "no-driver");
+      }
+      this.#activate(stored.taskId);
+      const preflight = await this.#preflightSwitchTarget(stored, target);
+      if (this.#chat.liveTurn(sessionId) === "working") {
+        return this.#chat.enqueueSwitch(this.chatSubject(sessionId)!, text, target);
+      }
+      return this.#performProviderCutover(stored, preflight, text);
+    });
+  }
+
+  /** Executes a queued provider-switch boundary once the previous turn has settled. */
+  executeQueuedProviderSwitch(sessionId: string, entry: ChatQueuedMessage): Promise<void> {
+    return this.#queue.run(async () => {
+      const stored = this.#store.get(sessionId);
+      if (stored === undefined || stored.view !== "chat" || stored.kind === "shell") return;
+      if (entry.switchTarget === undefined) return;
+      let preflight: PreflightSwitchResult;
+      try {
+        preflight = await this.#preflightSwitchTarget(stored, entry.switchTarget);
+      } catch (error) {
+        const reason = launchFailureReason(error);
+        this.#chat.putTimelineItem(sessionId, {
+          kind: "error",
+          id: `switch-preflight:${newId()}`,
+          text: `Could not switch to ${entry.switchTarget.kind}: ${reason}`,
+        });
+        return;
+      }
+      try {
+        await this.#performProviderCutover(stored, preflight, entry.text);
+      } catch {
+        // Post-cutover failure is already recorded on the `provider-switch` item and failed run.
+      }
+    });
+  }
+
+  /** Retries the most recent failed provider-switch cutover without duplicating the handoff block. */
+  retryChatProviderSwitch(sessionId: string): Promise<string> {
+    return this.#queue.run(async () => {
+      const stored = this.#store.get(sessionId);
+      if (stored === undefined) throw new SessionNotFoundError(sessionId);
+      if (stored.view !== "chat" || stored.kind === "shell") {
+        throw new ChatUnavailableError("this session does not run as chat", "no-driver");
+      }
+      const latestRun = this.#chat.runs.latest(sessionId);
+      const pendingText = latestRun?.handoffMeta?.pendingText;
+      const switchItemId = latestRun?.handoffMeta?.switchItemId;
+      if (
+        latestRun === undefined ||
+        latestRun.status !== "failed" ||
+        pendingText === undefined ||
+        switchItemId === undefined
+      ) {
+        throw new ChatUnavailableError(
+          "there is no failed provider switch to retry",
+          "not-started",
+        );
+      }
+      this.#activate(stored.taskId);
+      const existingItems = this.#chat.allActiveItems(sessionId);
+      const existingSwitch = existingItems.find(
+        (entry): entry is { seq: number; item: ChatProviderSwitch } =>
+          entry.item.id === switchItemId && entry.item.kind === "provider-switch",
+      )?.item;
+      const priorItems = existingItems
+        .filter((entry) => entry.item.id !== switchItemId)
+        .map((entry) => entry.item);
+      const task = this.#tasks.get(stored.taskId);
+      const fromKind = existingSwitch?.fromKind ?? latestRun.kind;
+      const handoff = buildChatHandoff({
+        items: priorItems,
+        fromKind,
+        toKind: latestRun.kind,
+        taskPrompt: task?.prompt ?? null,
+        workspacePath: stored.launchCwd,
+        budgetChars: latestRun.handoffMeta?.budgetChars,
+      });
+
+      const nextAgentSessionId = AGENTS[latestRun.kind].newSessionId();
+      this.#chat.runs.updateAgentSessionId(latestRun.id, nextAgentSessionId);
+      this.#store.setAgentSessionId(sessionId, nextAgentSessionId);
+      const clearedMeta: ChatRunHandoffMeta = {
+        ...handoff.stats,
+        switchItemId,
+      };
+      this.#chat.runs.markActive(latestRun.id, clearedMeta);
+      const updatedStored: StoredSession = { ...stored, agentSessionId: nextAgentSessionId };
+      if (existingSwitch !== undefined) {
+        this.#chat.putTimelineItem(
+          sessionId,
+          {
+            ...existingSwitch,
+            handoff: {
+              includedItems: handoff.stats.includedItems,
+              omittedItems: handoff.stats.omittedItems,
+              truncated: handoff.stats.truncated,
+              charCount: handoff.stats.charCount,
+            },
+            status: "switched",
+            error: undefined,
+          },
+          { runId: latestRun.id },
+        );
+      }
+      return this.#startRunAndDispatchHandoff({
+        stored: updatedStored,
+        runId: latestRun.id,
+        privateLaunch: latestRun.launchSpec,
+        handoffText: handoff.text,
+        handoffStats: handoff.stats,
+        switchItem: existingSwitch ?? {
+          kind: "provider-switch",
+          id: switchItemId,
+          fromKind,
+          fromModel: null,
+          toKind: latestRun.kind,
+          toModel:
+            latestRun.model === null ? null : { provider: latestRun.provider, id: latestRun.model },
+          handoff: {
+            includedItems: handoff.stats.includedItems,
+            omittedItems: handoff.stats.omittedItems,
+            truncated: handoff.stats.truncated,
+            charCount: handoff.stats.charCount,
+          },
+          status: "switched",
+        },
+        userText: pendingText,
+      });
+    });
+  }
+
+  async #preflightSwitchTarget(
+    stored: StoredSession,
+    target: ChatSwitchTarget,
+  ): Promise<PreflightSwitchResult> {
+    if (!this.#chat.hasDriver(target.kind)) {
+      throw new LaunchViewUnsupportedError(target.kind, "chat");
+    }
+    if (!this.#agentEnabled(target.kind)) {
+      throw new AgentDisabledError(target.kind);
+    }
+    const profile =
+      target.profileId === undefined || target.profileId === null
+        ? undefined
+        : this.#profile(target.profileId);
+    const privateLaunch = this.#newLaunchSpec(target.kind, profile);
+    const hasLaunchModelFlag = supportsModel(target.kind);
+    const modelOverride = target.model != null && hasLaunchModelFlag ? target.model.id : undefined;
+    let launch = launchSnapshotFor({
+      kind: target.kind,
+      profile,
+      modelOverride,
+    });
+    if (target.model != null) {
+      const base: LaunchSnapshot = launch ?? {
+        kind: target.kind,
+        profile: null,
+        model: null,
+        provider: null,
+        env: [],
+      };
+      launch = {
+        ...base,
+        model: hasLaunchModelFlag ? target.model.id : base.model,
+        provider: target.model.provider ?? base.provider,
+        expectedModel: target.model,
+      };
+    }
+    if (!(await workspaceExists(stored.launchCwd))) {
+      throw new WorkspaceMissingError(stored.launchCwd, target.kind);
+    }
+    const candidateStored: StoredSession = { ...stored, kind: target.kind, launch };
+    const { env } = this.#launchEnv(candidateStored);
+    if (!isExecutable(privateLaunch.command, env["PATH"])) {
+      throw new AgentNotFoundError(privateLaunch.command);
+    }
+    const toModel: ChatModelRef | null =
+      target.model ??
+      (launch?.model != null ? { provider: launch.provider, id: launch.model } : null);
+    return { target, profile, launch, privateLaunch, toModel };
+  }
+
+  async #performProviderCutover(
+    stored: StoredSession,
+    preflight: {
+      target: ChatSwitchTarget;
+      profile: LaunchProfile | undefined;
+      launch: LaunchSnapshot | null;
+      privateLaunch: PrivateLaunchSpec;
+      toModel: ChatModelRef | null;
+    },
+    userText: string,
+  ): Promise<string> {
+    const sessionId = stored.id;
+    if (stored.kind === "shell") {
+      throw new ChatUnavailableError("a shell session cannot switch providers", "no-driver");
+    }
+    const fromKind = stored.kind;
+    const oldSpec = this.#launchSpec(stored) ?? this.#fallbackLaunchSpec(fromKind);
+    const oldRun = this.#chat.runs.ensureInitialRun({
+      sessionId,
+      kind: fromKind,
+      profileId: stored.launch?.profile?.id ?? null,
+      model: stored.launch?.model ?? null,
+      provider: stored.launch?.provider ?? null,
+      agentSessionId: stored.agentSessionId,
+      launchSpec: oldSpec,
+    });
+    const fromModel: ChatModelRef | null =
+      this.#chat.liveModel(sessionId) ??
+      (oldRun.model !== null ? { provider: oldRun.provider, id: oldRun.model } : null) ??
+      (stored.launch?.model != null
+        ? { provider: stored.launch.provider, id: stored.launch.model }
+        : null);
+
+    const priorItems = this.#chat.allActiveItems(sessionId).map((entry) => entry.item);
+    const task = this.#tasks.get(stored.taskId);
+    const handoff = buildChatHandoff({
+      items: priorItems,
+      fromKind,
+      toKind: preflight.target.kind,
+      taskPrompt: task?.prompt ?? null,
+      workspacePath: stored.launchCwd,
+    });
+
+    // Stop old live driver while preserving any queued messages that came AFTER this switch boundary.
+    await this.#chat.stop(sessionId, { preserveQueue: true });
+    await this.#openCodeServers.release(openCodeOwner("chat", sessionId));
+    this.#chat.runs.markEnded(oldRun.id);
+
+    const newAgentSessionId = AGENTS[preflight.target.kind].newSessionId();
+    const switchItemId = `switch:${newId()}`;
+    const newRun = this.#chat.runs.create({
+      sessionId,
+      kind: preflight.target.kind,
+      profileId: preflight.profile?.id ?? null,
+      model: preflight.toModel?.id ?? null,
+      provider: preflight.toModel?.provider ?? null,
+      agentSessionId: newAgentSessionId,
+      launchSpec: preflight.privateLaunch,
+      status: "active",
+      handoffMeta: {
+        ...handoff.stats,
+        switchItemId,
+      },
+    });
+
+    this.#store.updateProviderSwitch(sessionId, {
+      kind: preflight.target.kind,
+      agentSessionId: newAgentSessionId,
+      launch: preflight.launch,
+      privateLaunch: preflight.privateLaunch,
+    });
+
+    // Clear stale selection from the previous provider and initialize target selection if requested.
+    this.#chat.clearSelection(sessionId);
+    if (preflight.target.model != null) {
+      const hasExplicitThinking =
+        preflight.target.level != null || preflight.target.variant != null;
+      if (hasExplicitThinking || !supportsModel(preflight.target.kind)) {
+        this.#chat.initializeSelection(
+          sessionId,
+          { kind: preflight.target.kind, profileId: preflight.profile?.id ?? null },
+          {
+            model: preflight.target.model,
+            level: preflight.target.level ?? null,
+            ...(preflight.target.variant == null ? {} : { variant: preflight.target.variant }),
+          },
+          hasExplicitThinking,
+        );
+      }
+    }
+
+    const switchItem: ChatProviderSwitch = {
+      kind: "provider-switch",
+      id: switchItemId,
+      fromKind,
+      fromModel,
+      toKind: preflight.target.kind,
+      toModel: preflight.toModel,
+      handoff: {
+        includedItems: handoff.stats.includedItems,
+        omittedItems: handoff.stats.omittedItems,
+        truncated: handoff.stats.truncated,
+        charCount: handoff.stats.charCount,
+      },
+      status: "switched",
+    };
+    this.#chat.putTimelineItem(sessionId, switchItem, { runId: newRun.id });
+
+    const updatedStored: StoredSession = {
+      ...stored,
+      kind: preflight.target.kind,
+      agentSessionId: newAgentSessionId,
+      launch: preflight.launch,
+    };
+
+    return this.#startRunAndDispatchHandoff({
+      stored: updatedStored,
+      runId: newRun.id,
+      privateLaunch: preflight.privateLaunch,
+      handoffText: handoff.text,
+      handoffStats: handoff.stats,
+      switchItem,
+      userText,
+    });
+  }
+
+  async #startRunAndDispatchHandoff(input: {
+    stored: StoredSession;
+    runId: string;
+    privateLaunch: PrivateLaunchSpec;
+    handoffText: string | null;
+    handoffStats: {
+      includedItems: number;
+      omittedItems: number;
+      truncated: boolean;
+      charCount: number;
+      budgetChars: number;
+    };
+    switchItem: ChatProviderSwitch;
+    userText: string;
+  }): Promise<string> {
+    const { stored, runId, privateLaunch, handoffText, handoffStats, switchItem, userText } = input;
+    try {
+      await this.#launch(stored, UNATTACHED_SIZE, "start", null, privateLaunch, runId);
+      this.#store.setState(stored.id, "running");
+      this.#changes.notify();
+      await this.#chat.waitReady(stored.id);
+      const composed = composeHandoffPrompt(handoffText, userText);
+      const subject = this.chatSubject(stored.id)!;
+      const itemId = await this.#chat.send(subject, composed, "prompt");
+      this.#chat.runs.markActive(runId, {
+        ...handoffStats,
+        switchItemId: switchItem.id,
+      });
+      return itemId;
+    } catch (error) {
+      const reason = launchFailureReason(error);
+      this.#tools?.revoke(stored.id);
+      await this.#chat.stop(stored.id).catch(() => undefined);
+      await this.#openCodeServers.release(openCodeOwner("chat", stored.id));
+      this.#chat.runs.markFailed(runId, {
+        ...handoffStats,
+        switchItemId: switchItem.id,
+        pendingText: userText,
+        error: reason,
+      });
+      this.#chat.putTimelineItem(
+        stored.id,
+        {
+          ...switchItem,
+          status: "failed",
+          error: reason,
+        },
+        { runId },
+      );
+      this.#store.setState(stored.id, "stopped");
+      this.#launchErrors.set(stored.id, reason);
+      this.#changes.notify();
+      throw new ChatUnavailableError(reason, "exited");
+    }
+  }
+
   /** An agent's HTTP status report. Only the launch that got the token can report, and only while its process runs. */
   reportStatus(id: string, token: string, report: StatusReport): StatusReportOutcome {
     if (!this.#store.get(id)) return "unknown-session";
@@ -1077,6 +1484,7 @@ export class SessionService {
     how: "start" | "resume",
     prompt: string | null = null,
     privateLaunch?: PrivateLaunchSpec | null,
+    runId?: string | null,
   ): Promise<void> {
     const adapter = stored.kind === "shell" ? undefined : AGENTS[stored.kind];
     // node-pty does not throw for a missing cwd: the child prints `chdir(2) failed` and exits 1.
@@ -1122,6 +1530,7 @@ export class SessionService {
         resumable,
         prompt,
         sensitiveValues,
+        runId,
       );
       return;
     }
@@ -1305,7 +1714,21 @@ export class SessionService {
     resume: boolean,
     prompt: string | null,
     sensitiveValues: readonly string[],
+    explicitRunId?: string | null,
   ): Promise<void> {
+    const activeRun =
+      explicitRunId != null
+        ? this.#chat.runs.get(explicitRunId)
+        : this.#chat.runs.ensureInitialRun({
+            sessionId: stored.id,
+            kind,
+            profileId: stored.launch?.profile?.id ?? null,
+            model: stored.launch?.model ?? null,
+            provider: stored.launch?.provider ?? null,
+            agentSessionId: stored.agentSessionId,
+            launchSpec: spec,
+          });
+    const runId = explicitRunId ?? activeRun?.id ?? null;
     const command = spec.command;
     env["CORRAL_STATUS_URL"] = this.#statusUrl(stored.id);
     env["CORRAL_STATUS_TOKEN"] = statusToken;
@@ -1353,11 +1776,14 @@ export class SessionService {
           : { expectedModel: stored.launch.expectedModel }),
         profileId: stored.launch?.profile?.id ?? null,
         agentSessionId: stored.agentSessionId,
-        // An ACP frontend assigns its own conversation id; the row keeps it so a restart resumes.
+        // An ACP frontend assigns its own conversation id; both the session row and the active
+        // `chat_runs` row keep it so a restart resumes the exact native ACP conversation.
         onAgentSessionId: (agentSessionId) => {
+          if (runId !== null) this.#chat.runs.updateAgentSessionId(runId, agentSessionId);
           if (adoptDiscoveredAgentSessionId(this.#store, stored.id, agentSessionId))
             this.#changes.notify();
         },
+        runId,
         // The decision `#launch` already made for this launch, shared with the terminal leg.
         how: resume ? "resume" : "start",
         prompt,

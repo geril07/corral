@@ -118,11 +118,23 @@ export const ChatQueueStatus = z.enum([
 ]);
 export type ChatQueueStatus = z.infer<typeof ChatQueueStatus>;
 
+/** Target provider/profile/model/thinking choice for a staged provider switch. */
+export const ChatSwitchTarget = z.object({
+  kind: AgentKind,
+  profileId: z.string().min(1).nullable().optional(),
+  model: ChatModelRef.nullable().optional(),
+  level: z.string().min(1).nullable().optional(),
+  variant: ChatVariantChoice.nullable().optional(),
+});
+export type ChatSwitchTarget = z.infer<typeof ChatSwitchTarget>;
+
 export const ChatQueuedMessage = z.object({
   id: ChatItemId,
   text: z.string(),
   /** The selection captured when it was queued; `null` when the agent had reported no model. */
   selection: ChatModelSelection.nullable(),
+  /** Present when this queued entry is a provider-switch boundary that cuts over before dispatching. */
+  switchTarget: ChatSwitchTarget.optional(),
   /**
    * `queued`: the next safe boundary runs it. `sending`: delivery is being attempted.
    * `accepted`: delivery was confirmed, but its turn has not yet settled.
@@ -270,6 +282,26 @@ export const ChatError = z.object({
 });
 export type ChatError = z.infer<typeof ChatError>;
 
+/** A provider switch boundary within a single chat session, carrying handoff statistics. */
+export const ChatProviderSwitch = z.object({
+  kind: z.literal("provider-switch"),
+  id: ChatItemId,
+  fromKind: AgentKind,
+  fromModel: ChatModelRef.nullable(),
+  toKind: AgentKind,
+  toModel: ChatModelRef.nullable(),
+  handoff: z.object({
+    includedItems: z.number().int().nonnegative(),
+    omittedItems: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+    charCount: z.number().int().nonnegative(),
+  }),
+  /** Present when tracking post-cutover failure and inline retry state. */
+  status: z.enum(["switched", "failed"]).optional(),
+  error: z.string().optional(),
+});
+export type ChatProviderSwitch = z.infer<typeof ChatProviderSwitch>;
+
 export const ChatItem = z.discriminatedUnion("kind", [
   ChatUserMessage,
   ChatAssistantMessage,
@@ -278,6 +310,7 @@ export const ChatItem = z.discriminatedUnion("kind", [
   ChatUserRequest,
   ChatNotice,
   ChatError,
+  ChatProviderSwitch,
 ]);
 export type ChatItem = z.infer<typeof ChatItem>;
 

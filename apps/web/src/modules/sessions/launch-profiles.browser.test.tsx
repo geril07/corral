@@ -247,13 +247,17 @@ test("the live picker follows model-specific thinking and refuses another agent"
   await expect.element(message).toHaveFocus();
   await page.getByRole("button", { name: "Model Stub Two" }).click();
   const profile = models.getByRole("radio", { name: /pi work/ });
-  await expect.element(profile).toHaveAttribute("aria-disabled", "true");
-  await profile.hover();
+  await expect.element(profile).not.toHaveAttribute("aria-disabled", "true");
+  await profile.click();
+  await expect.element(models).not.toBeInTheDocument();
   await expect
-    .element(page.getByRole("tooltip"))
-    .toHaveTextContent("Switching agents in a running chat is not supported yet.");
-  await profile.click({ force: true });
-  // The task's one chat stays one session: the dialog changes the model, never launches.
+    .element(page.getByRole("status", { name: "Staged provider switch" }))
+    .toHaveTextContent("Next turn: pi work / stub-1");
+  await page.getByRole("button", { name: "Cancel provider switch" }).click();
+  await expect
+    .element(page.getByRole("status", { name: "Staged provider switch" }))
+    .not.toBeInTheDocument();
+  // The task's one chat stays one session: staging a switch never spawns a second session.
   await vi.waitFor(() => expect(client.sessions.getSnapshot().sessions).toHaveLength(1));
-  // Per-session draft isolation is covered in chat-tab; here the refusal is the claim.
+  await expect.element(message).toHaveValue("Keep the original chat draft");
 });

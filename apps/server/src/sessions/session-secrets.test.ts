@@ -75,6 +75,9 @@ class FakeSessionStore {
   get(id: string): StoredSession | undefined {
     return this.sessions.get(id);
   }
+  agentSessionForTask(taskId: string): StoredSession | undefined {
+    return [...this.sessions.values()].find((s) => s.taskId === taskId && s.kind !== "shell");
+  }
   list(): StoredSession[] {
     return [...this.sessions.values()];
   }

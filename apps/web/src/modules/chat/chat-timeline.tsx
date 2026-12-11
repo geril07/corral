@@ -55,6 +55,8 @@ export interface ChatTimelineProps {
   loadingOlder?: boolean | undefined;
   /** Loads the next older page of persisted items when scrolled near the top. */
   onLoadOlder?: (() => Promise<void> | void) | undefined;
+  /** Retries a failed provider switch inline from its divider. */
+  onRetrySwitch?: (() => Promise<void>) | undefined;
 }
 
 export interface ChatTimelineLocalRow {
@@ -111,6 +113,7 @@ export function ChatTimeline({
   hasOlder = false,
   loadingOlder = false,
   onLoadOlder,
+  onRetrySwitch,
 }: ChatTimelineProps) {
   const rows = useMemo(
     (): TimelineRow[] => [
@@ -479,6 +482,7 @@ export function ChatTimeline({
               waiting={waiting}
               focusedRequest={revealedRequest === requestId ? requestId : undefined}
               actionsFor={actionsFor}
+              onRetrySwitch={onRetrySwitch}
             />
           )}
         </div>
@@ -494,6 +498,7 @@ export function ChatTimeline({
       revealedRequest,
       requestId,
       actionsFor,
+      onRetrySwitch,
     ],
   );
 

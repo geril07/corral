@@ -205,6 +205,10 @@ export function enforceItemBudget(item: ChatItem): ChatItem {
       return enforceToolCallBudget(item);
     case "user-request":
       return enforceUserRequestBudget(item);
+    case "provider-switch":
+      return item.error === undefined
+        ? item
+        : { ...item, error: truncateUtf8(item.error, DEFAULT_ITEM_BUDGET_BYTES) };
     case "user-message":
     case "assistant-message":
     case "reasoning":

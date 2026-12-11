@@ -892,6 +892,11 @@ test("removing a chat session removes its persisted timeline and attachment file
 
 test("the view is validated, and chat refuses a terminal session, a stopped one and an unknown id", async () => {
   const { api, task } = await chatTask();
+  const emptyTask = await api.tasks.create({
+    projectId: task.projectId,
+    title: "View check",
+    workspace: { type: "main-worktree" },
+  });
   await expect(
     api.sessions.start({ taskId: task.id, kind: "shell", view: "chat", size: SIZE }),
   ).rejects.toMatchObject({
@@ -901,7 +906,7 @@ test("the view is validated, and chat refuses a terminal session, a stopped one 
   // A shell and an agent this build has no chat driver for are refused before anything starts.
   await expect(
     api.sessions.start({
-      taskId: task.id,
+      taskId: emptyTask.id,
       kind: "codex",
       view: "chat",
       size: SIZE,
@@ -1134,8 +1139,13 @@ test("a pre-launch pi model and level reach the first prompt, then survive resta
   } finally {
     await resumed.close();
   }
+  const secondTask = await api2.tasks.create({
+    projectId: project.id,
+    title: "Remembered second",
+    workspace: { type: "main-worktree" },
+  });
   const second = await api2.sessions.start({
-    taskId: task.id,
+    taskId: secondTask.id,
     kind: "pi",
     view: "chat",
     size: SIZE,
@@ -1165,8 +1175,13 @@ test("a pre-launch pi model and level reach the first prompt, then survive resta
     join(agents.piRpcHome, "levels.json"),
     JSON.stringify({ "stub-2": ["off", "low"] }),
   );
+  const unavailableTask = await api2.tasks.create({
+    projectId: project.id,
+    title: "Unavailable level",
+    workspace: { type: "main-worktree" },
+  });
   const unavailable = await api2.sessions.start({
-    taskId: task.id,
+    taskId: unavailableTask.id,
     kind: "pi",
     view: "chat",
     size: SIZE,
@@ -1197,8 +1212,13 @@ test("a pre-launch pi model and level reach the first prompt, then survive resta
     await unavailableChat.close();
   }
   await rm(join(agents.piRpcHome, "levels.json"));
+  const restoredTask = await api2.tasks.create({
+    projectId: project.id,
+    title: "Restored level",
+    workspace: { type: "main-worktree" },
+  });
   const restored = await api2.sessions.start({
-    taskId: task.id,
+    taskId: restoredTask.id,
     kind: "pi",
     view: "chat",
     size: SIZE,
@@ -1214,8 +1234,13 @@ test("a pre-launch pi model and level reach the first prompt, then survive resta
     await restoredChat.close();
   }
   await configureProfiles();
+  const otherProfileTask = await api2.tasks.create({
+    projectId: project.id,
+    title: "Other profile",
+    workspace: { type: "main-worktree" },
+  });
   const otherProfile = await api2.sessions.start({
-    taskId: task.id,
+    taskId: otherProfileTask.id,
     kind: "pi",
     view: "chat",
     size: SIZE,
@@ -2571,10 +2596,16 @@ test("a level the driver silently clamps is reported as not applied, not as a su
 
 test("a thinking level is remembered per agent, profile and model, and an unavailable one is not applied", async () => {
   await configureProfiles();
-  const { api, task } = await addTask(server, "Memory", "main-worktree");
+  const { api, project, task } = await addTask(server, "Memory", "main-worktree");
+  let taskIndex = 0;
   const openChat = async (profileId: string) => {
+    const nextTask = await api.tasks.create({
+      projectId: project.id,
+      title: `Memory ${++taskIndex}`,
+      workspace: { type: "main-worktree" },
+    });
     const session = await api.sessions.start({
-      taskId: task.id,
+      taskId: nextTask.id,
       kind: "pi",
       view: "chat",
       profileId,
@@ -3183,8 +3214,13 @@ test("chat.reload with no external change refreshes the driver and reports uncha
 
 test("chat.reload refuses a shell and a terminal-view session", async () => {
   const { api, task } = await chatTask("Reload boundary");
+  const terminalTask = await api.tasks.create({
+    projectId: task.projectId,
+    title: "Reload terminal",
+    workspace: { type: "main-worktree" },
+  });
   const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  const terminal = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
+  const terminal = await api.sessions.start({ taskId: terminalTask.id, kind: "pi", size: SIZE });
   for (const session of [shell, terminal]) {
     await expect(api.chat.reload({ sessionId: session.id })).rejects.toMatchObject({
       code: "CHAT_UNAVAILABLE",

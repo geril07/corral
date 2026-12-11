@@ -1,10 +1,14 @@
 import type {
   ChatAnswer,
   ChatDriverCapabilities,
+  ChatItem,
   ChatModelRef,
   ChatModelSelection,
+  ChatQueuedMessage,
   ChatRememberedChoice,
+  ChatSequencedItem,
   ChatStreamMessage,
+  ChatSwitchTarget,
   ChatTurnState,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
@@ -32,10 +36,12 @@ import {
   type ChatSubject,
 } from "./chat-errors.ts";
 import { reconcileNativeHistory } from "./chat-reconcile.ts";
+import { MemoryChatRunStore, type ChatRunStore } from "./chat-runs.ts";
 import { ChatSelectionManager } from "./chat-selection.ts";
 import {
   MemoryChatTimelineStore,
   type ChatHistoryQuery,
+  type ChatItemWriteMeta,
   type ChatTimelineStore,
 } from "./chat-timeline-store.ts";
 import { ChatTimeline } from "./timeline.ts";
@@ -79,10 +85,19 @@ export interface ChatServiceOptions {
    */
   timelines?: ChatTimelineStore;
   /**
+   * Durable storage for per-provider runs inside a chat session (`chat_runs`). Production passes
+   * `SqliteChatRunStore`; bare tests default to `MemoryChatRunStore`.
+   */
+  runs?: ChatRunStore;
+  /**
    * A chat frontend put an item that may have changed its workspace: a tool call. The changes read
    * model recomputes that session's task from it; the server wires this to `ChangesService`.
    */
   onWorkspaceChange?: (sessionId: string) => void;
+  /** Invoked after `chat.setModel` updates the session's model so the session projection stays in sync. */
+  onModelChanged?: (sessionId: string, model: ChatModelRef) => void;
+  /** Invoked when a queued provider-switch entry reaches the head of `chat_queue`. */
+  onProviderSwitch?: (sessionId: string, entry: ChatQueuedMessage) => void | Promise<void>;
 }
 
 /**
@@ -117,15 +132,21 @@ export class ChatService {
   readonly #timeouts: ChatTimeouts;
   readonly #writerWaitMs: number;
   readonly #timelines: ChatTimelineStore;
+  readonly #runs: ChatRunStore;
+  readonly #choices: ChatChoiceStore;
   readonly #selections: ChatSelectionManager;
   readonly #turns: TurnQueue;
   readonly #onWorkspaceChange: ((sessionId: string) => void) | undefined;
+  #onModelChanged: ((sessionId: string, model: ChatModelRef) => void) | undefined;
+  readonly #preserveQueueOnStop = new Set<string>();
 
   constructor(options: ChatServiceOptions) {
     this.#chatDir = `${options.dataDir}/chat`;
     this.#registry = options.drivers ?? CHAT_DRIVER_REGISTRY;
     const choices = options.choices ?? new MemoryChatChoices();
+    this.#choices = choices;
     this.#timelines = options.timelines ?? new MemoryChatTimelineStore();
+    this.#runs = options.runs ?? new MemoryChatRunStore();
     this.#timeouts = {
       dialogTimeoutMs: options.timeouts?.dialogTimeoutMs ?? DIALOG_TIMEOUT_MS,
       readyTimeoutMs: options.timeouts?.readyTimeoutMs ?? READY_TIMEOUT_MS,
@@ -133,6 +154,7 @@ export class ChatService {
     };
     this.#writerWaitMs = options.timeouts?.writerWaitMs ?? 3000;
     this.#onWorkspaceChange = options.onWorkspaceChange;
+    this.#onModelChanged = options.onModelChanged;
     this.#selections = new ChatSelectionManager(choices);
     this.#turns = new TurnQueue({
       choices,
@@ -140,7 +162,24 @@ export class ChatService {
       boundaryWaitMs: options.timeouts?.boundaryWaitMs ?? BOUNDARY_WAIT_MS,
       serialize: (sessionId, driver, job) => this.#serialize(sessionId, driver, job),
       isCurrentDriver: (sessionId, driver) => this.#drivers.get(sessionId) === driver,
+      ...(options.onProviderSwitch === undefined
+        ? {}
+        : { onProviderSwitch: options.onProviderSwitch }),
     });
+  }
+
+  get runs(): ChatRunStore {
+    return this.#runs;
+  }
+
+  setModelChangedHandler(handler: (sessionId: string, model: ChatModelRef) => void): void {
+    this.#onModelChanged = handler;
+  }
+
+  setProviderSwitchHandler(
+    handler: (sessionId: string, entry: ChatQueuedMessage) => void | Promise<void>,
+  ): void {
+    this.#turns.setProviderSwitchHandler(handler);
   }
 
   /** What `chat.capabilities` answers: one declared capability record per driver in this build. */
@@ -170,6 +209,11 @@ export class ChatService {
 
   cancelInitialSelection(sessionId: string): void {
     this.#selections.cancelInitialSelection(sessionId);
+  }
+
+  clearSelection(sessionId: string): void {
+    this.#selections.cancelInitialSelection(sessionId);
+    this.#choices.clearSelection(sessionId);
   }
 
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {
@@ -236,6 +280,7 @@ export class ChatService {
       startAt,
       epoch: scope.epoch,
       scopeId: scope.id,
+      runId: request.runId ?? this.#runs.active(sessionId)?.id ?? null,
       store: this.#timelines,
     });
     // The changes read model listens here rather than on a repository watcher: a tool call is the
@@ -251,7 +296,8 @@ export class ChatService {
     const exit = (reason: string | null) => {
       if (this.#drivers.get(sessionId) === driver) this.#drivers.delete(sessionId);
       this.#selections.cancelInitialSelection(sessionId);
-      this.#turns.detach(sessionId, driver);
+      const preserveQueue = this.#preserveQueueOnStop.delete(sessionId);
+      this.#turns.detach(sessionId, driver, { preserveQueue });
       timeline.close();
       this.#minSequenceStart.set(
         sessionId,
@@ -331,11 +377,16 @@ export class ChatService {
    * a child); resolves once the frontend is gone. A launch still in flight is awaited first, so a
    * stop cannot return while a child is being spawned.
    */
-  async stop(sessionId: string): Promise<void> {
+  async stop(sessionId: string, options?: { preserveQueue?: boolean }): Promise<void> {
     await this.#launching.get(sessionId)?.catch(() => undefined);
     const driver = this.#drivers.get(sessionId);
     if (driver === undefined) return;
-    await driver.stop();
+    if (options?.preserveQueue === true) this.#preserveQueueOnStop.add(sessionId);
+    try {
+      await driver.stop();
+    } finally {
+      this.#preserveQueueOnStop.delete(sessionId);
+    }
   }
 
   /**
@@ -361,6 +412,38 @@ export class ChatService {
     return driver === undefined || driver.closed ? null : driver.state.turn;
   }
 
+  /** The live frontend's confirmed model, or `null` when unavailable. */
+  liveModel(sessionId: string): ChatModelRef | null {
+    const driver = this.#drivers.get(sessionId);
+    if (driver === undefined || driver.closed || driver.state.model === null) return null;
+    return { provider: driver.state.model.provider, id: driver.state.model.id };
+  }
+
+  /** All active root-scope items across all runs, flushing any live streaming deltas first. */
+  allActiveItems(sessionId: string): ChatSequencedItem[] {
+    const live = this.#drivers.get(sessionId);
+    if (live !== undefined && !live.closed) live.timeline.flush();
+    return this.#timelines.allActiveItems(sessionId);
+  }
+
+  /** Persists an item (e.g. a `provider-switch` divider) into the live timeline or directly into SQLite. */
+  putTimelineItem(sessionId: string, item: ChatItem, meta?: ChatItemWriteMeta): void {
+    const live = this.#drivers.get(sessionId);
+    if (live !== undefined && !live.closed) {
+      live.timeline.put(item, meta);
+      return;
+    }
+    const scope = this.#timelines.getOrCreateRootScope(sessionId);
+    this.#timelines.putItem(scope.id, item, meta);
+  }
+
+  /** Queues a provider-switch boundary behind an active turn. */
+  enqueueSwitch(subject: ChatSubject, text: string, target: ChatSwitchTarget): Promise<string> {
+    return this.#mutate(subject, async (driver) =>
+      this.#turns.enqueueSwitch(subject.sessionId, driver, text, target),
+    );
+  }
+
   /**
    * `chat.reload`: compares the reopened driver's native history with the active segment and
    * appends only turns after the matched prefix through the live timeline. A divergence or an
@@ -372,8 +455,7 @@ export class ChatService {
     if (driver.readHistory === undefined) return { status: "reloaded-no-history" };
     const native = await driver.readHistory();
     if (native === null) return { status: "reloaded-no-history" };
-    // The active segment is a run's own rows; until #405 records run ids they are all NULL.
-    const runId: string | null = null;
+    const runId = this.#runs.active(subject.sessionId)?.id ?? null;
     const stored = this.#timelines.activeSegment(subject.sessionId, runId);
     const result = reconcileNativeHistory(stored, native);
     if (result.status === "diverged") return result;
@@ -531,6 +613,11 @@ export class ChatService {
         variant,
         expectedMemory,
       );
+      const activeRun = this.#runs.active(subject.sessionId);
+      if (activeRun !== undefined) {
+        this.#runs.updateModel(activeRun.id, model.id, model.provider);
+      }
+      this.#onModelChanged?.(subject.sessionId, model);
     });
   }
 

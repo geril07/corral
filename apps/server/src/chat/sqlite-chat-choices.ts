@@ -8,6 +8,7 @@ import type {
 } from "@corral/protocol/chat";
 import {
   ChatModelSelection as SelectionSchema,
+  ChatSwitchTarget as SwitchTargetSchema,
   ChatVariantChoice as VariantSchema,
 } from "@corral/protocol/chat";
 import { modelKey, modelScopeKey } from "@corral/protocol/models";
@@ -66,6 +67,10 @@ export class SqliteChatChoices implements ChatChoiceStore {
       .run(sessionId, JSON.stringify(selection), Date.now());
   }
 
+  clearSelection(sessionId: string): void {
+    this.#db.prepare("DELETE FROM chat_session_selections WHERE session_id = ?").run(sessionId);
+  }
+
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {
     const row = this.#db
       .prepare(
@@ -117,7 +122,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
   queue(sessionId: string): ChatQueuedMessage[] {
     const rows = this.#db
       .prepare(
-        "SELECT id, text, selection, status FROM chat_queue WHERE session_id = ? ORDER BY rowid",
+        "SELECT id, text, selection, switch_target, status FROM chat_queue WHERE session_id = ? ORDER BY rowid",
       )
       .all(sessionId);
     return rows.flatMap((row): ChatQueuedMessage[] => {
@@ -129,28 +134,41 @@ export class SqliteChatChoices implements ChatChoiceStore {
         typeof row["selection"] === "string"
           ? parseJson(row["selection"], (value) => SelectionSchema.safeParse(value))
           : null;
+      const switchTarget =
+        typeof row["switch_target"] === "string"
+          ? parseJson(row["switch_target"], (value) => SwitchTargetSchema.safeParse(value))
+          : null;
       // An unreadable row is still a message the user wrote: keep its text visible rather than
       // dropping it. Its captured choice is not a choice any more, so a runnable row becomes one
       // the server will never send by itself instead of letting the turn run on the current model.
-      const status =
-        selection === null && typeof row["selection"] === "string" && stored === "queued"
-          ? "undelivered"
-          : stored;
-      return [{ id, text, selection, status }];
+      const unreadable =
+        (selection === null && typeof row["selection"] === "string") ||
+        (switchTarget === null && typeof row["switch_target"] === "string");
+      const status = unreadable && stored === "queued" ? "undelivered" : stored;
+      return [
+        {
+          id,
+          text,
+          selection,
+          ...(switchTarget !== null ? { switchTarget } : {}),
+          status,
+        },
+      ];
     });
   }
 
   enqueue(sessionId: string, message: ChatQueuedMessage): void {
     this.#db
       .prepare(
-        `INSERT INTO chat_queue (id, session_id, text, selection, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO chat_queue (id, session_id, text, selection, switch_target, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         message.id,
         sessionId,
         message.text,
         message.selection === null ? null : JSON.stringify(message.selection),
+        message.switchTarget === undefined ? null : JSON.stringify(message.switchTarget),
         message.status,
         Date.now(),
       );
@@ -163,14 +181,15 @@ export class SqliteChatChoices implements ChatChoiceStore {
   enqueueFirst(sessionId: string, message: ChatQueuedMessage): void {
     this.#db
       .prepare(
-        `INSERT INTO chat_queue (rowid, id, session_id, text, selection, status, created_at)
-         VALUES ((SELECT COALESCE(MIN(rowid), 1) - 1 FROM chat_queue), ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO chat_queue (rowid, id, session_id, text, selection, switch_target, status, created_at)
+         VALUES ((SELECT COALESCE(MIN(rowid), 1) - 1 FROM chat_queue), ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         message.id,
         sessionId,
         message.text,
         message.selection === null ? null : JSON.stringify(message.selection),
+        message.switchTarget === undefined ? null : JSON.stringify(message.switchTarget),
         message.status,
         Date.now(),
       );

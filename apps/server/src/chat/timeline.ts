@@ -48,6 +48,8 @@ export interface ChatTimelineOptions {
   startAt?: number | undefined;
   epoch?: string | undefined;
   scopeId?: number | undefined;
+  /** Active `chat_runs.id` stamped onto every item written through this timeline by default. */
+  runId?: string | null | undefined;
   store?: ChatTimelineStore | undefined;
   hotTailLimit?: number | undefined;
   snapshotTailLimit?: number | undefined;
@@ -65,6 +67,7 @@ export class ChatTimeline {
   readonly #startAt: number;
   readonly #epoch: string;
   readonly #scopeId: number | undefined;
+  readonly #runId: string | null;
   readonly #store: ChatTimelineStore | undefined;
   readonly #hotTailLimit: number;
   readonly #snapshotTailLimit: number;
@@ -97,6 +100,7 @@ export class ChatTimeline {
     this.#sequence = startAt;
     this.#epoch = options.epoch ?? randomUUID();
     this.#scopeId = options.scopeId;
+    this.#runId = options.runId ?? null;
     this.#store = options.store;
     this.#hotTailLimit = Math.max(1, options.hotTailLimit ?? HOT_TAIL_LIMIT);
     this.#snapshotTailLimit = Math.max(1, options.snapshotTailLimit ?? SNAPSHOT_TAIL_LIMIT);
@@ -180,7 +184,9 @@ export class ChatTimeline {
 
     if (this.#store !== undefined && this.#scopeId !== undefined) {
       this.#dirtyIds.delete(budgeted.id);
-      const written = this.#store.putItem(this.#scopeId, budgeted, meta);
+      const effectiveMeta: ChatItemWriteMeta =
+        meta?.runId !== undefined ? meta : { ...meta, runId: this.#runId };
+      const written = this.#store.putItem(this.#scopeId, budgeted, effectiveMeta);
       seq = written.seq;
       storedItem = written.item;
     } else {

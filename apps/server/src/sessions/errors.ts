@@ -15,6 +15,19 @@ export class AlreadyRunningError extends Error {
   }
 }
 
+/** A task owns at most one main agent session alongside any number of plain shells. */
+export class TaskAgentExistsError extends Error {
+  readonly taskId: string;
+  readonly sessionId: string;
+  constructor(taskId: string, sessionId: string) {
+    super(
+      "this task already has a main agent session; switch providers in place or start a new task",
+    );
+    this.taskId = taskId;
+    this.sessionId = sessionId;
+  }
+}
+
 export class AgentNotFoundError extends Error {
   readonly command: string;
   constructor(command: string) {

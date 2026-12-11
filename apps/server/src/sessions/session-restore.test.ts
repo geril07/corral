@@ -19,11 +19,20 @@ test(
   "after a server restart, running sessions start again — agents resumed by id, a shell fresh — and stopped ones stay stopped",
   async () => {
     vi.stubEnv("SHELL", "/bin/sh");
-    const { api, task } = await addTask(server, "Survivors");
-    const start = (kind: "shell" | "claude" | "codex" | "pi" | "opencode") =>
-      api.sessions.start({ taskId: task.id, kind, size: SIZE });
-    const shell = await start("shell");
-    const claude = await start("claude");
+    const { api, project, task } = await addTask(server, "Survivors");
+    const newTask = (title: string) =>
+      api.tasks.create({ projectId: project.id, title, workspace: { type: "main-worktree" } });
+    const start = async (
+      kind: "shell" | "claude" | "codex" | "pi" | "opencode",
+      targetId?: string,
+    ) =>
+      api.sessions.start({
+        taskId: targetId ?? (await newTask(`Survivor ${kind}`)).id,
+        kind,
+        size: SIZE,
+      });
+    const shell = await start("shell", task.id);
+    const claude = await start("claude", task.id);
     // Resuming needs a conversation, which Claude Code only has after the first prompt.
     const claudeClient = await server.attach(claude.terminalId!);
     await claudeClient.waitForScreen("fake claude ready");
@@ -72,7 +81,7 @@ test(
     expect(
       terminals.map((terminal) => [terminal.id, terminal.sessionId, terminal.taskId, terminal.cwd]),
     ).toEqual(
-      running.map((session) => [session.terminalId, session.id, task.id, task.workspacePath]),
+      running.map((session) => [session.terminalId, session.id, session.taskId, session.launchCwd]),
     );
     expect(restored.find((session) => session.id === stopped.id)?.terminalId).toBeNull();
     expect(terminals[0]!.command).toBe("/bin/sh");
@@ -166,9 +175,14 @@ test("a Codex rollout written just before the server stops is not lost", async (
 });
 
 test("a session that cannot start on restore becomes stopped, the others still start, and the server comes up", async () => {
-  const { api, task } = await addTask(server, "Half");
+  const { api, project, task } = await addTask(server, "Half");
+  const second = await api.tasks.create({
+    projectId: project.id,
+    title: "Half pi",
+    workspace: { type: "main-worktree" },
+  });
   const claude = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
-  const pi = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
+  const pi = await api.sessions.start({ taskId: second.id, kind: "pi", size: SIZE });
   await launchesOf(agents, "pi", 1);
   // `claude` disappears from PATH; `pi` stays.
   const bin = await mkdtemp(join(tmpdir(), "corral-partial-path-"));

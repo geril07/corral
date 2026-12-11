@@ -40,6 +40,7 @@ import { ChatService } from "../chat/chat-service.ts";
 import type { ChatDriverRegistry, ChatTimeouts } from "../chat/chat-driver.ts";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
 import { SqliteChatChoices } from "../chat/sqlite-chat-choices.ts";
+import { SqliteChatRunStore } from "../chat/chat-runs.ts";
 import { SqliteChatTimelineStore } from "../chat/chat-timeline-store.ts";
 import { ChangesService } from "../changes/changes-service.ts";
 import { PullRequestStore } from "../changes/pull-request-store.ts";
@@ -206,6 +207,7 @@ export function startServer(options: {
     // and are not part of the immutable launch snapshot.
     choices: new SqliteChatChoices(database),
     timelines: new SqliteChatTimelineStore(database, dataDir),
+    runs: new SqliteChatRunStore(database),
     ...(options.chat === undefined ? {} : { timeouts: chatTimeouts }),
     ...(chatDrivers === undefined ? {} : { drivers: chatDrivers }),
     onWorkspaceChange: (sessionId) => changes.workspaceChanged(sessionId),
@@ -281,6 +283,12 @@ export function startServer(options: {
     },
     tools: sessionTools,
   });
+  chat.setModelChangedHandler((sessionId, model) =>
+    sessions.recordChatModelChange(sessionId, model),
+  );
+  chat.setProviderSwitchHandler((sessionId, entry) =>
+    sessions.executeQueuedProviderSwitch(sessionId, entry),
+  );
   const tasks = new TaskService({
     dataDir,
     store: taskStore,
