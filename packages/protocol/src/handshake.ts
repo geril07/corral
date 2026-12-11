@@ -21,8 +21,10 @@ import { z } from "zod";
  * and the authenticated attachment HTTP routes: an older peer cannot decode or address them.
  * 41 adds `chat.stageSwitch`, `stagedSwitch` on the chat state, and a complete `ChatTurnChoice`
  * on staged targets and queued messages; an older server has no stage procedure.
+ * 42 adds `attachmentIds` on `tasks.create` and the staged upload query: an older server's strict
+ * create input rejects the field.
  */
-export const PROTOCOL_VERSION = 41;
+export const PROTOCOL_VERSION = 42;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

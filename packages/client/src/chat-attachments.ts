@@ -7,6 +7,8 @@ import { isTicketServerTarget, type ClientServerTarget } from "./auth-client.ts"
 export interface ChatAttachmentClient {
   /** Uploads `file` to `sessionId`; the returned ref is what `chat.send` names. */
   upload(sessionId: string, file: File): Promise<ChatAttachmentRef>;
+  /** Uploads `file` before a session exists; `draftId` is the staging token. */
+  uploadDraft(draftId: string, file: File): Promise<ChatAttachmentRef>;
   /** Fetches an uploaded image as an object URL the caller must revoke. */
   preview(sessionId: string, attachment: ChatAttachmentRef): Promise<string>;
 }
@@ -33,18 +35,13 @@ export function createChatAttachmentClient(
       const url = new URL(CHAT_ATTACHMENTS_PATH, origin);
       url.searchParams.set("sessionId", sessionId);
       url.searchParams.set("filename", file.name);
-      const response = await request(url.toString(), {
-        method: "POST",
-        headers: {
-          ...headers,
-          "content-type": file.type.length > 0 ? file.type : "application/octet-stream",
-        },
-        body: file,
-        credentials: "same-origin",
-      });
-      if (!response.ok) throw attachmentFailure(response, "upload");
-      const body: unknown = await response.json();
-      return ChatAttachmentRef.parse(readAttachment(body));
+      return postAttachment(url, file, request, headers);
+    },
+    async uploadDraft(draftId, file) {
+      const url = new URL(CHAT_ATTACHMENTS_PATH, origin);
+      url.searchParams.set("draftId", draftId);
+      url.searchParams.set("filename", file.name);
+      return postAttachment(url, file, request, headers);
     },
     async preview(sessionId, attachment) {
       const url = new URL(chatAttachmentDownloadPath(attachment.id), origin);
@@ -58,6 +55,27 @@ export function createChatAttachmentClient(
       return URL.createObjectURL(await response.blob());
     },
   };
+}
+
+/** A client endpoint is a WebSocket URL; HTTP routes live on the same host and port. */
+async function postAttachment(
+  url: URL,
+  file: File,
+  request: typeof fetch,
+  headers: Record<string, string>,
+): Promise<ChatAttachmentRef> {
+  const response = await request(url.toString(), {
+    method: "POST",
+    headers: {
+      ...headers,
+      "content-type": file.type.length > 0 ? file.type : "application/octet-stream",
+    },
+    body: file,
+    credentials: "same-origin",
+  });
+  if (!response.ok) throw attachmentFailure(response, "upload");
+  const body: unknown = await response.json();
+  return ChatAttachmentRef.parse(readAttachment(body));
 }
 
 /** A client endpoint is a WebSocket URL; HTTP routes live on the same host and port. */

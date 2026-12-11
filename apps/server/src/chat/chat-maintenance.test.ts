@@ -74,6 +74,20 @@ function insertAttachment(db: DatabaseSync, id: string, relPath: string): void {
   ).run(id, relPath, relPath);
 }
 
+function insertStaged(
+  db: DatabaseSync,
+  id: string,
+  relPath: string,
+  createdAt: number,
+  claimedSessionId: string | null = null,
+): void {
+  db.prepare(
+    `INSERT INTO chat_attachment_staging
+       (id, draft_id, owner_id, mime_type, filename, byte_size, sha256, rel_path, created_at, claimed_session_id)
+     VALUES (?, 'draft-1', 'owner', 'image/png', NULL, 1, ?, ?, ?, ?)`,
+  ).run(id, relPath, relPath, createdAt, claimedSessionId);
+}
+
 function userMessage(id: string, text: string): ChatItem {
   return { kind: "user-message", id, text };
 }
@@ -125,6 +139,37 @@ test("the orphan sweep deletes only unreferenced files older than the grace wind
   expect(existsSync(nested)).toBe(false);
   expect(lstatSync(escape).isSymbolicLink()).toBe(true);
   expect(existsSync(outside)).toBe(true);
+});
+
+test("an unclaimed staged upload expires but a claimed one stays referenced", () => {
+  const db = openDb();
+  seedSession(db);
+  const old = NOW - 2 * DAY;
+
+  const abandoned = writeAttachment("blobs/staged-abandoned", old);
+  insertStaged(db, "staged-abandoned", "blobs/staged-abandoned", old);
+  const fresh = writeAttachment("blobs/staged-fresh", NOW - 1000);
+  insertStaged(db, "staged-fresh", "blobs/staged-fresh", NOW - 1000);
+  const claimed = writeAttachment("blobs/staged-claimed", old);
+  insertStaged(db, "staged-claimed", "blobs/staged-claimed", old, "sess-1");
+
+  const maintenance = new ChatMaintenance({
+    dataDir,
+    db,
+    orphanGraceMs: HOUR,
+    stagedRetentionMs: DAY,
+    now: () => NOW,
+  });
+  const stats = maintenance.run();
+
+  expect(stats.purgedStagedUploads).toBe(1);
+  expect(stats.deletedOrphanFiles).toBe(1);
+  expect(existsSync(abandoned)).toBe(false);
+  expect(existsSync(fresh)).toBe(true);
+  expect(existsSync(claimed)).toBe(true);
+  expect(db.prepare("SELECT COUNT(*) AS count FROM chat_attachment_staging").get()?.["count"]).toBe(
+    2,
+  );
 });
 
 test("the orphan sweep is a no-op when the attachments directory is absent", () => {
@@ -269,6 +314,7 @@ test("startup and scheduled passes run behind live writes and stop at close", as
   expect(maintenance.run()).toEqual({
     deletedOrphanFiles: 0,
     purgedRetiredItems: 0,
+    purgedStagedUploads: 0,
     checkpointed: false,
     optimized: false,
   });
