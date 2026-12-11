@@ -21,7 +21,7 @@ describe("protocol version in the URL", () => {
   });
 
   test("the integrated contract has a version distinct from both branches", () => {
-    expect(PROTOCOL_VERSION).toBe(32);
+    expect(PROTOCOL_VERSION).toBe(33);
     for (const version of [23, 26, 27, 29])
       expect(checkProtocolVersion(new URL(`ws://h/rpc?protocol=${version}`))).toEqual({
         serverProtocolVersion: PROTOCOL_VERSION,

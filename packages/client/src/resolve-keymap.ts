@@ -13,6 +13,7 @@ import {
 export const ACTION_IDS = [
   "new-terminal",
   "restart-session",
+  "reload-session",
   "rename-session",
   "next-session",
   "previous-session",
@@ -59,6 +60,7 @@ export const DEFAULT_PREFIX = "alt+a";
 export const DEFAULT_BINDINGS: Readonly<Record<ActionId, string>> = {
   "new-terminal": "c",
   "restart-session": "r",
+  "reload-session": "l",
   "rename-session": "shift+r",
   "next-session": "n",
   "previous-session": "p",

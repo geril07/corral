@@ -5,9 +5,15 @@ import type {
   ChatModelSelection,
   ChatRememberedChoice,
   ChatStreamMessage,
+  ChatTurnState,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
-import { AgentKind, type ChatHistoryOutput, type ChatSendMode } from "@corral/protocol/rpc";
+import {
+  AgentKind,
+  type ChatHistoryOutput,
+  type ChatReloadOutput,
+  type ChatSendMode,
+} from "@corral/protocol/rpc";
 import { CHAT_DRIVER_REGISTRY } from "./chat-drivers.ts";
 import { MemoryChatChoices, type ChatChoiceScope, type ChatChoiceStore } from "./chat-choices.ts";
 import type {
@@ -20,10 +26,12 @@ import type {
 } from "./chat-driver.ts";
 import {
   ChatLaunchError,
+  ChatTurnActiveError,
   ChatUnavailableError,
   messageOf,
   type ChatSubject,
 } from "./chat-errors.ts";
+import { reconcileNativeHistory } from "./chat-reconcile.ts";
 import { ChatSelectionManager } from "./chat-selection.ts";
 import {
   MemoryChatTimelineStore,
@@ -342,6 +350,43 @@ export class ChatService {
   hasLiveFrontend(sessionId: string): boolean {
     const driver = this.#drivers.get(sessionId);
     return driver !== undefined && !driver.closed;
+  }
+
+  /** The live frontend's turn, or `null` when this session has no resident frontend. */
+  liveTurn(sessionId: string): ChatTurnState | null {
+    const driver = this.#drivers.get(sessionId);
+    return driver === undefined || driver.closed ? null : driver.state.turn;
+  }
+
+  /**
+   * `chat.reload`: compares the reopened driver's native history with the active segment and
+   * appends only turns after the matched prefix through the live timeline. A divergence or an
+   * unreadable transcript writes nothing.
+   */
+  async reload(subject: ChatSubject): Promise<ChatReloadOutput> {
+    const driver = this.#frontend(subject);
+    if (driver.state.turn === "working") throw new ChatTurnActiveError();
+    if (driver.readHistory === undefined) return { status: "reloaded-no-history" };
+    const native = await driver.readHistory();
+    if (native === null) return { status: "reloaded-no-history" };
+    // The active segment is a run's own rows; until #405 records run ids they are all NULL.
+    const runId: string | null = null;
+    const stored = this.#timelines.activeSegment(subject.sessionId, runId);
+    const result = reconcileNativeHistory(stored, native);
+    if (result.status === "diverged") return result;
+    if (result.status === "unchanged") return { status: "unchanged", addedCount: 0 };
+    const existing = new Set(stored.map((entry) => entry.item.id));
+    let addedCount = 0;
+    for (const entry of result.items) {
+      // An item id already in the segment would replace a saved row instead of extending it.
+      if (existing.has(entry.item.id)) continue;
+      driver.timeline.put(entry.item, { runId, nativeId: entry.nativeId });
+      existing.add(entry.item.id);
+      addedCount += 1;
+    }
+    return addedCount === 0
+      ? { status: "unchanged", addedCount: 0 }
+      : { status: "appended", addedCount };
   }
 
   /** Waits for a live chat frontend's initial preparation (state/models/history) to finish. */

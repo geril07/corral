@@ -35,6 +35,7 @@ import type {
   ChatTimeouts,
 } from "./chat-driver.ts";
 import { ClaudeProjection, type ClaudeAction } from "./claude-projection.ts";
+import { readNativeHistory, type ChatNativeHistory } from "./chat-reconcile.ts";
 import type { ChatTimeline } from "./timeline.ts";
 
 /** What Claude's chat frontend is started with: the resolved launch and the deadlines. */
@@ -157,6 +158,30 @@ export class ClaudeDriver implements ChatDriver {
 
   whenReady(): Promise<void> {
     return this.#ready.promise;
+  }
+
+  /** The native transcript as prompt turns; its message uuids are the stable prompt ids. */
+  async readHistory(): Promise<ChatNativeHistory | null> {
+    const id = this.#request.agentSessionId;
+    if (this.#closed || id === null) return null;
+    await this.#ready.promise.catch(() => undefined);
+    if (this.#closed) return null;
+    let messages: SessionMessage[];
+    try {
+      messages = await this.#sdk.getSessionMessages(id);
+    } catch {
+      return null;
+    }
+    if (this.#closed) return null;
+    return readNativeHistory(
+      (timeline) => {
+        new ClaudeProjection(timeline, {
+          now: () => Date.now(),
+          dialogTimeoutMs: this.#request.dialogTimeoutMs,
+        }).loadHistory(messages);
+      },
+      (item) => item.id,
+    );
   }
 
   /** Starts the SDK and its consumer. Never throws: a refusal is `onExit` with its sentence. */

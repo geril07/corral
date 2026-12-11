@@ -291,6 +291,17 @@ function userMessages(journal: Record<string, unknown>[]): unknown[] {
     .map((message) => message["content"]);
 }
 
+function piJournalPath(agentSessionId: string): string {
+  return join(agents.piRpcHome, `${agentSessionId.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
+}
+
+async function writeJournal(
+  agentSessionId: string,
+  journal: Record<string, unknown>[],
+): Promise<void> {
+  await writeFile(piJournalPath(agentSessionId), JSON.stringify(journal));
+}
+
 /** The status a session had when it last changed, from `sessions.watch`. */
 async function waitForStatus(
   api: Api,
@@ -3021,4 +3032,155 @@ test("cold open via chat.history spawns no provider, and chat.send auto-resumes 
       .map((e) => e.item)
       .filter((item) => item.kind === "user-message" && item.text === "First turn"),
   ).toHaveLength(1);
+});
+
+test("chat.reload refuses a working turn and leaves it running", async () => {
+  const { api, session } = await chatTask("Keep working");
+  const chat = follow(api, session.id);
+  try {
+    await chat.until(
+      (view) => view.state.turn === "working" && view.itemOfKind("user-request") !== undefined,
+      "the running turn and its dialog",
+    );
+    await expect(api.chat.reload({ sessionId: session.id })).rejects.toMatchObject({
+      code: "TURN_ACTIVE",
+      data: { message: expect.any(String) },
+    });
+    expect(chat.state.turn).toBe("working");
+    // The refused reload did not abort it: its own dialog still settles the turn.
+    await api.chat.respond({
+      sessionId: session.id,
+      requestId: chat.itemOfKind("user-request")!.id,
+      value: true,
+    });
+    await chat.until((view) => view.state.turn === "settled", "the settled turn");
+  } finally {
+    await chat.close();
+  }
+});
+
+test("chat.reload appends only external native turns, then reports unchanged", async () => {
+  const { api, session } = await chatTask("Original prompt");
+  const first = follow(api, session.id);
+  try {
+    await first.until((view) => view.itemOfKind("user-request") !== undefined, "the dialog");
+    await api.chat.respond({
+      sessionId: session.id,
+      requestId: first.itemOfKind("user-request")!.id,
+      value: true,
+    });
+    await first.until((view) => view.state.turn === "settled", "the settled turn");
+  } finally {
+    await first.close();
+  }
+
+  await api.sessions.stop({ id: session.id });
+  const before = await api.chat.history({ sessionId: session.id });
+  const journal = await journalOf(session.agentSessionId!);
+  await writeJournal(session.agentSessionId!, [
+    ...journal,
+    { role: "user", content: "External question", timestamp: Date.now() },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "External answer" }],
+      stopReason: "stop",
+      timestamp: Date.now(),
+    },
+  ]);
+
+  expect(await api.chat.reload({ sessionId: session.id })).toEqual({
+    status: "appended",
+    addedCount: 2,
+  });
+  const after = await api.chat.history({ sessionId: session.id });
+  expect(after.epoch).toBe(before.epoch);
+  const userTexts = (items: typeof after.items) =>
+    items
+      .map((entry) => entry.item)
+      .flatMap((item) => (item.kind === "user-message" ? [item.text] : []));
+  expect(userTexts(after.items)).toEqual(["Original prompt", "External question"]);
+  expect(
+    after.items.filter(
+      (entry) => entry.item.kind === "assistant-message" && entry.item.text === "External answer",
+    ),
+  ).toHaveLength(1);
+  // The prefix turns are not duplicated or rewritten by the append.
+  expect(after.items.slice(0, before.items.length)).toEqual(before.items);
+
+  expect(await api.chat.reload({ sessionId: session.id })).toEqual({
+    status: "unchanged",
+    addedCount: 0,
+  });
+  expect((await api.chat.history({ sessionId: session.id })).items).toHaveLength(
+    after.items.length,
+  );
+});
+
+test("chat.reload on diverged native history leaves the saved timeline untouched", async () => {
+  const { api, session } = await chatTask("Original prompt");
+  const first = follow(api, session.id);
+  try {
+    await first.until((view) => view.itemOfKind("user-request") !== undefined, "the dialog");
+    await api.chat.respond({
+      sessionId: session.id,
+      requestId: first.itemOfKind("user-request")!.id,
+      value: true,
+    });
+    await first.until((view) => view.state.turn === "settled", "the settled turn");
+  } finally {
+    await first.close();
+  }
+
+  await api.sessions.stop({ id: session.id });
+  const journal = await journalOf(session.agentSessionId!);
+  const edited = journal.slice();
+  for (const entry of edited) {
+    if (entry["role"] === "user") entry["content"] = "Edited outside Corral";
+  }
+  await writeJournal(session.agentSessionId!, edited);
+  const before = await api.chat.history({ sessionId: session.id });
+
+  expect(await api.chat.reload({ sessionId: session.id })).toEqual({
+    status: "diverged",
+    reason: "prompt 1 differs from the agent's history",
+  });
+  expect(await api.chat.history({ sessionId: session.id })).toEqual(before);
+});
+
+test("chat.reload with no external change refreshes the driver and reports unchanged", async () => {
+  const { api, session } = await chatTask("Stable prompt");
+  const first = follow(api, session.id);
+  try {
+    await first.until((view) => view.itemOfKind("user-request") !== undefined, "the dialog");
+    await api.chat.respond({
+      sessionId: session.id,
+      requestId: first.itemOfKind("user-request")!.id,
+      value: true,
+    });
+    await first.until((view) => view.state.turn === "settled", "the settled turn");
+  } finally {
+    await first.close();
+  }
+  await piLaunches(1);
+
+  expect(await api.chat.reload({ sessionId: session.id })).toEqual({
+    status: "unchanged",
+    addedCount: 0,
+  });
+  await piLaunches(2);
+  expect((await sessionsOf(api)).find((entry) => entry.id === session.id)).toMatchObject({
+    state: "running",
+  });
+});
+
+test("chat.reload refuses a shell and a terminal-view session", async () => {
+  const { api, task } = await chatTask("Reload boundary");
+  const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
+  const terminal = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
+  for (const session of [shell, terminal]) {
+    await expect(api.chat.reload({ sessionId: session.id })).rejects.toMatchObject({
+      code: "CHAT_UNAVAILABLE",
+      data: { reason: "no-driver" },
+    });
+  }
 });

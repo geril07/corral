@@ -792,3 +792,108 @@ test("closing the last companion tab collapses it but leaves the main strip alon
   await expect.element(companionTabs()).not.toBeInTheDocument();
   expect(sessionTabs().getByRole("tab").elements()).toHaveLength(mainCount);
 });
+
+test("the session menu reloads a chat agent and leaves no notice when nothing diverged", async () => {
+  const seeded = await seed();
+  await seeded.client.connection.api.sessions.stop({ id: seeded.primary.id });
+  await open(seeded);
+  await expect.element(sessionTab(/^pi/)).toBeVisible();
+
+  await userEvent.click(sessionTab(/^pi/), { button: "right" });
+  const menu = page.getByRole("menu", { name: /Session actions for pi/ });
+  await expect.element(menu).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Reload agent" }).click();
+
+  await expect
+    .poll(
+      () =>
+        seeded.client.sessions
+          .getSnapshot()
+          .sessions.find((session) => session.id === seeded.primary.id)?.state,
+      { timeout: 10_000, message: "the reloaded chat session" },
+    )
+    .toBe("running");
+  expect(document.querySelector(".visual-workspace-alert")).toBeNull();
+  expect(document.querySelector('[data-slot="toast"]')).toBeNull();
+});
+
+test("the Reload agent palette row is disabled while the turn is working", async () => {
+  const seeded = await seed();
+  await open(seeded);
+  await expect.element(sessionTab(/^pi/)).toBeVisible();
+
+  await prefixThen(" ");
+  await userEvent.keyboard("reload agent");
+  const row = page
+    .getByRole("dialog", { name: "Command palette" })
+    .getByRole("option", { name: /^Reload agent/ });
+  await expect.element(row).toBeVisible();
+  expect(row.element().getAttribute("aria-disabled")).toBe("true");
+  expect(row.element().querySelector("[data-palette-reason]")?.textContent).toBe(
+    "The turn is still working.",
+  );
+});
+
+test("the Reload agent menu item is disabled while the turn is working", async () => {
+  const seeded = await seed();
+  await open(seeded);
+  await expect.element(sessionTab(/^pi/)).toBeVisible();
+
+  await userEvent.click(sessionTab(/^pi/), { button: "right" });
+  const menu = page.getByRole("menu", { name: /Session actions for pi/ });
+  await expect.element(menu).toBeVisible();
+  await expect
+    .element(menu.getByRole("menuitem", { name: "Reload agent" }))
+    .toHaveAttribute("aria-disabled", "true");
+});
+
+test("a diverged reload warns and a failed reload reports beside the workspace", async () => {
+  const seeded = await seed();
+  await seeded.client.connection.api.sessions.stop({ id: seeded.primary.id });
+  const client = newClient();
+  await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
+  const real = client.connection.api;
+  const divergence =
+    "Reloaded the agent, but its history diverged from Corral's saved timeline. Corral kept its timeline.";
+  let failure: Error | undefined;
+  Object.assign(client.connection, {
+    api: new Proxy(real, {
+      get(target, property, receiver) {
+        if (property !== "chat") return Reflect.get(target, property, receiver);
+        const chat = target.chat;
+        return new Proxy(chat, {
+          get(chatTarget, chatProperty, chatReceiver) {
+            if (chatProperty !== "reload")
+              return Reflect.get(chatTarget, chatProperty, chatReceiver);
+            return async (input: { sessionId: string }) => {
+              if (failure !== undefined) throw failure;
+              // Let the real reload reopen the frontend so the app's live watch can reconnect.
+              await real.chat.reload(input);
+              return { status: "diverged", reason: "prompt 1 differs from the agent's history" };
+            };
+          },
+        });
+      },
+    }),
+  });
+  const screen = await renderApp(client, [seeded.href]);
+  try {
+    await expect.element(sessionTab(/^pi/)).toBeVisible();
+    const reload = async () => {
+      await userEvent.click(sessionTab(/^pi/), { button: "right" });
+      const menu = page.getByRole("menu", { name: /Session actions for pi/ });
+      await expect.element(menu).toBeVisible();
+      await menu.getByRole("menuitem", { name: "Reload agent" }).click();
+    };
+
+    await reload();
+    await expect.element(page.getByText(divergence)).toBeVisible();
+
+    failure = new Error("the reload failed");
+    await reload();
+    await expect.element(page.getByText("the reload failed")).toBeVisible();
+  } finally {
+    Object.assign(client.connection, { api: real });
+    await screen.unmount();
+  }
+});

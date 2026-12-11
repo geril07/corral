@@ -26,6 +26,7 @@ import {
   VisualTabPanel,
   VisualTabStrip,
   VisualWorkspaceGroups,
+  toast,
   type VisualTabDrop,
   type VisualTabItem,
 } from "../../common/ui/index.ts";
@@ -275,6 +276,8 @@ export function useTaskWorkspace({
         : session.id === companionSession?.id
           ? companionChat
           : undefined;
+  const chatTurnOf = (session: Session) =>
+    chatFor(session)?.store.getSnapshot().state.turn ?? "idle";
 
   // A chat link belongs to the session whose conversation wrote it: preview, read and the editor
   // use that session's launch directory, never the task's current (possibly attached) checkout.
@@ -603,6 +606,31 @@ export function useTaskWorkspace({
     focusPane(other, tabId(tab));
   }, [change, focusGroup, focusPane, layout]);
 
+  const reloadSession = useCallback(
+    async (session: Session) => {
+      setFailure(undefined);
+      try {
+        const result = await client.connection.api.chat.reload({ sessionId: session.id });
+        const chat =
+          session.id === mainSession?.id
+            ? mainChat
+            : session.id === companionSession?.id
+              ? companionChat
+              : undefined;
+        chat?.refresh();
+        if (result.status === "diverged") {
+          toast.add({
+            title:
+              "Reloaded the agent, but its history diverged from Corral's saved timeline. Corral kept its timeline.",
+          });
+        }
+      } catch (error) {
+        report(error);
+      }
+    },
+    [client, companionChat, companionSession, mainChat, mainSession, report, setFailure],
+  );
+
   const abort = useCallback(async () => {
     if (focusedChat === undefined) return;
     setFailure(undefined);
@@ -661,6 +689,8 @@ export function useTaskWorkspace({
       else if (action === "previous-session") step(-1);
       else if (action === "restart-session" && focusedSession !== undefined)
         void restartSession(focusedSession);
+      else if (action === "reload-session" && focusedSession !== undefined)
+        void reloadSession(focusedSession);
       else if (action === "abort-turn") void abort();
       else if (action === "change-model") openModelPicker(focusedSession);
       else if (action === "change-reasoning") openReasoningPicker(focusedSession);
@@ -689,6 +719,7 @@ export function useTaskWorkspace({
       move,
       openModelPicker,
       openReasoningPicker,
+      reloadSession,
       restartSession,
       selectNumber,
       startShell,
@@ -715,6 +746,7 @@ export function useTaskWorkspace({
       "next-session",
       "previous-session",
       "restart-session",
+      "reload-session",
       "abort-turn",
       "change-model",
       "change-reasoning",
@@ -803,6 +835,17 @@ export function useTaskWorkspace({
             paneId,
             menu: (
               <>
+                {session.view === "chat" && session.kind !== "shell" && (
+                  <DropdownMenuItem
+                    availability={availabilityOf(
+                      chatTurnOf(session) !== "working",
+                      "The turn is still working.",
+                    )}
+                    onClick={() => void reloadSession(session)}
+                  >
+                    Reload agent
+                  </DropdownMenuItem>
+                )}
                 {session.state !== "running" && (
                   <DropdownMenuItem onClick={() => void restartSession(session)}>
                     {described.action ?? "Restart"} {label}
@@ -1218,6 +1261,12 @@ export function useTaskWorkspace({
       focusedSession === undefined
         ? availabilityOf(false, "Select a session to restart.")
         : availabilityOf(focusedSession.state !== "running", "This session is running."),
+    "reload-session":
+      focusedSession === undefined
+        ? availabilityOf(false, "Select a chat session to reload.")
+        : focusedSession.view !== "chat" || focusedSession.kind === "shell"
+          ? availabilityOf(false, "Only a chat session has an agent to reload.")
+          : availabilityOf(focusedTurn !== "working", "The turn is still working."),
     "rename-session": availabilityOf(focusedSession !== undefined, "Select a session to rename."),
     "next-session": availabilityOf(
       layout !== undefined && stepTab(layout, focusGroup, 1) !== undefined,

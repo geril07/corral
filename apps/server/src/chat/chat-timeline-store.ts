@@ -40,6 +40,13 @@ export interface ChatHistoryQuery {
   readonly limit?: number | undefined;
 }
 
+/** One stored item of the active run segment, with the prompt id reconciliation compares. */
+export interface ChatSegmentEntry {
+  readonly seq: number;
+  readonly item: ChatItem;
+  readonly nativeId: string | null;
+}
+
 export interface ChatTailPage {
   readonly items: ChatSequencedItem[];
   readonly hasOlder: boolean;
@@ -59,6 +66,12 @@ export interface ChatTimelineStore {
   updateItemPayload(scopeId: number, item: ChatItem): ChatItem;
   tail(scopeId: number, limit: number): ChatTailPage;
   hasOlderThan(scopeId: number, seq: number): boolean;
+  /**
+   * The active items of one run segment in storage order. `runId` defaults to `null`, the segment
+   * of rows written before run ids existed, so reconciliation compares only what the current run
+   * owns; issue #405 passes the session's active run id here.
+   */
+  activeSegment(sessionId: string, runId?: string | null): ChatSegmentEntry[];
   history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput;
   deleteSessionAttachments(sessionId: string): void;
 }
@@ -119,6 +132,7 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
   readonly #updateItem: StatementSync;
   readonly #updateItemPayload: StatementSync;
   readonly #selectAnyActive: StatementSync;
+  readonly #selectSegment: StatementSync;
   readonly #selectOlderExists: StatementSync;
   readonly #selectTail: StatementSync;
   readonly #selectBefore: StatementSync;
@@ -170,6 +184,12 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
     );
     this.#selectAnyActive = db.prepare(
       `SELECT 1 AS present FROM chat_items WHERE scope_id = ? AND retired_by IS NULL LIMIT 1`,
+    );
+    this.#selectSegment = db.prepare(
+      `SELECT seq, payload, native_id
+         FROM chat_items
+        WHERE scope_id = ? AND retired_by IS NULL AND run_id IS ?
+        ORDER BY seq ASC`,
     );
     this.#selectOlderExists = db.prepare(
       `SELECT 1 AS present FROM chat_items WHERE scope_id = ? AND retired_by IS NULL AND seq < ? LIMIT 1`,
@@ -277,6 +297,19 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
     return this.#selectOlderExists.get(scopeId, seq) !== undefined;
   }
 
+  activeSegment(sessionId: string, runId: string | null = null): ChatSegmentEntry[] {
+    const scope = this.getScope(sessionId);
+    if (scope === undefined) return [];
+    return this.#selectSegment.all(scope.id, runId).map((row) => {
+      const nativeId = row["native_id"];
+      return {
+        seq: Number(row["seq"]),
+        item: parseStoredItem(String(row["payload"])),
+        nativeId: typeof nativeId === "string" ? nativeId : null,
+      };
+    });
+  }
+
   history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput {
     const scope = this.getScope(sessionId, query?.subagentId);
     if (scope === undefined) {
@@ -330,7 +363,13 @@ function toTailPage(rows: Record<string, unknown>[], limit: number): ChatTailPag
 
 interface MemoryScope {
   record: ChatScopeRecord;
-  items: Array<{ seq: number; item: ChatItem; retiredBy: number | null }>;
+  items: Array<{
+    seq: number;
+    item: ChatItem;
+    runId: string | null;
+    nativeId: string | null;
+    retiredBy: number | null;
+  }>;
   indexById: Map<string, number>;
 }
 
@@ -380,20 +419,31 @@ export class MemoryChatTimelineStore implements ChatTimelineStore {
     return scope !== undefined && scope.items.some((entry) => entry.retiredBy === null);
   }
 
-  putItem(scopeId: number, item: ChatItem): ChatItemWriteResult {
+  putItem(scopeId: number, item: ChatItem, meta?: ChatItemWriteMeta): ChatItemWriteResult {
     const scope = this.#scopes.get(scopeId);
     if (scope === undefined) throw new Error(`chat scope ${scopeId} does not exist`);
     const budgeted = enforceItemBudget(item);
     const existingIdx = scope.indexById.get(budgeted.id);
     if (existingIdx !== undefined) {
       const existing = scope.items[existingIdx]!;
-      scope.items[existingIdx] = { ...existing, item: budgeted };
+      scope.items[existingIdx] = {
+        ...existing,
+        item: budgeted,
+        runId: meta?.runId ?? existing.runId,
+        nativeId: meta?.nativeId ?? existing.nativeId,
+      };
       return { seq: existing.seq, item: budgeted, inserted: false };
     }
     const seq = scope.record.nextSeq;
     scope.record = { ...scope.record, nextSeq: seq + 1, updatedAt: this.#now() };
     scope.indexById.set(budgeted.id, scope.items.length);
-    scope.items.push({ seq, item: budgeted, retiredBy: null });
+    scope.items.push({
+      seq,
+      item: budgeted,
+      runId: meta?.runId ?? null,
+      nativeId: meta?.nativeId ?? null,
+      retiredBy: null,
+    });
     return { seq, item: budgeted, inserted: true };
   }
 
@@ -431,6 +481,15 @@ export class MemoryChatTimelineStore implements ChatTimelineStore {
     const scope = this.#scopes.get(scopeId);
     if (scope === undefined) return false;
     return scope.items.some((entry) => entry.retiredBy === null && entry.seq < seq);
+  }
+
+  activeSegment(sessionId: string, runId: string | null = null): ChatSegmentEntry[] {
+    const id = this.#byKey.get(this.#key(sessionId, null));
+    const scope = id === undefined ? undefined : this.#scopes.get(id);
+    if (scope === undefined) return [];
+    return scope.items
+      .filter((entry) => entry.retiredBy === null && entry.runId === runId)
+      .map((entry) => ({ seq: entry.seq, item: entry.item, nativeId: entry.nativeId }));
   }
 
   history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput {

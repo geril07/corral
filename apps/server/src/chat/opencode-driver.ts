@@ -30,6 +30,7 @@ import {
   type OpenCodeAction,
 } from "./opencode-projection.ts";
 import { openCodeAuthHeaders } from "./opencode-server.ts";
+import { readNativeHistory, type ChatNativeHistory } from "./chat-reconcile.ts";
 import { ServerSentEvents } from "./server-sent-events.ts";
 import type { ChatTimeline } from "./timeline.ts";
 
@@ -130,6 +131,33 @@ export class OpenCodeDriver implements ChatDriver {
   /** Resolves once the server answered the session and its transcript; rejects when it exits. */
   whenReady(): Promise<void> {
     return this.#ready.promise;
+  }
+
+  /**
+   * The native transcript as prompt turns; a truncated or failed read is `null`, because a partial
+   * history cannot prove where the saved prefix ends.
+   */
+  async readHistory(): Promise<ChatNativeHistory | null> {
+    const id = this.#request.agentSessionId;
+    if (this.#closed || id === null) return null;
+    await this.#ready.promise.catch(() => undefined);
+    if (this.#closed) return null;
+    try {
+      const history = await this.#history(id);
+      if (history.truncated) return null;
+      return readNativeHistory(
+        (timeline) => {
+          new OpenCodeProjection(timeline, {
+            now: () => Date.now(),
+            dialogTimeoutMs: this.#request.dialogTimeoutMs,
+            publishHistoryModel: false,
+          }).loadHistory(history.messages);
+        },
+        (item) => item.id,
+      );
+    } catch {
+      return null;
+    }
   }
 
   get closed(): boolean {

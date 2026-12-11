@@ -28,6 +28,7 @@ import {
   ChatModelLevelError,
   ChatReasoningUnsupportedError,
   ChatRequestUnknownError,
+  ChatTurnActiveError,
   ChatUnavailableError,
   ChatVariantUnsupportedError,
 } from "../chat/chat-errors.ts";
@@ -204,6 +205,7 @@ const RPC_REQUIRED_SCOPES = {
   "chat.setReasoning": "write",
   "chat.cancelQueued": "write",
   "chat.refreshModels": "write",
+  "chat.reload": "write",
   "changes.watch": "read",
   "changes.files": "read",
   "changes.diff": "read",
@@ -399,10 +401,13 @@ function chatError(
       data: { model: { provider: string | null; id: string }; level: string };
     }) => Error;
     CHAT_CHOICE_CHANGED?: () => Error;
+    TURN_ACTIVE?: (options: { data: { message: string } }) => Error;
   },
 ): Error | undefined {
   if (error instanceof ChatUnavailableError)
     return errors.CHAT_UNAVAILABLE?.({ data: { message: error.message, reason: error.reason } });
+  if (error instanceof ChatTurnActiveError)
+    return errors.TURN_ACTIVE?.({ data: { message: error.message } });
   if (error instanceof ChatRequestUnknownError)
     return errors.CHAT_REQUEST_UNKNOWN?.({ data: { requestId: error.requestId } });
   if (error instanceof ChatModelUnsupportedError)
@@ -1043,6 +1048,15 @@ export function createRpcRouter({
             if (!subject) throw new SessionNotFoundError(input.sessionId);
             await chat.refreshModels(subject);
           },
+          (error) =>
+            error instanceof SessionNotFoundError
+              ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
+              : chatError(error, errors),
+        ),
+      ),
+      reload: os.chat.reload.handler(({ input, errors }) =>
+        translating(
+          () => sessions.reloadChat(input.sessionId),
           (error) =>
             error instanceof SessionNotFoundError
               ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })

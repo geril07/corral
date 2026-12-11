@@ -707,6 +707,19 @@ export const ChatSetReasoningInput = z.object({
 });
 export type ChatSetReasoningInput = z.infer<typeof ChatSetReasoningInput>;
 
+/** What `chat.reload` answers: whether the reopened driver added anything from native history. */
+export const ChatReloadOutput = z.discriminatedUnion("status", [
+  /** New trailing turns were appended to the active segment; `addedCount` items reached clients. */
+  z.object({ status: z.literal("appended"), addedCount: z.number().int().nonnegative() }),
+  /** The native history still matches the saved timeline; only the driver was refreshed. */
+  z.object({ status: z.literal("unchanged"), addedCount: z.literal(0) }),
+  /** Native history disagreed with the saved prompts; `reason` says where, and nothing changed. */
+  z.object({ status: z.literal("diverged"), reason: z.string().min(1) }),
+  /** The driver was refreshed but cannot read native history, so nothing was compared. */
+  z.object({ status: z.literal("reloaded-no-history") }),
+]);
+export type ChatReloadOutput = z.infer<typeof ChatReloadOutput>;
+
 /** What an inline chat preview can show, decided by the file's extension. */
 export const FileMedia = z.enum(["image", "video"]);
 export type FileMedia = z.infer<typeof FileMedia>;
@@ -896,6 +909,10 @@ const chatUnavailable = {
       reason: ChatUnavailableReason,
     }),
   },
+};
+/** `chat.reload` cannot reopen a frontend while its turn is working; the turn is left running. */
+const chatTurnActive = {
+  TURN_ACTIVE: { data: z.object({ message: z.string() }) },
 };
 const issueErrors = {
   /** The URL is not a GitHub or GitLab issue URL, or carries credentials or unsafe parts. */
@@ -1314,6 +1331,16 @@ export const contract = {
       .errors({ ...sessionNotFound, ...chatUnavailable })
       .input(z.object({ sessionId: SessionId }))
       .output(z.void()),
+    /**
+     * Reopens the session's live provider driver, refreshing its skills, MCPs, login and model
+     * catalog, then reconciles trailing turns added to the native conversation outside Corral.
+     * Strictly append-only within the active segment: a diverged prefix leaves every saved item
+     * untouched. A working turn is refused with `TURN_ACTIVE` rather than aborted.
+     */
+    reload: authenticated
+      .errors({ ...sessionNotFound, ...chatUnavailable, ...chatTurnActive })
+      .input(z.object({ sessionId: SessionId }))
+      .output(ChatReloadOutput),
     /** Sets the session's reasoning level for later turns, on the selected model. */
     setReasoning: authenticated
       .errors({

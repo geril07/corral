@@ -22,6 +22,14 @@ export class ChatVariantUnconfirmedError extends ChatUnavailableError {
   }
 }
 
+/** `chat.reload` was asked to reopen a frontend whose turn is still working. */
+export class ChatTurnActiveError extends Error {
+  constructor(message = "The agent is still working; reload it after the turn ends.") {
+    super(message);
+    this.name = "ChatTurnActiveError";
+  }
+}
+
 /** `chat.respond` named an item that is not a request still waiting for an answer. */
 export class ChatRequestUnknownError extends Error {
   readonly requestId: string;

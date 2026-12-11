@@ -47,6 +47,7 @@ export const ACTION_GROUPS: readonly ActionGroup[] = [
 export const ACTION_LABELS: Readonly<Record<ActionId, string>> = {
   "new-terminal": "New terminal",
   "restart-session": "Restart session",
+  "reload-session": "Reload agent",
   "rename-session": "Rename session",
   "next-session": "Next session",
   "previous-session": "Previous session",
@@ -85,6 +86,7 @@ export const ACTION_LABELS: Readonly<Record<ActionId, string>> = {
 export const ACTION_GROUP_OF: Readonly<Record<ActionId, ActionGroup>> = {
   "new-terminal": "Sessions",
   "restart-session": "Sessions",
+  "reload-session": "Sessions",
   "rename-session": "Sessions",
   "next-session": "Sessions",
   "previous-session": "Sessions",

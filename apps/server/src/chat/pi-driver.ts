@@ -11,6 +11,7 @@ import {
   messageOf,
 } from "./chat-errors.ts";
 import { PiProjection, type PiAction } from "./pi-projection.ts";
+import { readNativeHistory, type ChatNativeHistory } from "./chat-reconcile.ts";
 import { pi } from "../agents/pi.ts";
 import type {
   ChatDriver,
@@ -102,6 +103,28 @@ export class PiDriver implements ChatDriver {
   /** Metadata readers await preparation without sending a prompt or opening a saved session. */
   whenReady(): Promise<void> {
     return this.#prepared.promise;
+  }
+
+  /**
+   * The native history as prompt turns. pi's entries carry no stable prompt id, so reconciliation
+   * falls back to normalized prompt text.
+   */
+  async readHistory(): Promise<ChatNativeHistory | null> {
+    if (this.#closed) return null;
+    await this.#prepared.promise.catch(() => undefined);
+    if (this.#closed) return null;
+    try {
+      const messages = await this.#requestCommand("get_messages");
+      if (this.#closed) return null;
+      return readNativeHistory((timeline) => {
+        new PiProjection(timeline, {
+          now: () => Date.now(),
+          dialogTimeoutMs: this.#request.dialogTimeoutMs,
+        }).loadHistory(recordsField(messages, "messages"));
+      });
+    } catch {
+      return null;
+    }
   }
 
   get closed(): boolean {

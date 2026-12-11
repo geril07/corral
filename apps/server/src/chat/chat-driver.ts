@@ -6,6 +6,7 @@ import type {
   ChatSessionState,
 } from "@corral/protocol/chat";
 import type { AgentKind, AgentStatus, ChatSendMode } from "@corral/protocol/rpc";
+import type { ChatNativeHistory } from "./chat-reconcile.ts";
 import type { ChatTimeline } from "./timeline.ts";
 
 /**
@@ -254,6 +255,12 @@ export interface ChatDriver {
     options: { forDispatch: boolean },
   ): Promise<void>;
   refreshModels?(): Promise<void>;
+  /**
+   * The native conversation projected as ordered prompt turns, for `chat.reload`'s append-only
+   * reconciliation. `null` when the driver cannot read it, or read it completely; the reload then
+   * reports `reloaded-no-history` and nothing is compared. The driver persists nothing itself.
+   */
+  readHistory?(): Promise<ChatNativeHistory | null>;
   /** On a resumed exclusive frontend, confirm native idle without inferring prior delivery. */
   recoverIdle?(): Promise<boolean>;
   abort(): Promise<void>;

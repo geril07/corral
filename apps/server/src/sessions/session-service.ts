@@ -2,6 +2,7 @@ import { agentCommand, type AgentKind, type LaunchProfile } from "@corral/protoc
 import type {
   AgentStatus,
   ChatLaunchThinking,
+  ChatReloadOutput,
   CreateTerminalInput,
   Session,
   SessionKind,
@@ -19,7 +20,12 @@ import { AGENTS } from "../agents/agents.ts";
 import { codexMcpArgs } from "../agents/codex.ts";
 import { openCodeServerArgs } from "../agents/opencode.ts";
 import type { ChatService } from "../chat/chat-service.ts";
-import { ChatLaunchError, ChatUnavailableError, type ChatSubject } from "../chat/chat-errors.ts";
+import {
+  ChatLaunchError,
+  ChatTurnActiveError,
+  ChatUnavailableError,
+  type ChatSubject,
+} from "../chat/chat-errors.ts";
 import type { OpenCodeServerAddress, OpenCodeServers } from "../chat/opencode-server.ts";
 import { OpenCodeTerminalActivity } from "../chat/opencode-terminal-activity.ts";
 import { OpenCodeTuiIdentity } from "../chat/opencode-tui-identity.ts";
@@ -685,6 +691,46 @@ export class SessionService {
         view: stored.view,
         state: stored.state,
       };
+    });
+  }
+
+  /**
+   * `chat.reload`: stops and reopens a structured chat session's live frontend, which refreshes
+   * skills, MCPs, login and the model catalog, then lets the new driver reconcile trailing native
+   * turns. A working turn is refused before anything is stopped, so reload never aborts it.
+   */
+  reloadChat(id: string): Promise<ChatReloadOutput> {
+    return this.#queue.run(async () => {
+      const stored = this.#store.get(id);
+      if (stored === undefined) throw new SessionNotFoundError(id);
+      if (stored.view !== "chat" || stored.kind === "shell")
+        throw new ChatUnavailableError("this session does not run as chat", "no-driver");
+      if (!this.#chat.hasDriver(stored.kind))
+        throw new ChatUnavailableError(`the ${stored.kind} agent has no chat driver`, "no-driver");
+      if (this.#chat.liveTurn(id) === "working") throw new ChatTurnActiveError();
+      // A stopped or exited session has no frontend; both still reopen through a resume launch.
+      await this.#chat.stop(id);
+      await this.#openCodeServers.release(openCodeOwner("chat", id));
+      try {
+        await this.#launch(stored, { cols: 80, rows: 24 }, "resume", null);
+      } catch (error) {
+        const reason = launchFailureReason(error);
+        this.#tools?.revoke(stored.id);
+        this.#launchErrors.set(id, reason);
+        this.#changes.notify();
+        throw new ChatUnavailableError(reason, "exited");
+      }
+      this.#store.setState(id, "running");
+      this.#changes.notify();
+      try {
+        await this.#chat.waitReady(id);
+      } catch (error) {
+        throw new ChatUnavailableError(
+          error instanceof Error ? error.message : String(error),
+          "exited",
+        );
+      }
+      return this.#chat.reload(this.chatSubject(id)!);
     });
   }
 

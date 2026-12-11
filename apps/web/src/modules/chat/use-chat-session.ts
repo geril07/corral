@@ -18,6 +18,8 @@ export interface ChatSessionHandle {
   /** True while this session's abort RPC is pending, from the button, prefix or palette. */
   aborting: boolean;
   abort: () => Promise<void>;
+  /** Restarts the live watch after `chat.reload` replaced the server's frontend under it. */
+  refresh: () => void;
   respond: (requestId: string, value: ChatAnswer) => Promise<void>;
   /** Runs the session on another model from its `models` list. */
   setModel: (
@@ -73,6 +75,13 @@ export function useChatSession(
     },
     [client, sessionId],
   );
+  const refresh = useCallback(() => {
+    if (store === undefined) return;
+    // The old stream ended with the replaced frontend; a stopped watch followed by a live one
+    // clears that failure and asks for a fresh snapshot instead of waiting for a connection change.
+    store.setWatching(false);
+    store.setWatching(true);
+  }, [store]);
   const abort = useCallback(async () => {
     if (sessionId === undefined || abortPending.current.has(sessionId)) return;
     abortPending.current.add(sessionId);
@@ -118,7 +127,7 @@ export function useChatSession(
   );
   return store === undefined || sessionId === undefined
     ? undefined
-    : { store, send, cancelQueued, abort, aborting, respond, setModel, setReasoning };
+    : { store, send, cancelQueued, abort, aborting, refresh, respond, setModel, setReasoning };
 }
 
 const NEVER_SUBSCRIBE = () => () => {};

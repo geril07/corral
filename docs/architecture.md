@@ -76,7 +76,11 @@ former `sequence-floor.ts` files. Stopped, exited, settled, and post-restart cha
 directly from SQLite via paged `chat.history` with zero provider launches and no live `ChatTimeline`
 in RAM; sending a prompt to a stopped chat transparently resumes it. When a scope has no persisted
 items, attaching a driver imports native history once; ordinary resume skips re-importing history so
-persisted rows are never duplicated. Live timelines retain only a bounded hot tail in memory
+persisted rows are never duplicated. An explicit `chat.reload` is the only reconciliation path: it
+reopens the provider driver to refresh its environment, then compares native prompt turns with the
+active run segment and appends only trailing turns. A diverged prefix (an external edit or rewind)
+leaves every saved item untouched; no focus, cold-open or timer path reconciles. Live timelines
+retain only a bounded hot tail in memory
 (`HOT_TAIL_LIMIT`), batch streaming text writes on a ~500 ms throttle (flushing immediately on item
 settle, turn end, or close), enforce per-item byte budgets before persistence and wire delivery, and
 drop from RAM when the driver stops or exits. Deleting a session or task cascades its timeline rows
