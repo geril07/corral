@@ -125,6 +125,8 @@ export interface TaskSessions {
 
 /** Staged uploads a create may claim after it writes the task. */
 export interface TaskAttachments {
+  /** Validates ownership whether the upload is still staged or already claimed. */
+  assertOwner(ownerId: string, ids: readonly string[]): void;
   staged(
     ownerId: string,
     ids: readonly string[],
@@ -402,6 +404,19 @@ export class TaskService implements ProjectTasks {
     // A blank prompt is the same as none; the wire schema trimmed it already.
     const prompt = input.prompt === undefined || input.prompt === "" ? null : input.prompt;
     const attachmentIds = input.attachmentIds;
+    const attachments =
+      attachmentIds === undefined
+        ? undefined
+        : { ownerId: ownerId ?? "", ids: attachmentIds as readonly string[] };
+    if (attachments !== undefined) {
+      if (this.#attachments === undefined) throw new TaskAttachmentsUnsupportedError();
+      // Ownership is checked before idempotency: a wrong owner must never receive another
+      // principal's recorded task.
+      this.#attachments.assertOwner(attachments.ownerId, attachments.ids);
+      const project = input.projectId === null ? null : this.#project(input.projectId);
+      if (input.agent === undefined || this.#viewFor(project, input.agent) !== "chat")
+        throw new TaskAttachmentsUnsupportedError();
+    }
     const creationKey =
       attachmentIds === undefined ? undefined : attachmentCreationKey(attachmentIds);
     if (creationKey !== undefined) {
@@ -410,23 +425,11 @@ export class TaskService implements ProjectTasks {
       const existing = this.#store.findByCreationKey(creationKey);
       if (existing !== undefined) return existing;
     }
-    const attachments =
-      attachmentIds === undefined
-        ? undefined
-        : { ownerId: ownerId ?? "", ids: attachmentIds as readonly string[] };
     const staged =
       attachments === undefined
         ? undefined
-        : (() => {
-            if (this.#attachments === undefined) throw new TaskAttachmentsUnsupportedError();
-            return this.#attachments.staged(attachments.ownerId, attachments.ids);
-          })();
+        : this.#attachments!.staged(attachments.ownerId, attachments.ids);
     const firstAttachmentName = staged?.find((record) => record.filename !== null)?.filename;
-    if (attachments !== undefined) {
-      const project = input.projectId === null ? null : this.#project(input.projectId);
-      if (input.agent === undefined || this.#viewFor(project, input.agent) !== "chat")
-        throw new TaskAttachmentsUnsupportedError();
-    }
     // An explicit title and an issue's title are the user's: the first was typed, the second seen
     // and accepted. Only a prompt-only task gets the seed; a file-only task is named by its file.
     const named = input.title ?? input.source?.title;
@@ -443,6 +446,9 @@ export class TaskService implements ProjectTasks {
     if (workspace.type === "scratch") {
       if (input.projectId !== null) throw new Error("scratch cannot have a project");
       return this.#mutations.run(async () => {
+        const existing =
+          creationKey === undefined ? undefined : this.#store.findByCreationKey(creationKey);
+        if (existing !== undefined) return existing;
         const allocated = title ?? this.#allocateTitle();
         const id = newId();
         const date = new Date().toISOString().slice(0, 10);
@@ -506,6 +512,9 @@ export class TaskService implements ProjectTasks {
 
     if (workspace.type === "main-worktree") {
       return this.#mutations.run(async () => {
+        const existing =
+          creationKey === undefined ? undefined : this.#store.findByCreationKey(creationKey);
+        if (existing !== undefined) return existing;
         const allocated = title ?? this.#allocateTitle();
         const task = this.#newTask(input, project, {
           title: allocated,
@@ -586,6 +595,11 @@ export class TaskService implements ProjectTasks {
       creationKey: string | undefined;
     },
   ): Promise<Task> {
+    const existing =
+      fields.creationKey === undefined
+        ? undefined
+        : this.#store.findByCreationKey(fields.creationKey);
+    if (existing !== undefined) return existing;
     const branchPrefix = this.#settings.branchPrefix(project);
     const slug =
       fields.generatedSlug && fields.name !== undefined
@@ -630,13 +644,26 @@ export class TaskService implements ProjectTasks {
         task.branch = plan.branch;
         task.workspacePath = path;
         task.ownsWorktree = true;
-        return this.#recordTask(task, fields.creationKey);
+        const result = this.#recordTask(task, fields.creationKey);
+        if (!result.inserted) {
+          await undoWorktree(project.path, path, plan, createdBranch);
+          return { ...result, task: undefined };
+        }
+        return { ...result, task };
       } catch (error) {
         await undoWorktree(project.path, path, plan, createdBranch);
         throw error;
       }
     });
-    return this.#startPrimary(task, input.agent, recordedProject, fields.attachments);
+    if (recordedProject.task === undefined) {
+      const recorded =
+        fields.creationKey === undefined
+          ? undefined
+          : this.#store.findByCreationKey(fields.creationKey);
+      if (recorded !== undefined) return recorded;
+      throw new Error("the task could not be recorded");
+    }
+    return this.#startPrimary(task, input.agent, recordedProject.project, fields.attachments);
   }
 
   /**
@@ -754,17 +781,25 @@ export class TaskService implements ProjectTasks {
     attachments: { ownerId: string; ids: readonly string[] } | undefined,
     creationKey: string | undefined,
   ): Promise<Task> {
-    const project = this.#recordTask(task, creationKey);
+    const { project, inserted } = this.#recordTask(task, creationKey);
+    if (!inserted) {
+      const existing =
+        creationKey === undefined ? undefined : this.#store.findByCreationKey(creationKey);
+      if (existing !== undefined) return existing;
+      throw new Error("the task could not be recorded");
+    }
     return this.#startPrimary(task, agent, project, attachments);
   }
 
-  #recordTask(task: Task, creationKey?: string): Project | null {
+  #recordTask(task: Task, creationKey?: string): { project: Project | null; inserted: boolean } {
     // A create names the project before a network call and the worktree, and `projects.remove` is
     // not on this queue: re-read it immediately before the insert, with no await between, so the
     // project-removal race is the contract's PROJECT_NOT_FOUND rather than a foreign-key error.
     const project = task.projectId === null ? null : this.#project(task.projectId);
-    this.#store.insert(task, creationKey);
-    return project;
+    let inserted = true;
+    if (creationKey === undefined) this.#store.insert(task);
+    else inserted = this.#store.insertIfAbsent(task, creationKey);
+    return { project, inserted };
   }
 
   async #startPrimary(

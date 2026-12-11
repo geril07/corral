@@ -52,6 +52,27 @@ test("a prompt-free create is allowed only as an explicit terminal launch", () =
   expect(CreateTaskInput.safeParse({ ...terminal, agent: undefined }).success).toBe(false);
 });
 
+test("a file-only create needs a chat agent and unique attachment ids", () => {
+  const fileOnly = {
+    projectId: "p",
+    agent: { kind: "pi" as const, view: "chat" as const },
+    attachmentIds: ["a", "b"],
+    workspace: { type: "main-worktree" as const },
+  };
+  expect(CreateTaskInput.safeParse(fileOnly).success).toBe(true);
+  expect(CreateTaskInput.safeParse({ ...fileOnly, attachmentIds: ["a", "a"] }).success).toBe(false);
+  expect(
+    CreateTaskInput.safeParse({
+      ...fileOnly,
+      attachmentIds: Array.from({ length: 21 }, (_, index) => `id-${index}`),
+    }).success,
+  ).toBe(false);
+  expect(
+    CreateTaskInput.safeParse({ ...fileOnly, agent: { kind: "pi", view: "terminal" } }).success,
+  ).toBe(false);
+  expect(CreateTaskInput.safeParse({ ...fileOnly, agent: undefined }).success).toBe(false);
+});
+
 test("a worktree directory is an optional basename on a worktree workspace", () => {
   expect(
     CreateTaskInput.safeParse(namingFrom({ type: "new-branch", directory: "oauth-work" })).success,
