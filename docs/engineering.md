@@ -85,9 +85,6 @@ Browser tests use real Chromium; Electron tests exercise the desktop app. A sing
 run does not prove suite isolation: files within a shard share a server. The performance suite is
 separate from the browser gate so its timing is not measured under concurrent shard load.
 
-On the Linux agent host, use [workrun](workrun.md) for local workloads. The project-specific
-real-systemd check for launcher changes is also there.
-
 ## Documentation
 
 Internal docs hold decisions and reasons, cross-component constraints and traps that code alone

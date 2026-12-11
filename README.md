@@ -3,7 +3,6 @@
 Keyboard-first workspace for running coding agents in terminals. A long-lived server owns the
 work; browser and desktop clients attach to it.
 
-On the shared Linux agent host, read [workrun](docs/workrun.md) before running local workloads.
 For development, install the pinned tools and dependencies, then start the local stack:
 
 ```sh

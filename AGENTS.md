@@ -14,11 +14,6 @@ Keyboard-first workspace for running coding agents (structured chat primary, ter
 
 `pnpm check` is the static gate: UI kit guard, format, lint, type check. `pnpm verify` is the full pack: the static gate plus the Node, browser and Electron suites. Browser and Electron files on their own: `pnpm test:browser`, `pnpm test:e2e`.
 
-## Local workloads
-
-Before launching local workloads on the Linux agent host, read `docs/workrun.md` for Corral's
-entrypoints, group and heavy classification.
-
 ## Verification
 
 - **Focused, and the default.** Run what the change can break: the test file next to the code, that package's type check, format and lint of the files touched, and the browser or Electron file when the change reaches a surface a user or client can use. Per-file commands: `docs/engineering.md`, **Testing**.
