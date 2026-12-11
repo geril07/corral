@@ -239,6 +239,45 @@ test("pages cleanly through 215 items via beforeSeq and excludes retired rows", 
   db.close();
 });
 
+test("reads active rows by item id or forward from a seq, never another session's", () => {
+  const db = openDatabase(dataDir);
+  seedSession(db, "sess-a");
+  seedSession(db, "sess-b");
+  const store = new SqliteChatTimelineStore(db, dataDir);
+  const a = store.getOrCreateRootScope("sess-a");
+  const b = store.getOrCreateRootScope("sess-b");
+  for (let i = 1; i <= 12; i += 1) {
+    store.putItem(a.id, { kind: "user-message", id: `a-${i}`, text: `A ${i}` });
+  }
+  store.putItem(b.id, { kind: "user-message", id: "b-1", text: "B 1" });
+  db.prepare("UPDATE chat_items SET retired_by = 99 WHERE scope_id = ? AND seq = 3").run(a.id);
+
+  const byId = store.readActiveItems("sess-a", { itemId: "a-2" });
+  expect(byId.items.map((entry) => [entry.seq, entry.item.id])).toEqual([[2, "a-2"]]);
+  expect(byId.hasMore).toBe(false);
+  // A retired row and another session's row are both simply absent.
+  expect(store.readActiveItems("sess-a", { itemId: "a-3" }).items).toEqual([]);
+  expect(store.readActiveItems("sess-a", { itemId: "b-1" }).items).toEqual([]);
+
+  const first = store.readActiveItems("sess-a", { limit: 5 });
+  expect(first.items.map((entry) => entry.seq)).toEqual([1, 2, 4, 5, 6]);
+  expect(first.hasMore).toBe(true);
+  expect(store.readActiveItems("sess-a").items).toHaveLength(5);
+
+  const next = store.readActiveItems("sess-a", { fromSeq: 7, limit: 10 });
+  expect(next.items.map((entry) => entry.seq)).toEqual([7, 8, 9, 10, 11, 12]);
+  expect(next.hasMore).toBe(false);
+
+  const last = store.readActiveItems("sess-a", { fromSeq: 12 });
+  expect(last.items.map((entry) => entry.seq)).toEqual([12]);
+  expect(last.hasMore).toBe(false);
+
+  expect(
+    store.readActiveItems("sess-b", { fromSeq: 1 }).items.map((entry) => entry.item.id),
+  ).toEqual(["b-1"]);
+  db.close();
+});
+
 test("bounds resident RAM to HOT_TAIL_LIMIT, flushes throttled deltas on close, and resnapshots on epoch mismatch", async () => {
   const db = openDatabase(dataDir);
   seedSession(db, "sess-ram");

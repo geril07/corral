@@ -258,6 +258,13 @@ export function startServer(options: {
         return taskService.createWorktree(...args);
       },
     },
+    // Only a structured chat session with persisted rows advertises the history tool; a terminal
+    // session or a brand-new chat has nothing to read back.
+    history: {
+      available: (sessionId) =>
+        sessionStore.get(sessionId)?.view === "chat" && chat.hasPersistedTimeline(sessionId),
+      read: (sessionId, query) => chat.readHistoryItems(sessionId, query),
+    },
     dataDir,
     home,
     mcpUrl: () => (agentOrigin === "" ? "" : `${agentOrigin}${MCP_PATH}`),

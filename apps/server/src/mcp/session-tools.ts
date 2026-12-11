@@ -5,6 +5,17 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
+import {
+  READ_HISTORY_MAX_CHARS,
+  renderChatHistoryRead,
+  type ChatHistoryPayload,
+} from "../chat/chat-history-read.ts";
+import { READ_HISTORY_TOOL } from "../chat/chat-handoff.ts";
+import {
+  CHAT_HISTORY_READ_MAX_LIMIT,
+  type ChatHistoryReadQuery,
+  type ChatHistoryReadResult,
+} from "../chat/chat-timeline-store.ts";
 import { GitError } from "../git/git.ts";
 import { tokensEqual } from "../status/status-token.ts";
 import type { TaskService, WorktreeBinding } from "../tasks/task-service.ts";
@@ -61,14 +72,27 @@ export interface SessionToolAccess {
 }
 
 /**
- * The server side of the agents' worktree tools: a stateless MCP endpoint authenticated by a
- * per-launch token, never by the client access token and never by a URL parameter. A session's
- * identity comes from the registration `begin` wrote before the agent process started, so the
- * tools take no task id and cannot reach another task. Creating a worktree writes Git through the
- * task service; attaching only binds an existing one, which stays external and unowned.
+ * A structured chat session's own persisted timeline, as the history tool sees it. The session id
+ * is the caller's token scope, never an argument, so a read cannot name another task or session.
+ */
+export interface SessionHistoryAccess {
+  /** True only for a structured chat session that has persisted rows to read back. */
+  available(sessionId: string): boolean;
+  read(sessionId: string, query: ChatHistoryReadQuery): ChatHistoryReadResult;
+}
+
+/**
+ * The server side of the agents' worktree and history tools: a stateless MCP endpoint
+ * authenticated by a per-launch token, never by the client access token and never by a URL
+ * parameter. A session's identity comes from the registration `begin` wrote before the agent
+ * process started, so the tools take no task id and cannot reach another task. Creating a
+ * worktree writes Git through the task service; attaching only binds an existing one, which stays
+ * external and unowned. History reads are scoped to the same session and only advertised when its
+ * structured chat timeline has rows, so a new or terminal session carries no extra tool schema.
  */
 export class AgentToolSessions implements SessionToolAccess {
   readonly #tasks: Pick<TaskService, "attachWorktree" | "createWorktree">;
+  readonly #history: SessionHistoryAccess | undefined;
   readonly #home: string;
   readonly #mcpUrl: () => string;
   readonly #claudeConfigDir: string;
@@ -77,12 +101,15 @@ export class AgentToolSessions implements SessionToolAccess {
 
   constructor(options: {
     tasks: Pick<TaskService, "attachWorktree" | "createWorktree">;
+    /** The chat timeline behind `corral_read_history`; omitted when the build has none. */
+    history?: SessionHistoryAccess | undefined;
     dataDir: string;
     home: string;
     /** Resolved per launch; a start happens after the server listened. */
     mcpUrl: () => string;
   }) {
     this.#tasks = options.tasks;
+    this.#history = options.history;
     this.#home = options.home;
     this.#mcpUrl = options.mcpUrl;
     this.#claudeConfigDir = join(options.dataDir, "mcp");
@@ -156,6 +183,46 @@ export class AgentToolSessions implements SessionToolAccess {
   ): Promise<WorktreeToolResult> {
     const bound = await this.#tasks.createWorktree(this.#caller(access), input);
     return this.#payload(access, bound);
+  }
+
+  /** Whether this launch may be shown and may call `corral_read_history` at all. */
+  readsHistory(access: Access): boolean {
+    return access.active && this.#history?.available(access.sessionId) === true;
+  }
+
+  /**
+   * Reads the caller's own history. A token from a revoked launch, a session without persisted
+   * chat, and an unknown id all end as a refusal; a row of another session is merely absent.
+   */
+  readHistory(
+    access: Access,
+    input: {
+      itemId?: string | undefined;
+      fromSeq?: number | undefined;
+      limit?: number | undefined;
+      textOffset?: number | undefined;
+      maxChars?: number | undefined;
+    },
+  ): ChatHistoryPayload {
+    if (!access.active || this.#byToken.get(access.token) !== access) {
+      throw new Error("the calling agent session is no longer active");
+    }
+    const history = this.#history;
+    if (history === undefined || !history.available(access.sessionId)) {
+      throw new Error("this session has no persisted chat history to read");
+    }
+    const result = history.read(access.sessionId, {
+      ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
+      ...(input.fromSeq === undefined ? {} : { fromSeq: input.fromSeq }),
+      ...(input.limit === undefined ? {} : { limit: input.limit }),
+    });
+    if (input.itemId !== undefined && result.items.length === 0) {
+      throw new Error(`No active chat history item with id ${JSON.stringify(input.itemId)}.`);
+    }
+    return renderChatHistoryRead(result, {
+      ...(input.textOffset === undefined ? {} : { textOffset: input.textOffset }),
+      ...(input.maxChars === undefined ? {} : { maxChars: input.maxChars }),
+    });
   }
 
   #caller(access: Access): {
@@ -297,6 +364,65 @@ export async function handleMcpRequest(
       }
     },
   );
+  if (tools.readsHistory(access)) {
+    server.registerTool(
+      READ_HISTORY_TOOL,
+      {
+        description:
+          "Read this session's older chat messages and tool output that were omitted from the handoff summary. Read one item by itemId, or page forward from a seq. Returns redacted text in bounded chunks with the offset for the next chunk.",
+        inputSchema: {
+          itemId: z
+            .string()
+            .min(1)
+            .optional()
+            .describe("Item id from the handoff summary's omitted list"),
+          fromSeq: z
+            .number()
+            .int()
+            .min(1)
+            .optional()
+            .describe("Read active items forward from this seq"),
+          limit: z
+            .number()
+            .int()
+            .min(1)
+            .max(CHAT_HISTORY_READ_MAX_LIMIT)
+            .optional()
+            .describe(`Items per page, at most ${CHAT_HISTORY_READ_MAX_LIMIT}`),
+          textOffset: z
+            .number()
+            .int()
+            .min(0)
+            .optional()
+            .describe("Continue the first returned item from this character offset"),
+          maxChars: z
+            .number()
+            .int()
+            .min(200)
+            .max(READ_HISTORY_MAX_CHARS)
+            .optional()
+            .describe(`Total text budget of this read, at most ${READ_HISTORY_MAX_CHARS}`),
+        },
+      },
+      async (input) => {
+        try {
+          return {
+            content: [{ type: "text", text: JSON.stringify(tools.readHistory(access, input)) }],
+          };
+        } catch (error) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: error instanceof Error ? error.message : "could not read the chat history",
+              },
+            ],
+          };
+        }
+      },
+    );
+  }
   const transport = new StreamableHTTPServerTransport({
     // No generator: stateless, so each POST is authorized by its token alone.
     enableJsonResponse: true,

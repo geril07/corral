@@ -11,6 +11,10 @@ const MAX_TOOL_OUTPUT_CHARS = 400;
 
 export const HANDOFF_OPEN_TAG = "<chat-history-summary>";
 export const HANDOFF_CLOSE_TAG = "</chat-history-summary>";
+/** The read-only MCP tool that resolves an omitted item by id or a `seq` page. */
+export const READ_HISTORY_TOOL = "corral_read_history";
+/** How many omitted item ids the marker lists before falling back to the count alone. */
+const OMITTED_ID_LIST_LIMIT = 8;
 
 const LEADING_HANDOFF_PATTERN = /^\s*<chat-history-summary>[\s\S]*?<\/chat-history-summary>\s*/;
 
@@ -204,8 +208,29 @@ function wrapHandoff(body: string, fromKind: AgentKind, toKind: AgentKind): stri
   return `${HANDOFF_OPEN_TAG}\nConversation history before switching from ${fromKind} to ${toKind}.\n\n${body}\n${HANDOFF_CLOSE_TAG}`;
 }
 
-function omittedMarker(count: number): string {
-  return `[Earlier chat history omitted: ${count} ${count === 1 ? "item" : "items"}]`;
+/** One formatted history line plus the stored row it came from; the task prompt has no row. */
+interface HandoffEntry {
+  readonly itemId: string | null;
+  readonly text: string;
+}
+
+/**
+ * Names the newest omitted rows so the agent can fetch one by id, and says which tool does it;
+ * the count covers whatever the id list leaves out.
+ */
+function omittedMarker(omitted: readonly HandoffEntry[]): string {
+  const ids = omitted
+    .map((entry) => entry.itemId)
+    .filter((id): id is string => id !== null)
+    .slice(-OMITTED_ID_LIST_LIMIT);
+  const idPart = ids.length === 0 ? "" : ` (recent item ids: ${ids.join(", ")})`;
+  return `[Earlier chat history omitted: ${omitted.length} ${omitted.length === 1 ? "item" : "items"}${idPart}; read them with ${READ_HISTORY_TOOL}]`;
+}
+
+/** Says a partially included item can be read in full, naming it so one call finds it. */
+function truncationMarker(entry: HandoffEntry): string {
+  const idPart = entry.itemId === null ? "" : ` itemId="${entry.itemId}"`;
+  return `[Text truncated; read the full item with ${READ_HISTORY_TOOL}${idPart}]`;
 }
 
 function truncateSingleEntry(text: string, maxChars: number): string {
@@ -218,24 +243,25 @@ function truncateSingleEntry(text: string, maxChars: number): string {
 /**
  * Builds a budgeted, redacted `<chat-history-summary>` from all prior active root-scope items.
  * Preserves the original task prompt (first entry) and newest tail turns, trimming oldest middle
- * turns first when the budget is exceeded.
+ * turns first when the budget is exceeded. An omitted middle names the newest rows it dropped, so
+ * the agent can read them back with the session's history tool.
  */
 export function buildChatHandoff(input: BuildHandoffInput): BuildHandoffResult {
   const budgetChars =
     input.budgetChars ?? handoffBudgetForWindow(input.contextWindowTokens ?? null);
-  const entries: string[] = [];
+  const entries: HandoffEntry[] = [];
 
   for (const item of input.items) {
     const formatted = formatHandoffEntry(item, input.workspacePath);
-    if (formatted !== null) entries.push(formatted);
+    if (formatted !== null) entries.push({ itemId: item.id, text: formatted });
   }
 
   const trimmedTaskPrompt = input.taskPrompt?.trim();
   if (trimmedTaskPrompt) {
     const taskEntry = `User: ${redactHandoffText(trimmedTaskPrompt)}`;
-    const firstUser = entries.find((entry) => entry.startsWith("User: "));
-    if (firstUser !== taskEntry) {
-      entries.unshift(taskEntry);
+    const firstUser = entries.find((entry) => entry.text.startsWith("User: "));
+    if (firstUser?.text !== taskEntry) {
+      entries.unshift({ itemId: null, text: taskEntry });
     }
   }
 
@@ -254,7 +280,7 @@ export function buildChatHandoff(input: BuildHandoffInput): BuildHandoffResult {
 
   const wrapperOverhead = wrapHandoff("", input.fromKind, input.toKind).length;
   const bodyBudget = Math.max(0, budgetChars - wrapperOverhead);
-  const fullBody = entries.join("\n\n");
+  const fullBody = entries.map((entry) => entry.text).join("\n\n");
 
   if (fullBody.length <= bodyBudget) {
     const text = wrapHandoff(fullBody, input.fromKind, input.toKind);
@@ -274,8 +300,18 @@ export function buildChatHandoff(input: BuildHandoffInput): BuildHandoffResult {
   // trimming oldest middle turns first.
   const firstEntry = entries[0]!;
   if (entries.length === 1) {
-    const body = truncateSingleEntry(firstEntry, bodyBudget);
-    const text = wrapHandoff(body, input.fromKind, input.toKind);
+    // A single oversized item has nothing omitted, but its full text is still retrievable.
+    const marker = truncationMarker(firstEntry);
+    const withMarker = bodyBudget > marker.length + 2;
+    const body = truncateSingleEntry(
+      firstEntry.text,
+      Math.max(0, bodyBudget - (withMarker ? marker.length + 2 : 0)),
+    );
+    const text = wrapHandoff(
+      withMarker ? `${body}\n\n${marker}` : body,
+      input.fromKind,
+      input.toKind,
+    );
     return {
       text,
       stats: {
@@ -290,50 +326,70 @@ export function buildChatHandoff(input: BuildHandoffInput): BuildHandoffResult {
 
   // Reserve room for the first entry (capped at half the body budget if huge) + omission marker.
   const maxFirstChars = Math.max(64, Math.floor(bodyBudget * 0.4));
-  const keptFirst =
-    firstEntry.length <= maxFirstChars
-      ? firstEntry
-      : truncateSingleEntry(firstEntry, maxFirstChars);
+  const keptFirst = truncateSingleEntry(firstEntry.text, maxFirstChars);
   const tail: string[] = [];
 
   for (let i = entries.length - 1; i >= 1; i -= 1) {
     const candidate = entries[i]!;
-    const omittedCount = i - 1;
+    const omitted = entries.slice(1, i);
     const parts = [keptFirst];
-    if (omittedCount > 0) parts.push(omittedMarker(omittedCount));
-    parts.push(...tail.toReversed(), candidate);
-    const joined = parts.join("\n\n");
-    if (joined.length <= bodyBudget) {
-      tail.push(candidate);
+    if (omitted.length > 0) parts.push(omittedMarker(omitted));
+    parts.push(...tail.toReversed(), candidate.text);
+    if (parts.join("\n\n").length <= bodyBudget) {
+      tail.push(candidate.text);
     } else {
       break;
     }
   }
 
-  const omittedItems = Math.max(0, entries.length - 1 - tail.length);
-  const parts = [keptFirst];
-  if (omittedItems > 0) parts.push(omittedMarker(omittedItems));
-  if (tail.length > 0) {
-    parts.push(...tail.toReversed());
-  } else if (entries.length > 1) {
+  /** Assembles the kept first entry, the omission marker and the accepted tail. */
+  const assemble = (keptTail: readonly string[]) => {
+    const omitted = entries.slice(1, entries.length - keptTail.length);
+    const parts = [keptFirst];
+    if (omitted.length > 0) parts.push(omittedMarker(omitted));
+    parts.push(...keptTail.toReversed());
+    return { body: parts.join("\n\n"), omittedItems: omitted.length };
+  };
+
+  let assembled = assemble(tail);
+  // The marker grows when the last rejected candidate joins the omission list, so shed the oldest
+  // kept turn until the final body, not the loop's trial body, fits. `tail` is newest-first, so the
+  // oldest kept turn is its last element; dropping the first would duplicate a kept turn in the
+  // marker and silently lose the newest.
+  while (assembled.body.length > bodyBudget && tail.length > 0) {
+    tail.pop();
+    assembled = assemble(tail);
+  }
+
+  if (tail.length === 0) {
     // Even the newest item alone exceeded remaining space: include a truncated slice of it.
-    const prefix = `${parts.join("\n\n")}\n\n`;
-    const remaining = bodyBudget - prefix.length;
+    const newest = entries[entries.length - 1]!;
+    const omitted = entries.slice(1, entries.length - 1);
+    const marker = truncationMarker(newest);
+    const headBody = [keptFirst, ...(omitted.length > 0 ? [omittedMarker(omitted)] : [])].join(
+      "\n\n",
+    );
+    const remaining = bodyBudget - headBody.length - marker.length - 4;
     if (remaining > 32) {
-      parts.push(truncateSingleEntry(entries[entries.length - 1]!, remaining));
+      assembled = {
+        body: `${headBody}\n\n${truncateSingleEntry(newest.text, remaining)}\n\n${marker}`,
+        omittedItems: omitted.length,
+      };
+    } else {
+      // Nothing of the newest row fits, so it is omitted along with the middle.
+      assembled = { body: headBody, omittedItems: omitted.length + 1 };
     }
   }
 
-  const body = parts.join("\n\n");
-  const includedItems = 1 + (parts.length - 1 - (omittedItems > 0 ? 1 : 0));
-  const actualOmitted = Math.max(0, entries.length - includedItems);
+  const { body, omittedItems } = assembled;
+  const includedItems = entries.length - omittedItems;
   const text = wrapHandoff(body, input.fromKind, input.toKind);
 
   return {
     text,
     stats: {
       includedItems,
-      omittedItems: actualOmitted,
+      omittedItems,
       truncated: true,
       charCount: text.length,
       budgetChars,

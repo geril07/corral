@@ -79,8 +79,10 @@ inside a structured chat (`chat.switchProvider`) stages the target provider unti
 (or queues behind a working turn in `chat_queue`), preflights the target before stopping the live
 driver, ends the prior `chat_runs` row, inserts `ordinal + 1` under the same `session_id`, appends a
 `provider-switch` divider, and delivers a budgeted, redacted `<chat-history-summary>` built from
-SQLite. Historical `chat_runs` are never resumed natively; switching back creates a new run with a
-fresh handoff. Post-cutover launch or dispatch failures mark the new run `failed` while keeping the
+SQLite. A truncated summary names the newest omitted item ids, and the agent reads them back through
+the session-scoped `corral_read_history` MCP tool: it sees only its own session's active rows and
+redacts the same secrets as the handoff builder. Historical `chat_runs` are never resumed natively;
+switching back creates a new run with a fresh handoff. Post-cutover launch or dispatch failures mark the new run `failed` while keeping the
 conversation intact and retryable via `chat.retrySwitch` without duplicating the handoff wrapper.
 In-place `chat.setModel` updates `chat_runs.model` and the session's launch snapshot so restarts and
 status cards reflect the model that actually ran. Stopped, exited, settled, and post-restart chat

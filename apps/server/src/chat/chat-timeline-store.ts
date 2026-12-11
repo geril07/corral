@@ -40,6 +40,21 @@ export interface ChatHistoryQuery {
   readonly limit?: number | undefined;
 }
 
+/** Addresses one read of a session's own active rows: one item id, or a forward page from a seq. */
+export interface ChatHistoryReadQuery {
+  readonly itemId?: string | undefined;
+  readonly fromSeq?: number | undefined;
+  readonly limit?: number | undefined;
+}
+
+export interface ChatHistoryReadResult {
+  readonly items: ChatSequencedItem[];
+  readonly hasMore: boolean;
+}
+
+export const CHAT_HISTORY_READ_DEFAULT_LIMIT = 5;
+export const CHAT_HISTORY_READ_MAX_LIMIT = 10;
+
 /** One stored item of the active run segment, with the prompt id reconciliation compares. */
 export interface ChatSegmentEntry {
   readonly seq: number;
@@ -74,6 +89,11 @@ export interface ChatTimelineStore {
   activeSegment(sessionId: string, runId?: string | null): ChatSegmentEntry[];
   /** All active items of the root scope across all runs, oldest first (for context handoff). */
   allActiveItems(sessionId: string): ChatSequencedItem[];
+  /**
+   * Active rows of one session addressed by item id or forward from a `seq`. A retired row and a
+   * row of another session are both absent, so a caller cannot tell them apart.
+   */
+  readActiveItems(sessionId: string, query?: ChatHistoryReadQuery): ChatHistoryReadResult;
   history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput;
   deleteSessionAttachments(sessionId: string): void;
 }
@@ -96,6 +116,15 @@ export function resolveAttachmentPath(attachmentsDir: string, relPath: string): 
 function clampLimit(limit: number | undefined): number {
   if (limit === undefined) return CHAT_HISTORY_DEFAULT_LIMIT;
   return Math.min(CHAT_HISTORY_MAX_LIMIT, Math.max(1, Math.floor(limit)));
+}
+
+function clampReadLimit(limit: number | undefined): number {
+  if (limit === undefined) return CHAT_HISTORY_READ_DEFAULT_LIMIT;
+  return Math.min(CHAT_HISTORY_READ_MAX_LIMIT, Math.max(1, Math.floor(limit)));
+}
+
+function toSequencedItem(row: Record<string, unknown>): ChatSequencedItem {
+  return { seq: Number(row["seq"]), item: parseStoredItem(String(row["payload"])) };
 }
 
 function parseStoredItem(payload: string): ChatItem {
@@ -136,6 +165,8 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
   readonly #selectAnyActive: StatementSync;
   readonly #selectSegment: StatementSync;
   readonly #selectAllActive: StatementSync;
+  readonly #selectReadItem: StatementSync;
+  readonly #selectReadFromSeq: StatementSync;
   readonly #selectOlderExists: StatementSync;
   readonly #selectTail: StatementSync;
   readonly #selectBefore: StatementSync;
@@ -199,6 +230,18 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
          FROM chat_items
         WHERE scope_id = ? AND retired_by IS NULL
         ORDER BY seq ASC`,
+    );
+    this.#selectReadItem = db.prepare(
+      `SELECT seq, payload
+         FROM chat_items
+        WHERE scope_id = ? AND item_id = ? AND retired_by IS NULL`,
+    );
+    this.#selectReadFromSeq = db.prepare(
+      `SELECT seq, payload
+         FROM chat_items
+        WHERE scope_id = ? AND seq >= ? AND retired_by IS NULL
+        ORDER BY seq ASC
+        LIMIT ?`,
     );
     this.#selectOlderExists = db.prepare(
       `SELECT 1 AS present FROM chat_items WHERE scope_id = ? AND retired_by IS NULL AND seq < ? LIMIT 1`,
@@ -326,6 +369,23 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
       seq: Number(row["seq"]),
       item: parseStoredItem(String(row["payload"])),
     }));
+  }
+
+  readActiveItems(sessionId: string, query?: ChatHistoryReadQuery): ChatHistoryReadResult {
+    const scope = this.getScope(sessionId);
+    if (scope === undefined) return { items: [], hasMore: false };
+    if (query?.itemId !== undefined) {
+      const row = this.#selectReadItem.get(scope.id, query.itemId);
+      return { items: row === undefined ? [] : [toSequencedItem(row)], hasMore: false };
+    }
+    const limit = clampReadLimit(query?.limit);
+    const startSeq = Math.max(1, Math.floor(query?.fromSeq ?? 1));
+    const rows = this.#selectReadFromSeq.all(scope.id, startSeq, limit + 1);
+    const hasMore = rows.length > limit;
+    return {
+      items: (hasMore ? rows.slice(0, limit) : rows).map((row) => toSequencedItem(row)),
+      hasMore,
+    };
   }
 
   history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput {
@@ -517,6 +577,27 @@ export class MemoryChatTimelineStore implements ChatTimelineStore {
     return scope.items
       .filter((entry) => entry.retiredBy === null)
       .map((entry) => ({ seq: entry.seq, item: entry.item }));
+  }
+
+  readActiveItems(sessionId: string, query?: ChatHistoryReadQuery): ChatHistoryReadResult {
+    const id = this.#byKey.get(this.#key(sessionId, null));
+    const scope = id === undefined ? undefined : this.#scopes.get(id);
+    if (scope === undefined) return { items: [], hasMore: false };
+    const active = scope.items.filter((entry) => entry.retiredBy === null);
+    if (query?.itemId !== undefined) {
+      const entry = active.find((candidate) => candidate.item.id === query.itemId);
+      return {
+        items: entry === undefined ? [] : [{ seq: entry.seq, item: entry.item }],
+        hasMore: false,
+      };
+    }
+    const startSeq = Math.max(1, Math.floor(query?.fromSeq ?? 1));
+    const limit = clampReadLimit(query?.limit);
+    const matching = active.filter((entry) => entry.seq >= startSeq);
+    return {
+      items: matching.slice(0, limit).map((entry) => ({ seq: entry.seq, item: entry.item })),
+      hasMore: matching.length > limit,
+    };
   }
 
   history(sessionId: string, query?: ChatHistoryQuery): ChatHistoryOutput {

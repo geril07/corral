@@ -173,6 +173,98 @@ describe("chat-handoff", () => {
     expect(result.stats.includedItems + result.stats.omittedItems).toBe(items.length);
   });
 
+  test("truncated handoffs name the omitted items and the read tool; a full handoff has no hint", () => {
+    const items: ChatItem[] = [
+      { kind: "user-message", id: "u1", text: "TASK" },
+      {
+        kind: "assistant-message",
+        id: "a1",
+        text: `Middle one ${"a".repeat(100)}`,
+        streaming: false,
+      },
+      { kind: "user-message", id: "u2", text: `Middle two ${"b".repeat(100)}` },
+      {
+        kind: "assistant-message",
+        id: "a2",
+        text: `Middle three ${"c".repeat(100)}`,
+        streaming: false,
+      },
+      { kind: "user-message", id: "u3", text: "NEWEST TURN" },
+    ];
+
+    const truncated = buildChatHandoff({
+      items,
+      fromKind: "claude",
+      toKind: "pi",
+      budgetChars: 303,
+    });
+    expect(truncated.stats.truncated).toBe(true);
+    expect(truncated.stats.omittedItems).toBe(3);
+    expect(truncated.text).toContain("Earlier chat history omitted: 3 items");
+    expect(truncated.text).toContain("recent item ids: a1, u2, a2");
+    expect(truncated.text).toContain("corral_read_history");
+    expect(truncated.text).not.toContain("Middle two");
+    expect(truncated.text).toContain("NEWEST TURN");
+
+    const full = buildChatHandoff({ items, fromKind: "claude", toKind: "pi" });
+    expect(full.stats.truncated).toBe(false);
+    expect(full.text).not.toContain("corral_read_history");
+    expect(full.text).not.toContain("[Earlier chat history omitted");
+  });
+
+  test("a short rejected tail turn joins the omitted list without duplicating or losing the newest", () => {
+    // The oldest tail turn is short but has a long id: including it costs more than listing it, so
+    // the final marker grows past the last accepted trial and the shed path must drop that turn,
+    // never the newest one.
+    const items: ChatItem[] = [
+      { kind: "user-message", id: "first-task", text: "TASK" },
+      {
+        kind: "assistant-message",
+        id: "middle-assistant",
+        text: `MIDDLE-ONE ${"a".repeat(40)}`,
+        streaming: false,
+      },
+      { kind: "user-message", id: "middle-user", text: `MIDDLE-TWO ${"b".repeat(40)}` },
+      { kind: "user-message", id: "very-long-omitted-id", text: `SHORT ${"c".repeat(10)}` },
+      {
+        kind: "assistant-message",
+        id: "old-kept",
+        text: `OLD-KEPT ${"d".repeat(40)}`,
+        streaming: false,
+      },
+      { kind: "user-message", id: "newest-turn", text: "NEWEST KEEP" },
+    ];
+
+    const result = buildChatHandoff({
+      items,
+      fromKind: "claude",
+      toKind: "pi",
+      budgetChars: 292,
+    });
+
+    expect(result.text!.length).toBeLessThanOrEqual(292);
+    expect(result.text).toContain("NEWEST KEEP");
+    expect(result.text).not.toContain("OLD-KEPT");
+    expect(result.text).toContain("recent item ids: middle-assistant, middle-user");
+    expect(result.text).toContain("very-long-omitted-id, old-kept");
+    expect(result.text).not.toContain("newest-turn");
+    expect(result.text).not.toContain("first-task");
+    expect(result.stats).toMatchObject({ includedItems: 2, omittedItems: 4, truncated: true });
+  });
+
+  test("a single oversized item is shortened and names itself for a full read", () => {
+    const result = buildChatHandoff({
+      items: [{ kind: "assistant-message", id: "huge", text: "x".repeat(2000), streaming: false }],
+      fromKind: "pi",
+      toKind: "claude",
+      budgetChars: 300,
+    });
+    expect(result.stats.truncated).toBe(true);
+    expect(result.text).toContain('itemId="huge"');
+    expect(result.text).toContain("corral_read_history");
+    expect(result.text!.length).toBeLessThanOrEqual(300);
+  });
+
   test("sizes budget from target model context window with sensible default and bounds", () => {
     expect(handoffBudgetForWindow(null)).toBe(DEFAULT_HANDOFF_BUDGET_CHARS);
     expect(handoffBudgetForWindow(undefined)).toBe(DEFAULT_HANDOFF_BUDGET_CHARS);

@@ -41,6 +41,8 @@ import { ChatSelectionManager } from "./chat-selection.ts";
 import {
   MemoryChatTimelineStore,
   type ChatHistoryQuery,
+  type ChatHistoryReadQuery,
+  type ChatHistoryReadResult,
   type ChatItemWriteMeta,
   type ChatTimelineStore,
 } from "./chat-timeline-store.ts";
@@ -424,6 +426,20 @@ export class ChatService {
     const live = this.#drivers.get(sessionId);
     if (live !== undefined && !live.closed) live.timeline.flush();
     return this.#timelines.allActiveItems(sessionId);
+  }
+
+  /** Whether the session has any persisted active row; this gates the agent's history tool. */
+  hasPersistedTimeline(sessionId: string): boolean {
+    const live = this.#drivers.get(sessionId);
+    if (live !== undefined && !live.closed) live.timeline.flush();
+    return this.#timelines.hasPersistedItems(sessionId);
+  }
+
+  /** One on-demand read of the session's own active rows for the agent's history tool. */
+  readHistoryItems(sessionId: string, query: ChatHistoryReadQuery): ChatHistoryReadResult {
+    const live = this.#drivers.get(sessionId);
+    if (live !== undefined && !live.closed) live.timeline.flush();
+    return this.#timelines.readActiveItems(sessionId, query);
   }
 
   /** Persists an item (e.g. a `provider-switch` divider) into the live timeline or directly into SQLite. */
