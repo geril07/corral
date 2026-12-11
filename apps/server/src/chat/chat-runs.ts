@@ -46,6 +46,8 @@ export interface ChatRunRecord {
   readonly launchSpec: PrivateLaunchSpec;
   readonly status: ChatRunStatus;
   readonly handoffMeta: ChatRunHandoffMeta | null;
+  /** This run was imported from a native conversation and must resume it strictly. */
+  readonly imported: boolean;
   readonly createdAt: number;
   readonly endedAt: number | null;
 }
@@ -62,6 +64,7 @@ export interface CreateChatRunInput {
   readonly launchSpec: PrivateLaunchSpec;
   readonly status?: ChatRunStatus | undefined;
   readonly handoffMeta?: ChatRunHandoffMeta | null | undefined;
+  readonly imported?: boolean | undefined;
   readonly createdAt?: number | undefined;
 }
 
@@ -102,13 +105,14 @@ function rowToRecord(row: Record<string, unknown>): ChatRunRecord {
     status: ChatRunStatus.parse(row["status"]),
     handoffMeta:
       typeof handoffRaw === "string" ? ChatRunHandoffMeta.parse(JSON.parse(handoffRaw)) : null,
+    imported: Number(row["imported"]) === 1,
     createdAt: Number(row["created_at"]),
     endedAt: typeof row["ended_at"] === "number" ? row["ended_at"] : null,
   };
 }
 
 const COLUMNS = `id, session_id, ordinal, kind, profile_id, acp_agent_id, model, provider,
-  agent_session_id, launch_spec, status, handoff_meta, created_at, ended_at`;
+  agent_session_id, launch_spec, status, handoff_meta, imported, created_at, ended_at`;
 
 export class SqliteChatRunStore implements ChatRunStore {
   readonly #now: () => number;
@@ -142,8 +146,8 @@ export class SqliteChatRunStore implements ChatRunStore {
     this.#insert = db.prepare(
       `INSERT INTO chat_runs
          (id, session_id, ordinal, kind, profile_id, acp_agent_id, model, provider, agent_session_id,
-          launch_spec, status, handoff_meta, created_at, ended_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+          launch_spec, status, handoff_meta, imported, created_at, ended_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
     );
     this.#updateModel = db.prepare(`UPDATE chat_runs SET model = ?, provider = ? WHERE id = ?`);
     this.#updateAgentSessionId = db.prepare(
@@ -199,6 +203,7 @@ export class SqliteChatRunStore implements ChatRunStore {
       JSON.stringify(input.launchSpec),
       status,
       handoffMeta === null ? null : JSON.stringify(handoffMeta),
+      input.imported === true ? 1 : 0,
       createdAt,
     );
     return {
@@ -214,6 +219,7 @@ export class SqliteChatRunStore implements ChatRunStore {
       launchSpec: input.launchSpec,
       status,
       handoffMeta,
+      imported: input.imported === true,
       createdAt,
       endedAt: null,
     };
@@ -297,6 +303,7 @@ export class MemoryChatRunStore implements ChatRunStore {
       launchSpec: input.launchSpec,
       status: input.status ?? "active",
       handoffMeta: input.handoffMeta ?? null,
+      imported: input.imported === true,
       createdAt: input.createdAt ?? this.#now(),
       endedAt: null,
     };

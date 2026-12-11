@@ -1,0 +1,179 @@
+import { randomUUID } from "node:crypto";
+import { writeClaudeTranscript } from "../../test/claude-transcripts.ts";
+import { FakeClaudeSdk } from "../../test/fake-agents/fake-claude-sdk.ts";
+import { useFakeAgents } from "../../test/fake-agents.ts";
+import { addProject } from "../../test/project-fixture.ts";
+import { useServer, within } from "../../test/server-fixture.ts";
+import { expect, test, vi } from "vite-plus/test";
+import type { ChatDriver, ChatDriverLaunch, ChatDriverRegistration } from "../chat/chat-driver.ts";
+
+interface ScriptState {
+  mode: "crash" | "slow" | "ok";
+  written: boolean;
+  release: (() => void) | undefined;
+}
+
+const state: ScriptState = {
+  mode: "crash",
+  written: false,
+  release: undefined,
+};
+
+class ScriptedImportDriver implements ChatDriver {
+  readonly sessionId: string;
+  readonly timeline: ChatDriverLaunch["timeline"];
+  readonly #launch: ChatDriverLaunch;
+  readonly #ready = Promise.withResolvers<void>();
+  #closed = false;
+
+  constructor(launch: ChatDriverLaunch) {
+    this.#launch = launch;
+    this.sessionId = launch.sessionId;
+    this.timeline = launch.timeline;
+    void this.#ready.promise.catch(() => undefined);
+  }
+
+  get state() {
+    return this.timeline.state;
+  }
+  get closed(): boolean {
+    return this.#closed;
+  }
+  start(): void {
+    this.timeline.put({ kind: "user-message", id: "imported-user", text: "earlier question" });
+    state.written = true;
+    if (state.mode === "crash") {
+      this.#closed = true;
+      this.#launch.onExit("the fake driver crashed mid-replay");
+      this.#ready.reject(new Error("the fake driver crashed mid-replay"));
+      return;
+    }
+    if (state.mode === "slow") {
+      state.release = () => {
+        this.timeline.put({
+          kind: "assistant-message",
+          id: "imported-answer",
+          text: "earlier answer",
+          streaming: false,
+        });
+        this.#ready.resolve();
+      };
+      return;
+    }
+    this.timeline.put({
+      kind: "assistant-message",
+      id: "imported-answer",
+      text: "earlier answer",
+      streaming: false,
+    });
+    this.#ready.resolve();
+  }
+  whenReady(): Promise<void> {
+    return this.#ready.promise;
+  }
+  async stop(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#ready.reject(new Error("stopped"));
+  }
+  send(): never {
+    throw new Error("not used");
+  }
+  abort(): Promise<void> {
+    return Promise.resolve();
+  }
+  respond(): void {}
+  setModel(): Promise<void> {
+    return Promise.resolve();
+  }
+  setReasoning(): Promise<void> {
+    return Promise.resolve();
+  }
+}
+
+const registration: ChatDriverRegistration = {
+  capabilities: {
+    steer: false,
+    followUp: false,
+    approvals: false,
+    modelSwitch: false,
+    reasoningLevels: false,
+  },
+  args: () => [],
+  create: (launch) => new ScriptedImportDriver(launch),
+};
+const sdk = new FakeClaudeSdk();
+const server = useServer({
+  claudeSdk: sdk,
+  chat: { drivers: { claude: registration } },
+});
+const agents = useFakeAgents();
+vi.setConfig({ testTimeout: 20_000 });
+
+function scenario(id: string, repo: string) {
+  sdk.sessions = [{ sessionId: id, summary: "Crash replay", lastModified: Date.now(), cwd: repo }];
+  writeClaudeTranscript(agents.claudeConfigDir, repo, id);
+}
+
+test("a driver that exits mid-replay publishes no task or searchable rows, and a retry imports once", async () => {
+  const { project, repo } = await addProject(server, "crash-import");
+  const id = randomUUID();
+  scenario(id, repo);
+  const api = await server.rpc();
+  const listed = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "claude" },
+  });
+  const key = listed.candidates[0]!.candidateKey;
+  state.mode = "crash";
+  await expect(
+    api.tasks.importSession({
+      projectId: project.id,
+      source: { kind: "claude" },
+      candidateKey: key,
+    }),
+  ).rejects.toMatchObject({ code: "IMPORT_HISTORY_UNREADABLE" });
+  const tasks = await api.tasks.watch();
+  expect((await within(tasks.next(), "tasks after failed import")).value).toEqual([]);
+  await tasks.return?.();
+  expect((await api.chat.search({ query: "earlier" })).results).toEqual([]);
+
+  state.mode = "ok";
+  const retried = await api.tasks.importSession({
+    projectId: project.id,
+    source: { kind: "claude" },
+    candidateKey: key,
+  });
+  expect(retried.status).toBe("created");
+  const history = await api.chat.history({ sessionId: retried.session.id });
+  expect(history.items).toHaveLength(2);
+});
+
+test("partial history stays out of chat.search until the import publishes", async () => {
+  const { project, repo } = await addProject(server, "slow-import");
+  const id = randomUUID();
+  scenario(id, repo);
+  const api = await server.rpc();
+  const listed = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "claude" },
+  });
+  state.mode = "slow";
+  state.written = false;
+  state.release = undefined;
+  const importing = api.tasks.importSession({
+    projectId: project.id,
+    source: { kind: "claude" },
+    candidateKey: listed.candidates[0]!.candidateKey,
+  });
+  const deadline = Date.now() + 5000;
+  while (!state.written && Date.now() < deadline)
+    await new Promise((settle) => setTimeout(settle, 10));
+  expect(state.written).toBe(true);
+  expect((await api.chat.search({ query: "earlier" })).results).toEqual([]);
+  const release = state.release as unknown as (() => void) | undefined;
+  release?.();
+  const imported = await importing;
+  expect(imported.status).toBe("created");
+  expect((await api.chat.search({ query: "earlier" })).results.length).toBeGreaterThan(0);
+});

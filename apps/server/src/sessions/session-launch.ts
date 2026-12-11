@@ -22,6 +22,7 @@ import {
   AlreadyRunningError,
   LaunchSpawnError,
   LaunchViewUnsupportedError,
+  NativeSessionNotFoundError,
   SessionNotFoundError,
   TaskAgentExistsError,
 } from "./errors.ts";
@@ -402,6 +403,7 @@ export async function resumeChatForSend(
       runtime.tools?.revoke(stored.id);
       runtime.launchErrors.set(id, reason);
       runtime.changes.notify();
+      if (error instanceof NativeSessionNotFoundError) throw error;
       throw new ChatUnavailableError(reason, "exited");
     }
     if (exitedTerminal !== null) await runtime.terminals.close(exitedTerminal);
@@ -453,6 +455,7 @@ export async function reloadChat(runtime: SessionRuntime, id: string): Promise<C
     runtime.tools?.revoke(stored.id);
     runtime.launchErrors.set(id, reason);
     runtime.changes.notify();
+    if (error instanceof NativeSessionNotFoundError) throw error;
     throw new ChatUnavailableError(reason, "exited");
   }
   runtime.store.setState(id, "running");
@@ -555,6 +558,14 @@ export async function launchFrontend(
     how === "resume" &&
     recordedConversationId !== null &&
     (adapter.hasConversation?.(recordedConversationId, env) ?? true);
+  // An imported binding must keep the exact native conversation. Falling back to a start would
+  // silently create a second conversation under the same task, so it is a refusal instead.
+  const importedRun = runtime.chat.runs.active(stored.id)?.imported === true;
+  const importedTerminal =
+    stored.view === "terminal" && runtime.importedSession?.(stored.id) === true;
+  if ((importedRun || importedTerminal) && !resumable) {
+    throw new NativeSessionNotFoundError(stored.kind as Exclude<SessionKind, "shell">);
+  }
   if (stored.view === "chat") {
     // A chat view is only created for an agent with a driver, and a shell never has one.
     if (stored.kind === "shell") throw new LaunchViewUnsupportedError(stored.kind, stored.view);

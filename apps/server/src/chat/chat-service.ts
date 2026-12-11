@@ -418,11 +418,13 @@ export class ChatService {
           provider: request.provider,
           agentSessionId: request.agentSessionId,
           how: request.how,
+          strictResume: request.strictResume,
         }),
       ],
       cwd: request.cwd,
       env: request.env,
       how: request.how,
+      strictResume: request.strictResume,
       hasPersistedHistory,
       prompt: request.prompt,
       sendInitialPrompt: (text) => this.#turns.handleInitialPrompt(sessionId, text),
@@ -528,6 +530,17 @@ export class ChatService {
   /** The root scope generation of a session, or undefined when it has no persisted conversation. */
   rootScope(sessionId: string): ChatScopeRecord | undefined {
     return this.#timelines.getScope(sessionId);
+  }
+
+  /** Hides or publishes a privately prepared import's root scope for global search. */
+  setScopePublished(sessionId: string, published: boolean): void {
+    this.#timelines.setPublished(sessionId, published);
+  }
+
+  /** Creates the root scope before an import replays into it, hidden from global search. */
+  beginImportScope(sessionId: string): void {
+    this.#timelines.getOrCreateRootScope(sessionId);
+    this.#timelines.setPublished(sessionId, false);
   }
 
   /** Every active item a branch at `upToSeq` would copy, oldest first. */

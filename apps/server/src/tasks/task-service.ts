@@ -376,6 +376,23 @@ export class TaskService implements ProjectTasks {
     this.#changes.notify();
   }
 
+  /** Publishes one fully prepared import; nothing else changes the task row. */
+  publishImport(taskId: string, notify = true): Task {
+    this.#store.publishImport(taskId);
+    if (notify) this.#changes.notify();
+    return this.get(taskId);
+  }
+
+  notifyChange(): void {
+    this.#changes.notify();
+  }
+
+  /** Removes a private import task that never published; its sessions cascade with it. */
+  discardImport(taskId: string): void {
+    this.#store.delete(taskId);
+    this.#changes.notify();
+  }
+
   /**
    * A start, restart or prompt in a settled task makes it active. This is deliberately not
    * `setState`: it runs inside a session-queue job, and a one-field write whose ordering against
