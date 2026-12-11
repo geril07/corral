@@ -16,6 +16,7 @@ import { WorkspaceMissingError } from "../files/errors.ts";
 import { newId } from "../storage/ids.ts";
 import { newStatusToken } from "../status/status-token.ts";
 import {
+  AcpAgentKindMismatchError,
   AgentDisabledError,
   AlreadyRunningError,
   LaunchSpawnError,
@@ -65,6 +66,7 @@ export function startPrimarySession(
     UNATTACHED_SIZE,
     {
       profileId: agent.profileId,
+      acpAgentId: agent.acpAgentId,
       expectedProfileRevision: agent.expectedProfileRevision,
       model: agent.model,
       expectedModel: agent.expectedModel,
@@ -106,15 +108,20 @@ async function start(
     label: null,
     createdAt: Date.now(),
     launch: null,
+    acpAgentId: kind === "acp" ? (choice.acpAgentId ?? null) : null,
   };
   let privateLaunch: PrivateLaunchSpec | null = null;
   let inserted = false;
   try {
     stored.view = runtime.viewFor(kind, choice.view);
+    if (kind !== "acp" && choice.acpAgentId !== undefined)
+      throw new AcpAgentKindMismatchError(kind);
     // A disabled agent is not offered anywhere; a new launch of it is refused rather than run
     // behind the pickers' back. An existing session can still be stopped and resumed. Inside
     // the try, so a task created with one keeps its stopped session like any failed launch.
-    if (kind !== "shell" && !runtime.agentEnabled(kind)) throw new AgentDisabledError(kind);
+    // A configured ACP agent carries its own enabled flag; `newLaunchSpec` reads it precisely.
+    if (kind !== "shell" && kind !== "acp" && !runtime.agentEnabled(kind))
+      throw new AgentDisabledError(kind);
     const profile = choice.profileId === undefined ? undefined : runtime.profile(choice.profileId);
     stored.launch = runtime.launchSnapshot(kind, profile, choice);
     const thinking = choice.thinking;
@@ -149,7 +156,8 @@ async function start(
         expectedModel: expected,
       };
     }
-    privateLaunch = kind === "shell" ? null : runtime.newLaunchSpec(kind, profile);
+    privateLaunch =
+      kind === "shell" ? null : runtime.newLaunchSpec(kind, profile, choice.acpAgentId);
     const prompt = runtime.promptFor(kind, choice.prompt);
     if (thinking !== undefined) {
       const chosen = thinking.model;
@@ -485,7 +493,7 @@ export async function launchFrontend(
   const toolAccess =
     stored.kind === "claude" ||
     stored.kind === "codex" ||
-    (stored.kind === "antigravity" && stored.view === "chat")
+    ((stored.kind === "antigravity" || stored.kind === "acp") && stored.view === "chat")
       ? runtime.tools?.begin(stored.id, stored.taskId, stored.launchCwd)
       : undefined;
   if (toolAccess !== undefined) Object.assign(env, toolAccess.env);

@@ -1,5 +1,8 @@
 import { expect, test } from "vite-plus/test";
 import {
+  AcpAgentDefinition,
+  AcpAgentId,
+  ClientConfig,
   ConfigPatch,
   ConfigState,
   EMPTY_CONFIG_REVISION,
@@ -110,4 +113,24 @@ test("config state always names the empty-bytes revision of a missing settings f
 
 test("the wire config no longer carries the server-only editor command", () => {
   expect(defaultClientConfig("")).not.toHaveProperty("editor");
+});
+
+test("a configured ACP agent is part of the client config with name-only environment references", () => {
+  const agent = {
+    label: "My ACP Agent",
+    command: "/usr/local/bin/my-acp",
+    args: ["--acp"],
+    env: [{ targetName: "API_KEY", secretRef: "my-acp-key" }],
+    enabled: true,
+  };
+  const config = { ...defaultClientConfig(""), acpAgents: { "my-acp": agent } };
+  expect(ClientConfig.parse(config).acpAgents).toEqual({ "my-acp": agent });
+  expect(
+    AcpAgentDefinition.safeParse({
+      ...agent,
+      env: [{ targetName: "API_KEY", value: "literal-secret" }],
+    }).success,
+  ).toBe(false);
+  expect(AcpAgentId.safeParse("claude").success).toBe(true);
+  expect(AcpAgentId.safeParse("My Agent").success).toBe(false);
 });

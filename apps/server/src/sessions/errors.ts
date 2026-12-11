@@ -51,6 +51,33 @@ export class AgentDisabledError extends Error {
   }
 }
 
+/** `acpAgentId` names no configured `acpAgents` entry: the id is a key, never a command. */
+export class AcpAgentUnknownError extends Error {
+  readonly id: string;
+  constructor(id: string) {
+    super(`the ACP agent "${id}" is not in settings.json`);
+    this.id = id;
+  }
+}
+
+/** A configured `acpAgents` entry with `enabled: false`: a new launch is refused; a resume is not. */
+export class AcpAgentDisabledError extends Error {
+  readonly id: string;
+  constructor(id: string) {
+    super(`the ACP agent "${id}" is disabled in the config file`);
+    this.id = id;
+  }
+}
+
+/** An `acpAgentId` was named by a launch of another kind, which has no use for it. */
+export class AcpAgentKindMismatchError extends Error {
+  readonly kind: SessionKind;
+  constructor(kind: SessionKind) {
+    super(`${kind} cannot launch a configured ACP agent`);
+    this.kind = kind;
+  }
+}
+
 /** An instance whose `enabled` is false: refused for a new launch, usable by a restart. */
 export class LaunchInstanceDisabledError extends Error {
   readonly id: string;
@@ -154,7 +181,9 @@ export class LaunchViewUnsupportedError extends Error {
     super(
       kind === "shell"
         ? "a shell runs in a terminal, not in chat"
-        : `${kind} has no chat driver; start it in a terminal`,
+        : kind === "acp"
+          ? "a local ACP agent runs as chat, not in a terminal"
+          : `${kind} has no chat driver; start it in a terminal`,
     );
     this.kind = kind;
     this.view = view;

@@ -25,6 +25,7 @@ if (launchLogPath !== undefined) {
         CORRAL_MCP_URL: process.env.CORRAL_MCP_URL,
         CORRAL_STATUS_URL: process.env.CORRAL_STATUS_URL,
         CORRAL_STATUS_TOKEN: process.env.CORRAL_STATUS_TOKEN,
+        ACP_TOKEN: process.env.ACP_TOKEN,
       },
     })}\n`,
   );

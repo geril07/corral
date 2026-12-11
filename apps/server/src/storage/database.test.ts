@@ -15,10 +15,10 @@ beforeEach(async () => {
 });
 afterEach(() => rm(dataDir, { recursive: true, force: true }));
 
-test("a new database initializes the v1 baseline schema and survives being opened again with its data", () => {
+test("a new database initializes the baseline schema and survives being opened again with its data", () => {
   const first = openDatabase(join(dataDir, "nested", "data"));
-  expect(MIGRATIONS).toHaveLength(1);
-  expect(schemaVersion(first)).toBe(1);
+  expect(MIGRATIONS).toHaveLength(2);
+  expect(schemaVersion(first)).toBe(2);
   expect(
     first
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -65,7 +65,7 @@ test("a new database initializes the v1 baseline schema and survives being opene
 
   const second = openDatabase(join(dataDir, "nested", "data"));
   expect(second.prepare("SELECT id FROM projects").all()).toEqual([{ id: "p" }]);
-  expect(schemaVersion(second)).toBe(1);
+  expect(schemaVersion(second)).toBe(2);
   second.close();
 });
 
@@ -124,6 +124,7 @@ test("the task insert writes the primary session instead of dropping it", () => 
     launchCwd: "/work/a",
     kind: "claude",
     view: "terminal",
+    acpAgentId: null,
     agentSessionId: "conversation",
     state: "running",
     label: null,
@@ -151,6 +152,7 @@ test("a task's primary session reference goes away with that session, not with t
     launchCwd: "/work/a",
     kind: "claude",
     view: "terminal",
+    acpAgentId: null,
     agentSessionId: "conversation",
     state: "running",
     label: null,
@@ -171,6 +173,7 @@ test("a task's primary session reference goes away with that session, not with t
     launchCwd: "/work/a",
     kind: "claude",
     view: "terminal",
+    acpAgentId: null,
     agentSessionId: "conversation-2",
     state: "stopped",
     label: null,
@@ -238,6 +241,7 @@ test("the session store writes the view of a chat session and reads it back", ()
     launchCwd: "/work/t",
     kind: "pi",
     view: "chat",
+    acpAgentId: null,
     agentSessionId: "agent-session",
     state: "running",
     label: null,
@@ -269,6 +273,7 @@ test("private launch data is stored beside the session, never in its public colu
       launchCwd: "/work/t",
       kind: "pi",
       view: "terminal",
+      acpAgentId: null,
       agentSessionId: "agent-session",
       state: "running",
       label: null,

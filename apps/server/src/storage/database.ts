@@ -173,7 +173,22 @@ export const MIGRATIONS: readonly Migration[] = [
      origin TEXT PRIMARY KEY,
      created_at INTEGER NOT NULL
    ) STRICT;`,
+  /**
+   * A configured `acpAgents` entry is identified per session and per chat run. Added as a
+   * separate step because earlier builds already wrote the baseline schema.
+   */
+  (db) => {
+    addColumn(db, "sessions", "acp_agent_id", "TEXT");
+    addColumn(db, "chat_runs", "acp_agent_id", "TEXT");
+  },
 ];
+
+/** Adds a column only when the table does not have it yet; a development database may. */
+function addColumn(db: DatabaseSync, table: string, column: string, definition: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (columns.some((row) => row["name"] === column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
 
 export const DATABASE_FILE = "corral.db";
 

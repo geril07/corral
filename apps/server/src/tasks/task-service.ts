@@ -735,6 +735,8 @@ export class TaskService implements ProjectTasks {
    */
   #viewFor(project: Project | null, agent: TaskAgent): SessionView {
     if (agent.view !== undefined) return agent.view;
+    // A local ACP agent has no terminal leg, so the configured default view cannot replace chat.
+    if (agent.kind === "acp") return "chat";
     const configured = this.#settings.view(project);
     return configured === "chat" && !this.#sessions.hasChatDriver(agent.kind)
       ? "terminal"

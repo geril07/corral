@@ -101,6 +101,11 @@ and removes its disk-backed files under `<dataDir>/attachments/`. A task's initi
 be repeated on resume, which could cause the agent to redo work. Structured chat drivers ship for
 Claude Code, pi, OpenCode and Antigravity; Antigravity speaks the Agent Client Protocol over a
 provider-agnostic stdio client ([`acp-client.ts`](../apps/server/src/chat/acp-client.ts)).
+A local ACP agent configured under `acpAgents.<id>` runs through the same driver
+([`acp-driver.ts`](../apps/server/src/chat/acp-driver.ts)): its `command` is one executable spawned
+without a shell, its `args` are the argv, its `env` holds the same name-only references a profile
+uses, and its label names it in pickers and switch dividers. Being stdio ACP, it is structured chat
+only; a terminal view is refused rather than downgraded.
 
 Chat model and reasoning changes and prompts are ordered per live frontend across clients. A
 model-and-reasoning choice may partly succeed: its streamed state is marked pending until both
@@ -222,7 +227,8 @@ conversation. Its environment entries are references only: `fromEnv` names a ser
 are resolved fresh at launch and at restart, so a rotated variable or secret applies without copying
 plaintext into the session record or SQLite. A missing reference refuses the launch instead of
 silently using ambient credentials. Resolved secret values must not enter public descriptors, RPC
-responses, logs or diagnostics.
+responses, logs or diagnostics. A configured `acpAgents` entry follows the same rule for its
+executable and environment; a profile cannot name `acp`, because one entry is one launch choice.
 
 Discovery may start native agents and load their plugins or extensions; a metadata-only probe is
 not a sandbox and must not mutate a working session. Claude has no model-list command, so discovery

@@ -9,8 +9,10 @@ import { z } from "zod";
  * and the protocol no longer carries `ActionId` or the client defaults.
  * 34 adds `antigravity` to `AgentKind`, which an older peer cannot decode in a config or session.
  * 35 adds `provider-switch` items, `chat.switchProvider`, `chat.retrySwitch`, and `TASK_AGENT_EXISTS`.
+ * 36 adds `acp` to `AgentKind` with `acpAgents` in the config and `acpAgentId` on sessions, tasks
+ * and switch targets; an older peer cannot decode a custom ACP agent.
  */
-export const PROTOCOL_VERSION = 35;
+export const PROTOCOL_VERSION = 36;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

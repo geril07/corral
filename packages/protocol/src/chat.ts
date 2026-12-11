@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentKind } from "./config.ts";
+import { AcpAgentId, AgentKind } from "./config.ts";
 
 /**
  * Corral's own chat contract: the server owns the state of an agent
@@ -122,6 +122,8 @@ export type ChatQueueStatus = z.infer<typeof ChatQueueStatus>;
 export const ChatSwitchTarget = z.object({
   kind: AgentKind,
   profileId: z.string().min(1).nullable().optional(),
+  /** Which `acpAgents.<id>` to run when `kind` is `acp`; required for `acp`, absent otherwise. */
+  acpAgentId: AcpAgentId.nullable().optional(),
   model: ChatModelRef.nullable().optional(),
   level: z.string().min(1).nullable().optional(),
   variant: ChatVariantChoice.nullable().optional(),
@@ -290,6 +292,12 @@ export const ChatProviderSwitch = z.object({
   fromModel: ChatModelRef.nullable(),
   toKind: AgentKind,
   toModel: ChatModelRef.nullable(),
+  /**
+   * The configured display name at switch time, for a custom ACP agent whose label is not its
+   * kind; absent for a built-in kind, whose name is the kind itself.
+   */
+  fromLabel: z.string().optional(),
+  toLabel: z.string().optional(),
   handoff: z.object({
     includedItems: z.number().int().nonnegative(),
     omittedItems: z.number().int().nonnegative(),

@@ -75,6 +75,7 @@ test("the ids we choose have the shape each agent accepts; Codex gets none", () 
   expect(AGENTS.codex.newSessionId()).toBeNull();
   // ACP assigns the id in `session/new`; the driver records it after the launch.
   expect(AGENTS.antigravity.newSessionId()).toBeNull();
+  expect(AGENTS.acp.newSessionId()).toBeNull();
 });
 
 test("each agent passes the initial prompt as one argument that reads as a prompt, not as a flag or a subcommand", () => {
@@ -91,6 +92,7 @@ test("each agent passes the initial prompt as one argument that reads as a promp
         pi: [plain],
         opencode: ["--prompt", plain],
         antigravity: [plain],
+        acp: [plain],
       },
     ],
     [
@@ -101,6 +103,7 @@ test("each agent passes the initial prompt as one argument that reads as a promp
         pi: ["--", awkward],
         opencode: [`--prompt=${awkward}`],
         antigravity: ["--", awkward],
+        acp: ["--", awkward],
       },
     ],
     [
@@ -111,6 +114,7 @@ test("each agent passes the initial prompt as one argument that reads as a promp
         pi: ["review the diff"],
         opencode: ["--prompt", "review the diff"],
         antigravity: ["review the diff"],
+        acp: ["review the diff"],
       },
     ],
     [
@@ -121,6 +125,7 @@ test("each agent passes the initial prompt as one argument that reads as a promp
         pi: ["mcp"],
         opencode: ["--prompt", "mcp"],
         antigravity: ["mcp"],
+        acp: ["mcp"],
       },
     ],
     [
@@ -131,6 +136,7 @@ test("each agent passes the initial prompt as one argument that reads as a promp
         pi: [" -- update"],
         opencode: ["--prompt", " -- update"],
         antigravity: [" -- update"],
+        acp: [" -- update"],
       },
     ],
     [
@@ -141,6 +147,7 @@ test("each agent passes the initial prompt as one argument that reads as a promp
         pi: ["--", "-- update"],
         opencode: ["--prompt=-- update"],
         antigravity: ["--", "-- update"],
+        acp: ["--", "-- update"],
       },
     ],
   ];

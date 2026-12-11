@@ -16,8 +16,11 @@ import { workspaceExists } from "../files/file-access.ts";
 import { WorkspaceMissingError } from "../files/errors.ts";
 import { newId } from "../storage/ids.ts";
 import {
+  AcpAgentKindMismatchError,
   AgentDisabledError,
   AgentNotFoundError,
+  LaunchModelUnsupportedError,
+  LaunchSpawnError,
   LaunchViewUnsupportedError,
   SessionNotFoundError,
 } from "./errors.ts";
@@ -35,6 +38,19 @@ interface PreflightSwitchResult {
   readonly launch: LaunchSnapshot | null;
   readonly privateLaunch: PrivateLaunchSpec;
   readonly toModel: ChatModelRef | null;
+}
+
+/**
+ * The display name of a switch endpoint: a configured ACP agent's label, else `undefined` so the
+ * divider falls back to the kind every built-in agent is called.
+ */
+function switchLabel(
+  runtime: SessionRuntime,
+  kind: ChatSwitchTarget["kind"],
+  acpAgentId: string | null | undefined,
+): string | undefined {
+  if (kind !== "acp" || acpAgentId == null) return undefined;
+  return runtime.config.state().config.acpAgents[acpAgentId]?.label;
 }
 
 /**
@@ -120,6 +136,7 @@ export async function retryChatProviderSwitch(
     .map((entry) => entry.item);
   const task = runtime.tasks.get(stored.taskId);
   const fromKind = existingSwitch?.fromKind ?? latestRun.kind;
+  const toAcpAgentId = latestRun.acpAgentId ?? stored.acpAgentId ?? null;
   const handoff = buildChatHandoff({
     items: priorItems,
     fromKind,
@@ -169,6 +186,7 @@ export async function retryChatProviderSwitch(
       toKind: latestRun.kind,
       toModel:
         latestRun.model === null ? null : { provider: latestRun.provider, id: latestRun.model },
+      toLabel: switchLabel(runtime, latestRun.kind, toAcpAgentId),
       handoff: {
         includedItems: handoff.stats.includedItems,
         omittedItems: handoff.stats.omittedItems,
@@ -189,20 +207,37 @@ async function preflightSwitchTarget(
   if (!runtime.chat.hasDriver(target.kind)) {
     throw new LaunchViewUnsupportedError(target.kind, "chat");
   }
-  if (!runtime.agentEnabled(target.kind)) {
+  if (target.kind === "acp" && target.acpAgentId == null) {
+    throw new LaunchSpawnError("acp", "This switch names no ACP agent.");
+  }
+  if (target.kind !== "acp" && target.acpAgentId != null) {
+    throw new AcpAgentKindMismatchError(target.kind);
+  }
+  if (target.kind === "acp" && target.model != null) {
+    throw new LaunchModelUnsupportedError(target.kind);
+  }
+  if (target.kind !== "acp" && !runtime.agentEnabled(target.kind)) {
     throw new AgentDisabledError(target.kind);
   }
   const profile =
     target.profileId === undefined || target.profileId === null
       ? undefined
       : runtime.profile(target.profileId);
-  const privateLaunch = runtime.newLaunchSpec(target.kind, profile);
+  const privateLaunch = runtime.newLaunchSpec(target.kind, profile, target.acpAgentId);
   const hasLaunchModelFlag = supportsModel(target.kind);
   const modelOverride = target.model != null && hasLaunchModelFlag ? target.model.id : undefined;
+  const acpAgent =
+    target.kind === "acp"
+      ? (() => {
+          const { id, definition } = runtime.acpAgent(target.acpAgentId);
+          return { id, env: definition.env };
+        })()
+      : undefined;
   let launch = launchSnapshotFor({
     kind: target.kind,
     profile,
     modelOverride,
+    ...(acpAgent === undefined ? {} : { acpAgent }),
   });
   if (target.model != null) {
     const base: LaunchSnapshot = launch ?? {
@@ -222,7 +257,12 @@ async function preflightSwitchTarget(
   if (!(await workspaceExists(stored.launchCwd))) {
     throw new WorkspaceMissingError(stored.launchCwd, target.kind);
   }
-  const candidateStored: StoredSession = { ...stored, kind: target.kind, launch };
+  const candidateStored: StoredSession = {
+    ...stored,
+    kind: target.kind,
+    acpAgentId: target.kind === "acp" ? (target.acpAgentId ?? null) : null,
+    launch,
+  };
   const { env } = runtime.launchEnv(candidateStored);
   if (!isExecutable(privateLaunch.command, env["PATH"])) {
     throw new AgentNotFoundError(privateLaunch.command);
@@ -244,11 +284,14 @@ async function performProviderCutover(
     throw new ChatUnavailableError("a shell session cannot switch providers", "no-driver");
   }
   const fromKind = stored.kind;
-  const oldSpec = runtime.launchSpec(stored) ?? runtime.fallbackLaunchSpec(fromKind);
+  const fromAcpAgentId = stored.acpAgentId ?? null;
+  const oldSpec =
+    runtime.launchSpec(stored) ?? runtime.fallbackLaunchSpec(fromKind, fromAcpAgentId);
   const oldRun = runtime.chat.runs.ensureInitialRun({
     sessionId,
     kind: fromKind,
     profileId: stored.launch?.profile?.id ?? null,
+    acpAgentId: fromAcpAgentId,
     model: stored.launch?.model ?? null,
     provider: stored.launch?.provider ?? null,
     agentSessionId: stored.agentSessionId,
@@ -282,6 +325,7 @@ async function performProviderCutover(
     sessionId,
     kind: preflight.target.kind,
     profileId: preflight.profile?.id ?? null,
+    acpAgentId: preflight.target.acpAgentId ?? null,
     model: preflight.toModel?.id ?? null,
     provider: preflight.toModel?.provider ?? null,
     agentSessionId: newAgentSessionId,
@@ -295,6 +339,7 @@ async function performProviderCutover(
 
   runtime.store.updateProviderSwitch(sessionId, {
     kind: preflight.target.kind,
+    acpAgentId: preflight.target.acpAgentId ?? null,
     agentSessionId: newAgentSessionId,
     launch: preflight.launch,
     privateLaunch: preflight.privateLaunch,
@@ -323,8 +368,10 @@ async function performProviderCutover(
     id: switchItemId,
     fromKind,
     fromModel,
+    fromLabel: switchLabel(runtime, fromKind, fromAcpAgentId),
     toKind: preflight.target.kind,
     toModel: preflight.toModel,
+    toLabel: switchLabel(runtime, preflight.target.kind, preflight.target.acpAgentId),
     handoff: {
       includedItems: handoff.stats.includedItems,
       omittedItems: handoff.stats.omittedItems,
@@ -338,6 +385,7 @@ async function performProviderCutover(
   const updatedStored: StoredSession = {
     ...stored,
     kind: preflight.target.kind,
+    acpAgentId: preflight.target.acpAgentId ?? null,
     agentSessionId: newAgentSessionId,
     launch: preflight.launch,
   };

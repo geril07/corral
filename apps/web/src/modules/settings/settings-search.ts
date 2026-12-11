@@ -298,13 +298,15 @@ export function settingsSearchItems({
     ),
     secondary: true,
   }));
-  const agentRows: SettingsSearchItem[] = AgentKind.options.map((kind) => ({
-    id: `settings-agent-${kind}`,
-    title: kind,
-    section: "agents",
-    aliases: ["agent", "command", "found", "chat"],
-    secondary: true,
-  }));
+  const agentRows: SettingsSearchItem[] = AgentKind.options
+    .filter((kind) => kind !== "acp")
+    .map((kind) => ({
+      id: `settings-agent-${kind}`,
+      title: kind,
+      section: "agents",
+      aliases: ["agent", "command", "found", "chat"],
+      secondary: true,
+    }));
   const taskRows: SettingsSearchItem[] =
     selectedProjectPath === undefined
       ? []

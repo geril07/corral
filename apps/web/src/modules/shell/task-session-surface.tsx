@@ -37,6 +37,8 @@ export interface TaskSessionSurfaceProps {
   onDraftChange: Dispatch<SetStateAction<string>>;
   chatDrafts: ComponentProps<typeof TerminalChatView>["draft"];
   driver: ChatDriverInfo | undefined;
+  /** The name the tab strip shows for this session; a stopped pane heads with it too. */
+  sessionLabel: string;
   canChooseAgent: boolean;
   stagedSwitch: StagedProviderSwitch | null;
   onCancelStagedSwitch: () => void;
@@ -68,6 +70,7 @@ export function TaskSessionSurface({
   onDraftChange,
   chatDrafts,
   driver,
+  sessionLabel,
   canChooseAgent,
   stagedSwitch,
   onCancelStagedSwitch,
@@ -187,7 +190,14 @@ export function TaskSessionSurface({
     );
   }
   if (session.state !== "running") {
-    return <StoppedSession key={session.id} session={session} onRestart={onRestart} />;
+    return (
+      <StoppedSession
+        key={session.id}
+        session={session}
+        label={sessionLabel}
+        onRestart={onRestart}
+      />
+    );
   }
   return null;
 }

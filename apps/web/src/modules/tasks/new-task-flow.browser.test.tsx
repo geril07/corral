@@ -286,3 +286,27 @@ test("choosing the draft's project with prefix t refocuses its prompt", async ()
   await userEvent.keyboard("typedafterthekey");
   await expect.element(promptField()).toHaveValue("typedafterthekey");
 });
+
+test("a configured local ACP agent is offered by its label in the agent picker", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await writeConfig({
+    acpAgents: { "my-acp": { label: "My ACP Agent", command: "agy" } },
+  });
+  await vi.waitFor(() =>
+    expect(client.config.getSnapshot().config.acpAgents["my-acp"]).toBeDefined(),
+  );
+
+  await openDraft(project.name);
+  await picker(/^Agent /).click();
+  const models = page.getByRole("dialog", { name: "Agent and model" });
+  const radio = models.getByRole("radio", { name: "My ACP Agent", exact: true });
+  await expect.element(radio).toBeVisible();
+  await radio.click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(picker(/^Agent My ACP Agent/)).toBeVisible();
+
+  await writeConfig(null);
+  await vi.waitFor(() =>
+    expect(client.config.getSnapshot().config.acpAgents["my-acp"]).toBeUndefined(),
+  );
+});

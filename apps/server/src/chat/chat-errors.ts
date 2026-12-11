@@ -1,5 +1,10 @@
 import type { ChatModelRef } from "@corral/protocol/chat";
-import type { AgentStatus, ChatUnavailableReason, SessionId } from "@corral/protocol/rpc";
+import type {
+  AgentStatus,
+  ChatUnavailableReason,
+  SessionId,
+  SessionKind,
+} from "@corral/protocol/rpc";
 
 /** Chat cannot be served for this session; `reason` is the contract's retry hint. */
 export class ChatUnavailableError extends Error {
@@ -134,7 +139,8 @@ export function messageOf(error: unknown): string {
 export interface ChatSubject {
   sessionId: SessionId;
   view: "terminal" | "chat";
-  kind: "shell" | "claude" | "codex" | "pi" | "opencode" | "antigravity";
+  /** A shell or an agent kind, including a configured `acp` entry. */
+  kind: SessionKind;
   state: "running" | "stopped" | "unresumable";
 }
 

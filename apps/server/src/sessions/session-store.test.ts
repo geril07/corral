@@ -23,6 +23,7 @@ test("a failed first-turn choice does not leave a resumable session with its def
           launchCwd: "/p",
           kind: "pi",
           view: "chat",
+          acpAgentId: null,
           state: "running",
           agentSessionId: "native",
           createdAt: 1,

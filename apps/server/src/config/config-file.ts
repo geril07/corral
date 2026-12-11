@@ -1,5 +1,7 @@
 import {
+  ACP_AGENT_ID,
   AgentKind,
+  BUILTIN_AGENT_KINDS,
   MAX_SNOOZE_PRESETS,
   TaskView,
   WorkspaceMode,
@@ -7,6 +9,7 @@ import {
   defaultClientConfig,
   defaultNamingSettings,
   parseSnoozePreset,
+  type AcpAgentDefinition,
   type ClientConfig,
   type ConfigProblem,
   type EnvEntry,
@@ -35,6 +38,7 @@ const TASKS_PATH = "tasks";
 const NAMING_PATH = "naming";
 const SNOOZE_PATH = "snooze";
 const AGENTS_PATH = "agents";
+const ACP_AGENTS_PATH = "acpAgents";
 const EDITOR_PATH = "editor";
 const PROJECTS_PATH = "projects";
 const SECTIONS = new Set([
@@ -44,6 +48,7 @@ const SECTIONS = new Set([
   NAMING_PATH,
   SNOOZE_PATH,
   AGENTS_PATH,
+  ACP_AGENTS_PATH,
   EDITOR_PATH,
   PROJECTS_PATH,
 ]);
@@ -59,6 +64,7 @@ const PROFILE_KEYS = new Set([
 ]);
 const ENV_KEYS = new Set(["targetName", "fromEnv", "secretRef"]);
 const AGENT_KEYS = new Set(["enabled", "command"]);
+const ACP_AGENT_KEYS = new Set(["label", "command", "args", "env", "enabled"]);
 const EDITOR_KEYS = new Set(["command"]);
 const KEYS_KEYS = new Set(["prefix", "bindings", "direct"]);
 const PROFILE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -194,6 +200,7 @@ export function parseConfigFile(
   const disabled: DisabledAgents = new Set(
     AgentKind.options.filter((kind) => !config.agents[kind].enabled.value),
   );
+  config.acpAgents = acpAgentsLayer(document[ACP_AGENTS_PATH], problems);
   const editor = editorLayer(document[EDITOR_PATH], problems);
   const profiles = validProfiles(
     document["profiles"],
@@ -307,6 +314,12 @@ function agentLayer(value: unknown, problems: ConfigProblem[]): Map<AgentKind, A
       );
       continue;
     }
+    if (kind.data === "acp") {
+      problems.push(
+        errorAt(path, "a local ACP agent is configured under acpAgents, not under agents"),
+      );
+      continue;
+    }
     if (!isPlainObject(entry)) {
       problems.push(errorAt(path, `expected an object, got ${describe(entry)}`));
       continue;
@@ -333,6 +346,109 @@ function agentLayer(value: unknown, problems: ConfigProblem[]): Map<AgentKind, A
     layers.set(kind.data, layer);
   }
   return layers;
+}
+
+/**
+ * `acpAgents.<id>`: every valid local ACP agent, and one problem per rejected entry. Each entry is
+ * all-or-nothing so a selectable agent always describes the process that will run, and a bad one
+ * drops only itself.
+ */
+function acpAgentsLayer(
+  value: unknown,
+  problems: ConfigProblem[],
+): Record<string, AcpAgentDefinition> {
+  const agents: Record<string, AcpAgentDefinition> = {};
+  if (value === undefined) return agents;
+  if (!isPlainObject(value)) {
+    problems.push(errorAt(ACP_AGENTS_PATH, `expected an object, got ${describe(value)}`));
+    return agents;
+  }
+  for (const [id, entry] of Object.entries(value)) {
+    const path = `${ACP_AGENTS_PATH}.${id}`;
+    if (!ACP_AGENT_ID.test(id)) {
+      problems.push(
+        errorAt(
+          ACP_AGENTS_PATH,
+          "an ACP agent id must be lowercase letters, digits, underscore or dash, starting with a letter or digit",
+        ),
+      );
+      continue;
+    }
+    if (AgentKind.safeParse(id).success) {
+      problems.push(
+        errorAt(ACP_AGENTS_PATH, `"${id}" is a built-in agent kind; choose another ACP agent id`),
+      );
+      continue;
+    }
+    if (!isPlainObject(entry)) {
+      problems.push(errorAt(path, `expected an object, got ${describe(entry)}`));
+      continue;
+    }
+    const issues: string[] = [];
+    for (const key of Object.keys(entry)) {
+      if (!ACP_AGENT_KEYS.has(key)) issues.push("unknown key in the ACP agent");
+    }
+    const rawLabel = entry["label"];
+    const rawCommand = entry["command"];
+    const labelProblem = acpLabelProblem(rawLabel);
+    if (labelProblem !== undefined) issues.push(labelProblem);
+    const commandProblem = acpCommandProblem(rawCommand);
+    if (commandProblem !== undefined) issues.push(commandProblem);
+    const rawArgs = entry["args"] ?? [];
+    let args: string[] = [];
+    if (!Array.isArray(rawArgs) || rawArgs.length > 64 || !rawArgs.every(validArg)) {
+      issues.push(
+        "args must be an array of at most 64 strings without control characters, each at most 4096 characters",
+      );
+    } else args = rawArgs;
+    const env = profileEnv(entry["env"], path, problems);
+    const rawEnabled = entry["enabled"] ?? true;
+    if (typeof rawEnabled !== "boolean") issues.push("enabled must be true or false");
+    if (
+      issues.length > 0 ||
+      env === undefined ||
+      typeof rawLabel !== "string" ||
+      typeof rawCommand !== "string"
+    ) {
+      for (const message of issues) problems.push(errorAt(path, message));
+      continue;
+    }
+    agents[id] = {
+      label: rawLabel.trim(),
+      command: rawCommand,
+      args,
+      env,
+      enabled: rawEnabled === true,
+    };
+  }
+  return agents;
+}
+
+/** A name every picker, tab and divider shows; the raw `acp` kind is not a name. */
+function acpLabelProblem(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.trim() === "")
+    return "the ACP agent needs a non-empty label";
+  if (value.length > MAX_PROFILE_NAME)
+    return `the ACP agent label may be at most ${MAX_PROFILE_NAME} characters`;
+  // oxlint-disable-next-line no-control-regex -- rejecting control characters is the point
+  if (/[\u0000-\u001f\u007f]/.test(value))
+    return "the ACP agent label may not hold control characters";
+  return undefined;
+}
+
+/**
+ * One executable, never a command line: `spawn` runs it without a shell, so whitespace or shell
+ * syntax could only be a user's mistake (arguments belong in `args`). A bare name is looked up on
+ * the server's `PATH`, like every agent's own command.
+ */
+function acpCommandProblem(value: unknown): string | undefined {
+  if (typeof value !== "string") return `expected a string, got ${describe(value)}`;
+  if (value === "") return "the command may not be empty";
+  // oxlint-disable-next-line no-control-regex -- rejecting control characters is the point
+  if (/[\u0000-\u001f\u007f]/.test(value)) return "the command may not hold control characters";
+  if (/[\s"'`$&|;<>(){}*?!#]/.test(value))
+    return "the command must be one executable without whitespace or shell syntax; put arguments in args";
+  return undefined;
 }
 
 /**
@@ -486,7 +602,9 @@ function validProfiles(
     const name = profileName(entry["name"], issues);
     const parsedAgent = AgentKind.safeParse(entry["agent"]);
     const agent = parsedAgent.success ? parsedAgent.data : null;
-    if (agent === null) issues.push(`agent must be one of ${AgentKind.options.join(", ")}`);
+    if (agent === null) issues.push(`agent must be one of ${BUILTIN_AGENT_KINDS.join(", ")}`);
+    else if (agent === "acp")
+      issues.push("a profile cannot name acp; configure the local agent under acpAgents");
     else if (disabled.has(agent)) issues.push(`the ${agent} agent is disabled in agents`);
     const model = textField(entry["model"], "model", issues);
     const provider = textField(entry["provider"], "provider", issues);
@@ -692,7 +810,7 @@ function taskLayer(
   }
   const layer: TaskLayer = {};
   const agent = enabledAgent(
-    choiceField(AgentKind.options, value["agent"], `${base}.agent`, problems),
+    choiceField(BUILTIN_AGENT_KINDS, value["agent"], `${base}.agent`, problems),
     `${base}.agent`,
     problems,
     disabled,
@@ -746,7 +864,7 @@ function namingLayer(
   const layer: NamingLayer = {};
   const profile = profileRef(value["profile"], `${NAMING_PATH}.profile`, problems, profilesById);
   const agent = enabledAgent(
-    choiceField(AgentKind.options, value["agent"], `${NAMING_PATH}.agent`, problems),
+    choiceField(BUILTIN_AGENT_KINDS, value["agent"], `${NAMING_PATH}.agent`, problems),
     `${NAMING_PATH}.agent`,
     problems,
     disabled,

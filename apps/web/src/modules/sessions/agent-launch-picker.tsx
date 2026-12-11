@@ -1,4 +1,4 @@
-import type { AgentSettings, LaunchProfile } from "@corral/protocol/config";
+import type { AcpAgentDefinition, AgentSettings, LaunchProfile } from "@corral/protocol/config";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ModelContext } from "@corral/protocol/models";
 import { modelKey } from "@corral/protocol/models";
@@ -70,17 +70,19 @@ export function launchPickerInstances(options: readonly LaunchSelection[]): Pick
     key: launchKey(option),
     kind: option.kind,
     name: launchName(option),
-    ...(option.profile
-      ? {
-          badge: option.profile.name
-            .split(/[\s_-]+/)
-            .map((word) => word[0] ?? "")
-            .join("")
-            .slice(0, 2)
-            .toUpperCase(),
-          detail: option.profile.provider ?? option.profile.model ?? "Configured profile",
-        }
-      : { detail: "Native defaults" }),
+    ...(option.acpAgent
+      ? {}
+      : option.profile
+        ? {
+            badge: option.profile.name
+              .split(/[\s_-]+/)
+              .map((word) => word[0] ?? "")
+              .join("")
+              .slice(0, 2)
+              .toUpperCase(),
+            detail: option.profile.provider ?? option.profile.model ?? "Configured profile",
+          }
+        : { detail: "Native defaults" }),
   }));
 }
 
@@ -92,6 +94,7 @@ export function AgentLaunchPicker({
   restoreFocus,
   profiles,
   agents,
+  acpAgents,
   selection,
   defaultSelection,
   onChange,
@@ -110,6 +113,8 @@ export function AgentLaunchPicker({
   restoreFocus?: "anchor" | "dialog" | "composer" | undefined;
   profiles: readonly LaunchProfile[];
   agents: AgentSettings;
+  /** The configured local ACP agents this picker offers beside the built-in ones. */
+  acpAgents?: Readonly<Record<string, AcpAgentDefinition>> | undefined;
   selection: LaunchSelection;
   /** The launch the effective task settings name; a different model here is an override. */
   defaultSelection?: LaunchSelection | undefined;
@@ -132,7 +137,7 @@ export function AgentLaunchPicker({
       mounted.current = false;
     };
   }, []);
-  const options = launchOptions(profiles, agents);
+  const options = launchOptions(profiles, agents, acpAgents);
   const key = launchKey(selection);
   const instances = launchPickerInstances(options);
   const menu = useModelMenu({

@@ -5,8 +5,9 @@ import { Icon, type IconSize } from "./icon.tsx";
 const SIZES = { default: "size-4", row: "size-3", chrome: "size-3.5" } as const;
 export function AgentIcon({ kind, size = "default" }: { kind: Session["kind"]; size?: IconSize }) {
   if (kind === "shell") return <Icon name="terminal" size={size} />;
-  // Antigravity has no bundled mark in the kit; a neutral agent glyph is better than inventing one.
-  if (kind === "antigravity") return <Icon name="agent" size={size} />;
+  // Antigravity and a configured ACP agent have no bundled mark in the kit; a neutral agent
+  // glyph is better than inventing one.
+  if (kind === "antigravity" || kind === "acp") return <Icon name="agent" size={size} />;
   const logo = AGENT_LOGOS[kind];
   return (
     <svg

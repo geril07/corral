@@ -20,6 +20,8 @@ export interface Launch {
     CORRAL_STATUS_TOKEN?: string;
     CORRAL_TUI_IDENTITY_URL?: string;
     CORRAL_TUI_IDENTITY_TOKEN?: string;
+    /** What a configured ACP agent's `fromEnv` reference resolved to, when a test set it. */
+    ACP_TOKEN?: string;
   };
   /** The variables named by $FAKE_AGENT_LOG_ENV, so a test can see an explicit profile value. */
   envSentinels: Record<string, string | undefined>;

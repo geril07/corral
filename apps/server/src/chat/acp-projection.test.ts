@@ -1,19 +1,19 @@
 import type { ChatItem } from "@corral/protocol/chat";
 import { expect, test } from "vite-plus/test";
 import {
-  AntigravityProjection,
+  AcpProjection,
   modelConfigOption,
   parseConfigOptions,
   thoughtConfigOption,
   unifiedDiff,
-} from "./antigravity-projection.ts";
+} from "./acp-projection.ts";
 import { ChatTimeline } from "./timeline.ts";
 
-function projection(): { timeline: ChatTimeline; projection: AntigravityProjection } {
+function projection(): { timeline: ChatTimeline; projection: AcpProjection } {
   const timeline = new ChatTimeline(0);
   return {
     timeline,
-    projection: new AntigravityProjection(timeline, {
+    projection: new AcpProjection(timeline, {
       now: () => 1_000,
       dialogTimeoutMs: 5_000,
     }),

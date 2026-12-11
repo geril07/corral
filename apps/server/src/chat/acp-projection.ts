@@ -12,7 +12,7 @@ import type { AgentState } from "@corral/protocol/rpc";
 import type { ChatTimeline } from "./timeline.ts";
 
 /** What the driver has to do after an ACP update: run a dialog timer, or report status. */
-export type AntigravityAction =
+export type AcpAction =
   | { type: "dialog-opened"; itemId: string; expiresAt: number }
   | { type: "dialog-closed"; itemId: string }
   | {
@@ -22,7 +22,7 @@ export type AntigravityAction =
       message?: string;
     };
 
-export interface AntigravityProjectionOptions {
+export interface AcpProjectionOptions {
   /** Epoch milliseconds; injectable so a test can pin a dialog's deadline. */
   now(): number;
   /** How long a pending permission request waits before the server stops waiting. */
@@ -267,7 +267,7 @@ function requestKind(): ChatRequestKind {
  * `session/load` uses the same mapping under `beginHistory`, which is what lets a fresh server
  * rebuild a conversation it never persisted. Pure apart from the timeline it writes.
  */
-export class AntigravityProjection {
+export class AcpProjection {
   readonly #timeline: ChatTimeline;
   readonly #now: () => number;
   readonly #dialogTimeoutMs: number;
@@ -281,7 +281,7 @@ export class AntigravityProjection {
   #reasoning: { key: string; itemId: string } | undefined;
   #configs: AcpConfigOption[] = [];
 
-  constructor(timeline: ChatTimeline, options: AntigravityProjectionOptions) {
+  constructor(timeline: ChatTimeline, options: AcpProjectionOptions) {
     this.#timeline = timeline;
     this.#now = () => options.now();
     this.#dialogTimeoutMs = options.dialogTimeoutMs;
@@ -339,7 +339,7 @@ export class AntigravityProjection {
   }
 
   /** Applies one `session/update` payload (the `update` object, not the notification). */
-  apply(update: Record<string, unknown>): AntigravityAction[] {
+  apply(update: Record<string, unknown>): AcpAction[] {
     switch (stringField(update, "sessionUpdate")) {
       case "agent_message_chunk":
         return this.#chunk(update, "assistant");
@@ -507,8 +507,8 @@ export class AntigravityProjection {
   }
 
   /** The turn ended: stop streaming, close any leftover request, report the agent's outcome. */
-  settle(stopReason: string): AntigravityAction[] {
-    const actions: AntigravityAction[] = [];
+  settle(stopReason: string): AcpAction[] {
+    const actions: AcpAction[] = [];
     for (const itemId of this.#permissions.keys()) {
       this.expire(itemId);
       actions.push({ type: "dialog-closed", itemId });
@@ -545,7 +545,7 @@ export class AntigravityProjection {
     this.#timeline.setState({ turn: "error" });
   }
 
-  #chunk(update: Record<string, unknown>, kind: "assistant" | "reasoning"): AntigravityAction[] {
+  #chunk(update: Record<string, unknown>, kind: "assistant" | "reasoning"): AcpAction[] {
     const content = objectField(update, "content");
     const text = content === undefined ? undefined : stringField(content, "text");
     if (text === undefined) return [];

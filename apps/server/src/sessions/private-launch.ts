@@ -30,6 +30,8 @@ export function instanceLaunchArgsProblem(
   args: readonly string[],
 ): string | undefined {
   if (args.length === 0) return undefined;
+  // A configured ACP agent's argv *is* its definition; it has no other seam to carry arguments.
+  if (kind === "acp") return undefined;
   if (kind === "pi") return instanceArgsProblem(kind, args);
   return `the ${kind} agent does not support extra launch arguments; remove them from the instance`;
 }

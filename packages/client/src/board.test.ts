@@ -49,6 +49,7 @@ const session = (
   status: reported ?? null,
   label: null,
   launch: null,
+  acpAgentId: null,
   launchError: null,
   createdAt: 0,
 });

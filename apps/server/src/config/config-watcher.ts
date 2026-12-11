@@ -313,13 +313,25 @@ function withAvailability(state: ConfigState): ConfigState {
  * What this host has for each agent, read on every file change and on every new subscription:
  * whether the effective command is executable (with the same lookup a launch uses) and whether
  * this build can show it as chat. Settings renders it; nothing else needs it.
+ *
+ * `acp` is reported once per configured entry, because each names its own executable; a host with
+ * no `acpAgents` rows reports no `acp` row at all.
  */
 function agentAvailability(config: ClientConfig): AgentAvailability[] {
-  return AgentKind.options.map((kind) => ({
-    kind,
-    found: isExecutable(config.agents[kind].command.value, process.env["PATH"]),
-    chatDriver: hasChatDriver(kind),
+  const builtins = AgentKind.options
+    .filter((kind) => kind !== "acp")
+    .map((kind) => ({
+      kind,
+      found: isExecutable(config.agents[kind].command.value, process.env["PATH"]),
+      chatDriver: hasChatDriver(kind),
+    }));
+  const acp = Object.entries(config.acpAgents).map(([acpAgentId, agent]) => ({
+    kind: "acp" as const,
+    acpAgentId,
+    found: isExecutable(agent.command, process.env["PATH"]),
+    chatDriver: hasChatDriver("acp"),
   }));
+  return [...builtins, ...acp];
 }
 
 /** Both states come from the same code, so key order is stable and JSON equality is state equality. */

@@ -8,7 +8,7 @@ import type {
 } from "@corral/protocol/chat";
 import { modelKey, modelVisible, orderModels } from "@corral/protocol/models";
 import { useModelPreferences } from "../settings/index.ts";
-import type { AgentSettings, LaunchProfile } from "@corral/protocol/config";
+import type { AcpAgentDefinition, AgentSettings, LaunchProfile } from "@corral/protocol/config";
 import type { AgentKind, LaunchSnapshot } from "@corral/protocol/rpc";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useCorralClient } from "../connection/index.ts";
@@ -44,6 +44,8 @@ export interface ChatChoiceDialogProps {
   launch: LaunchSnapshot | null | undefined;
   profiles: readonly LaunchProfile[];
   agents: AgentSettings;
+  /** The configured local ACP agents this chat may switch to, by id. */
+  acpAgents?: Readonly<Record<string, AcpAgentDefinition>> | undefined;
   /** Agent kinds that have a structured chat driver in this server build. */
   chatDriverKinds?: readonly AgentKind[] | undefined;
   /** Staged provider switch currently pending in the composer, if any. */
@@ -83,6 +85,7 @@ export function ChatChoiceDialog({
   launch,
   profiles,
   agents,
+  acpAgents = {},
   chatDriverKinds,
   stagedSwitch = null,
   onStageSwitch,
@@ -106,6 +109,13 @@ export function ChatChoiceDialog({
     profile: launch?.profile
       ? { ...launch.profile, model: launch.model, provider: launch.provider }
       : null,
+    acpAgent:
+      launch?.acpAgentId == null
+        ? null
+        : {
+            id: launch.acpAgentId,
+            label: acpAgents[launch.acpAgentId]?.label ?? launch.acpAgentId,
+          },
   };
   const currentKey = launchKey(current);
   const client = useCorralClient();
@@ -150,7 +160,7 @@ export function ChatChoiceDialog({
   const preferences = useModelPreferences(launchScope(current));
   const favorite = (model: { provider: string | null; id: string }) =>
     preferences.policy.favorites.some((entry) => modelKey(entry) === modelKey(model));
-  const options = launchOptions(profiles, agents);
+  const options = launchOptions(profiles, agents, acpAgents);
   // A profile this build no longer lists still names the running chat's own agent.
   if (!options.some((option) => launchKey(option) === currentKey)) options.unshift(current);
   const driverSet = chatDriverKinds === undefined ? undefined : new Set(chatDriverKinds);
@@ -189,6 +199,9 @@ export function ChatChoiceDialog({
       target: {
         kind: option.kind,
         profileId: option.profile?.id ?? null,
+        ...(option.acpAgent === null || option.acpAgent === undefined
+          ? {}
+          : { acpAgentId: option.acpAgent.id }),
         ...(modelRef === null ? {} : { model: modelRef }),
       },
     });

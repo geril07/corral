@@ -40,6 +40,8 @@ export interface ChatLaunchRequest {
   sessionId: string;
   /** Which registered driver runs this session; the registry refuses a kind without one. */
   kind: AgentKind;
+  /** Which configured `acpAgents.<id>` this launch runs, for `kind: "acp"`; absent otherwise. */
+  acpAgentId?: string | undefined;
   /** The agent executable to run, already resolved from `agents.<kind>.command` or `PATH`. */
   command: string;
   cwd: string;
@@ -129,6 +131,11 @@ export interface ChatWriterClaim {
  */
 export interface ChatDriverLaunch {
   sessionId: string;
+  /**
+   * Which configured `acpAgents.<id>` the executable came from, so a driver's messages name the
+   * agent instead of the shared `acp` kind; absent for every built-in driver.
+   */
+  acpAgentId?: string | undefined;
   /** Reports a model write whose completion cannot be confirmed. */
   onModelWriteUnknown?(): void;
   /**

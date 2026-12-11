@@ -708,9 +708,10 @@ export function ErrorItem({ item }: { item: ChatError }) {
   );
 }
 
-function formatSwitchEndpoint(kind: string, model: ChatModelRef | null): string {
-  if (model === null) return kind;
-  return `${kind} (${model.id})`;
+function formatSwitchEndpoint(kind: string, model: ChatModelRef | null, label?: string): string {
+  const name = label ?? kind;
+  if (model === null) return name;
+  return `${name} (${model.id})`;
 }
 
 /** Compact collapsible divider marking a provider switch and its handoff summary (or failure + Retry). */
@@ -727,8 +728,8 @@ export function ProviderSwitchItem({
 }) {
   const [retrying, setRetrying] = useState(false);
   const failed = item.status === "failed";
-  const fromLabel = formatSwitchEndpoint(item.fromKind, item.fromModel);
-  const toLabel = formatSwitchEndpoint(item.toKind, item.toModel);
+  const fromLabel = formatSwitchEndpoint(item.fromKind, item.fromModel, item.fromLabel);
+  const toLabel = formatSwitchEndpoint(item.toKind, item.toModel, item.toLabel);
   const handoffSummary =
     item.handoff.includedItems === 0
       ? "no prior history"

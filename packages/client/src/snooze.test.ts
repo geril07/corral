@@ -38,6 +38,7 @@ function session(id: string, overrides: Partial<Session> = {}): Session {
     status: null,
     label: null,
     launch: null,
+    acpAgentId: null,
     launchError: null,
     createdAt: 0,
     ...overrides,

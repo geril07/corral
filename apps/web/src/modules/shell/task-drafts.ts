@@ -283,6 +283,13 @@ function readLaunchSelection(value: unknown): LaunchSelection | undefined {
   const kind = AGENTS.find((agent) => agent === record["kind"]);
   const model = record["model"];
   if (kind === undefined || typeof model !== "string") return undefined;
+  const acpAgent = readAcpAgent(record["acpAgent"]);
+  if (acpAgent === undefined) return undefined;
+  if (acpAgent !== null) {
+    if (kind !== "acp" || record["profile"] !== null) return undefined;
+    return { kind, profile: null, acpAgent, model };
+  }
+  if (kind === "acp") return undefined;
   if (record["profile"] === null) return { kind, profile: null, model };
   const profile = recordOf(record["profile"]);
   if (profile === undefined) return undefined;
@@ -291,5 +298,18 @@ function readLaunchSelection(value: unknown): LaunchSelection | undefined {
     return undefined;
   if (profileModel !== null && typeof profileModel !== "string") return undefined;
   if (provider !== null && typeof provider !== "string") return undefined;
-  return { kind, profile: { id, name, revision, model: profileModel, provider }, model };
+  return {
+    kind,
+    profile: { id, name, revision, model: profileModel, provider },
+    model,
+  };
+}
+
+/** A configured ACP entry as a draft stored it: `null` for a built-in launch, else its id and label. */
+function readAcpAgent(value: unknown): { id: string; label: string } | null | undefined {
+  if (value === undefined || value === null) return null;
+  const record = recordOf(value);
+  if (record === undefined) return undefined;
+  const { id, label } = record;
+  return typeof id === "string" && typeof label === "string" ? { id, label } : undefined;
 }

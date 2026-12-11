@@ -43,13 +43,18 @@ test("config.watch does not expose literal environment values or malformed JSON 
   expect(invalid.problems).not.toEqual([]);
   expect(JSON.stringify(invalid)).not.toContain(secret);
 });
-/** The host facts the fake agents on `PATH` give: all found, and every chat-capable agent has a driver. */
+/**
+ * The host facts the fake agents on `PATH` give: all found, and every chat-capable agent has a
+ * driver. `acp` has no shared row: a file with no `acpAgents` reports none.
+ */
 const availability = () =>
-  AgentKind.options.map((kind) => ({
-    kind,
-    found: true,
-    chatDriver: kind !== "codex",
-  }));
+  AgentKind.options
+    .filter((kind) => kind !== "acp")
+    .map((kind) => ({
+      kind,
+      found: true,
+      chatDriver: kind !== "codex",
+    }));
 
 /** Subscribes and consumes the state the server yields on subscription. */
 async function openWatcher() {
@@ -75,6 +80,23 @@ test("yields the defaults when there is no file and no config directory", async 
     agents: availability(),
     problems: [],
   });
+});
+
+test("availability reports each configured ACP agent and whether its executable is found", async () => {
+  const watcher = await openWatcher();
+  await mkdir(server.configDir, { recursive: true });
+  await writeConfig({
+    acpAgents: {
+      mine: { label: "Mine", command: "agy" },
+      gone: { label: "Gone", command: "corral-no-such-acp-binary" },
+    },
+  });
+
+  const state = await watcher.next("the ACP config");
+  expect(state.agents.filter((agent) => agent.kind === "acp")).toEqual([
+    { kind: "acp", acpAgentId: "mine", found: true, chatDriver: true },
+    { kind: "acp", acpAgentId: "gone", found: false, chatDriver: true },
+  ]);
 });
 
 test("picks up a config file created later, together with its directory", async () => {

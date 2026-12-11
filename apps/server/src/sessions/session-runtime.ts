@@ -1,4 +1,9 @@
-import { agentCommand, type AgentKind, type LaunchProfile } from "@corral/protocol/config";
+import {
+  agentCommand,
+  type AcpAgentDefinition,
+  type AgentKind,
+  type LaunchProfile,
+} from "@corral/protocol/config";
 import type {
   AgentStatus,
   ChatLaunchThinking,
@@ -29,12 +34,15 @@ import { SerialQueue } from "../tasks/serial-queue.ts";
 import type { TaskStore } from "../tasks/task-store.ts";
 import type { TerminalRegistry } from "../terminals/terminal-registry.ts";
 import {
+  AcpAgentDisabledError,
+  AcpAgentUnknownError,
   LaunchArgsUnsupportedError,
   LaunchInstanceDisabledError,
   LaunchProfileChangedError,
   LaunchProfileKindMismatchError,
   LaunchProfileRevisionWithoutProfileError,
   LaunchProfileUnknownError,
+  LaunchSpawnError,
   LaunchViewUnsupportedError,
   SessionNotFoundError,
   ShellPromptError,
@@ -65,6 +73,8 @@ export interface SessionTasks {
 /** The launch choices a session start may carry; the launch snapshot is made from them. */
 export interface SessionStartChoice {
   profileId?: string | undefined;
+  /** Which configured `acpAgents.<id>` the launch runs; required for `kind: "acp"`. */
+  acpAgentId?: string | undefined;
   expectedProfileRevision?: string | undefined;
   model?: string | undefined;
   expectedModel?: { provider: string | null; id: string } | undefined;
@@ -263,8 +273,21 @@ export class SessionRuntime {
     return this.config.state().config.agents[kind].enabled.value;
   }
 
+  /** The configured ACP entry a launch names: a missing id and an unknown one are refusals. */
+  acpAgent(id: string | null | undefined): { id: string; definition: AcpAgentDefinition } {
+    if (id == null) throw new LaunchSpawnError("acp", "This launch names no ACP agent.");
+    const definition = this.config.state().config.acpAgents[id];
+    if (definition === undefined) throw new AcpAgentUnknownError(id);
+    return { id, definition };
+  }
+
   /** The view a start runs in; a chat view needs an agent with a chat driver in this build. */
   viewFor(kind: SessionKind, view: SessionView | undefined): SessionView {
+    // A local ACP agent has no terminal leg: its model, level and prompt are ACP requests.
+    if (kind === "acp") {
+      if (view === "terminal") throw new LaunchViewUnsupportedError(kind, view);
+      return "chat";
+    }
     const resolved = view ?? "terminal";
     if (resolved === "chat" && !this.chat.hasDriver(kind))
       throw new LaunchViewUnsupportedError(kind, resolved);
@@ -282,7 +305,20 @@ export class SessionRuntime {
       if (profile.revision !== choice.expectedProfileRevision)
         throw new LaunchProfileChangedError(profile.id);
     }
-    return launchSnapshotFor({ kind, profile, modelOverride: choice.model });
+    const acpAgent =
+      kind === "acp"
+        ? (() => {
+            const { id, definition } = this.acpAgent(choice.acpAgentId);
+            if (!definition.enabled) throw new AcpAgentDisabledError(id);
+            return { id, env: definition.env };
+          })()
+        : undefined;
+    return launchSnapshotFor({
+      kind,
+      profile,
+      modelOverride: choice.model,
+      ...(acpAgent === undefined ? {} : { acpAgent }),
+    });
   }
 
   /**
@@ -290,10 +326,20 @@ export class SessionRuntime {
    * an edit, disable or deletion cannot move a later restart. Environment entries stay in the
    * public snapshot as names and resolve fresh on every launch; nothing here is sent to a client.
    */
-  newLaunchSpec(kind: AgentKind, profile: LaunchProfile | undefined): PrivateLaunchSpec {
+  newLaunchSpec(
+    kind: AgentKind,
+    profile: LaunchProfile | undefined,
+    acpAgentId?: string | null,
+  ): PrivateLaunchSpec {
     let command: string;
     let args: string[] = [];
-    if (profile !== undefined) {
+    if (kind === "acp") {
+      if (profile !== undefined) throw new LaunchProfileKindMismatchError(profile.id, kind);
+      const { id, definition } = this.acpAgent(acpAgentId);
+      if (!definition.enabled) throw new AcpAgentDisabledError(id);
+      command = definition.command;
+      args = [...definition.args];
+    } else if (profile !== undefined) {
       // A disabled instance is not offered; a new launch names it only by a direct RPC call.
       // Checked before resolution: a disabled instance with an unavailable reference is still a
       // disabled instance, not a different error.
@@ -322,13 +368,19 @@ export class SessionRuntime {
   launchSpec(stored: StoredSession, provided?: PrivateLaunchSpec | null): PrivateLaunchSpec | null {
     if (stored.kind === "shell") return null;
     const spec =
-      provided ?? this.store.privateLaunch(stored.id) ?? this.fallbackLaunchSpec(stored.kind);
+      provided ??
+      this.store.privateLaunch(stored.id) ??
+      this.fallbackLaunchSpec(stored.kind, stored.acpAgentId ?? null);
     const problem = instanceLaunchArgsProblem(stored.kind, spec.args);
     if (problem !== undefined) throw new LaunchArgsUnsupportedError(stored.kind, problem);
     return spec;
   }
 
-  fallbackLaunchSpec(kind: AgentKind): PrivateLaunchSpec {
+  fallbackLaunchSpec(kind: AgentKind, acpAgentId?: string | null): PrivateLaunchSpec {
+    if (kind === "acp") {
+      const { definition } = this.acpAgent(acpAgentId);
+      return { instanceId: null, command: definition.command, args: [...definition.args] };
+    }
     return {
       instanceId: null,
       command: agentCommand(this.config.state().config, kind),

@@ -85,6 +85,9 @@ import {
 } from "../projects/errors.ts";
 import type { ProjectService } from "../projects/project-service.ts";
 import {
+  AcpAgentDisabledError,
+  AcpAgentKindMismatchError,
+  AcpAgentUnknownError,
   AgentDisabledError,
   AgentNotFoundError,
   AlreadyRunningError,
@@ -367,6 +370,12 @@ function launchError(
     return errors.LAUNCH_VIEW_UNSUPPORTED({ data: { kind: error.kind, view: error.view } });
   if (error instanceof AgentDisabledError)
     return errors.AGENT_DISABLED({ data: { kind: error.kind } });
+  // A named ACP entry that is missing or disabled has no wire code of its own: it is a launch
+  // refusal with a safe sentence, like a disabled instance.
+  if (error instanceof AcpAgentUnknownError || error instanceof AcpAgentDisabledError)
+    return errors.LAUNCH_FAILED({ data: { kind: "acp", message: error.message } });
+  if (error instanceof AcpAgentKindMismatchError)
+    return errors.LAUNCH_FAILED({ data: { kind: error.kind, message: error.message } });
   // Disabled instances and unsupported instance argv have no wire code of their own: both are
   // refusals of a launch with a safe sentence, so they use the launch failure's message.
   if (error instanceof LaunchInstanceDisabledError || error instanceof LaunchArgsUnsupportedError)
@@ -883,6 +892,7 @@ export function createRpcRouter({
           () =>
             sessions.start(input.taskId, input.kind, input.size, {
               profileId: input.profileId,
+              acpAgentId: input.acpAgentId,
               expectedProfileRevision: input.expectedProfileRevision,
               model: input.model,
               expectedModel: input.expectedModel,

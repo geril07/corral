@@ -142,7 +142,9 @@ export function TaskComposer({
   const settings: ResolvedTaskSettings =
     project === undefined ? config.tasks : taskSettingsFor(config, project.path);
   const agent = draft.agent ?? defaultLaunch(settings, profiles, config.agents);
-  const agentProblem = agent ? launchProblem(agent, profiles, config.agents) : undefined;
+  const agentProblem = agent
+    ? launchProblem(agent, profiles, config.agents, config.acpAgents)
+    : undefined;
   const settingsPath = project === undefined ? "tasks" : `projects."${project.path}"`;
   const configuredDisabled =
     configuredProfileProblem(configProblems, settingsPath, settings.profile.value) ??
@@ -512,20 +514,22 @@ export function TaskComposer({
           restoreFocus="composer"
           profiles={profiles}
           agents={config.agents}
+          acpAgents={config.acpAgents}
           selection={agent}
           thinkingEnabled={view === "chat"}
           focus={pickingReasoning ? "thinking" : "search"}
           defaultSelection={defaultLaunch(settings, profiles, config.agents)}
           onChange={(next) => onDraftChange({ ...draft, agent: next })}
           onCommit={(target) => {
-            if (launchProblem(target, profiles, config.agents) === undefined)
+            if (launchProblem(target, profiles, config.agents, config.acpAgents) === undefined)
               setPickingAgent(false);
           }}
           onClose={() => setPickingAgent(false)}
           error={agentProblem}
           blocked={
             agentProblem !== undefined ||
-            launchProblem({ ...agent, model: "" }, profiles, config.agents) !== undefined
+            launchProblem({ ...agent, model: "" }, profiles, config.agents, config.acpAgents) !==
+              undefined
           }
           footer={
             support === "supported" ? undefined : (

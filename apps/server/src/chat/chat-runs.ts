@@ -29,6 +29,8 @@ export interface ChatRunRecord {
   readonly ordinal: number;
   readonly kind: AgentKind;
   readonly profileId: string | null;
+  /** The configured `acpAgents` entry this run launched; `null` for a built-in kind. */
+  readonly acpAgentId: string | null;
   readonly model: string | null;
   readonly provider: string | null;
   readonly agentSessionId: string | null;
@@ -44,6 +46,7 @@ export interface CreateChatRunInput {
   readonly sessionId: string;
   readonly kind: AgentKind;
   readonly profileId: string | null;
+  readonly acpAgentId?: string | null | undefined;
   readonly model: string | null;
   readonly provider: string | null;
   readonly agentSessionId: string | null;
@@ -82,6 +85,7 @@ function rowToRecord(row: Record<string, unknown>): ChatRunRecord {
     ordinal: Number(row["ordinal"]),
     kind: AgentKind.parse(row["kind"]),
     profileId: typeof row["profile_id"] === "string" ? row["profile_id"] : null,
+    acpAgentId: typeof row["acp_agent_id"] === "string" ? row["acp_agent_id"] : null,
     model: typeof row["model"] === "string" ? row["model"] : null,
     provider: typeof row["provider"] === "string" ? row["provider"] : null,
     agentSessionId: typeof row["agent_session_id"] === "string" ? row["agent_session_id"] : null,
@@ -94,8 +98,8 @@ function rowToRecord(row: Record<string, unknown>): ChatRunRecord {
   };
 }
 
-const COLUMNS = `id, session_id, ordinal, kind, profile_id, model, provider, agent_session_id,
-  launch_spec, status, handoff_meta, created_at, ended_at`;
+const COLUMNS = `id, session_id, ordinal, kind, profile_id, acp_agent_id, model, provider,
+  agent_session_id, launch_spec, status, handoff_meta, created_at, ended_at`;
 
 export class SqliteChatRunStore implements ChatRunStore {
   readonly #now: () => number;
@@ -128,9 +132,9 @@ export class SqliteChatRunStore implements ChatRunStore {
     );
     this.#insert = db.prepare(
       `INSERT INTO chat_runs
-         (id, session_id, ordinal, kind, profile_id, model, provider, agent_session_id,
+         (id, session_id, ordinal, kind, profile_id, acp_agent_id, model, provider, agent_session_id,
           launch_spec, status, handoff_meta, created_at, ended_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
     );
     this.#updateModel = db.prepare(`UPDATE chat_runs SET model = ?, provider = ? WHERE id = ?`);
     this.#updateAgentSessionId = db.prepare(
@@ -179,6 +183,7 @@ export class SqliteChatRunStore implements ChatRunStore {
       ordinal,
       input.kind,
       input.profileId,
+      input.acpAgentId ?? null,
       input.model,
       input.provider,
       input.agentSessionId,
@@ -193,6 +198,7 @@ export class SqliteChatRunStore implements ChatRunStore {
       ordinal,
       kind: input.kind,
       profileId: input.profileId,
+      acpAgentId: input.acpAgentId ?? null,
       model: input.model,
       provider: input.provider,
       agentSessionId: input.agentSessionId,
@@ -275,6 +281,7 @@ export class MemoryChatRunStore implements ChatRunStore {
       ordinal,
       kind: input.kind,
       profileId: input.profileId,
+      acpAgentId: input.acpAgentId ?? null,
       model: input.model,
       provider: input.provider,
       agentSessionId: input.agentSessionId,

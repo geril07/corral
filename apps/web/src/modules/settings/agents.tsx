@@ -20,32 +20,34 @@ export function AgentsSection() {
   return (
     <>
       <SettingsCard>
-        {AgentKind.options.map((kind) => {
-          const setting = config.agents[kind];
-          const availability = agents.find((candidate) => candidate.kind === kind);
-          return (
-            <SettingsRow
-              key={kind}
-              id={`settings-agent-${kind}`}
-              title={kind}
-              description={[
-                setting.command.value,
-                `${setting.command.source} command`,
-                availability === undefined
-                  ? "host unknown"
-                  : availability.found
-                    ? "found"
-                    : "not found",
-                availability === undefined
-                  ? "chat unknown"
-                  : availability.chatDriver
-                    ? "chat driver"
-                    : "terminal only",
-              ].join(" · ")}
-              control={<EnabledBadge setting={setting} />}
-            />
-          );
-        })}
+        {AgentKind.options
+          .filter((kind) => kind !== "acp")
+          .map((kind) => {
+            const setting = config.agents[kind];
+            const availability = agents.find((candidate) => candidate.kind === kind);
+            return (
+              <SettingsRow
+                key={kind}
+                id={`settings-agent-${kind}`}
+                title={kind}
+                description={[
+                  setting.command.value,
+                  `${setting.command.source} command`,
+                  availability === undefined
+                    ? "host unknown"
+                    : availability.found
+                      ? "found"
+                      : "not found",
+                  availability === undefined
+                    ? "chat unknown"
+                    : availability.chatDriver
+                      ? "chat driver"
+                      : "terminal only",
+                ].join(" · ")}
+                control={<EnabledBadge setting={setting} />}
+              />
+            );
+          })}
       </SettingsCard>
       <SettingsProblems
         problems={problems.filter((problem) => problem.path.startsWith("agents"))}

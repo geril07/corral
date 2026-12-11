@@ -198,6 +198,7 @@ test("a restart resolves the stored snapshot's secretRef after its profile was d
     launchCwd: dir,
     kind: "pi",
     view: "terminal",
+    acpAgentId: null,
     agentSessionId: null,
     state: "stopped",
     label: null,

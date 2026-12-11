@@ -120,6 +120,8 @@ export class AcpClient {
         env: this.#options.env,
         stdio: ["pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
+        // No shell: `command` is one executable and `args` is its argv, for every ACP agent.
+        shell: false,
       });
     } catch (error) {
       this.#finish(`could not start ${this.#options.command}: ${messageOf(error)}`);

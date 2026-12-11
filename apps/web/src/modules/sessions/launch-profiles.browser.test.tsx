@@ -261,3 +261,41 @@ test("the live picker follows model-specific thinking and refuses another agent"
   await vi.waitFor(() => expect(client.sessions.getSnapshot().sessions).toHaveLength(1));
   await expect.element(message).toHaveValue("Keep the original chat draft");
 });
+
+test("a configured local ACP agent stages a provider switch by its label", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await writeConfig({
+    acpAgents: { "my-acp": { label: "My ACP Agent", command: "agy" } },
+  });
+  await vi.waitFor(() =>
+    expect(client.config.getSnapshot().config.acpAgents["my-acp"]).toBeDefined(),
+  );
+  const task = await client.connection.api.tasks.create({
+    projectId: project.id,
+    title: "ACP switch",
+    workspace: { type: "main-worktree" },
+  });
+  await page.getByRole("button", { name: /ACP switch/ }).click();
+  await client.connection.api.sessions.start({
+    taskId: task.id,
+    kind: "pi",
+    view: "chat",
+    size: { cols: 80, rows: 24 },
+  });
+  await expect.element(page.getByRole("button", { name: "Model Stub One" })).toBeVisible();
+  await page.getByRole("button", { name: "Model Stub One" }).click();
+  const models = page.getByRole("dialog", { name: "Chat model" });
+  const acp = models.getByRole("radio", { name: "My ACP Agent", exact: true });
+  await expect.element(acp).toBeVisible();
+  await expect.element(acp).not.toHaveAttribute("aria-disabled", "true");
+  await acp.click();
+  await expect.element(models).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("status", { name: "Staged provider switch" }))
+    .toHaveTextContent("Next turn: My ACP Agent");
+
+  await writeConfig(null);
+  await vi.waitFor(() =>
+    expect(client.config.getSnapshot().config.acpAgents["my-acp"]).toBeUndefined(),
+  );
+});

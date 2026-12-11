@@ -76,7 +76,9 @@ export function ModelManagement({
     client.projects.getSnapshot,
   ).projects;
   const options = [
-    ...AgentKind.options.map((kind) => ({ scope: { kind, profileId: null }, name: kind })),
+    ...AgentKind.options
+      .filter((kind) => kind !== "acp")
+      .map((kind) => ({ scope: { kind, profileId: null }, name: kind })),
     ...config.profiles.map((profile) => ({
       scope: { kind: profile.agent, profileId: profile.id },
       name: profile.name,

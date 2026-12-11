@@ -15,7 +15,7 @@ export const StoredSession = Session.omit({
 export type StoredSession = z.infer<typeof StoredSession>;
 
 const COLUMNS = `id, task_id AS taskId, launch_cwd AS launchCwd, kind, view, agent_session_id AS agentSessionId, state, label,
-  created_at AS createdAt, launch_spec AS launchSpec`;
+  created_at AS createdAt, launch_spec AS launchSpec, acp_agent_id AS acpAgentId`;
 
 function fromRow(row: unknown): StoredSession {
   const { launchSpec, ...rest } = z.record(z.string(), z.unknown()).parse(row);
@@ -101,8 +101,9 @@ export class SessionStore {
     this.#db
       .prepare(
         `INSERT INTO sessions
-           (id, task_id, launch_cwd, kind, view, agent_session_id, state, label, created_at, launch_spec)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, task_id, launch_cwd, kind, view, agent_session_id, state, label, created_at, launch_spec,
+            acp_agent_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         session.id,
@@ -115,6 +116,7 @@ export class SessionStore {
         session.label ?? null,
         session.createdAt,
         session.launch === null ? null : JSON.stringify(session.launch),
+        session.acpAgentId ?? null,
       );
     if (privateLaunch != null) this.setPrivateLaunch(session.id, privateLaunch);
   }
@@ -149,6 +151,8 @@ export class SessionStore {
     id: string,
     update: {
       kind: AgentKind;
+      /** The configured `acpAgents` entry the target runs; `null` for a built-in kind. */
+      acpAgentId: string | null;
       agentSessionId: string | null;
       launch: LaunchSnapshot | null;
       privateLaunch: PrivateLaunchSpec;
@@ -157,11 +161,12 @@ export class SessionStore {
     this.#db
       .prepare(
         `UPDATE sessions
-            SET kind = ?, agent_session_id = ?, launch_spec = ?
+            SET kind = ?, acp_agent_id = ?, agent_session_id = ?, launch_spec = ?
           WHERE id = ?`,
       )
       .run(
         update.kind,
+        update.acpAgentId,
         update.agentSessionId,
         update.launch === null ? null : JSON.stringify(update.launch),
         id,
@@ -183,6 +188,7 @@ export class SessionStore {
     const next: LaunchSnapshot = {
       kind: base.kind,
       profile: base.profile,
+      ...(base.acpAgentId === undefined ? {} : { acpAgentId: base.acpAgentId }),
       model,
       provider,
       env: base.env,

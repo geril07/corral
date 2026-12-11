@@ -1,5 +1,6 @@
 import type { AgentKind } from "@corral/protocol/rpc";
 import type { AgentAdapter } from "./agent-adapter.ts";
+import { acp } from "./acp.ts";
 import { antigravity } from "./antigravity.ts";
 import { claude } from "./claude.ts";
 import { codex } from "./codex.ts";
@@ -12,4 +13,5 @@ export const AGENTS: Record<AgentKind, AgentAdapter> = {
   pi,
   opencode,
   antigravity,
+  acp,
 };

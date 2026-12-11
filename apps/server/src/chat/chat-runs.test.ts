@@ -27,6 +27,7 @@ function seedSession(db: ReturnType<typeof openDatabase>, sessionId = "s1") {
     launchCwd: "/repo",
     kind: "pi",
     view: "chat",
+    acpAgentId: null,
     agentSessionId: "native-1",
     state: "running",
     label: null,

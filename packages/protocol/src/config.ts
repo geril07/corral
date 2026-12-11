@@ -27,15 +27,38 @@ import { authenticated } from "./auth.ts";
  *   "naming": { "agent": "claude", "model": "claude-haiku-4-5" },
  *   "snooze": { "presets": ["90m", "3h", "today 18:00", "tomorrow 09:00"] },
  *   "agents": { "pi": { "enabled": true, "command": "/opt/pi/bin/pi" } },
+ *   "acpAgents": {
+ *     "my-acp": {
+ *       "label": "My ACP Agent",
+ *       "command": "/usr/local/bin/my-acp",
+ *       "args": ["--acp"],
+ *       "env": [{ "targetName": "API_KEY", "secretRef": "my-acp-key" }],
+ *       "enabled": true
+ *     }
+ *   },
  *   "editor": { "command": "code --goto {file}:{line}" },
  *   "projects": { "/home/me/code/app": { "workspace": "main-worktree" } }
  * }
  * ```
  */
 
-/** The agent CLIs Corral can launch. */
-export const AgentKind = z.enum(["claude", "codex", "pi", "opencode", "antigravity"]);
+/**
+ * The agent kinds Corral can launch. Every one but `acp` is a single built-in CLI configured
+ * through `agents.<kind>`; `acp` runs a local executable declared under `acpAgents.<id>` over the
+ * Agent Client Protocol, so `acpAgentId` names which entry a task or session uses.
+ */
+export const AgentKind = z.enum(["claude", "codex", "pi", "opencode", "antigravity", "acp"]);
 export type AgentKind = z.infer<typeof AgentKind>;
+
+/** The kinds with a built-in CLI: each has an `agents.<kind>` row and can be a profile's agent. */
+export const BUILTIN_AGENT_KINDS = [
+  "claude",
+  "codex",
+  "pi",
+  "opencode",
+  "antigravity",
+] as const satisfies readonly AgentKind[];
+export type BuiltinAgentKind = (typeof BUILTIN_AGENT_KINDS)[number];
 
 /** A native model id passed as one argv value, shared by config, launches and UI validation. */
 export const NATIVE_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
@@ -54,6 +77,8 @@ export const AGENT_LAUNCH_CAPABILITY = {
   opencode: { model: false, provider: false, providerRequiresModel: false },
   // Antigravity chooses its model on the ACP session, not on the launch command.
   antigravity: { model: false, provider: false, providerRequiresModel: false },
+  // A custom ACP agent's model is a session config option, never a launch flag.
+  acp: { model: false, provider: false, providerRequiresModel: false },
 } as const satisfies Readonly<Record<AgentKind, AgentLaunchCapability>>;
 
 /**
@@ -103,6 +128,34 @@ export const LaunchProfile = z.object({
 });
 export type LaunchProfile = z.infer<typeof LaunchProfile>;
 
+/**
+ * A configured local ACP agent's id: one slug, so it is safe as an object key and cannot collide
+ * by spelling with a built-in kind. A key that is itself an `AgentKind` is refused by the config
+ * validator, because `agents.<kind>` and a profile's `agent` already mean the built-in row.
+ */
+export const ACP_AGENT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export const AcpAgentId = z.string().regex(ACP_AGENT_ID);
+export type AcpAgentId = z.infer<typeof AcpAgentId>;
+
+/**
+ * One local ACP agent, launched over stdio with `command` and `args`. `command` is one executable
+ * (a name looked up on `PATH` or an absolute path), never a shell line: arguments travel in `args`,
+ * and `env` holds the same name-only references a profile uses, so the file stays secret-free.
+ */
+export const AcpAgentDefinition = z.object({
+  /** The name pickers, tabs and switch dividers show; the raw `acp` kind is never the label. */
+  label: z.string().min(1),
+  /** The executable: a bare name looked up on `PATH`, or an absolute path. */
+  command: z.string().min(1),
+  /** The executable's own argv. A launch adds the ACP protocol, never a shell. */
+  args: z.array(z.string()),
+  /** Server variables and stored secrets handed to the child; resolved fresh at every launch. */
+  env: z.array(EnvEntry),
+  /** False hides the agent from every picker and refuses a new launch; a saved session resumes. */
+  enabled: z.boolean(),
+});
+export type AcpAgentDefinition = z.infer<typeof AcpAgentDefinition>;
+
 /** Where an effective value came from: the default, global or project layer. */
 export const SettingSource = z.enum(["default", "global", "project"]);
 export type SettingSource = z.infer<typeof SettingSource>;
@@ -129,11 +182,17 @@ export type AgentSettings = Readonly<Record<AgentKind, AgentSetting>>;
 
 /** The command a launch of `kind` runs: the configured override, else the agent's own name. */
 export function agentCommand(config: ClientConfig, kind: AgentKind): string {
+  // A custom ACP agent's executable comes from its `acpAgents.<id>` entry, not from a shared row.
+  if (kind === "acp") return "";
   return config.agents[kind].command.value;
 }
 
-/** Whether the agent is offered: `agents.<kind>.enabled`, true by default. */
+/**
+ * Whether the agent is offered. `agents.<kind>.enabled` answers for a built-in CLI; `acp` is
+ * offered when at least one `acpAgents` entry is enabled, and a launch names its own entry.
+ */
 export function agentEnabled(config: ClientConfig, kind: AgentKind): boolean {
+  if (kind === "acp") return Object.values(config.acpAgents).some((agent) => agent.enabled);
   return config.agents[kind].enabled.value;
 }
 
@@ -144,6 +203,11 @@ export function agentEnabled(config: ClientConfig, kind: AgentKind): boolean {
  */
 export const AgentAvailability = z.object({
   kind: AgentKind,
+  /**
+   * Which configured `acpAgents.<id>` this row is, for `kind: "acp"`; absent for a built-in CLI.
+   * One `acp` row is reported per configured entry, because each runs its own executable.
+   */
+  acpAgentId: AcpAgentId.optional(),
   /** Whether the effective command (`agents.<kind>.command`, else the agent's name) is executable. */
   found: z.boolean(),
   /** Whether this server build can show the agent as chat (`chat.capabilities`). */
@@ -312,6 +376,9 @@ export function defaultAgentSettings(): Record<AgentKind, AgentSetting> {
     pi: { enabled: builtin(true), command: builtin<string>("pi") },
     opencode: { enabled: builtin(true), command: builtin<string>("opencode") },
     antigravity: { enabled: builtin(true), command: builtin<string>("agy") },
+    // `acp` is not one CLI: each configured `acpAgents` entry carries its own command and enabled
+    // flag, and this row exists only so the settings table stays keyed by every kind.
+    acp: { enabled: builtin(true), command: builtin<string>("") },
   };
 }
 
@@ -371,6 +438,7 @@ export function defaultClientConfig(dataDir: string): ClientConfig {
     naming: defaultNamingSettings(),
     snooze: defaultSnoozeSettings(),
     agents: defaultAgentSettings(),
+    acpAgents: {},
     projects: {},
   };
 }
@@ -386,6 +454,11 @@ export const ClientConfig = z.object({
   snooze: SnoozeSettings,
   /** `agents.<kind>`: every agent's `enabled` and `command`, with the layer each came from. */
   agents: z.record(AgentKind, AgentSetting),
+  /**
+   * `acpAgents.<id>`: local ACP agents a task or a chat switch may launch. Each carries its own
+   * label, executable, argv, environment references and enabled flag; `agents.acp` is not used.
+   */
+  acpAgents: z.record(z.string(), AcpAgentDefinition),
   /**
    * `projects["<absolute repository path>"]` resolved against `tasks`, keyed by the canonical
    * repository path: the real path when it exists (so a symlinked key matches `Project.path`),

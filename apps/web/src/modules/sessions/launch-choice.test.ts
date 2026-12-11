@@ -18,6 +18,7 @@ import {
   launchChoice,
   launchKey,
   launchModel,
+  launchName,
   launchOptions,
   launchProblem,
   launchView,
@@ -276,4 +277,40 @@ test("the current launch model is its own row only when the visible catalog does
     detail: CONFIGURED_DEFAULT,
   });
   expect(launchCurrentModelRow({ ...selection, model: "" }, [], [])).toBeUndefined();
+});
+
+test("a configured ACP agent is its own option, named by its label", () => {
+  const acpAgent = {
+    label: "My ACP Agent",
+    command: "/usr/local/bin/my-acp",
+    args: ["--acp"],
+    env: [],
+    enabled: true,
+  };
+  const acpAgents = {
+    "my-acp": acpAgent,
+    off: { ...acpAgent, label: "Off", enabled: false },
+  };
+  const options = launchOptions([gateway], config.agents, acpAgents);
+
+  expect(options.map(launchKey)).toEqual([
+    "native:claude",
+    "native:codex",
+    "native:pi",
+    "native:opencode",
+    "native:antigravity",
+    "acp:my-acp",
+    "profile:gateway:3",
+  ]);
+  const acp = options.find((option) => option.acpAgent !== undefined)!;
+  expect(launchName(acp)).toBe("My ACP Agent");
+  expect(launchChoice(acp)).toEqual({ kind: "acp", acpAgentId: "my-acp" });
+  expect(launchProblem(acp, [gateway], config.agents, acpAgents)).toBeUndefined();
+  expect(launchProblem(acp, [gateway], config.agents, {})).toContain(
+    "no longer in the config file",
+  );
+  expect(
+    launchProblem(acp, [gateway], config.agents, { "my-acp": { ...acpAgent, enabled: false } }),
+  ).toContain("disabled in the config file");
+  expect(supportsModel("acp")).toBe(false);
 });

@@ -613,6 +613,7 @@ test("chat reports the pi driver and refuses an unknown session with SESSION_NOT
       expect.objectContaining({ kind: "pi" }),
       expect.objectContaining({ kind: "opencode" }),
       expect.objectContaining({ kind: "antigravity" }),
+      expect.objectContaining({ kind: "acp" }),
     ],
   });
 

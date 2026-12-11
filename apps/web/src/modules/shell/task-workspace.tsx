@@ -219,7 +219,14 @@ export function useTaskWorkspace({
     () => new Map(terminals.map((terminal) => [terminal.id, terminal])),
     [terminals],
   );
-  const labels = useMemo(() => sessionLabels(ofTask), [ofTask]);
+  const labels = useMemo(
+    () =>
+      sessionLabels(
+        ofTask,
+        new Map(Object.entries(config.acpAgents).map(([id, agent]) => [id, agent.label] as const)),
+      ),
+    [config.acpAgents, ofTask],
+  );
   const mainTab = layout === undefined ? undefined : activeTab(layout, "main");
   const companionTab = layout === undefined ? undefined : activeTab(layout, "companion");
   const mainSession =
@@ -477,7 +484,9 @@ export function useTaskWorkspace({
   const companionVisible = companionHasTabs && (!mainHasTabs || layout?.expanded !== "main");
   const autoFocusIn = (group: TaskTabGroup) =>
     focusGroup === group && (group === "main" ? mainVisible : companionVisible);
-  const canChooseAgent = Object.values(config.agents).some((agent) => agent.enabled.value);
+  const canChooseAgent =
+    Object.values(config.agents).some((agent) => agent.enabled.value) ||
+    Object.values(config.acpAgents).some((agent) => agent.enabled);
   const newTerminalBinding = bindingOf(keymap, "new-terminal");
 
   const sessionItems = (group: TaskTabGroup): VisualTabItem[] => {
@@ -642,6 +651,7 @@ export function useTaskWorkspace({
         onDraftChange={(update) => chatDrafts.change(session.id, update)}
         chatDrafts={chatDrafts}
         driver={drivers.find((candidate) => candidate.kind === session.kind)}
+        sessionLabel={labels.get(session.id) ?? session.kind}
         canChooseAgent={canChooseAgent}
         stagedSwitch={stagedSwitches.get(session.id) ?? null}
         onCancelStagedSwitch={() => setStagedSwitch(session.id, null)}

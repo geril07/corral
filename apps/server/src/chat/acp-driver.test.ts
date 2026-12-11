@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
-import { AntigravityDriver, type AntigravityDriverRequest } from "./antigravity-driver.ts";
+import { AcpDriver, type AcpDriverRequest } from "./acp-driver.ts";
 import { ChatModelUnsupportedError, ChatReasoningUnsupportedError } from "./chat-errors.ts";
 import { ChatTimeline } from "./timeline.ts";
 
@@ -14,7 +14,7 @@ const PROCESS_ENV = Object.fromEntries(
 );
 
 interface Harness {
-  driver: AntigravityDriver;
+  driver: AcpDriver;
   timeline: ChatTimeline;
   cwd: string;
   logPath: string;
@@ -48,6 +48,8 @@ async function harness(
     env?: Record<string, string>;
     sendInitialPrompt?: (text: string | null) => void;
     readyTimeoutMs?: number;
+    /** The name the driver reports in its own messages; `antigravity` unless a custom entry. */
+    name?: string;
   } = {},
 ): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), "corral-antigravity-"));
@@ -59,7 +61,7 @@ async function harness(
   const initialPrompts: (string | null)[] = [];
   const exit = Promise.withResolvers<string | null>();
   const released = { value: false };
-  const request: AntigravityDriverRequest = {
+  const request: AcpDriverRequest = {
     sessionId: "corral-session-1",
     timeline,
     command: process.execPath,
@@ -98,7 +100,7 @@ async function harness(
     onStatus: (status) => statuses.push(status),
     onExit: (reason) => exit.resolve(reason),
   };
-  const driver = new AntigravityDriver(request);
+  const driver = new AcpDriver(request, options.name ?? "antigravity");
   return {
     driver,
     timeline,
@@ -362,6 +364,19 @@ test("a stopped driver rejects work and releases its writer record", async () =>
     expect(h.released()).toBe(true);
     expect(() => h.driver.send("after stop", "prompt")).toThrow("the chat frontend is not running");
     await expect(h.exited).resolves.toBeNull();
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a configured ACP agent's own id names it in the driver's refusals", async () => {
+  const h = await harness({ name: "my-acp" });
+  try {
+    h.driver.start();
+    await h.driver.whenReady();
+    expect(() => h.driver.send("more", "steer")).toThrow(
+      "my-acp does not steer a running turn; queue a follow-up",
+    );
   } finally {
     await h.stop();
   }

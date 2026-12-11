@@ -41,6 +41,7 @@ export async function launchChat(
           sessionId: stored.id,
           kind,
           profileId: stored.launch?.profile?.id ?? null,
+          acpAgentId: stored.acpAgentId ?? null,
           model: stored.launch?.model ?? null,
           provider: stored.launch?.provider ?? null,
           agentSessionId: stored.agentSessionId,
@@ -81,6 +82,7 @@ export async function launchChat(
     await runtime.chat.launch({
       sessionId: stored.id,
       kind,
+      ...(stored.acpAgentId == null ? {} : { acpAgentId: stored.acpAgentId }),
       command,
       cwd: stored.launchCwd,
       env,

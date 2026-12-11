@@ -310,6 +310,7 @@ export class ChatService {
     };
     const driver: ChatDriver = registration.create({
       sessionId,
+      ...(request.acpAgentId === undefined ? {} : { acpAgentId: request.acpAgentId }),
       timeline,
       onModelWriteUnknown: () => {
         if (request.kind === "opencode" && request.server !== undefined)

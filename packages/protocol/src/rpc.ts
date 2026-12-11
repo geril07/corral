@@ -12,7 +12,7 @@ import {
   ChatSwitchTarget,
   ChatVariantChoice,
 } from "./chat.ts";
-import { AgentKind, EnvEntry, TaskView, configContract } from "./config.ts";
+import { AcpAgentId, AgentKind, EnvEntry, TaskView, configContract } from "./config.ts";
 import { Label } from "./label.ts";
 import { modelsContract } from "./models.ts";
 import { secretsContract } from "./secrets.ts";
@@ -407,6 +407,8 @@ export type ChatLaunchThinking = z.infer<typeof ChatLaunchThinking>;
 export const TaskAgent = z.object({
   kind: AgentKind,
   profileId: z.string().min(1).optional(),
+  /** Which `acpAgents.<id>` to launch; required when `kind` is `acp`, refused for every other. */
+  acpAgentId: AcpAgentId.optional(),
   expectedProfileRevision: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   expectedModel: ChatModelRef.optional(),
@@ -541,6 +543,8 @@ export const LaunchSnapshot = z.object({
   kind: AgentKind,
   /** The profile selected at start, with the revision it had then. `null` for a bare model choice. */
   profile: z.object({ id: z.string(), name: z.string(), revision: z.string() }).nullable(),
+  /** The configured `acpAgents` entry this launch runs; `null` for every built-in kind. */
+  acpAgentId: AcpAgentId.nullable().optional(),
   model: z.string().nullable(),
   provider: z.string().nullable(),
   expectedModel: ChatModelRef.optional(),
@@ -597,6 +601,11 @@ export const Session = z.object({
    * profile nor a model choice (the unchanged default launch).
    */
   launch: LaunchSnapshot.nullable(),
+  /**
+   * The configured `acpAgents.<id>` this session runs, so a label, a resume and a switch target
+   * name the same executable; `null` for a shell and every built-in agent kind.
+   */
+  acpAgentId: AcpAgentId.nullable().optional(),
   /**
    * Why the last start or restore could not launch the session, safe to show and never holding
    * a resolved environment value. `null` when nothing failed. Not persisted.
@@ -1205,6 +1214,8 @@ export const contract = {
           kind: SessionKind,
           size: TerminalSize,
           profileId: z.string().min(1).optional(),
+          /** Which configured `acpAgents.<id>` to launch; required for `kind: "acp"`. */
+          acpAgentId: AcpAgentId.optional(),
           /** Only with `profileId`: the profile revision the caller last saw. */
           expectedProfileRevision: z.string().min(1).optional(),
           model: z.string().min(1).optional(),

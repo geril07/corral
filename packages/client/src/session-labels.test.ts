@@ -14,11 +14,14 @@ const shell = (id: string): Session => ({
   status: null,
   label: null,
   launch: null,
+  acpAgentId: null,
   launchError: null,
   createdAt: 0,
 });
 
 const claude = (id: string): Session => ({ ...shell(id), kind: "claude", agentSessionId: id });
+
+const acp = (id: string): Session => ({ ...shell(id), kind: "acp", acpAgentId: "my-acp" });
 
 test("a session is named by its kind", () => {
   expect(sessionLabels([shell("1"), claude("2")])).toEqual(
@@ -27,6 +30,15 @@ test("a session is named by its kind", () => {
       ["2", "claude"],
     ]),
   );
+});
+
+test("a configured ACP agent is named by its label, never by the raw kind", () => {
+  const labels = new Map([["my-acp", "My ACP Agent"]]);
+
+  expect(sessionLabels([acp("1")], labels)).toEqual(new Map([["1", "My ACP Agent"]]));
+  // A config entry that is gone has no name to show; the kind is the honest fallback.
+  expect(sessionLabels([acp("2")])).toEqual(new Map([["2", "acp"]]));
+  expect(sessionLabels([{ ...acp("3"), label: "Mine" }], labels)).toEqual(new Map([["3", "Mine"]]));
 });
 
 test("copies of one kind share the bare kind instead of carrying an index", () => {

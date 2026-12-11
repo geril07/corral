@@ -473,6 +473,7 @@ test("a driver is one registry entry: it answers chat.capabilities and starts th
       "pi:steer,followUp,approvals,modelSwitch,reasoningLevels",
       "opencode:steer,followUp,approvals,modelSwitch,variants",
       "antigravity:followUp,approvals,modelSwitch,reasoningLevels",
+      "acp:followUp,approvals,modelSwitch,reasoningLevels",
     ]);
     expect(chat.hasDriver("claude")).toBe(true);
 
@@ -1610,12 +1611,14 @@ test("the registry refuses an agent kind this build has no driver for", async ()
       "the codex agent has no chat driver in this build",
     );
     expect(harness.started).toHaveLength(0);
-    // The build's own registry ships claude, pi, opencode and antigravity; the seam added claude.
+    // The build's own registry ships claude, pi, opencode, antigravity and acp; the seam added
+    // claude.
     expect(recordsOf(chatService().capabilities())).toEqual([
       "claude:steer,followUp,approvals,modelSwitch,reasoningLevels",
       "pi:steer,followUp,approvals,modelSwitch,reasoningLevels",
       "opencode:steer,followUp,approvals,modelSwitch,variants",
       "antigravity:followUp,approvals,modelSwitch,reasoningLevels",
+      "acp:followUp,approvals,modelSwitch,reasoningLevels",
     ]);
   } finally {
     await chat.closeAll();

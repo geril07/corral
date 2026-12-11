@@ -1,6 +1,8 @@
 import {
   AGENT_LAUNCH_CAPABILITY,
+  BUILTIN_AGENT_KINDS,
   NATIVE_MODEL_ID,
+  type AcpAgentDefinition,
   type AgentAvailability,
   type AgentSettings,
   type LaunchProfile,
@@ -9,13 +11,14 @@ import {
 } from "@corral/protocol/config";
 import type { ChatModel, ChatModelRef, ChatVariantChoice } from "@corral/protocol/chat";
 import { modelKey, modelScopeKey, type ModelScope } from "@corral/protocol/models";
-import { AGENTS } from "@corral/client/session-state";
 import { agentDisabled, profileChanged, profileMissing } from "@corral/client/launch-messages";
 import type { AgentKind } from "@corral/protocol/rpc";
 
 export interface AgentLaunchChoice {
   kind: AgentKind;
   profileId?: string;
+  /** Which configured `acpAgents.<id>` the launch names; present only for `kind: "acp"`. */
+  acpAgentId?: string;
   expectedProfileRevision?: string;
   model?: string;
   expectedModel?: ChatModelRef | undefined;
@@ -35,6 +38,11 @@ export interface LaunchThinking {
 export interface LaunchSelection {
   kind: AgentKind;
   profile: Pick<LaunchProfile, "id" | "name" | "revision" | "model" | "provider"> | null;
+  /**
+   * The configured `acpAgents` entry, as its id and the label it had when chosen; `null` or
+   * absent for every built-in and profile launch.
+   */
+  acpAgent?: { id: string; label: string } | null;
   /** Raw input, including an unfinished/invalid native ID. Only submit trims and validates it. */
   model: string;
   expectedModel?: ChatModelRef | undefined;
@@ -59,9 +67,9 @@ export function modelProblem(kind: AgentKind, text: string): string | undefined 
 }
 
 export function launchKey(selection: LaunchSelection): string {
-  return selection.profile
-    ? `profile:${selection.profile.id}:${selection.profile.revision}`
-    : `native:${selection.kind}`;
+  if (selection.profile) return `profile:${selection.profile.id}:${selection.profile.revision}`;
+  if (selection.acpAgent) return `acp:${selection.acpAgent.id}`;
+  return `native:${selection.kind}`;
 }
 
 export function launchScope(selection: LaunchSelection): ModelScope {
@@ -140,7 +148,7 @@ export function configuredDefaultRow(
 }
 
 export function launchName(selection: LaunchSelection): string {
-  return selection.profile?.name ?? selection.kind;
+  return selection.profile?.name ?? selection.acpAgent?.label ?? selection.kind;
 }
 
 /** The model this launch names: an override, else the pinned profile's, else none. */
@@ -165,22 +173,38 @@ export function launchChoice(selection: LaunchSelection): AgentLaunchChoice {
     ...(selection.profile
       ? { profileId: selection.profile.id, expectedProfileRevision: selection.profile.revision }
       : {}),
+    ...(selection.acpAgent ? { acpAgentId: selection.acpAgent.id } : {}),
     ...(model ? { model } : {}),
     ...(selection.expectedModel === undefined ? {} : { expectedModel: selection.expectedModel }),
     ...(selection.thinking === undefined ? {} : { thinking: selection.thinking }),
   };
 }
 
+/**
+ * Every launch the pickers offer: the built-in agents this build's settings offer, every enabled
+ * `acpAgents` entry, then the profiles. A configured ACP agent is an agent of its own, so it
+ * appears by its label beside the built-ins, never as a bare `acp`.
+ */
 export function launchOptions(
   profiles: readonly LaunchProfile[],
   agents: AgentSettings,
+  acpAgents: Readonly<Record<string, AcpAgentDefinition>> = {},
 ): LaunchSelection[] {
   return [
-    ...AGENTS.filter((kind) => agents[kind].enabled.value).map((kind) => ({
+    ...BUILTIN_AGENT_KINDS.filter((kind) => agents[kind].enabled.value).map((kind) => ({
       kind,
       profile: null,
       model: "",
     })),
+    ...Object.entries(acpAgents)
+      .filter(([, agent]) => agent.enabled)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([id, agent]) => ({
+        kind: "acp" as const,
+        acpAgent: { id, label: agent.label },
+        profile: null,
+        model: "",
+      })),
     ...profiles
       .filter((profile) => profile.enabled !== false && agents[profile.agent].enabled.value)
       .map((profile) => ({
@@ -211,12 +235,30 @@ export function defaultLaunch(
   return selected ? { ...selected, model: settings.model.value ?? "" } : undefined;
 }
 
+function acpAgentMissing(label: string | null): string {
+  return label === null
+    ? "No ACP agent is selected. Choose one from the config file."
+    : `The ACP agent "${label}" is no longer in the config file. Choose another agent.`;
+}
+
+/** A configured ACP entry the file disabled; the launch is refused rather than replaced. */
+function acpAgentDisabled(label: string): string {
+  return `The ${label} agent is disabled in the config file. Choose another agent.`;
+}
+
 export function launchProblem(
   selection: LaunchSelection,
   profiles: readonly LaunchProfile[],
   agents: AgentSettings,
+  acpAgents: Readonly<Record<string, AcpAgentDefinition>> = {},
 ): string | undefined {
-  if (!agents[selection.kind].enabled.value) return agentDisabled(selection.kind);
+  if (selection.kind === "acp") {
+    const chosen = selection.acpAgent;
+    if (chosen === undefined || chosen === null) return acpAgentMissing(null);
+    const configured = acpAgents[chosen.id];
+    if (configured === undefined) return acpAgentMissing(chosen.label);
+    if (!configured.enabled) return acpAgentDisabled(configured.label);
+  } else if (!agents[selection.kind].enabled.value) return agentDisabled(selection.kind);
   if (selection.profile) {
     const current = profiles.find((profile) => profile.id === selection.profile?.id);
     if (!current) return profileMissing(selection.profile.name);

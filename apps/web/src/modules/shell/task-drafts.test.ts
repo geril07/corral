@@ -52,6 +52,27 @@ test("a terminal draft round-trips its surface and optional names", () => {
   expect(parsed?.[0]?.composer).toEqual(original.composer);
 });
 
+test("a draft pinned to a configured ACP agent round-trips its id and label", () => {
+  const original = draft("project-a", {
+    prompt: "Use the local agent",
+    agent: {
+      kind: "acp",
+      profile: null,
+      acpAgent: { id: "my-acp", label: "My ACP Agent" },
+      model: "",
+    },
+  });
+
+  const parsed = parseDrafts(serializeDrafts([original]));
+
+  expect(parsed?.[0]?.composer.agent).toEqual({
+    kind: "acp",
+    profile: null,
+    acpAgent: { id: "my-acp", label: "My ACP Agent" },
+    model: "",
+  });
+});
+
 test("a chat draft with text stays chat when its project now defaults to terminal", () => {
   const chat = draft("project-a", { prompt: "Already typed" });
   const blank = draft("project-b", { surface: "terminal" });
