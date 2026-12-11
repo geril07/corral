@@ -4,6 +4,7 @@ import type {
   ChatQueuedMessage,
   ChatQueueStatus,
   ChatRememberedChoice,
+  ChatTurnChoice,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import type { AgentKind } from "@corral/protocol/config";
@@ -38,6 +39,10 @@ export interface ChatChoiceStore {
   rememberVariant(scope: ChatChoiceScope, model: ChatModelRef, variant: ChatVariantChoice): void;
   /** Both remembered forms for a model; at most one is set for a given agent. */
   rememberedChoice(scope: ChatChoiceScope, model: ChatModelRef): ChatRememberedChoice;
+  /** The provider target staged for the next message, or `null`. It never switches by itself. */
+  stagedSwitch(sessionId: string): ChatTurnChoice | null;
+  setStagedSwitch(sessionId: string, target: ChatTurnChoice): void;
+  clearStagedSwitch(sessionId: string): void;
   /** The session's queued turns, oldest first. */
   queue(sessionId: string): ChatQueuedMessage[];
   enqueue(sessionId: string, message: ChatQueuedMessage): void;
@@ -68,6 +73,32 @@ export function selectionKey(selection: ChatModelSelection): string {
   return `${modelKey(selection.model)}/${selection.level ?? ""}/${variantKey(selection.variant)}`;
 }
 
+/** The model portion the drivers consume; the agent/profile identity stays on the turn choice. */
+export function selectionOfChoice(choice: ChatTurnChoice | null): ChatModelSelection | null {
+  if (choice === null || choice.model === null) return null;
+  return {
+    model: choice.model,
+    level: choice.level,
+    ...(choice.variant === undefined ? {} : { variant: choice.variant }),
+  };
+}
+
+/** A queued or next-turn model choice with the session's own agent/profile identity. */
+export function turnChoice(
+  scope: ChatChoiceScope,
+  selection: ChatModelSelection,
+  profileRevision: string | null = null,
+): ChatTurnChoice {
+  return {
+    kind: scope.kind,
+    profileId: scope.profileId,
+    profileRevision,
+    model: selection.model,
+    level: selection.level,
+    ...(selection.variant === undefined ? {} : { variant: selection.variant }),
+  };
+}
+
 /**
  * The in-memory store a test or a transport without a database gets. Production runs
  * `SqliteChatChoices`, so a restart keeps the session's choice and the queue.
@@ -77,6 +108,7 @@ export class MemoryChatChoices implements ChatChoiceStore {
   readonly #memory = new Map<string, string>();
   readonly #variantMemory = new Map<string, ChatVariantChoice>();
   readonly #queues = new Map<string, ChatQueuedMessage[]>();
+  readonly #stagedSwitches = new Map<string, ChatTurnChoice>();
 
   selection(sessionId: string): ChatModelSelection | null {
     return this.#selections.get(sessionId) ?? null;
@@ -111,6 +143,18 @@ export class MemoryChatChoices implements ChatChoiceStore {
       level: this.rememberedLevel(scope, model),
       variant: this.rememberedVariant(scope, model),
     };
+  }
+
+  stagedSwitch(sessionId: string): ChatTurnChoice | null {
+    return this.#stagedSwitches.get(sessionId) ?? null;
+  }
+
+  setStagedSwitch(sessionId: string, target: ChatTurnChoice): void {
+    this.#stagedSwitches.set(sessionId, target);
+  }
+
+  clearStagedSwitch(sessionId: string): void {
+    this.#stagedSwitches.delete(sessionId);
   }
 
   queue(sessionId: string): ChatQueuedMessage[] {

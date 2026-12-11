@@ -73,6 +73,127 @@ test("a draft pinned to a configured ACP agent round-trips its id and label", ()
   });
 });
 
+test("a chat draft carries an OpenCode model and named variant through a reload", () => {
+  const model = { provider: "openai", id: "deepseek-v4.1-flash" };
+  const original = draft("project-a", {
+    prompt: "Use the selected OpenCode turn",
+    agent: {
+      kind: "opencode",
+      profile: null,
+      model: "",
+      expectedModel: model,
+      thinking: { model, variant: { kind: "named", name: "high" }, remembered: true },
+    },
+  });
+
+  const parsed = parseDrafts(serializeDrafts([original]));
+
+  expect(parsed?.[0]?.composer.agent).toEqual(original.composer.agent);
+  expect(parsed?.[0]?.composer.agent?.expectedModel).toEqual(model);
+  expect(parsed?.[0]?.composer.agent?.thinking?.variant).toEqual({
+    kind: "named",
+    name: "high",
+  });
+});
+
+test("an explicit Default and a custom variant named Default stay distinct through a reload", () => {
+  const model = { provider: "openai", id: "gpt-5" };
+  const explicit = draft("project-a", {
+    prompt: "Explicit default",
+    agent: {
+      kind: "opencode",
+      profile: null,
+      model: "",
+      expectedModel: model,
+      thinking: { model, variant: { kind: "default" } },
+    },
+  });
+  const custom = draft("project-b", {
+    prompt: "Custom default",
+    agent: {
+      kind: "opencode",
+      profile: null,
+      model: "",
+      expectedModel: model,
+      thinking: { model, variant: { kind: "named", name: "Default" } },
+    },
+  });
+
+  const parsed = parseDrafts(serializeDrafts([explicit, custom]));
+
+  expect(parsed?.[0]?.composer.agent?.thinking?.variant).toEqual({ kind: "default" });
+  expect(parsed?.[1]?.composer.agent?.thinking?.variant).toEqual({
+    kind: "named",
+    name: "Default",
+  });
+});
+
+test("high to explicit Default survives a reload, and an untouched choice stays untouched", () => {
+  const model = { provider: "openai", id: "deepseek-v4.1-flash" };
+  const high = draft("project-a", {
+    prompt: "High then default",
+    agent: {
+      kind: "opencode",
+      profile: null,
+      model: "",
+      expectedModel: model,
+      thinking: { model, variant: { kind: "named", name: "high" } },
+    },
+  });
+  const reloadedHigh = parseDrafts(serializeDrafts([high]))?.[0];
+  expect(reloadedHigh?.composer.agent?.thinking?.variant).toEqual({
+    kind: "named",
+    name: "high",
+  });
+
+  const reset: TaskDraft = {
+    ...reloadedHigh!,
+    composer: {
+      ...reloadedHigh!.composer,
+      agent: {
+        ...reloadedHigh!.composer.agent!,
+        thinking: { model, variant: { kind: "default" } },
+      },
+    },
+  };
+  expect(parseDrafts(serializeDrafts([reset]))?.[0]?.composer.agent?.thinking?.variant).toEqual({
+    kind: "default",
+  });
+
+  const untouched = draft("project-b", {
+    prompt: "No reasoning choice",
+    agent: { kind: "opencode", profile: null, model: "", expectedModel: model },
+  });
+  expect(parseDrafts(serializeDrafts([untouched]))?.[0]?.composer.agent?.thinking).toBeUndefined();
+});
+
+test("a malformed reasoning or model choice drops the pinned launch, not the text", () => {
+  const parsed = parseDrafts(
+    JSON.stringify({
+      version: 1,
+      drafts: [
+        {
+          id: "bad-thinking",
+          composer: {
+            projectId: "project-a",
+            prompt: "Keep the words",
+            agent: {
+              kind: "opencode",
+              profile: null,
+              model: "",
+              expectedModel: { provider: null, id: "m" },
+              thinking: { model: { provider: null, id: "m" }, variant: { kind: "nope" } },
+            },
+          },
+        },
+      ],
+    }),
+  );
+
+  expect(parsed?.[0]?.composer.prompt).toBe("Keep the words");
+  expect(parsed?.[0]?.composer.agent).toBeUndefined();
+});
+
 test("a chat draft with text stays chat when its project now defaults to terminal", () => {
   const chat = draft("project-a", { prompt: "Already typed" });
   const blank = draft("project-b", { surface: "terminal" });
@@ -121,7 +242,10 @@ test("a malformed draft is dropped without losing the rest of the record", () =>
 
   const parsed = parseDrafts(JSON.stringify(record));
 
-  expect(parsed?.map((entry) => entry.composer.prompt)).toEqual(["Still here"]);
+  // A malformed agent keeps the typed text without a pinned launch; a malformed prompt or id does
+  // not describe a draft at all.
+  expect(parsed?.map((entry) => entry.composer.prompt)).toEqual(["Still here", "x"]);
+  expect(parsed?.[1]?.composer.agent).toBeUndefined();
 });
 
 test("New task finds the project's one draft", () => {

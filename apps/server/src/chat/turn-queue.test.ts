@@ -121,6 +121,96 @@ test("follow-ups wait for a settled boundary, dispatch in order, and remove comp
   await expect.poll(() => choices.queue("s1")).toEqual([]);
 });
 
+test("a refused queued provider switch keeps its text, files and target for recovery", async () => {
+  const { choices, queue, makeDriver } = createHarness();
+  const sent: string[] = [];
+  const driver = makeDriver({
+    send: (text) => {
+      sent.push(text);
+      return { id: `m-${sent.length}`, outcome: Promise.resolve(null) };
+    },
+  });
+  queue.attach(driver, launchRequest(), driver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  driver.timeline.setState({
+    turn: "working",
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+  const target = {
+    kind: "claude" as const,
+    profileId: null,
+    profileRevision: null,
+    model: { provider: null, id: "claude-model" },
+    level: null,
+  };
+  const id = queue.enqueueSwitch("s1", driver, "switch with a file", target, ["attachment-1"]);
+  queue.setProviderSwitchHandler(async () => ({
+    outcome: "refused",
+    reason: "the profile changed",
+  }));
+
+  driver.timeline.setState({ turn: "settled" });
+  await expect
+    .poll(() => choices.queue("s1").map((entry) => [entry.id, entry.status]))
+    .toEqual([[id, "undelivered"]]);
+  expect(choices.queue("s1")[0]).toMatchObject({
+    text: "switch with a file",
+    attachmentIds: ["attachment-1"],
+    switchTarget: target,
+  });
+  expect(sent).toEqual([]);
+  expect(driver.timeline.state.model).toMatchObject({ id: "claude-sonnet" });
+
+  // A reload sees the same recoverable row, still addressed by its captured target.
+  queue.detach("s1", driver, { preserveQueue: true });
+  const resumed = makeDriver();
+  queue.attach(resumed, launchRequest({ how: "resume" }), resumed.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  expect(resumed.timeline.state.queue?.[0]).toMatchObject({
+    id,
+    status: "undelivered",
+    text: "switch with a file",
+    attachmentIds: ["attachment-1"],
+    switchTarget: target,
+  });
+});
+
+test("a successful queued provider switch hands the payload over exactly once", async () => {
+  const { choices, queue, makeDriver } = createHarness();
+  const driver = makeDriver();
+  queue.attach(driver, launchRequest(), driver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  driver.timeline.setState({
+    turn: "working",
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+  let calls = 0;
+  const entries: string[] = [];
+  queue.setProviderSwitchHandler((_sessionId, entry) => {
+    calls += 1;
+    entries.push(entry.text);
+    return { outcome: "transferred" };
+  });
+  queue.enqueueSwitch("s1", driver, "cut over once", {
+    kind: "claude",
+    profileId: null,
+    profileRevision: null,
+    model: null,
+    level: null,
+  });
+
+  driver.timeline.setState({ turn: "settled" });
+  await expect.poll(() => calls).toBe(1);
+  await expect.poll(() => choices.queue("s1")).toEqual([]);
+  expect(entries).toEqual(["cut over once"]);
+});
+
 test("detaching with an in-flight attempt marks it uncertain until resumed idle recovery clears it", async () => {
   const { choices, queue, makeDriver } = createHarness();
   const receipt = deferred<Error | null>();

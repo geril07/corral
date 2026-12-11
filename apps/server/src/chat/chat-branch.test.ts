@@ -280,7 +280,13 @@ test("chat.fork can start the copy on another provider and its first prompt carr
   const { api, session } = await chatTask("Plan the release", "fork-switch-app");
   await send(api, session.id, "first message");
   const source = await waitForItems(api, session.id, 2);
-  const target: ChatSwitchTarget = { kind: "claude" };
+  const target: ChatSwitchTarget = {
+    kind: "claude",
+    profileId: null,
+    profileRevision: null,
+    model: null,
+    level: null,
+  };
   const fork = await api.chat.fork({
     sessionId: session.id,
     upToSeq: source.items[1]!.seq,

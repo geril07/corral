@@ -66,6 +66,8 @@ export interface ChatLaunchRequest {
    * changes for the session.
    */
   profileId?: string | null;
+  /** The pinned profile revision at launch, so a queued choice can revalidate it at the boundary. */
+  profileRevision?: string | null;
   /** The agent's own conversation id; `null` when this session has none yet. */
   agentSessionId: string | null;
   /**

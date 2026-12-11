@@ -100,7 +100,13 @@ test("staged provider switch banner submits via onSwitchProvider and renders a c
   const initialStaged: StagedProviderSwitch = {
     key: "agent:opencode",
     label: "OpenCode",
-    target: { kind: "opencode", profileId: null, model: { provider: "openai", id: "gpt-5" } },
+    target: {
+      kind: "opencode",
+      profileId: null,
+      profileRevision: null,
+      model: { provider: "openai", id: "gpt-5" },
+      level: null,
+    },
   };
 
   function Harness() {

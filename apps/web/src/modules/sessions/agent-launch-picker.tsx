@@ -204,17 +204,20 @@ export function AgentLaunchPicker({
       : (highlightMemory.level ?? undefined);
     return level !== undefined && offered.includes(level) ? { key: highlight!, level } : null;
   })();
+  const unconfirmedCurrent =
+    chatCarriesModel &&
+    expectedRef !== undefined &&
+    !menu.models.some(
+      (model) => model.provider === expectedRef.provider && model.id === expectedRef.id,
+    );
   const current = chatCarriesModel
-    ? expectedRef !== undefined &&
-      !menu.models.some(
-        (model) => model.provider === expectedRef.provider && model.id === expectedRef.id,
-      )
+    ? unconfirmedCurrent
       ? {
           key: CURRENT_ROW_KEY,
           name: expectedRef.id,
           current: true,
           disabled: blocked,
-          detail: "Current · hidden by filter",
+          detail: "Current · not confirmed",
         }
       : undefined
     : launchCurrentModelRow(selection, menu.all, menu.models.map(modelKey), blocked);
@@ -337,7 +340,9 @@ export function AgentLaunchPicker({
       onHighlightModel={setHighlight}
       levels={
         thinkingEnabled && (supportsThinking || supportsVariants) && catalogUsable
-          ? choiceValues(currentRow)
+          ? currentRow === undefined && chatCarriesModel
+            ? []
+            : choiceValues(currentRow)
           : undefined
       }
       levelTitle={supportsVariants ? "Variant" : "Thinking"}
@@ -372,8 +377,12 @@ export function AgentLaunchPicker({
       error={error}
       busy={busy}
       loading={menu.pickerLoading}
-      modelStatus={menu.pickerStatus}
-      onRetryStatus={menu.pickerRetry}
+      modelStatus={
+        unconfirmedCurrent
+          ? "The selected model has not been confirmed by the running agent. Refresh or choose another model."
+          : menu.pickerStatus
+      }
+      onRetryStatus={unconfirmedCurrent ? (menu.pickerRetry ?? menu.refresh) : menu.pickerRetry}
       reasoningStatus={
         !thinkingEnabled
           ? "Thinking or a variant cannot be selected before launch for this agent."

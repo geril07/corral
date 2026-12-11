@@ -11,6 +11,7 @@ import { supportsModel } from "../agents/launch-capabilities.ts";
 import { buildChatHandoff, composeHandoffPrompt } from "../chat/chat-handoff.ts";
 import type { ChatRunHandoffMeta } from "../chat/chat-runs.ts";
 import { ChatMessageEmptyError, ChatUnavailableError } from "../chat/chat-errors.ts";
+import type { ProviderSwitchResult } from "../chat/turn-queue.ts";
 import { isExecutable } from "../agents/executable-lookup.ts";
 import { workspaceExists } from "../files/file-access.ts";
 import { WorkspaceMissingError } from "../files/errors.ts";
@@ -20,6 +21,7 @@ import {
   AgentDisabledError,
   AgentNotFoundError,
   LaunchModelUnsupportedError,
+  LaunchProfileChangedError,
   LaunchSpawnError,
   LaunchViewUnsupportedError,
   SessionNotFoundError,
@@ -94,29 +96,34 @@ export async function executeQueuedProviderSwitch(
   runtime: SessionRuntime,
   sessionId: string,
   entry: ChatQueuedMessage,
-): Promise<void> {
+): Promise<ProviderSwitchResult> {
   const stored = runtime.store.get(sessionId);
-  if (stored === undefined || stored.view !== "chat" || stored.kind === "shell") return;
-  if (entry.switchTarget === undefined) return;
+  if (stored === undefined || stored.view !== "chat" || stored.kind === "shell")
+    return { outcome: "refused", reason: "This session no longer runs as chat." };
+  if (entry.switchTarget === undefined) return { outcome: "transferred" };
   let preflight: PreflightSwitchResult;
   try {
     preflight = await preflightSwitchTarget(runtime, stored, entry.switchTarget);
   } catch (error) {
-    const reason = launchFailureReason(error);
-    runtime.chat.putTimelineItem(sessionId, {
-      kind: "error",
-      id: `switch-preflight:${newId()}`,
-      text: `Could not switch to ${entry.switchTarget.kind}: ${reason}`,
-    });
-    return;
+    // The old driver was never stopped: the queued row keeps the words, files and target for an
+    // explicit retry, and the queue surfaces this one cause beside the composer.
+    return {
+      outcome: "refused",
+      reason: `Could not switch to ${entry.switchTarget.kind}: ${launchFailureReason(error)}`,
+    };
   }
+  // Preflight passed, so the cutover now owns the row. Remove it before the old frontend stops:
+  // the replacement frontend must not read the same switch row and run it a second time.
+  runtime.chat.transferQueued(sessionId, entry.id);
   try {
     await performProviderCutover(runtime, stored, preflight, entry.text, entry.attachmentIds);
+    return { outcome: "transferred" };
   } catch {
-    // Post-cutover failure is already recorded on the `provider-switch` item and failed run.
+    // The failed run owns the text and files now, and the provider-switch divider shows the
+    // failure; removing the queued row is the handoff, not a second user message.
+    return { outcome: "transferred" };
   }
 }
-
 /** Retries the most recent failed provider-switch cutover without duplicating the handoff block. */
 export async function retryChatProviderSwitch(
   runtime: SessionRuntime,
@@ -171,6 +178,7 @@ export async function retryChatProviderSwitch(
     switchItemId,
   };
   runtime.chat.runs.markActive(latestRun.id, clearedMeta);
+  runtime.chat.clearStagedSwitch(sessionId);
   const updatedStored: StoredSession = { ...stored, agentSessionId: nextAgentSessionId };
   if (existingSwitch !== undefined) {
     runtime.chat.putTimelineItem(
@@ -241,6 +249,13 @@ export async function preflightSwitchTarget(
     target.profileId === undefined || target.profileId === null
       ? undefined
       : runtime.profile(target.profileId);
+  if (
+    target.profileId != null &&
+    target.profileRevision != null &&
+    profile?.revision !== target.profileRevision
+  ) {
+    throw new LaunchProfileChangedError(target.profileId);
+  }
   const privateLaunch = runtime.newLaunchSpec(target.kind, profile, target.acpAgentId);
   const hasLaunchModelFlag = supportsModel(target.kind);
   const modelOverride = target.model != null && hasLaunchModelFlag ? target.model.id : undefined;
@@ -363,6 +378,7 @@ async function performProviderCutover(
     launch: preflight.launch,
     privateLaunch: preflight.privateLaunch,
   });
+  runtime.chat.clearStagedSwitch(sessionId);
 
   // Clear stale selection from the previous provider and initialize target selection if requested.
   runtime.chat.clearSelection(sessionId);

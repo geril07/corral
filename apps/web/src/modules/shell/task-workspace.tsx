@@ -783,7 +783,12 @@ export function useTaskWorkspace({
         sessionLabel={labels.get(session.id) ?? session.kind}
         canChooseAgent={canChooseAgent}
         stagedSwitch={stagedSwitches.get(session.id) ?? null}
-        onCancelStagedSwitch={() => setStagedSwitch(session.id, null)}
+        onCancelStagedSwitch={() => {
+          setStagedSwitch(session.id, null);
+          void client.connection.api.chat
+            .stageSwitch({ sessionId: session.id, target: null })
+            .catch(report);
+        }}
         terminalChat={tabActions.terminalChats.has(session.id)}
         submissionActions={terminalSubmissionActions}
         terminal={terminal}

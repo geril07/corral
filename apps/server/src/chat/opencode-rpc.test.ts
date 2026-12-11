@@ -774,7 +774,13 @@ test("a stored non-null queue selection of unknown provenance still requires cat
     "the first turn",
   );
   await api.sessions.stop({ id: session.id });
-  const selection = { model: { provider: "stub", id: "stub-model" }, level: null };
+  const selection = {
+    kind: "opencode",
+    profileId: null,
+    profileRevision: null,
+    model: { provider: "stub", id: "stub-model" },
+    level: null,
+  };
   const db = new DatabaseSync(join(server.dataDir, "corral.db"));
   try {
     db.prepare(
@@ -899,7 +905,7 @@ test("an unoffered pre-start model refuses the first prompt instead of sending i
         (item) =>
           item.kind === "error" &&
           item.text.includes("stream please") &&
-          item.text.includes("the selected model was not confirmed"),
+          item.text.includes("The selected model was not confirmed"),
       ),
     "the refused initial prompt",
   );
