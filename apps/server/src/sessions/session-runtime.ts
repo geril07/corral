@@ -87,6 +87,8 @@ export interface SessionStartChoice {
   thinking?: ChatLaunchThinking | undefined;
   /** What the agent starts working on; the first launch is the only one that gets it. */
   prompt?: string | undefined;
+  /** Staged uploads the creating principal owns; claimed to this session before dispatch. */
+  attachments?: { ownerId: string; ids: readonly string[] } | undefined;
   /** `terminal` when omitted; `chat` needs an agent with a chat driver. */
   view?: SessionView | undefined;
 }

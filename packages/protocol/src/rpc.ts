@@ -456,9 +456,9 @@ export const CreateTaskInput = z
   .strictObject({
     projectId: ProjectId.nullable(),
     /**
-     * Defaults to `source.title`, then to the prompt's seed title (its first line, shortened).
-     * A prompt-free explicit terminal create without one gets a server-allocated readable name.
-     * An explicit title always wins and is the user's.
+     * Defaults to `source.title`, then to the prompt's seed title (its first line, shortened), then
+     * to the first attachment's basename. A prompt-free explicit terminal create without one gets
+     * a server-allocated readable name. An explicit title always wins and is the user's.
      */
     title: z.string().trim().min(1).optional(),
     source: TaskSource.optional(),
@@ -466,6 +466,11 @@ export const CreateTaskInput = z
     prompt: TaskPrompt.optional(),
     /** Starts this agent as the task's primary session, with `prompt`; absent starts no session. */
     agent: TaskAgent.optional(),
+    /**
+     * Staged uploads that become the primary chat session's first turn. They are claimed by the
+     * new session before dispatch; bytes stay on disk and outside this payload.
+     */
+    attachmentIds: z.array(z.string().min(1)).min(1).max(20).optional(),
     workspace: z.discriminatedUnion("type", [
       /**
        * New branch (named from `branch`, else the worktree directory, else the title) off
@@ -499,15 +504,24 @@ export const CreateTaskInput = z
       input.title !== undefined ||
       input.source !== undefined ||
       (input.prompt !== undefined && input.prompt !== "") ||
+      input.attachmentIds !== undefined ||
       input.agent?.view === "terminal",
     {
       // An explicit terminal start needs no first prompt or title: the server allocates a
       // readable task name, and the user works inside the agent's native TUI.
       message:
-        "a title is required unless the task comes from an issue source, a prompt or an explicit terminal launch",
+        "a title is required unless the task comes from an issue source, a prompt, attachments or an explicit terminal launch",
       path: ["title"],
     },
-  );
+  )
+  .refine((input) => input.attachmentIds === undefined || input.agent !== undefined, {
+    message: "attachments need a primary agent to receive them",
+    path: ["attachmentIds"],
+  })
+  .refine((input) => input.attachmentIds === undefined || input.agent?.view !== "terminal", {
+    message: "attachments require a structured chat task",
+    path: ["attachmentIds"],
+  });
 export type CreateTaskInput = z.infer<typeof CreateTaskInput>;
 
 /** A URL the server may resolve through its own `gh` or `glab` login for an existing project. */
@@ -1250,6 +1264,8 @@ export const contract = {
       .errors({
         ...projectNotFound,
         ...gitFailed,
+        ...badRequest,
+        ...chatAttachmentUnknown,
         AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
         ...launchRefused,
       })

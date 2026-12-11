@@ -8,4 +8,5 @@ export const SERVER_FEATURES: readonly string[] = [
   "devices.rename.v1",
   "config.write.v1",
   "secrets.store.v1",
+  "tasks.attachments.v1",
 ];

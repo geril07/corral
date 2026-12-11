@@ -39,11 +39,11 @@ export class TaskStore {
   }
 
   /** Stores every field of the task, `primarySessionId` included; nothing is silently dropped. */
-  insert(task: Task): void {
+  insert(task: Task, creationKey?: string): void {
     this.#db
       .prepare(
-        `INSERT INTO tasks (id, project_id, title, title_source, source, prompt, primary_session_id, branch, workspace_path, workspace_revision, owns_worktree, state, seen_at, snoozed_until, snoozed_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, project_id, title, title_source, source, prompt, primary_session_id, branch, workspace_path, workspace_revision, owns_worktree, state, seen_at, snoozed_until, snoozed_at, created_at, creation_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         task.id,
@@ -62,7 +62,14 @@ export class TaskStore {
         task.snoozedUntil,
         task.snoozedAt,
         task.createdAt,
+        creationKey ?? null,
       );
+  }
+
+  /** The task a repeated create with the same staged files already produced, if any. */
+  findByCreationKey(key: string): Task | undefined {
+    const row = this.#db.prepare(`SELECT ${COLUMNS} FROM tasks WHERE creation_key = ?`).get(key);
+    return row === undefined ? undefined : Row.parse(row);
   }
 
   /**

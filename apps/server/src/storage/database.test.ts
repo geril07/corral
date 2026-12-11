@@ -17,14 +17,15 @@ afterEach(() => rm(dataDir, { recursive: true, force: true }));
 
 test("a new database initializes the baseline schema and survives being opened again with its data", () => {
   const first = openDatabase(join(dataDir, "nested", "data"));
-  expect(MIGRATIONS).toHaveLength(6);
-  expect(schemaVersion(first)).toBe(6);
+  expect(MIGRATIONS).toHaveLength(8);
+  expect(schemaVersion(first)).toBe(8);
   expect(
     first
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
       .all()
       .map((row) => row["name"]),
   ).toEqual([
+    "chat_attachment_staging",
     "chat_attachments",
     "chat_items",
     "chat_items_fts",
@@ -57,6 +58,8 @@ test("a new database initializes the baseline schema and survives being opened a
       .all()
       .map((row) => row["name"]),
   ).toEqual([
+    "chat_attachment_staging_by_draft",
+    "chat_attachment_staging_unclaimed",
     "chat_attachments_by_session",
     "chat_items_active",
     "chat_queue_by_session",
@@ -65,6 +68,7 @@ test("a new database initializes the baseline schema and survives being opened a
     "chat_scopes_root",
     "chat_subagent_runs_by_session",
     "sessions_by_task",
+    "tasks_by_creation_key",
     "tasks_by_project",
   ]);
   first.exec(
@@ -74,7 +78,7 @@ test("a new database initializes the baseline schema and survives being opened a
 
   const second = openDatabase(join(dataDir, "nested", "data"));
   expect(second.prepare("SELECT id FROM projects").all()).toEqual([{ id: "p" }]);
-  expect(schemaVersion(second)).toBe(6);
+  expect(schemaVersion(second)).toBe(8);
   second.close();
 });
 
