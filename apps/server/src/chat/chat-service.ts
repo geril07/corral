@@ -826,6 +826,12 @@ export class ChatService {
     return this.#attachments.staged(ownerId, ids).map((record) => toAttachmentRef(record));
   }
 
+  /** Ownership alone, claimed or not, so a retried create cannot answer for another principal. */
+  assertStagedAttachmentsOwner(ownerId: string, ids: readonly string[]): void {
+    if (this.#attachments === undefined) throw new ChatAttachmentUnknownError(ids[0] ?? "");
+    this.#attachments.assertOwner(ownerId, ids);
+  }
+
   /** Claims staged uploads to the new primary session before its first turn is dispatched. */
   claimStagedAttachments(ownerId: string, ids: readonly string[], sessionId: string): void {
     if (this.#attachments === undefined) throw new ChatAttachmentUnknownError(ids[0] ?? "");
