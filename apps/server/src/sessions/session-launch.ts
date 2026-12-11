@@ -11,6 +11,7 @@ import {
   ChatUnavailableError,
   type ChatSubject,
 } from "../chat/chat-errors.ts";
+import { TaskAttachmentsUnsupportedError } from "../tasks/errors.ts";
 import { workspaceExists } from "../files/file-access.ts";
 import { WorkspaceMissingError } from "../files/errors.ts";
 import { newId } from "../storage/ids.ts";
@@ -58,6 +59,7 @@ export function startPrimarySession(
   taskId: string,
   agent: TaskAgent,
   prompt: string | null,
+  attachments?: { ownerId: string; ids: readonly string[] },
 ): Promise<Session> {
   return start(
     runtime,
@@ -72,6 +74,7 @@ export function startPrimarySession(
       expectedModel: agent.expectedModel,
       thinking: agent.thinking,
       prompt: prompt ?? undefined,
+      ...(attachments === undefined ? {} : { attachments }),
       view: agent.view,
     },
     true,
@@ -114,6 +117,8 @@ async function start(
   let inserted = false;
   try {
     stored.view = runtime.viewFor(kind, choice.view);
+    if (choice.attachments !== undefined && (stored.view !== "chat" || kind === "shell"))
+      throw new TaskAttachmentsUnsupportedError();
     if (kind !== "acp" && choice.acpAgentId !== undefined)
       throw new AcpAgentKindMismatchError(kind);
     // A disabled agent is not offered anywhere; a new launch of it is refused rather than run
@@ -165,7 +170,11 @@ async function start(
     }
     privateLaunch =
       kind === "shell" ? null : runtime.newLaunchSpec(kind, profile, choice.acpAgentId);
-    const prompt = runtime.promptFor(kind, choice.prompt);
+    const attachmentOnly =
+      choice.attachments !== undefined &&
+      choice.attachments.ids.length > 0 &&
+      (choice.prompt === undefined || choice.prompt.trim() === "");
+    const prompt = attachmentOnly ? "" : runtime.promptFor(kind, choice.prompt);
     if (thinking !== undefined) {
       const chosen = thinking.model;
       const model = stored.launch?.model;
@@ -269,7 +278,22 @@ async function start(
         : undefined,
     );
     inserted = true;
-    await launchFrontend(runtime, stored, size, "start", prompt, privateLaunch);
+    if (choice.attachments !== undefined)
+      runtime.chat.claimStagedAttachments(
+        choice.attachments.ownerId,
+        choice.attachments.ids,
+        stored.id,
+      );
+    await launchFrontend(
+      runtime,
+      stored,
+      size,
+      "start",
+      prompt,
+      privateLaunch,
+      undefined,
+      choice.attachments?.ids,
+    );
   } catch (error) {
     runtime.chat.cancelInitialSelection(stored.id);
     // A start that finds the workspace gone keeps its session like a primary creation does:
@@ -496,6 +520,7 @@ export async function launchFrontend(
   prompt: string | null = null,
   privateLaunch?: PrivateLaunchSpec | null,
   runId?: string | null,
+  attachmentIds?: readonly string[],
 ): Promise<void> {
   const adapter = stored.kind === "shell" ? undefined : AGENTS[stored.kind];
   // node-pty does not throw for a missing cwd: the child prints `chdir(2) failed` and exits 1.
@@ -543,6 +568,7 @@ export async function launchFrontend(
       prompt,
       sensitiveValues,
       ...(runId === undefined ? {} : { explicitRunId: runId }),
+      ...(attachmentIds === undefined ? {} : { attachmentIds }),
     });
     return;
   }

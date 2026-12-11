@@ -35,6 +35,16 @@ async function pickAgent(name: string) {
   await expect.element(dialog).not.toBeInTheDocument();
 }
 
+function dropFile(file: File) {
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  composer()
+    .element()
+    .dispatchEvent(
+      new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }),
+    );
+}
+
 test("a prompt typed into the composer creates the task and its agent works on it", async () => {
   const { client, project } = await appWithProject(newClient());
   await openDraft(project.name);
@@ -470,4 +480,42 @@ test("a pinned profile with a ready-but-empty catalog offers no Native defaults 
   // A pinned profile can never reach the Native defaults row, which would launch its own model.
   expect(dialog.getByRole("option", { name: /Native defaults/ }).elements()).toHaveLength(0);
   await writeConfig(null);
+test("a file alone creates a structured chat task named by the file", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await openDraft(project.name);
+  await pickAgent("pi");
+  await expect.element(composer().getByRole("button", { name: "Attach files" })).toBeEnabled();
+
+  dropFile(new File(["hello"], "notes.txt", { type: "text/plain" }));
+  await expect
+    .element(composer().getByRole("group", { name: "Attached files" }))
+    .toMatchTextContent("notes.txt");
+  await composer().getByRole("button", { name: "Create task" }).click();
+
+  await expect.element(card("notes.txt")).toHaveAttribute("aria-current", "true");
+  const task = client.tasks
+    .getSnapshot()
+    .tasks.find((candidate) => candidate.title === "notes.txt");
+  expect(task).toMatchObject({ title: "notes.txt", titleSource: "seed", prompt: null });
+  expect(task?.primarySessionId).not.toBeNull();
+  const session = client.sessions
+    .getSnapshot()
+    .sessions.find((candidate) => candidate.id === task?.primarySessionId);
+  expect(session).toMatchObject({ kind: "pi", view: "chat" });
+});
+
+test("removing the only attached file leaves the composer without a submittable first turn", async () => {
+  const { project } = await appWithProject(newClient());
+  await openDraft(project.name);
+  await pickAgent("pi");
+  await expect.element(composer().getByRole("button", { name: "Attach files" })).toBeEnabled();
+
+  dropFile(new File(["hello"], "notes.txt", { type: "text/plain" }));
+  await expect.element(composer().getByRole("button", { name: "Create task" })).toBeEnabled();
+  await composer().getByRole("button", { name: "Remove notes.txt" }).click();
+
+  await expect
+    .element(composer().getByRole("group", { name: "Attached files" }))
+    .not.toBeInTheDocument();
+  await expect.element(composer().getByRole("button", { name: "Create task" })).toBeDisabled();
 });
