@@ -123,6 +123,7 @@ import {
   BlankTaskTitleError,
   SettledTaskSnoozeError,
   SnoozeTimeError,
+  TaskAttachmentsUnsupportedError,
   TaskNeedsUserError,
   TaskNotFoundError,
   WorkspaceChangedError,
@@ -812,9 +813,9 @@ export function createRpcRouter({
       watch: os.projects.watch.handler(({ signal }) => projects.watch(signal)),
     },
     tasks: {
-      create: os.tasks.create.handler(({ input, errors }) =>
+      create: os.tasks.create.handler(({ input, errors, context }) =>
         translating(
-          () => tasks.create(input),
+          () => tasks.create(input, context.principal.id),
           (error) => {
             if (error instanceof ProjectNotFoundError)
               return errors.PROJECT_NOT_FOUND({ data: { id: error.id } });
@@ -822,6 +823,10 @@ export function createRpcRouter({
               return errors.GIT_FAILED({ data: { message: error.message } });
             if (error instanceof AgentNotFoundError)
               return errors.AGENT_NOT_FOUND({ data: { command: error.command } });
+            if (error instanceof ChatAttachmentUnknownError)
+              return errors.CHAT_ATTACHMENT_UNKNOWN({ data: { id: error.attachmentId } });
+            if (error instanceof TaskAttachmentsUnsupportedError)
+              return errors.BAD_REQUEST({ data: { message: error.message } });
             return launchError(error, errors);
           },
         ),

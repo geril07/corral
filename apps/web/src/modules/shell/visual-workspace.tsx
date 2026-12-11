@@ -1,4 +1,5 @@
 import { describeError } from "@corral/client/rpc-errors";
+import { createChatAttachmentClient } from "@corral/client/chat-attachments";
 import { nextSnoozeWake, snoozeWokeAt } from "@corral/client/snooze";
 import { activeAfterClose } from "@corral/client/terminal-selection";
 import { taskSettingsFor } from "@corral/protocol/config";
@@ -122,6 +123,26 @@ export function VisualWorkspace({
   const chatCapabilities = useSyncExternalStore(
     client.chatCapabilities.subscribe,
     client.chatCapabilities.getSnapshot,
+  );
+  const [serverFeatures, setServerFeatures] = useState<readonly string[]>();
+  useEffect(() => {
+    let cancelled = false;
+    if (connection.status === "connected") {
+      client.connection.api.server.info().then(
+        (info) => {
+          if (!cancelled) setServerFeatures(info.features);
+        },
+        () => undefined,
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [client, connection.status]);
+  const attachmentsSupported = serverFeatures?.includes("tasks.attachments.v1") ?? false;
+  const attachmentClient = useMemo(
+    () => createChatAttachmentClient(client.server),
+    [client.server],
   );
   const projectsFailure = useSyncExternalStore(
     client.projects.failure.subscribe,
@@ -971,6 +992,9 @@ export function VisualWorkspace({
               ) : (
                 <TaskComposer
                   key={activeDraft.id}
+                  draftId={activeDraft.id}
+                  attachmentsSupported={attachmentsSupported}
+                  uploadAttachment={(draftId, file) => attachmentClient.uploadDraft(draftId, file)}
                   projects={projects.projects}
                   projectRecency={projectRecency}
                   config={config}

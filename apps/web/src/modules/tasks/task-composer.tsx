@@ -7,6 +7,7 @@ import {
   type LaunchProfile,
   type ResolvedTaskSettings,
 } from "@corral/protocol/config";
+import type { ChatAttachmentRef } from "@corral/protocol/chat";
 import type { CreateTaskInput, Project, ProjectBaseRefs } from "@corral/protocol/rpc";
 import { useEffect, useRef, useState } from "react";
 import { useEnterGuard } from "../../common/hooks/use-enter-guard.ts";
@@ -20,9 +21,12 @@ import {
   ComposerSurface,
   Hint,
   Icon,
+  IconButton,
+  Input,
   ModelPickerButton,
   Textarea,
 } from "../../common/ui/index.ts";
+import { ComposerAttachmentChip } from "../chat/index.ts";
 import { ProjectChoiceDialog } from "../projects/index.ts";
 import {
   AgentLaunchPicker,
@@ -55,6 +59,12 @@ const COMPOSER_WORKSPACES: readonly {
 const WORKTREE = "new-worktree";
 
 export interface TaskComposerProps {
+  /** The client-only draft id; staged uploads use it as their token. */
+  draftId: string;
+  /** Whether the server advertises `tasks.attachments.v1`. */
+  attachmentsSupported: boolean;
+  /** Uploads one file before a session exists; the ref is what create names. */
+  uploadAttachment: (draftId: string, file: File) => Promise<ChatAttachmentRef>;
   projects: readonly Project[];
   projectRecency: ReadonlyMap<string | null, number>;
   config: ClientConfig;
@@ -90,6 +100,9 @@ export interface TaskComposerProps {
  * Attachments are not in the server contract yet.
  */
 export function TaskComposer({
+  draftId,
+  attachmentsSupported,
+  uploadAttachment,
   projects,
   projectRecency,
   config,
@@ -112,6 +125,13 @@ export function TaskComposer({
   failure,
 }: TaskComposerProps) {
   const prompt = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const previewUrls = useRef(new Set<string>());
+  const [pendingAttachments, setPendingAttachments] = useState<
+    readonly { ref: ChatAttachmentRef; previewUrl: string | undefined }[]
+  >([]);
+  const [uploading, setUploading] = useState(0);
+  const [uploadFailure, setUploadFailure] = useState<string>();
   const agentAnchor = useRef<HTMLButtonElement>(null);
   const [pickingAgent, setPickingAgent] = useState(false);
   const [pickingReasoning, setPickingReasoning] = useState(false);
@@ -124,6 +144,14 @@ export function TaskComposer({
     if (focusRequest === 0) return;
     prompt.current?.focus();
   }, [focusRequest]);
+
+  useEffect(
+    () => () => {
+      for (const url of previewUrls.current) URL.revokeObjectURL(url);
+      previewUrls.current.clear();
+    },
+    [],
+  );
 
   useEffect(() => {
     onModalChange(pickingAgent || pickingProject);
@@ -156,6 +184,7 @@ export function TaskComposer({
   const support = chatSupportFor(agent?.kind, chatDrivers, agentAvailability, capabilitiesReady);
   const view = launchView("chat", support);
   const chatUnknown = agent !== undefined && view === undefined;
+  const canAttach = attachmentsSupported && view === "chat";
   const baseRefState = useProjectBaseRefs(loadBaseRefs, projectId);
   const workspace =
     COMPOSER_WORKSPACES.find((choice) => choice.key === draft.workspaceKey) ??
@@ -181,18 +210,57 @@ export function TaskComposer({
       prompt.current?.focus();
     });
 
+  const addFiles = async (files: Iterable<File>) => {
+    if (!canAttach) return;
+    const list = [...files].filter((file) => file.size > 0);
+    if (list.length === 0) return;
+    setUploadFailure(undefined);
+    setUploading((count) => count + list.length);
+    await Promise.all(
+      list.map(async (file) => {
+        const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+        try {
+          const ref = await uploadAttachment(draftId, file);
+          if (previewUrl !== undefined) previewUrls.current.add(previewUrl);
+          setPendingAttachments((current) => [...current, { ref, previewUrl }]);
+        } catch (error) {
+          if (previewUrl !== undefined) URL.revokeObjectURL(previewUrl);
+          setUploadFailure(error instanceof Error ? error.message : String(error));
+        } finally {
+          setUploading((count) => Math.max(0, count - 1));
+        }
+      }),
+    );
+  };
+
+  const removePendingAttachment = (index: number) => {
+    setPendingAttachments((current) => {
+      const removed = current[index];
+      if (removed?.previewUrl !== undefined) {
+        URL.revokeObjectURL(removed.previewUrl);
+        previewUrls.current.delete(removed.previewUrl);
+      }
+      return current.filter((_, candidate) => candidate !== index);
+    });
+  };
+
   const promptText = draft.prompt.trim();
   const ready =
     !creating &&
     !projectMissing &&
-    promptText !== "" &&
+    uploading === 0 &&
+    (promptText !== "" || pendingAttachments.length > 0) &&
+    (pendingAttachments.length === 0 || (agent !== undefined && view === "chat")) &&
     (agent === undefined || (agentProblem === undefined && !chatUnknown));
 
   const submit = () => {
     if (!ready || projectMissing) return;
     onCreate({
       projectId: draft.projectId,
-      prompt: promptText,
+      ...(promptText === "" ? {} : { prompt: promptText }),
+      ...(pendingAttachments.length === 0
+        ? {}
+        : { attachmentIds: pendingAttachments.map((attachment) => attachment.ref.id) }),
       ...(agent === undefined
         ? {}
         : {
@@ -222,6 +290,16 @@ export function TaskComposer({
         onSubmit={(event) => {
           event.preventDefault();
           submit();
+        }}
+        onDragOver={(event) => {
+          if (canAttach && event.dataTransfer.types.includes("Files")) {
+            event.preventDefault();
+          }
+        }}
+        onDrop={(event) => {
+          if (!canAttach || event.dataTransfer.files.length === 0) return;
+          event.preventDefault();
+          void addFiles(event.dataTransfer.files);
         }}
         onCompositionStart={guard.start}
         onCompositionEnd={guard.end}
@@ -254,6 +332,22 @@ export function TaskComposer({
         }}
       >
         <ComposerSurface>
+          {pendingAttachments.length > 0 && (
+            <div
+              role="group"
+              aria-label="Attached files"
+              className="flex flex-wrap gap-1.5 px-2 pt-2"
+            >
+              {pendingAttachments.map((attachment, index) => (
+                <ComposerAttachmentChip
+                  key={attachment.ref.id}
+                  attachment={attachment.ref}
+                  previewUrl={attachment.previewUrl}
+                  onRemove={() => removePendingAttachment(index)}
+                />
+              ))}
+            </div>
+          )}
           <Textarea
             frame="composer"
             layout="prompt"
@@ -265,6 +359,13 @@ export function TaskComposer({
             spellCheck={false}
             value={draft.prompt}
             onChange={(event) => onDraftChange({ ...draft, prompt: event.target.value })}
+            onPaste={(event) => {
+              if (!canAttach) return;
+              const files = event.clipboardData.files;
+              if (files.length === 0) return;
+              event.preventDefault();
+              void addFiles(files);
+            }}
             onKeyDown={(event) => {
               if (event.key !== "Enter") return;
               if (guard.isComposition(event)) {
@@ -279,17 +380,43 @@ export function TaskComposer({
           />
           <div className="task-composer-row">
             <div className="task-composer-row-left">
-              <Hint content="File attachments are not supported by the server yet.">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Attach files"
-                  aria-disabled="true"
-                >
-                  <Icon name="add" />
-                </Button>
-              </Hint>
+              {canAttach ? (
+                <>
+                  <Input
+                    ref={fileInput}
+                    type="file"
+                    multiple
+                    hidden
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    onChange={(event) => {
+                      const files = event.target.files;
+                      if (files !== null && files.length > 0) void addFiles(files);
+                      event.target.value = "";
+                    }}
+                  />
+                  <IconButton
+                    label="Attach files"
+                    icon="attach"
+                    size="icon-sm"
+                    disabled={creating || uploading > 0}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => fileInput.current?.click()}
+                  />
+                </>
+              ) : (
+                <Hint content="The server does not support task attachments.">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Attach files"
+                    aria-disabled="true"
+                  >
+                    <Icon name="add" />
+                  </Button>
+                </Hint>
+              )}
               {agent !== undefined ? (
                 <ModelPickerButton
                   ref={agentAnchor}
@@ -481,9 +608,9 @@ export function TaskComposer({
             {capabilitiesFailed ? CHAT_SUPPORT_CHECK_FAILED : CHAT_SUPPORT_CHECK_PENDING}
           </p>
         )}
-        {failure !== undefined && (
+        {(uploadFailure ?? failure) !== undefined && (
           <p className="task-composer-error" role="alert">
-            {failure}
+            {uploadFailure ?? failure}
           </p>
         )}
       </form>

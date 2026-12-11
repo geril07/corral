@@ -79,6 +79,8 @@ export interface ChatLaunchRequest {
   how: "start" | "resume";
   /** A candidate first prompt; only a launch that finds no conversation hands it over. */
   prompt: string | null;
+  /** Ids already claimed to this session; the first turn carries them, never a resume. */
+  attachments?: readonly string[] | undefined;
   /**
    * A server this launch's own frontends attach to, when the agent keeps the session in one (C1's
    * `opencode serve`). The session service starts it and passes its address; a driver whose agent

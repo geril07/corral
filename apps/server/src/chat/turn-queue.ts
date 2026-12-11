@@ -80,6 +80,8 @@ interface TurnControl extends SelectionSessionContext {
   /** The last token handed to an attempt; a late answer is matched against the current one. */
   attemptToken: number;
   initialPending: boolean;
+  /** First-turn attachment ids, consumed by the launch prompt only. */
+  initialAttachments: readonly string[];
   expectedModel: ChatModelRef | undefined;
   orderedTurnBoundaries: boolean;
   recoveryQueued: boolean;
@@ -171,7 +173,11 @@ export class TurnQueue {
       driveAgain: false,
       attempt: null,
       attemptToken: 0,
-      initialPending: request.prompt !== null || options.requiresPreparationSignal,
+      initialPending:
+        request.prompt !== null ||
+        (request.attachments?.length ?? 0) > 0 ||
+        options.requiresPreparationSignal,
+      initialAttachments: request.attachments ?? [],
       resumed: request.how === "resume",
       initialModel: request.model,
       initialProvider: request.provider,
@@ -368,6 +374,9 @@ export class TurnQueue {
     const control = this.#turns.get(sessionId);
     if (control === undefined || !control.initialPending) return;
     void this.#serialize(control.sessionId, control.driver, async () => {
+      const attachmentIds = control.initialAttachments;
+      if (attachmentIds.length > 0) this.#resolveAttachments(control.sessionId, attachmentIds);
+      const withAttachments = attachmentIds.length === 0 ? {} : { attachmentIds };
       await this.#recoverIdle(control);
       if (
         !control.resumed &&
@@ -383,6 +392,7 @@ export class TurnQueue {
           const entry = this.#createEntry(control, text, {
             id: initialId(sessionId),
             first: true,
+            ...withAttachments,
           });
           this.#setQueueStatus(control, entry.id, "undelivered");
           this.#surfaceQueued(control, entry.id, "the selected model was not confirmed");
@@ -422,6 +432,7 @@ export class TurnQueue {
           id: initialId(sessionId),
           first: true,
           ...(nativeLaunch ? { selection: null } : {}),
+          ...withAttachments,
         });
         this.#scheduleDrive(control);
         return;
@@ -441,7 +452,10 @@ export class TurnQueue {
       if (issue !== null) throw issueError(issue);
       if (this.#blocked(control) || control.driver.timeline.state.turn === "working")
         throw turnUnconfirmed();
-      this.#dispatch(control, this.#createEntry(control, text, { id: initialId(sessionId) }));
+      this.#dispatch(
+        control,
+        this.#createEntry(control, text, { id: initialId(sessionId), ...withAttachments }),
+      );
     }).catch((error: unknown) => {
       this.#surfaceError(
         control,

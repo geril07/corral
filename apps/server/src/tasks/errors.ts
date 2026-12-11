@@ -41,6 +41,12 @@ export class WorktreeDirtyError extends Error {
     this.files = files;
   }
 }
+/** A task create named attachments for a launch that cannot receive them. */
+export class TaskAttachmentsUnsupportedError extends Error {
+  constructor() {
+    super("Files can be attached to a structured chat task only.");
+  }
+}
 export class WorkspaceChangedError extends Error {
   constructor() {
     super("The task workspace changed. Review it before retrying.");

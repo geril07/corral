@@ -7,6 +7,7 @@ export { ChatReview } from "./chat-review.tsx";
 export { ChatRewindDialog } from "./chat-rewind-dialog.tsx";
 export { ChatSearchDialog } from "./chat-search-dialog.tsx";
 export { visibleUserText } from "./chat-items.tsx";
+export { ComposerAttachmentChip } from "./chat-attachments.tsx";
 export { TerminalChatView } from "./terminal-chat-view.tsx";
 export { terminalRecovery } from "./terminal-chat-recovery.ts";
 export { ChatView, type ChatSend, type ChatViewProps } from "./chat-view.tsx";

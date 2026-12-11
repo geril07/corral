@@ -83,6 +83,7 @@ test("server.info reports the server identity and the owner principal", async ()
     "devices.rename.v1",
     "config.write.v1",
     "secrets.store.v1",
+    "tasks.attachments.v1",
   ]);
   expect(info.serverId).toMatch(/^[A-Za-z0-9_-]{20,}$/);
   expect(info.principal).toEqual({
