@@ -74,6 +74,10 @@ export {
   type PickerModel,
 } from "./model-picker.tsx";
 export {
+  DropdownIconButton,
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,

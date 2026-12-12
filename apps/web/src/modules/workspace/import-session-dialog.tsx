@@ -13,7 +13,7 @@ import type {
   Project,
   SessionId,
 } from "@corral/protocol/rpc";
-import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import "./import-session-dialog.css";
 import {
   AgentIcon,
@@ -88,7 +88,6 @@ export interface ImportSessionDialogProps {
   onOpenTask: (id: string) => void;
   onImported: (taskId: string, sessionId: SessionId) => void;
   onClose: () => void;
-  finalFocus?: ComponentProps<typeof TaskDialog>["finalFocus"];
 }
 
 /**
@@ -109,7 +108,6 @@ export function ImportSessionDialog({
   onOpenTask,
   onImported,
   onClose,
-  finalFocus,
 }: ImportSessionDialogProps) {
   const [chosenProject, setChosenProject] = useState(projectId ?? projects[0]?.id ?? null);
   const project = projects.find((candidate) => candidate.id === chosenProject);
@@ -140,10 +138,20 @@ export function ImportSessionDialog({
   const [rowErrors, setRowErrors] = useState<ReadonlyMap<string, string>>(new Map());
   const [highlight, setHighlight] = useState(0);
   const [importing, setImporting] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [pageOwner, setPageOwner] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const rail = useRef<HTMLDivElement>(null);
   const token = useRef(0);
   const mounted = useRef(true);
+  const success = useRef(false);
+  const lastIdentity = useRef("");
+  const id = useId();
+  const opener = useRef<HTMLElement | null>(
+    document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null,
+  );
   useEffect(
     () => () => {
       mounted.current = false;
@@ -174,19 +182,30 @@ export function ImportSessionDialog({
           : undefined;
 
   useEffect(() => {
-    if (project === undefined || source === undefined) return undefined;
-    if (sourceProblem !== undefined) {
-      token.current += 1;
-      // oxlint-disable-next-line react/set-state-in-effect -- a source problem clears old rows
+    const identity = `${project?.id ?? ""}|${source === undefined ? "" : launchKey(source)}|${query}|${sourceProblem ?? ""}`;
+    token.current += 1;
+    if (lastIdentity.current !== identity) {
+      lastIdentity.current = identity;
       setCandidates([]);
       setCursor(null);
       setTruncated(false);
+      setHighlight(0);
+      setRowErrors(new Map());
+      setLoadingMore(false);
+      setPageOwner("");
+    }
+    if (project === undefined || source === undefined) {
+      // oxlint-disable-next-line react/set-state-in-effect -- a missing source has no request
       setLoading(false);
       setError(undefined);
       return undefined;
     }
-    const current = token.current + 1;
-    token.current = current;
+    if (sourceProblem !== undefined) {
+      setLoading(false);
+      setError(undefined);
+      return undefined;
+    }
+    const current = token.current;
     setLoading(true);
     setError(undefined);
     const timer = setTimeout(() => {
@@ -202,6 +221,7 @@ export function ImportSessionDialog({
           setCandidates(page.candidates);
           setCursor(page.nextCursor);
           setTruncated(page.truncated);
+          setPageOwner(`${project.id}|${launchKey(source)}`);
           setHighlight(0);
           setLoading(false);
         })
@@ -215,7 +235,7 @@ export function ImportSessionDialog({
         });
     }, 150);
     return () => clearTimeout(timer);
-  }, [client, project, source, query, sourceProblem]);
+  }, [client, project, source, query, sourceProblem, reloadKey]);
 
   const loadOlder = () => {
     if (project === undefined || source === undefined || cursor === null || loadingMore) return;
@@ -234,18 +254,31 @@ export function ImportSessionDialog({
         setCandidates((all) => [...all, ...page.candidates]);
         setCursor(page.nextCursor);
         setTruncated(page.truncated);
-        setLoadingMore(false);
       })
       .catch((failure: unknown) => {
         if (token.current !== current) return;
         setError(describeError(failure));
-        setLoadingMore(false);
+      })
+      .finally(() => {
+        if (mounted.current) setLoadingMore(false);
       });
   };
 
   const choose = (candidate: ImportCandidate) => {
-    if (project === undefined || source === undefined) return;
+    if (
+      project === undefined ||
+      source === undefined ||
+      loading ||
+      sourceProblem !== undefined ||
+      pageOwner !== `${project.id}|${launchKey(source)}`
+    )
+      return;
     if (candidate.availability.status === "existing") {
+      onOpenTask(candidate.availability.taskId);
+      onClose();
+      return;
+    }
+    if (candidate.availability.status === "worktree-in-use") {
       onOpenTask(candidate.availability.taskId);
       onClose();
       return;
@@ -262,6 +295,7 @@ export function ImportSessionDialog({
       .then((result) => {
         if (!mounted.current) return;
         setImporting(null);
+        success.current = true;
         onImported(result.task.id, result.session.id);
         onClose();
       })
@@ -273,6 +307,9 @@ export function ImportSessionDialog({
           next.set(candidate.candidateKey, describeError(failure));
           return next;
         });
+        // A candidate that vanished or changed while the dialog was open is re-read; a live one
+        // keeps its row error so the sentence stays beside the choice.
+        setReloadKey((key) => key + 1);
       });
   };
 
@@ -282,6 +319,7 @@ export function ImportSessionDialog({
   };
 
   const startImportOrOpen = () => {
+    if (loading || importing !== null) return;
     const candidate = candidates[highlight];
     if (candidate !== undefined) choose(candidate);
   };
@@ -293,7 +331,7 @@ export function ImportSessionDialog({
       layout="picker"
       showCloseButton={false}
       initialFocus={search}
-      finalFocus={finalFocus}
+      finalFocus={() => (success.current ? false : opener.current)}
       onClose={onClose}
     >
       <div className="visual-import-dialog">
@@ -336,19 +374,24 @@ export function ImportSessionDialog({
             aria-label="Import agent and profile"
             className="model-picker-rail flex w-14 shrink-0 flex-col items-center gap-1 border-r py-2"
             onKeyDown={(event) => {
-              if (event.key === "ArrowRight" || event.key === "Tab") {
+              if (event.key === "ArrowRight" || (event.key === "Tab" && !event.shiftKey)) {
                 event.preventDefault();
                 search.current?.focus();
               } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
                 const index = options.findIndex((option) => launchKey(option) === sourceKey);
                 const step = event.key === "ArrowDown" ? 1 : -1;
-                const next = options[(index + step + options.length) % options.length];
-                if (next !== undefined) setSourceKey(launchKey(next));
+                const nextIndex = (index + step + options.length) % options.length;
+                const next = options[nextIndex];
+                if (next === undefined) return;
+                setSourceKey(launchKey(next));
+                requestAnimationFrame(() =>
+                  document.getElementById(`${id}-source-${nextIndex}`)?.focus(),
+                );
               }
             }}
           >
-            {options.map((option) => {
+            {options.map((option, index) => {
               const key = launchKey(option);
               const label = launchName(option);
               const badge = option.profile
@@ -363,12 +406,14 @@ export function ImportSessionDialog({
                 <Hint key={key} content={`${agentLabel(option.kind)} · ${label}`} side="right">
                   <Button
                     type="button"
+                    id={`${id}-source-${index}`}
                     variant="ghost"
                     size="icon"
                     layout="rail"
                     role="radio"
                     aria-checked={key === sourceKey}
                     aria-label={`${agentLabel(option.kind)} · ${label}`}
+                    tabIndex={key === sourceKey ? 0 : -1}
                     onClick={() => setSourceKey(key)}
                   >
                     <AgentIcon kind={option.kind} size="chrome" />
@@ -437,20 +482,17 @@ export function ImportSessionDialog({
                     : "No conversations found in this source.")
                 }
                 hasRows={candidates.length > 0}
-                onRetry={() => {
-                  token.current += 1;
-                  setQuery((current) => `${current} `);
-                  setQuery((current) => current.trimEnd());
-                }}
+                onRetry={() => setReloadKey((key) => key + 1)}
               />
               {candidates.map((candidate, index) => {
                 const state = candidate.availability.status;
-                const owner =
-                  candidate.availability.status === "worktree-in-use"
-                    ? candidate.availability
-                    : undefined;
-                const disabled = state !== "available" && state !== "existing";
+                const actionable =
+                  state === "available" || state === "existing" || state === "worktree-in-use";
                 const rowError = rowErrors.get(candidate.candidateKey);
+                const action =
+                  importing === candidate.candidateKey
+                    ? "Importing…"
+                    : availabilityLabel(candidate);
                 return (
                   <Button
                     key={candidate.agentSessionId}
@@ -460,8 +502,10 @@ export function ImportSessionDialog({
                     layout="result"
                     role="option"
                     aria-selected={index === highlight}
-                    aria-disabled={disabled || undefined}
+                    aria-disabled={!actionable || undefined}
+                    aria-label={`${candidate.title}, ${action}`}
                     data-import-row=""
+                    title={`${candidate.title}\n${candidate.launchCwd}\n${candidate.agentSessionId}`}
                     onMouseEnter={() => setHighlight(index)}
                     onClick={() => choose(candidate)}
                   >
@@ -475,12 +519,6 @@ export function ImportSessionDialog({
                           ? ` · ${candidate.launchCwd.slice(candidate.workspacePath.length + 1)}`
                           : ""}
                       </span>
-                      <span
-                        className="block truncate font-mono text-xs text-muted-foreground"
-                        title={`${candidate.launchCwd} · ${candidate.agentSessionId}`}
-                      >
-                        {candidate.agentSessionId}
-                      </span>
                       {rowError !== undefined && (
                         <span role="alert" className="block text-xs text-destructive">
                           {rowError}
@@ -489,33 +527,7 @@ export function ImportSessionDialog({
                     </span>
                     <span className="shrink-0 text-right text-xs text-muted-foreground">
                       <span className="block">{ageLabel(candidate.updatedAt)}</span>
-                      <span className="block">
-                        {importing === candidate.candidateKey
-                          ? "Importing…"
-                          : availabilityLabel(candidate)}
-                      </span>
-                      {owner !== undefined && (
-                        <span className="block">
-                          <span
-                            role="button"
-                            tabIndex={0}
-                            className="underline"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onOpenTask(owner.taskId);
-                              onClose();
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.key !== "Enter") return;
-                              event.stopPropagation();
-                              onOpenTask(owner.taskId);
-                              onClose();
-                            }}
-                          >
-                            Open {owner.taskTitle}
-                          </span>
-                        </span>
-                      )}
+                      <span className="block">{action}</span>
                     </span>
                   </Button>
                 );
@@ -544,7 +556,7 @@ export function ImportSessionDialog({
                 <Kbd>↓</Kbd>
                 <span>Select</span>
                 <Kbd>Enter</Kbd>
-                <span>{source?.kind === "codex" ? "Import" : "Import"}</span>
+                <span>Import</span>
                 <Kbd>Esc</Kbd>
                 <span>Back</span>
               </span>

@@ -1,4 +1,4 @@
-import { getSessionInfo, listSessions } from "@anthropic-ai/claude-agent-sdk";
+import { getSessionInfo, getSessionMessages, listSessions } from "@anthropic-ai/claude-agent-sdk";
 
 /**
  * Reads Claude's session store in a child whose `CLAUDE_CONFIG_DIR` is the imported profile's.
@@ -16,6 +16,10 @@ if (method === "list") {
   if (first === undefined) throw new Error("an info read needs a session id");
   const session = await getSessionInfo(first);
   process.stdout.write(JSON.stringify({ session: session ?? null }));
+} else if (method === "messages") {
+  if (first === undefined) throw new Error("a history read needs a session id");
+  const messages = await getSessionMessages(first);
+  process.stdout.write(JSON.stringify({ messages }));
 } else {
   throw new Error(`unknown Claude store read: ${method ?? "none"}`);
 }

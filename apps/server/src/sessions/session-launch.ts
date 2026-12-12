@@ -351,6 +351,7 @@ export async function restartSession(
     await runtime.openCodeServers.release(openCodeOwner("chat", id));
   }
   try {
+    await runtime.importedSourceGuard?.(id);
     await launchFrontend(runtime, stored, size, "resume", prompt);
   } catch (error) {
     const reason = launchFailureReason(error);
@@ -397,6 +398,7 @@ export async function resumeChatForSend(
       await runtime.openCodeServers.release(openCodeOwner("chat", id));
     }
     try {
+      await runtime.importedSourceGuard?.(id);
       await launchFrontend(runtime, stored, UNATTACHED_SIZE, "resume", null);
     } catch (error) {
       const reason = launchFailureReason(error);
@@ -449,6 +451,7 @@ export async function reloadChat(runtime: SessionRuntime, id: string): Promise<C
   await runtime.chat.stop(id);
   await runtime.openCodeServers.release(openCodeOwner("chat", id));
   try {
+    await runtime.importedSourceGuard?.(id);
     await launchFrontend(runtime, stored, UNATTACHED_SIZE, "resume", null);
   } catch (error) {
     const reason = launchFailureReason(error);

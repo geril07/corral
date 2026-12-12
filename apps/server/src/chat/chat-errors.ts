@@ -1,5 +1,6 @@
 import type { ChatModelRef } from "@corral/protocol/chat";
 import type {
+  AgentKind,
   AgentStatus,
   ChatUnavailableReason,
   SessionId,
@@ -14,6 +15,17 @@ export class ChatUnavailableError extends Error {
     super(message);
     this.name = "ChatUnavailableError";
     this.reason = reason;
+  }
+}
+
+/** A strict imported conversation was not found by its driver. */
+export class ChatNativeSessionNotFoundError extends Error {
+  readonly kind: AgentKind;
+
+  constructor(kind: AgentKind) {
+    super(`the original ${kind} conversation no longer exists`);
+    this.name = "ChatNativeSessionNotFoundError";
+    this.kind = kind;
   }
 }
 

@@ -201,6 +201,10 @@ export class SessionStore {
       .run(JSON.stringify(next), id);
   }
 
+  markPendingImport(id: string): void {
+    this.#db.prepare("UPDATE sessions SET pending_import = 1 WHERE id = ?").run(id);
+  }
+
   publishImport(id: string): boolean {
     return (
       this.#db.prepare("UPDATE sessions SET pending_import = 0 WHERE id = ?").run(id).changes > 0

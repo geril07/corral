@@ -151,6 +151,11 @@ export class TaskStore {
       .run(id);
   }
 
+  /** Hides a privately prepared import until the caller publishes it. */
+  markPendingImport(id: string): void {
+    this.#db.prepare("UPDATE tasks SET pending_import = 1 WHERE id = ?").run(id);
+  }
+
   /** Makes a privately prepared import visible to every read model. */
   publishImport(id: string): boolean {
     return this.#db.prepare("UPDATE tasks SET pending_import = 0 WHERE id = ?").run(id).changes > 0;

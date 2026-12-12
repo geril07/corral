@@ -563,6 +563,7 @@ export function runFakeOpenCodeServer(options: {
         };
         sessions.set(id, session);
         save(session);
+        journal({ action: "session-create", sessionID: id });
         journal({
           action: "session-create",
           sessionID: id,

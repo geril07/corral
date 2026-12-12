@@ -12,6 +12,7 @@ import { AcpClient, AcpRpcError, AcpTimeoutError, AcpUnavailableError } from "./
 import { AcpProjection, type AcpAction } from "./acp-projection.ts";
 import {
   ChatModelUnsupportedError,
+  ChatNativeSessionNotFoundError,
   ChatReasoningUnsupportedError,
   ChatRefusalError,
   ChatRequestUnknownError,
@@ -477,7 +478,18 @@ export class AcpDriver implements ChatDriver {
       if (this.#request.sendInitialPrompt !== undefined) this.#request.sendInitialPrompt(prompt);
       else if (prompt !== null) this.send(prompt, "prompt");
     } catch (error) {
-      this.#fail(messageOf(error));
+      const detail = messageOf(error);
+      if (
+        this.#request.strictResume === true &&
+        /not found|unknown session|no session|does not exist/i.test(detail)
+      ) {
+        this.#fail(
+          new ChatNativeSessionNotFoundError(this.#name === "antigravity" ? "antigravity" : "acp")
+            .message,
+        );
+        return;
+      }
+      this.#fail(detail);
     }
   }
 

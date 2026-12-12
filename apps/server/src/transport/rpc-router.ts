@@ -29,6 +29,7 @@ import {
   ChatMessageEmptyError,
   ChatModelUnsupportedError,
   ChatModelLevelError,
+  ChatNativeSessionNotFoundError,
   ChatReasoningUnsupportedError,
   ChatRequestUnknownError,
   ChatStaleEpochError,
@@ -75,6 +76,7 @@ import {
   ImportHistoryUnreadableError,
   ImportSessionUnresumableError,
   ImportSourceBusyError,
+  ImportSourceReadError,
   ImportUnsupportedError,
   ImportWorktreeInUseError,
 } from "../imports/errors.ts";
@@ -370,7 +372,10 @@ function launchError(
     NATIVE_SESSION_NOT_FOUND?: (options: { data: { kind: AgentKind } }) => Error;
   },
 ): Error | undefined {
-  if (error instanceof NativeSessionNotFoundError)
+  if (
+    error instanceof NativeSessionNotFoundError ||
+    error instanceof ChatNativeSessionNotFoundError
+  )
     return errors.NATIVE_SESSION_NOT_FOUND?.({ data: { kind: error.kind } });
   if (error instanceof LaunchProfileUnknownError)
     return errors.LAUNCH_PROFILE_UNKNOWN({ data: { id: error.id } });
@@ -422,6 +427,7 @@ function importError(
   errors: {
     IMPORT_UNSUPPORTED: (options: { data: { kind: AgentKind; message: string } }) => Error;
     IMPORT_CANDIDATE_STALE: (options: { data: { message: string } }) => Error;
+    IMPORT_SOURCE_READ_FAILED: (options: { data: { kind: AgentKind; message: string } }) => Error;
     NATIVE_SESSION_NOT_FOUND: (options: { data: { kind: AgentKind } }) => Error;
     IMPORT_SESSION_UNRESUMABLE: (options: { data: { kind: AgentKind; message: string } }) => Error;
     IMPORT_HISTORY_UNREADABLE: (options: { data: { kind: AgentKind; message: string } }) => Error;
@@ -433,6 +439,8 @@ function importError(
     return errors.IMPORT_UNSUPPORTED({ data: { kind: error.kind, message: error.message } });
   if (error instanceof ImportCandidateStaleError)
     return errors.IMPORT_CANDIDATE_STALE({ data: { message: error.message } });
+  if (error instanceof ImportSourceReadError)
+    return errors.IMPORT_SOURCE_READ_FAILED({ data: { kind: error.kind, message: error.message } });
   if (error instanceof NativeSessionNotFoundError)
     return errors.NATIVE_SESSION_NOT_FOUND({ data: { kind: error.kind } });
   if (error instanceof ImportSessionUnresumableError)
