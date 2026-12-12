@@ -142,6 +142,7 @@ export function TaskDialogs({
               profiles={profiles}
               agents={config.agents}
               acpAgents={config.acpAgents}
+              context={{ taskId: liveSession.taskId }}
               chatDriverKinds={capabilitiesReady ? drivers.map((entry) => entry.kind) : undefined}
               stagedSwitch={stagedSwitches.get(liveSession.id) ?? null}
               onStageSwitch={async (next) => {

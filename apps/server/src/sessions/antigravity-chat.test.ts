@@ -200,3 +200,123 @@ test("an antigravity first turn applies the chosen model and thinking before the
     ),
   ).toBe(true);
 });
+
+test("an expected-model-only antigravity launch applies the model before the first prompt", async () => {
+  const { project } = await addProject(server);
+  const api = await server.rpc();
+  const task = await api.tasks.create({
+    projectId: project.id,
+    prompt: "Say hello",
+    agent: {
+      kind: "antigravity",
+      view: "chat",
+      expectedModel: { provider: null, id: "gemini-test-high" },
+    },
+    workspace: { type: "main-worktree" },
+  });
+  const session = (await sessionsOf(api)).find(
+    (candidate) => candidate.id === task.primarySessionId,
+  );
+  const updates = await api.chat.watch({ sessionId: session!.id });
+  try {
+    const state = await within(settledAnswer(updates, "reply:Say hello"), "the first turn");
+    expect(state.model).toMatchObject({ id: "gemini-test-high" });
+  } finally {
+    await updates.return?.();
+  }
+});
+
+test("a resumed antigravity session re-applies an expected-model-only launch", async () => {
+  const { project } = await addProject(server);
+  const api = await server.rpc();
+  const task = await api.tasks.create({
+    projectId: project.id,
+    title: "Resume expected model",
+    agent: {
+      kind: "antigravity",
+      view: "chat",
+      expectedModel: { provider: null, id: "gemini-test-high" },
+    },
+    workspace: { type: "main-worktree" },
+  });
+  const session = (await sessionsOf(api)).find(
+    (candidate) => candidate.id === task.primarySessionId,
+  );
+  await expect
+    .poll(
+      async () =>
+        (await sessionsOf(api)).find((candidate) => candidate.id === session!.id)?.agentSessionId,
+      { timeout: 10_000, message: "the ACP session id" },
+    )
+    .toBe("acp-session-new");
+  await api.sessions.stop({ id: session!.id });
+  const modelSetsBefore = (await acpRequests()).filter(
+    (entry) =>
+      entry.method === "session/set_config_option" &&
+      entry.params["configId"] === "model" &&
+      entry.params["value"] === "gemini-test-high",
+  ).length;
+  await api.sessions.restart({
+    id: session!.id,
+    size: { cols: 80, rows: 24 },
+  });
+  await expect
+    .poll(
+      async () =>
+        (await acpRequests()).filter(
+          (entry) =>
+            entry.method === "session/set_config_option" &&
+            entry.params["configId"] === "model" &&
+            entry.params["value"] === "gemini-test-high",
+        ).length,
+      { timeout: 10_000, message: "the resumed model application" },
+    )
+    .toBeGreaterThan(modelSetsBefore);
+  const updates = await api.chat.watch({ sessionId: session!.id });
+  try {
+    const state = await within(
+      (async () => {
+        await api.chat.send({
+          sessionId: session!.id,
+          text: "After resume",
+          mode: "prompt",
+        });
+        return settledAnswer(updates, "reply:After resume");
+      })(),
+      "the resumed turn",
+    );
+    expect(state.model).toMatchObject({ id: "gemini-test-high" });
+  } finally {
+    await updates.return?.();
+  }
+  const requests = await acpRequests();
+  const promptAt = requests.findLastIndex((entry) => entry.method === "session/prompt");
+  expect(promptAt).toBeGreaterThan(0);
+  expect(
+    requests
+      .slice(0, promptAt)
+      .some(
+        (entry) =>
+          entry.method === "session/set_config_option" &&
+          entry.params["configId"] === "model" &&
+          entry.params["value"] === "gemini-test-high",
+      ),
+  ).toBe(true);
+});
+
+test("an ACP catalog with no configuration options is empty, not a failure", async () => {
+  vi.stubEnv("FAKE_ACP_NO_CONFIG", "1");
+  const { project } = await addProject(server);
+  const api = await server.rpc();
+  const task = await api.tasks.create({
+    projectId: project.id,
+    title: "No config options",
+    agent: { kind: "antigravity", view: "chat" },
+    workspace: { type: "main-worktree" },
+  });
+  const catalog = await api.models.catalog({
+    scope: { kind: "antigravity", profileId: null },
+    context: { taskId: task.id },
+  });
+  expect(catalog).toMatchObject({ status: "ready", models: [] });
+});

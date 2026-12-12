@@ -854,7 +854,7 @@ function ModelPolicyEditor({
             key: modelKey(m),
             name: m.name,
             provider: m.provider ?? undefined,
-            detail: m.id,
+            searchText: m.id,
             disabled: true,
           }))}
           onModel={() => undefined}
