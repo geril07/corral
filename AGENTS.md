@@ -1,9 +1,9 @@
 # Corral
 
-Keyboard-first workspace for running coding agents (structured chat primary, terminal agents supported as a minimal PTY mode): a long-lived Node server plus web, desktop and (later) mobile clients.
+Keyboard-first workspace for running coding agents (structured chat is the only agent surface; terminals are plain shells): a long-lived Node server plus web, desktop and (later) mobile clients.
 
 - Server, clients, protocol, agent sessions, data ownership or trust: read `docs/architecture.md` for boundaries and reasons.
-- Product boundary: structured chat is the primary agent interface; terminal agents are a minimal PTY mode without feature parity, while task capabilities are shared (`docs/decisions/0004-chat-primary-and-task-boundaries.md`).
+- Product boundary: structured chat is the only agent interface; a terminal is a plain shell the user opens by hand, not an agent session (`docs/decisions/0005-chat-only-agent-surface.md`).
 - Reference checkouts, never bases: `.refs/t3code` (visual, composition, chat, type) and `.refs/orca`
   (terminal, status, daemon). Gitignored; refresh with `git -C .refs/<name> pull`.
 - Code organization, dependencies or test setup: read `docs/engineering.md`.

@@ -1,8 +1,8 @@
 # Corral
 
-Corral is a keyboard-first workspace for coding agents. Structured chat is the primary interface;
-you can also run agents in terminals. A long-lived server owns the work, and browser and desktop
-clients attach to it.
+Corral is a keyboard-first workspace for coding agents. Structured chat is the only agent surface;
+terminals are plain shells you open by hand. A long-lived server owns the work, and browser and
+desktop clients attach to it.
 
 For development, install the pinned tools and dependencies, then start the local stack:
 

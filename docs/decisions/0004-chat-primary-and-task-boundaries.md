@@ -1,6 +1,6 @@
 # Keep structured chat primary and task boundaries shared
 
-**Status:** Accepted. Recorded on 2026-12-10.
+**Status:** Superseded by [0005](0005-chat-only-agent-surface.md). Recorded on 2026-12-10.
 
 ## Context
 
