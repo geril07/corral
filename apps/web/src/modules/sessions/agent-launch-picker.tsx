@@ -1,4 +1,5 @@
 import type { AcpAgentDefinition, AgentSettings, LaunchProfile } from "@corral/protocol/config";
+import { CHAT_MODEL_UNCONFIRMED } from "@corral/protocol/chat";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ModelContext } from "@corral/protocol/models";
 import { modelKey } from "@corral/protocol/models";
@@ -204,20 +205,25 @@ export function AgentLaunchPicker({
       : (highlightMemory.level ?? undefined);
     return level !== undefined && offered.includes(level) ? { key: highlight!, level } : null;
   })();
-  const unconfirmedCurrent =
-    chatCarriesModel &&
+  const expectedKnown =
     expectedRef !== undefined &&
-    !menu.models.some(
+    menu.all.some(
       (model) => model.provider === expectedRef.provider && model.id === expectedRef.id,
     );
+  // The catalog is filtered by the user's visibility policy; a restored choice that the policy
+  // hides is still known and selectable, not unconfirmed.
+  const unconfirmedCurrent = chatCarriesModel && expectedRef !== undefined && !expectedKnown;
   const current = chatCarriesModel
-    ? unconfirmedCurrent
+    ? expectedRef !== undefined &&
+      !menu.models.some(
+        (model) => model.provider === expectedRef.provider && model.id === expectedRef.id,
+      )
       ? {
           key: CURRENT_ROW_KEY,
           name: expectedRef.id,
           current: true,
           disabled: blocked,
-          detail: "Current · not confirmed",
+          detail: expectedKnown ? "Current · hidden by filter" : "Current · not confirmed",
         }
       : undefined
     : launchCurrentModelRow(selection, menu.all, menu.models.map(modelKey), blocked);
@@ -377,11 +383,7 @@ export function AgentLaunchPicker({
       error={error}
       busy={busy}
       loading={menu.pickerLoading}
-      modelStatus={
-        unconfirmedCurrent
-          ? "The selected model has not been confirmed by the running agent. Refresh or choose another model."
-          : menu.pickerStatus
-      }
+      modelStatus={unconfirmedCurrent ? CHAT_MODEL_UNCONFIRMED : menu.pickerStatus}
       onRetryStatus={unconfirmedCurrent ? (menu.pickerRetry ?? menu.refresh) : menu.pickerRetry}
       reasoningStatus={
         !thinkingEnabled

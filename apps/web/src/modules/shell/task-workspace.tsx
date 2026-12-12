@@ -783,6 +783,8 @@ export function useTaskWorkspace({
         sessionLabel={labels.get(session.id) ?? session.kind}
         canChooseAgent={canChooseAgent}
         stagedSwitch={stagedSwitches.get(session.id) ?? null}
+        stagedProfiles={profiles}
+        stagedAcpAgents={config.acpAgents}
         onCancelStagedSwitch={() => {
           setStagedSwitch(session.id, null);
           void client.connection.api.chat

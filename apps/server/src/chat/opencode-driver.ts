@@ -5,6 +5,7 @@ import type {
   ChatModelSelection,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
+import { CHAT_MODEL_UNCONFIRMED } from "@corral/protocol/chat";
 import type { ChatSendMode, AgentStatus } from "@corral/protocol/rpc";
 import { readFileSync } from "node:fs";
 import { OpenCodeVariantNames } from "../models/opencode-variants.ts";
@@ -521,9 +522,10 @@ export class OpenCodeDriver implements ChatDriver {
   ): Promise<ChatModel> {
     if (model.provider === null)
       throw new ChatModelUnsupportedError(model, "opencode models need a provider");
+    const deadline = Date.now() + LIVE_REFRESH_TIMEOUT_MS;
     let models: ChatModel[];
     try {
-      models = (await this.#catalog()).models;
+      models = (await this.#catalog(deadline)).models;
     } catch (error) {
       if (variant?.kind === "named") throw new ChatVariantUnconfirmedError(variant.name);
       throw new ChatUnavailableError(
@@ -537,15 +539,12 @@ export class OpenCodeDriver implements ChatDriver {
       offered === undefined ||
       (variant?.kind === "named" && !offered.variants?.includes(variant.name))
     ) {
-      offered = await this.#refreshForChoice(model, variant);
+      offered = await this.#refreshForChoice(model, variant, deadline);
     }
     if (offered === undefined && variant?.kind === "named")
       throw new ChatVariantUnconfirmedError(variant.name);
     if (offered === undefined)
-      throw new ChatUnavailableError(
-        "The selected model was not confirmed by the running agent. Refresh the model list or choose another model.",
-        "turn-unconfirmed",
-      );
+      throw new ChatUnavailableError(CHAT_MODEL_UNCONFIRMED, "turn-unconfirmed");
     return offered;
   }
 
@@ -569,16 +568,16 @@ export class OpenCodeDriver implements ChatDriver {
   async #refreshForChoice(
     model: ChatModelRef,
     variant: ChatVariantChoice | undefined,
+    deadline: number,
   ): Promise<ChatModel | undefined> {
     if (this.#closed) return undefined;
-    const deadline = Date.now() + LIVE_REFRESH_TIMEOUT_MS;
     this.timeline.setState({ modelsStatus: "loading" });
     let sawSuccess = false;
     let latest: ChatModel[] | undefined;
     while (!this.#closed && Date.now() < deadline) {
       try {
         // oxlint-disable-next-line no-await-in-loop -- polling a settling plugin list is the point
-        const { models } = await this.#catalog();
+        const { models } = await this.#catalog(deadline);
         sawSuccess = true;
         latest = models;
         this.#publishModels(models, "ready");
@@ -651,8 +650,10 @@ export class OpenCodeDriver implements ChatDriver {
   }
 
   /** The enabled chat models and their context windows, from one `GET /api/model`. */
-  async #catalog(): Promise<{ models: ChatModel[]; windows: Map<string, number> }> {
-    return catalogOf(await this.#json("GET", "/api/model"));
+  async #catalog(
+    deadline?: number,
+  ): Promise<{ models: ChatModel[]; windows: Map<string, number> }> {
+    return catalogOf(await this.#json("GET", "/api/model", undefined, undefined, deadline));
   }
 
   /** Connect, hydrate, and keep the stream alive until the frontend stops or the server dies. */
@@ -1126,7 +1127,10 @@ export class OpenCodeDriver implements ChatDriver {
     path: string,
     body?: unknown,
     expectedStatus?: number,
+    deadline?: number,
   ): Promise<unknown> {
+    const timeout =
+      deadline === undefined ? REQUEST_TIMEOUT_MS : Math.max(1, deadline - Date.now());
     const response = await fetch(this.#url(path), {
       method,
       headers: {
@@ -1135,7 +1139,7 @@ export class OpenCodeDriver implements ChatDriver {
         accept: "application/json",
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeout),
     });
     if (!response.ok) {
       const text = await response.text().catch(() => "");

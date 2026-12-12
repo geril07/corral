@@ -22,6 +22,8 @@ export interface ChatSessionHandle {
   ) => Promise<
     string | null
   > /** True while this session's abort RPC is pending, from the button, prefix or palette. */;
+  /** Explicitly retries an undelivered provider-switch row with its captured payload. */
+  retryQueuedSwitch: (id: string) => Promise<void>;
   aborting: boolean;
   abort: () => Promise<void>;
   /** Restarts the live watch after `chat.reload` replaced the server's frontend under it. */
@@ -142,6 +144,13 @@ export function useChatSession(
       if (sessionId === undefined) return null;
       const { text } = await client.connection.api.chat.cancelQueued({ sessionId, id });
       return text;
+    },
+    [client, sessionId],
+  );
+  const retryQueuedSwitch = useCallback(
+    async (id: string) => {
+      if (sessionId === undefined) return;
+      await client.connection.api.chat.retryQueuedSwitch({ sessionId, id });
     },
     [client, sessionId],
   );
@@ -278,6 +287,7 @@ export function useChatSession(
         store,
         send,
         cancelQueued,
+        retryQueuedSwitch,
         abort,
         aborting,
         refresh,

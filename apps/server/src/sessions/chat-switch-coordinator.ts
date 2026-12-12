@@ -119,8 +119,15 @@ export async function executeQueuedProviderSwitch(
     await performProviderCutover(runtime, stored, preflight, entry.text, entry.attachmentIds);
     return { outcome: "transferred" };
   } catch {
-    // The failed run owns the text and files now, and the provider-switch divider shows the
-    // failure; removing the queued row is the handoff, not a second user message.
+    // A failure after the row left the queue is only owned once the failed-run record carries the
+    // same payload. A throw before that (stop/create/update) restores the row instead of losing it.
+    const latest = runtime.chat.runs.latest(sessionId);
+    const owned =
+      latest?.status === "failed" &&
+      latest.handoffMeta?.pendingText === entry.text &&
+      JSON.stringify(latest.handoffMeta?.pendingAttachmentIds ?? []) ===
+        JSON.stringify(entry.attachmentIds ?? []);
+    if (!owned) runtime.chat.restoreQueuedSwitch(sessionId, entry);
     return { outcome: "transferred" };
   }
 }

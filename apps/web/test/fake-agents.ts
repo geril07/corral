@@ -11,11 +11,15 @@ export interface AgentLaunch {
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- custom commands are untyped
 const custom = commands as unknown as {
   agentLaunches: () => Promise<AgentLaunch[]>;
+  openCodeJournal: () => Promise<unknown[]>;
   serverEnv: (name: string, value: string | null) => Promise<string | null>;
 };
 
 /** Every launch of a fake agent by the test server so far, oldest first (see `server-agents.ts`). */
 export const agentLaunches = () => custom.agentLaunches();
+
+/** The fake OpenCode server's journal: prompts, model switches and catalog reads. */
+export const openCodeJournal = () => custom.openCodeJournal();
 
 /**
  * Sets (or, with `null`, unsets) an environment variable of the test server, which reads it when
