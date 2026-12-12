@@ -10,6 +10,7 @@ import {
   type StagedProviderSwitch,
 } from "../chat/index.ts";
 import { RenameDialog, type RenameTarget } from "../workspace/index.ts";
+import { stageSwitchWithSettle } from "./stage-switch.ts";
 import type { ChatDriverInfo } from "./task-session-surface.tsx";
 import type { TaskTabGroup, TaskTabLayout } from "./task-tabs.ts";
 
@@ -144,24 +145,14 @@ export function TaskDialogs({
               chatDriverKinds={capabilitiesReady ? drivers.map((entry) => entry.kind) : undefined}
               stagedSwitch={stagedSwitches.get(liveSession.id) ?? null}
               onStageSwitch={(next) => {
-                setStagedSwitch(liveSession.id, next);
-                const sequence = (stageRequests.get(liveSession.id) ?? 0) + 1;
-                stageRequests.set(liveSession.id, sequence);
-                void client.connection.api.chat
-                  .stageSwitch({ sessionId: liveSession.id, target: next?.target ?? null })
-                  .then(
-                    () => {
-                      // The server publishes the durable target; drop the optimistic copy so the
-                      // server value wins even when another client changed it meanwhile.
-                      if (stageRequests.get(liveSession.id) === sequence)
-                        setStagedSwitch(liveSession.id, null);
-                    },
-                    (error: unknown) => {
-                      if (stageRequests.get(liveSession.id) === sequence)
-                        setStagedSwitch(liveSession.id, null);
-                      report(error);
-                    },
-                  );
+                void stageSwitchWithSettle({
+                  sessionId: liveSession.id,
+                  next,
+                  pending: stageRequests,
+                  set: setStagedSwitch,
+                  request: (target) =>
+                    client.connection.api.chat.stageSwitch({ sessionId: liveSession.id, target }),
+                }).catch(report);
               }}
               levelsSupported={driver?.reasoningLevels ?? false}
               variantsSupported={driver?.variants ?? false}

@@ -235,6 +235,21 @@ export class ChatTimeline {
   }
 
   /**
+   * Retires one item: removes it from the hot tail, retires its persisted row, and streams the
+   * removal. A client that does not hold it ignores the event; a fresh snapshot no longer lists it.
+   */
+  remove(itemId: string): void {
+    if (this.#store !== undefined && this.#scopeId !== undefined)
+      this.#store.retireItem(this.#scopeId, itemId);
+    if (this.#indexById.has(itemId)) {
+      this.#entries = this.#entries.filter((entry) => entry.item.id !== itemId);
+      this.#indexById = new Map(this.#entries.map((entry, index) => [entry.item.id, index]));
+      this.#dirtyIds.delete(itemId);
+      this.#emit({ type: "remove", itemId });
+    }
+  }
+
+  /**
    * Called with every item put, before it reaches a watcher. The changes read model uses it to
    * recompute a task after a tool call; it must not consume the item or await anything.
    */

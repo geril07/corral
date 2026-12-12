@@ -103,7 +103,7 @@ interface TurnControl extends SelectionSessionContext {
  * live and the same queue row keeps the text, attachments and target for recovery.
  */
 export interface ProviderSwitchResult {
-  outcome: "transferred" | "refused";
+  outcome: "transferred" | "refused" | "restored";
   reason?: string;
 }
 
@@ -437,9 +437,14 @@ export class TurnQueue {
   cancelQueued(sessionId: string, driver: ChatDriver, id: string): { text: string | null } {
     const control = this.#control(sessionId, driver);
     const entry = control.queue.find((candidate) => candidate.id === id);
-    if (entry === undefined || entry.status !== "queued" || control.attempt?.id === id)
+    if (
+      entry === undefined ||
+      (entry.status !== "queued" && entry.status !== "undelivered") ||
+      control.attempt?.id === id
+    )
       return { text: null };
     this.#removeQueued(control, id);
+    control.driver.timeline.remove(`chat:queue:${id}`);
     return { text: entry.text };
   }
 
@@ -768,7 +773,7 @@ export class TurnQueue {
       } catch (error) {
         result = { outcome: "refused", reason: messageOf(error) };
       }
-      if (result.outcome === "refused") {
+      if (result.outcome === "refused" || result.outcome === "restored") {
         // The old provider is untouched and the row still owns the text, files and target; only a
         // later explicit send retries it. Every later row was queued for the new provider, so it
         // must not run on the old one while the switch is refused.
@@ -780,6 +785,7 @@ export class TurnQueue {
       // The new run, or its failed-run recovery record, now owns the payload. Removing the row is
       // the single handoff; the message is never dispatched a second time from here.
       this.#removeQueued(control, entry.id);
+      control.driver.timeline.remove(`chat:queue:${entry.id}`);
       return;
     }
     const driver = control.driver;
