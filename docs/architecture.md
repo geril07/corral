@@ -39,7 +39,7 @@ multi-server setup each host keeps its own paths, agents, profiles, settings, mo
 
 **Per-device** is the client's own storage. `localStorage` is either device-global (appearance and
 chrome layout, which apply to every server opened on that device) or server-scoped (per-task screen
-splits, unsent drafts and terminal-chat recovery, tied to one server's entities). `sessionStorage`
+splits and unsent drafts, tied to one server's entities). `sessionStorage`
 holds the tab's connection target and access token. A client never writes another device's local
 state.
 
@@ -56,25 +56,27 @@ poles and storage choices are separate.
 
 ## Terminal and chat
 
-Structured chat is the primary agent interface; terminal agents are a minimal, reliable PTY mode
-(launch, resume, status and native MCP wiring where supported) without feature parity with chat.
-Task-level capabilities—checkout lifecycle, Git changes, pull requests, issues and plain
-shells—apply equally to both. The
-[chat-primary decision](decisions/0004-chat-primary-and-task-boundaries.md) records the boundary
-and why live-PTY workarounds are avoided.
+Structured chat is the only agent surface. A task's agent always opens as chat, through its driver;
+there is no second way to run it and no code path that opens a terminal for it. A terminal is a
+plain shell the user opens by hand, runs anything inside and closes; whatever runs there is not a
+Corral session, so it has no resume, status, import or scoped tools. Task-level
+capabilities—checkout lifecycle, Git changes, pull requests and issues—apply to the task, not to a
+session kind. The
+[chat-only decision](decisions/0005-chat-only-agent-surface.md) records the boundary, what it
+removed and the data consequence.
 
-The server ingests terminal output and agent status even with no client attached. Control uses
-typed RPC; terminal output uses a separate binary stream with credit-based backpressure. Browsers
-cannot apply receive backpressure to WebSockets, and terminal output must not block control
-traffic. On attach, the server sends a terminal snapshot before live output. The
+The server ingests terminal output even with no client attached. Control uses typed RPC; terminal
+output uses a separate binary stream with credit-based backpressure. Browsers cannot apply receive
+backpressure to WebSockets, and terminal output must not block control traffic. On attach, the
+server sends a terminal snapshot before live output. The
 [snapshot decision](decisions/0001-terminal-snapshots.md) records the tradeoff.
 
-Structured chat and terminal agents are two ways to run one agent conversation, chosen per session:
-a chat session projects the native protocol into Corral's chat contract, and a terminal session is a
-PTY client of the CLI. A session's view is fixed at creation, so the two never share a live session.
-Each task owns at most one main agent session (`tasks.primary_session_id`) alongside arbitrary plain
-shell terminals; attempting to start a second independent agent session on the same task is refused
-(`TASK_AGENT_EXISTS`). For structured chat, the server owns a persistent projected timeline in
+A session is a shell or an agent: a shell owns a PTY, and an agent session projects the native
+protocol into Corral's chat contract. Each task owns at most one main agent session
+(`tasks.primary_session_id`) alongside arbitrary plain shell sessions; attempting to start a second
+independent agent session on the same task is refused (`TASK_AGENT_EXISTS`). An agent this build has
+no chat driver for is refused when a task names it (`AGENT_CHAT_UNSUPPORTED`), never opened in a
+terminal. For structured chat, the server owns a persistent projected timeline in
 `corral.db` (`chat_scopes`, `chat_items`, `chat_attachments`, and `chat_runs`), with per-scope
 `epoch` and monotonic `next_seq` replacing the former `sequence-floor.ts` files. A provider-native
 subagent is a child `chat_scopes` row (`origin = 'provider_native'`, descriptor on the row) with its
@@ -144,7 +146,7 @@ A local ACP agent configured under `acpAgents.<id>` runs through the same driver
 ([`acp-driver.ts`](../apps/server/src/chat/acp-driver.ts)): its `command` is one executable spawned
 without a shell, its `args` are the argv, its `env` holds the same name-only references a profile
 uses, and its label names it in pickers and switch dividers. Being stdio ACP, it is structured chat
-only; a terminal view is refused rather than downgraded.
+only, which is now the only way Corral runs an agent.
 
 Chat model and reasoning changes and prompts are ordered per live frontend across clients. A
 model-and-reasoning choice may partly succeed: its streamed state is marked pending until both
@@ -203,14 +205,9 @@ distinct from an untouched variant and from an unknown one. Because startup mode
 precede asynchronous plugin loading, two equal snapshots are reported as partial rather than as
 proof that a model disappeared.
 
-Native agent behavior still decides what a single frontend can do, but no view change moves a live
-session between frontends: an existing conversation cannot be driven as chat when it runs in a
-terminal, or the reverse. A chat driver therefore never shares a session with a TUI, and because pi
-does not lock its session file, Corral's own writer claim (`ChatWriterClaim`) is what keeps a second
-writer from starting. The terminal-backed chat overlay is only a presentation of the terminal's own
-conversation
-([`terminal-chat-view.tsx`](../apps/web/src/modules/chat/terminal-chat-view.tsx)); it neither changes
-the stored view nor makes structured chat live beside the PTY.
+Native agent behavior still decides what a single frontend can do. A chat driver never shares a
+session with a TUI the user opened, and because pi does not lock its session file, Corral's own
+writer claim (`ChatWriterClaim`) is what keeps a second writer from starting.
 
 OpenCode shares one server among sessions of a Corral run. The first client starts it with that
 launch's command, working directory and environment; subsequent clients join it. Sessions use
