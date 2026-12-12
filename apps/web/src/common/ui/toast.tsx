@@ -89,7 +89,7 @@ function ToastRegion() {
               variant="ghost"
               size="icon-micro"
               aria-label="Dismiss notification"
-              className="visual-toast-dismiss absolute -top-1.5 -right-1.5 rounded-full border border-border bg-popover"
+              className="visual-toast-dismiss absolute -top-1.5 -right-1.5 rounded-full border border-border bg-popover hover:bg-popover dark:hover:bg-popover"
               onClick={() => close(item.id)}
             >
               <Icon name="close" size="row" />

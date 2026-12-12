@@ -258,9 +258,12 @@ export function SettingsScreen({
           The save must finish before Settings can close.
         </div>
       )}
-      <div className="settings-body">
-        <nav aria-label="Settings categories" className="settings-nav">
-          <div className="settings-search">
+      <div className="flex flex-auto min-h-0 min-w-0">
+        <nav
+          aria-label="Settings categories"
+          className="settings-nav hidden md:flex flex-col min-h-0 p-chrome-row border-e border-border"
+        >
+          <div className="settings-search flex flex-none items-center gap-chrome-row h-chrome-bar mb-chrome-row px-chrome-row border-0 rounded-field bg-transparent text-faint hover:bg-hover">
             <Icon name="find" />
             <Input
               ref={searchField}
@@ -279,7 +282,7 @@ export function SettingsScreen({
               onKeyDown={onSearchKeyDown}
             />
             {query === "" ? (
-              <span className="settings-search-keycap" aria-hidden="true">
+              <span className="flex-none" aria-hidden="true">
                 <Kbd>/</Kbd>
               </span>
             ) : (
@@ -291,10 +294,10 @@ export function SettingsScreen({
               />
             )}
           </div>
-          <div className="settings-nav-scroll">
+          <div className="settings-nav-scroll flex flex-auto flex-col min-h-0 overflow-y-auto overscroll-contain">
             {query !== "" ? (
               results.length === 0 ? (
-                <div className="settings-results-empty" role="status">
+                <div className="p-chrome-row text-faint text-body leading-4" role="status">
                   No settings found
                 </div>
               ) : (
@@ -302,7 +305,7 @@ export function SettingsScreen({
                   id="settings-results"
                   role="listbox"
                   aria-label="Settings results"
-                  className="settings-results"
+                  className="flex flex-col gap-chrome-half m-0 p-0 list-none"
                 >
                   {results.map((item, index) => (
                     <li
@@ -311,7 +314,7 @@ export function SettingsScreen({
                       ref={index === activeIndex ? revealResult : undefined}
                       role="option"
                       aria-selected={index === activeIndex}
-                      className="settings-result"
+                      className="settings-result flex min-w-0"
                     >
                       <Button
                         variant="ghost"
@@ -321,9 +324,11 @@ export function SettingsScreen({
                         onMouseMove={() => setActiveResult(index)}
                         onClick={() => selectResult(item)}
                       >
-                        <span className="settings-result-text">
-                          <span className="settings-result-title">{item.title}</span>
-                          <span className="settings-result-section">
+                        <span className="flex min-w-0 flex-col gap-px">
+                          <span className="overflow-hidden text-foreground text-body leading-4 font-book text-ellipsis whitespace-nowrap">
+                            {item.title}
+                          </span>
+                          <span className="overflow-hidden text-faint text-caption leading-4 text-ellipsis whitespace-nowrap">
                             {SETTINGS_SECTIONS[item.section].title}
                           </span>
                         </span>
@@ -333,19 +338,21 @@ export function SettingsScreen({
                 </ul>
               )
             ) : (
-              <div className="settings-nav-groups">
+              <div className="flex flex-col gap-chrome-section">
                 {SETTINGS_GROUPS.map((group) => (
                   <div
                     key={group.heading}
                     role="group"
                     aria-label={group.heading}
-                    className="settings-nav-group"
+                    className="flex flex-col gap-chrome"
                   >
-                    <h3 className="settings-nav-heading">{group.heading}</h3>
+                    <h3 className="m-0 px-chrome-row text-faint text-xs leading-4 font-label">
+                      {group.heading}
+                    </h3>
                     {group.sections.map((id) => {
                       const section = SETTINGS_SECTIONS[id];
                       return (
-                        <div key={id} className="settings-nav-item">
+                        <div key={id} className="flex min-w-0">
                           <Button
                             id={`settings-nav-${id}`}
                             data-settings-nav-item
@@ -356,7 +363,7 @@ export function SettingsScreen({
                             onClick={() => visit(id)}
                           >
                             <Icon name={section.icon} />
-                            <span className="settings-nav-label">{section.title}</span>
+                            <span className="min-w-0 truncate">{section.title}</span>
                           </Button>
                         </div>
                       );
@@ -367,8 +374,11 @@ export function SettingsScreen({
             )}
           </div>
         </nav>
-        <div ref={content} className="settings-content">
-          <div className="settings-page">
+        <div
+          ref={content}
+          className="settings-content flex flex-auto flex-col min-w-0 min-h-0 me-chrome-row overflow-y-auto overscroll-contain"
+        >
+          <div className="settings-page flex w-full grow shrink-0 flex-col gap-chrome-section mx-auto">
             <SettingsSection id="appearance" current={current}>
               <AppearanceSection />
             </SettingsSection>
@@ -458,7 +468,7 @@ function ModelsSection({
           description="Visibility, favorites and order for one agent or profile; the server keeps them"
         />
       </SettingsCard>
-      <div className="settings-model-panel">
+      <div className="settings-model-panel flex flex-auto flex-col">
         <ModelManagement active={active} onDirty={onDirty} onBusy={onBusy} />
       </div>
     </>

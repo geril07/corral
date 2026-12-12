@@ -101,7 +101,10 @@ export function BranchControl({
           autoFocus
         />
         {status === "failed" ? (
-          <p className="task-composer-branch-error" role="alert">
+          <p
+            className="m-0 py-chrome-row px-chrome-panel text-status-error text-chrome leading-chrome-line"
+            role="alert"
+          >
             {error}
           </p>
         ) : (
@@ -111,7 +114,11 @@ export function BranchControl({
           {(name: string) => (
             <ComboboxItem key={name} value={name}>
               <span className="min-w-0 flex-1 truncate">{name}</span>
-              {remote.has(name) && <span className="task-composer-ref-tag">remote</span>}
+              {remote.has(name) && (
+                <span className="flex-none text-faint text-chrome-caption leading-chrome-line">
+                  remote
+                </span>
+              )}
             </ComboboxItem>
           )}
         </ComboboxList>

@@ -42,7 +42,7 @@ function AlertDialogContent({ className, ...props }: AlertDialogPrimitive.Popup.
         data-slot="alert-dialog-content"
         data-padding="default"
         className={cn(
-          "visual-dialog fixed top-1/2 left-1/2 z-50 -translate-x-1/2 -translate-y-1/2 outline-none will-change-transform data-open:motion-safe:animate-in data-open:motion-safe:fade-in-0 data-open:motion-safe:zoom-in-95 data-closed:motion-safe:animate-out data-closed:motion-safe:fade-out-0 data-closed:motion-safe:zoom-out-95 motion-safe:animation-duration-200",
+          "visual-dialog fixed left-1/2 z-50 outline-none will-change-transform data-open:motion-safe:animate-in data-open:motion-safe:fade-in-0 data-open:motion-safe:zoom-in-95 data-closed:motion-safe:animate-out data-closed:motion-safe:fade-out-0 data-closed:motion-safe:zoom-out-95 motion-safe:animation-duration-200",
           className,
         )}
         {...props}

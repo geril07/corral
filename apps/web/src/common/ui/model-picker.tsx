@@ -5,7 +5,7 @@ import { useEnterGuard } from "../hooks/use-enter-guard.ts";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import type { AgentKind } from "@corral/protocol/rpc";
 import { AgentIcon } from "./agent-icon.tsx";
-import { Button } from "./button.tsx";
+import { Button, railButtonClass } from "./button.tsx";
 import { Hint } from "./hint.tsx";
 import { Icon } from "./icon.tsx";
 import { focusable } from "./focus-return.ts";
@@ -428,7 +428,7 @@ function PickerContent({
                   aria-label={item.hint ? `${item.name}. ${item.hint}` : item.name}
                   aria-disabled={busy || item.disabled || undefined}
                   tabIndex={item.key === tabStop ? 0 : -1}
-                  className="model-picker-instance"
+                  className={railButtonClass}
                   onClick={() => {
                     if (busy || item.disabled) return;
                     onInstance(item.key);

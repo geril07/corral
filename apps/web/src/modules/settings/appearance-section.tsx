@@ -24,7 +24,7 @@ export function AppearanceSection() {
           title="Session tab position"
           description="Where a task's session tabs sit above its content"
           control={
-            <div className="settings-select">
+            <div className="settings-select grid max-w-full">
               <Combobox
                 items={TAB_POSITIONS}
                 value={appearance.tabPosition}
@@ -65,7 +65,10 @@ export function AppearanceSection() {
           }
           control={
             <div className="flex w-full items-center gap-3 sm:w-52">
-              <output className="settings-value-box" htmlFor="settings-text-scale">
+              <output
+                className="settings-value-box py-chrome px-chrome-row rounded-field bg-layer-03 text-foreground font-mono text-xs leading-4 font-label text-center tabular-nums"
+                htmlFor="settings-text-scale"
+              >
                 {appearance.scale}%
               </output>
               <Slider

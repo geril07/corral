@@ -2,6 +2,8 @@ import { Button as ButtonPrimitive } from "@base-ui/react/button";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "../lib/cn.ts";
 
+export const railButtonClass = "model-picker-instance [&>svg]:size-5.25";
+
 const buttonVariants = cva(
   "group/button inline-flex shrink-0 items-center justify-center rounded-(--control-radius) border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap select-none focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none data-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
@@ -25,41 +27,6 @@ const buttonVariants = cva(
         // OpenCode-derived control needs and the class scale cannot name.
         floating: "visual-floating-control",
       },
-      layout: {
-        default: "",
-        // A full-width row inside a scroll container rings inset, so the strip cannot clip it.
-        tree: "min-w-0 flex-1 justify-start overflow-hidden text-left focus-visible:ring-inset",
-        navigation:
-          "w-full min-w-0 justify-start overflow-hidden text-left focus-visible:ring-inset",
-        // A settings category row: the rail's 32 px row recipe, full width. `text-align` is the
-        // unlayered stylesheet's; the flex
-        // alignment stays here because that block sets no `justify-content`.
-        category:
-          "visual-settings-category w-full min-w-0 justify-start overflow-hidden focus-visible:ring-inset",
-        // A settings search result: a two-line row filling the rail's results list; the option
-        // owns the highlight and passes it as `data-highlighted`.
-        result: "visual-settings-result w-full min-w-0 overflow-hidden focus-visible:ring-inset",
-        // A settings card list row: a two-line row filling its card, divided by the caller; its
-        // focus is the shell's inset outline, not the stock ring.
-        "picker-row":
-          "visual-settings-picker-row w-full min-w-0 overflow-hidden focus-visible:ring-0",
-        model: "min-w-0 max-w-64 justify-start overflow-hidden text-left",
-        // The import picker's icon rail: one square radio row, selection marked by the kit's bar.
-        rail: "model-picker-instance",
-        // A plain text control in a context row: content width up to a readable bound, then truncates.
-        text: "min-w-0 max-w-64 justify-start overflow-hidden text-left",
-        // A session tab takes its content width up to 200 px and the strip's height, then truncates.
-        tab: "h-full min-w-0 max-w-50 justify-start overflow-hidden text-left focus-visible:ring-inset",
-        // A transcript activity row sizes to its content, so the disclosure sits next to the label
-        // instead of at the lane's edge (OpenCode's `BasicTool` trigger is `flex: 0 1 auto`); the
-        // inset ring stays because it lives in the timeline's scroll container.
-        activity:
-          "group/activity w-fit max-w-full min-w-0 justify-start overflow-hidden text-left focus-visible:ring-inset",
-        // A message's action control: bare and inline under the message, inside the timeline's
-        // scroll container, so the inset ring is what the transcript's edge cannot cut (T3's
-        // `MessageCopyButton`, whose Button base rings inset).
-        message: "focus-visible:ring-inset",
-      },
       size: {
         default:
           "h-8 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
@@ -76,6 +43,36 @@ const buttonVariants = cva(
         "icon-xs": "size-6 [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-7",
         "icon-lg": "size-9",
+      },
+      layout: {
+        default: "",
+        // A full-width row inside a scroll container rings inset, so the strip cannot clip it.
+        tree: "min-w-0 flex-1 justify-start overflow-hidden text-left focus-visible:ring-inset",
+        navigation:
+          "w-full min-w-0 justify-start overflow-hidden text-left focus-visible:ring-inset",
+        // Rail geometry stays fixed as interface type scales.
+        category:
+          "w-full min-w-0 h-[32px] justify-start gap-chrome-row overflow-hidden rounded-chrome border-0 px-chrome-control text-left text-muted-foreground font-label hover:bg-hover hover:text-foreground dark:hover:bg-hover aria-[current=page]:bg-layer-03 aria-[current=page]:text-foreground focus-visible:ring-inset",
+        result:
+          "w-full min-w-0 h-auto min-h-[40px] items-start justify-start gap-chrome-row overflow-hidden rounded-tag border-0 p-chrome-tight text-left text-foreground whitespace-normal hover:bg-hover dark:hover:bg-hover data-highlighted:bg-hover focus-visible:ring-inset",
+        "picker-row":
+          "w-full min-w-0 h-auto min-h-[48px] justify-start gap-chrome-panel overflow-hidden rounded-tag border-0 px-0 py-chrome-control text-left whitespace-normal hover:bg-hover dark:hover:bg-hover focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2",
+        model: "min-w-0 max-w-64 justify-start overflow-hidden text-left",
+        // The import picker's icon rail: one square radio row, selection marked by the kit's bar.
+        rail: railButtonClass,
+        // A plain text control in a context row: content width up to a readable bound, then truncates.
+        text: "min-w-0 max-w-64 justify-start overflow-hidden text-left",
+        // A session tab takes its content width up to 200 px and the strip's height, then truncates.
+        tab: "h-full min-w-0 max-w-50 justify-start overflow-hidden text-left focus-visible:ring-inset",
+        // A transcript activity row sizes to its content, so the disclosure sits next to the label
+        // instead of at the lane's edge (OpenCode's `BasicTool` trigger is `flex: 0 1 auto`); the
+        // inset ring stays because it lives in the timeline's scroll container.
+        activity:
+          "group/activity w-fit max-w-full min-w-0 justify-start overflow-hidden text-left focus-visible:ring-inset",
+        // A message's action control: bare and inline under the message, inside the timeline's
+        // scroll container, so the inset ring is what the transcript's edge cannot cut (T3's
+        // `MessageCopyButton`, whose Button base rings inset).
+        message: "focus-visible:ring-inset",
       },
     },
     defaultVariants: {
@@ -95,7 +92,16 @@ function Button({
   return (
     <ButtonPrimitive
       data-slot="button"
-      className={cn(buttonVariants({ variant, size, layout, className }))}
+      className={
+        layout === "rail"
+          ? cn(railButtonClass, className)
+          : cn(
+              buttonVariants({ variant, size, layout }),
+              variant === "floating" &&
+                "min-w-8 h-7 px-2 gap-1 border-0 rounded-md text-xs leading-none",
+              className,
+            )
+      }
       {...props}
     />
   );

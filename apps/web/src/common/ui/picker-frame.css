@@ -1,0 +1,87 @@
+@layer components {
+  .visual-path-input-row {
+    border-color: var(--border);
+  }
+
+  .visual-path-input {
+    font-size: inherit;
+  }
+
+  .visual-path-submit {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 5px 0 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .visual-path-submit:hover:not(:disabled) {
+    background: var(--hover);
+  }
+
+  .visual-path-submit:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .visual-path-submit .visual-keycap {
+    height: 20px;
+    text-transform: none;
+  }
+
+  /* One row height for folders and for the empty/error line, so the list never resizes between
+   them. */
+  /* The gap above and below the list is outside its scroller: rows clip at the frame edge instead of
+   scrolling through a padding that moves with them. */
+  .visual-path-list-frame {
+    padding-block: 0.5rem;
+  }
+
+  .visual-path-list [role="option"] {
+    min-height: 2.25rem;
+    padding-block: 0;
+    font-size: inherit;
+  }
+
+  .visual-path-list [role="option"][data-layout="two-line"] {
+    padding-block: 2px;
+  }
+
+  /* The empty and error states occupy exactly one option row, so the list does not resize when a
+   settled result replaces them. */
+  .visual-path-message-row {
+    padding: 0.5rem;
+  }
+
+  .visual-path-message {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    min-height: 2.25rem;
+    padding: 0 0.5rem;
+    color: var(--muted-foreground);
+  }
+
+  .visual-path-message[data-error] {
+    color: var(--status-error);
+  }
+
+  .visual-path-message > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .visual-path-list [role="option"]:hover,
+  .visual-path-list [role="option"][data-highlighted] {
+    background: var(--hover);
+  }
+}

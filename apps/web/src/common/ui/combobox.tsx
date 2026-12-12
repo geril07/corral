@@ -147,11 +147,7 @@ function ComboboxSearch({
       data-slot="combobox-search"
       data-variant={variant}
       render={<Input />}
-      className={cn(
-        variant === "band" &&
-          "h-10 rounded-none border-0 border-b border-border bg-transparent px-3 dark:bg-transparent",
-        className,
-      )}
+      className={className}
       {...props}
     />
   );
@@ -191,7 +187,7 @@ function ComboboxContent({
           data-chips={!!anchor}
           data-layout={layout}
           className={cn(
-            "group/combobox-content relative max-h-(--available-height) max-w-(--available-width) min-w-0 origin-(--transform-origin) overflow-hidden data-[chips=true]:w-(--anchor-width) data-[side=bottom]:motion-safe:slide-in-from-top-2 data-[side=inline-end]:motion-safe:slide-in-from-left-2 data-[side=inline-start]:motion-safe:slide-in-from-right-2 data-[side=left]:motion-safe:slide-in-from-right-2 data-[side=right]:motion-safe:slide-in-from-left-2 data-[side=top]:motion-safe:slide-in-from-bottom-2 *:data-[slot=input-group]:m-1 *:data-[slot=input-group]:mb-0 *:data-[slot=input-group]:h-8 *:data-[slot=input-group]:border-input/30 *:data-[slot=input-group]:bg-input/30 *:data-[slot=input-group]:shadow-none data-open:motion-safe:animate-in data-open:motion-safe:fade-in-0 data-open:motion-safe:zoom-in-95",
+            "group/combobox-content relative data-[chips=true]:w-(--anchor-width)",
             VISUAL_SURFACE_CLASS,
             "visual-select",
             className,
@@ -212,7 +208,7 @@ function ComboboxList({
     <ComboboxPrimitive.List
       data-slot="combobox-list"
       className={cn(
-        "max-h-[min(calc(--spacing(72)---spacing(9)),calc(var(--available-height)---spacing(9)))] scroll-py-1 overflow-y-auto overscroll-contain p-1 data-empty:p-0",
+        "overflow-y-auto overscroll-contain",
         scrollbar === "hidden" && "no-scrollbar",
         className,
       )}
@@ -226,19 +222,14 @@ function ComboboxItem({ className, children, ...props }: ComboboxPrimitive.Item.
     <ComboboxPrimitive.Item
       data-slot="combobox-item"
       className={cn(
-        "relative flex w-full cursor-default items-center gap-2 rounded-sm py-1 pr-8 pl-1.5 text-sm outline-hidden select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground not-data-[variant=destructive]:data-highlighted:**:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex w-full cursor-default items-center gap-2 outline-hidden select-none data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}
     >
       {children}
       <ComboboxPrimitive.ItemIndicator
-        render={
-          <span
-            data-slot="combobox-item-indicator"
-            className="pointer-events-none absolute right-2 flex size-4 items-center justify-center"
-          />
-        }
+        render={<span data-slot="combobox-item-indicator" className="pointer-events-none" />}
       >
         <CheckIcon className="pointer-events-none" />
       </ComboboxPrimitive.ItemIndicator>
@@ -254,11 +245,7 @@ function ComboboxGroup({ className, ...props }: ComboboxPrimitive.Group.Props) {
 
 function ComboboxLabel({ className, ...props }: ComboboxPrimitive.GroupLabel.Props) {
   return (
-    <ComboboxPrimitive.GroupLabel
-      data-slot="combobox-label"
-      className={cn("px-2 py-1.5 text-xs text-muted-foreground", className)}
-      {...props}
-    />
+    <ComboboxPrimitive.GroupLabel data-slot="combobox-label" className={className} {...props} />
   );
 }
 
@@ -271,7 +258,7 @@ function ComboboxEmpty({ className, ...props }: ComboboxPrimitive.Empty.Props) {
     <ComboboxPrimitive.Empty
       data-slot="combobox-empty"
       className={cn(
-        "hidden w-full justify-center py-2 text-center text-sm text-muted-foreground group-data-empty/combobox-content:flex",
+        "hidden w-full justify-center text-center group-data-empty/combobox-content:flex",
         className,
       )}
       {...props}

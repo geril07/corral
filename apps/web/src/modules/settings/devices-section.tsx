@@ -329,7 +329,7 @@ export function DevicesSection({ active }: { active: boolean }) {
           />
           <SettingsRow id="settings-devices-domains" title="Public HTTPS domains">
             <form
-              className="settings-domain-add"
+              className="settings-domain-add flex items-center gap-chrome-row mt-chrome-row"
               onSubmit={(event) => {
                 event.preventDefault();
                 void handleAddDomain();
@@ -358,10 +358,12 @@ export function DevicesSection({ active }: { active: boolean }) {
             </form>
             {domainError !== undefined && <FormError>{domainError}</FormError>}
             {access !== undefined && access.domains.length > 0 && (
-              <ul className="settings-domain-list">
+              <ul className="flex flex-col gap-chrome mt-chrome-row p-0 list-none">
                 {access.domains.map((domain) => (
-                  <li key={domain.origin} className="settings-domain-row">
-                    <code className="font-mono text-xs">{domain.origin}</code>
+                  <li key={domain.origin} className="flex min-w-0 items-center gap-chrome-row">
+                    <code className="min-w-0 flex-1 wrap-anywhere font-mono text-xs text-muted-foreground">
+                      {domain.origin}
+                    </code>
                     {domain.source === "cli" ? (
                       <Badge variant="secondary">CLI</Badge>
                     ) : (

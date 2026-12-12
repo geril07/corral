@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
  * decoration belongs to neither: the caret is the indicator.
  */
 const PICKER_INPUT_CLASS =
-  "visual-path-input h-12 min-w-0 flex-1 rounded-none border-0 bg-transparent px-0 py-0 text-sm outline-none dark:bg-transparent";
+  "visual-path-input h-12 min-w-0 flex-1 rounded-none border-0 bg-transparent px-0 py-0 outline-none dark:bg-transparent";
 /** The one scrolling list inside the frame; the gap lives in the frame, not here. */
 const PICKER_LIST_CLASS = "visual-path-list max-h-72 overflow-y-auto px-2";
 

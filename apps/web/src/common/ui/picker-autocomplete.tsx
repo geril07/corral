@@ -16,7 +16,7 @@ import { usePickerArrowWrap } from "./picker-navigation.ts";
 
 /** One option row: the list owns hover and keyboard-highlight backgrounds. */
 const OPTION_CLASS =
-  "group/picker-row flex min-w-0 cursor-default items-center gap-2 rounded-sm px-2 text-sm data-highlighted:bg-accent hover:bg-accent";
+  "group/picker-row flex min-w-0 cursor-default items-center gap-2 rounded-sm px-2 data-highlighted:bg-accent hover:bg-accent";
 
 export interface PickerAutocompleteProps<K> {
   /** The visible group label and the list's accessible name. */

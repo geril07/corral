@@ -1,0 +1,26 @@
+@layer components {
+  /* Review host only: a small theme switch outside the production shell. */
+  .visual-review-theme {
+    position: fixed;
+    right: 12px;
+    bottom: 12px;
+    z-index: 100;
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    max-width: calc(100vw - 24px);
+    gap: 6px;
+    padding: 6px;
+    border-radius: 6px;
+    background: var(--layer-01);
+    box-shadow: var(--elevation-floating);
+  }
+
+  .visual-review-label {
+    padding: 0 2px 0 4px;
+    color: var(--muted-foreground);
+    font-size: 11px;
+    line-height: 16px;
+    user-select: none;
+  }
+}

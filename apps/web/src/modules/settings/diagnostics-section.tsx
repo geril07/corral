@@ -66,19 +66,27 @@ export function DiagnosticsSection() {
           }
         >
           <code
-            className="settings-path"
+            className="settings-path m-0 text-muted-foreground font-mono text-xs leading-4 wrap-anywhere"
             tabIndex={loaded && path !== "" && copy?.kind === "failed" ? 0 : undefined}
             aria-label={loaded && path !== "" ? "Config file path" : undefined}
           >
             {loaded ? path : "waiting for the server's config…"}
           </code>
           {copy?.kind === "copied" && (
-            <p key={copy.nonce} className="settings-note" role="status">
+            <p
+              key={copy.nonce}
+              className="settings-note m-0 text-faint text-xs leading-4.5"
+              role="status"
+            >
               Path copied
             </p>
           )}
           {copy?.kind === "failed" && (
-            <p key={copy.nonce} className="settings-note text-destructive" role="alert">
+            <p
+              key={copy.nonce}
+              className="settings-note m-0 text-xs leading-4.5 text-destructive"
+              role="alert"
+            >
               Copy is unavailable; select the path above
             </p>
           )}

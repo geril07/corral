@@ -9,9 +9,12 @@ The visual shell takes its dark and light baseline from OpenCode's `oc-2` theme;
 compact sidebar geometry. T3 is the reference for structure and interaction where a matching
 pattern exists. Orca may inform interactions, not a second color or control system.
 
-Semantic color and chrome values live in
-[`visual-shell.css`](../apps/web/src/common/ui/visual-shell.css), with its license notice beside
-it. Use those roles rather than copying values into modules. Interface text scales per device;
+[`global.css`](../apps/web/src/app/global.css) defines the oc-2 palette for CSS and Tailwind
+([license](../apps/web/src/common/ui/visual-shell.LICENSE)). Use `bg-canvas`, `bg-layer-01`
+through `bg-layer-03`, `text-foreground`, `text-muted-foreground`, `text-faint`, `border-border`,
+`shadow-floating` and `status-working/done/error/blocked` roles. Keep kit recipes beside their
+owners in `@layer components` so utilities win. Prefer the normal rem spacing scale; fixed
+chrome uses `gap-chrome-row` and its named steps to stay fixed as type scales. Interface text scales per device;
 the terminal keeps its own monospace role and does not follow interface text scale.
 
 Chrome geometry the class scale cannot name lives in the kit as a length token (`--visual-band`,

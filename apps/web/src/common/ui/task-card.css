@@ -1,0 +1,251 @@
+@layer components {
+  .visual-task-list > li {
+    display: flex;
+    min-width: 0;
+  }
+
+  .visual-task-card {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 0;
+    height: 52px;
+    padding: 8px;
+    gap: 4px;
+    border-radius: 6px;
+    background: transparent;
+    user-select: none;
+  }
+
+  .visual-task-card:hover,
+  .visual-task-card:focus-within,
+  .visual-task-card[data-selected="true"] {
+    background: var(--hover);
+  }
+
+  .visual-task-card-hit {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: stretch;
+    padding: 8px;
+    gap: 4px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: default;
+    outline: none;
+  }
+
+  .visual-task-card-hit:focus-visible {
+    /* A full-width row inside a scroll container gets the inset ring, so none of it is clipped. */
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+
+  .visual-task-project-row {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    height: 16px;
+    /* The status/action slot is a fixed 88 px at the card's end; reserving it here keeps the
+     project's start and truncation stable when the slot swaps. */
+    padding-right: 88px;
+    gap: 6px;
+  }
+
+  .visual-project-avatar {
+    display: inline-flex;
+    flex: 0 0 16px;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    background: var(--layer-03);
+    color: var(--muted-foreground);
+    font-size: 8px;
+    line-height: 1;
+    font-weight: 530;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+
+  .visual-task-project {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--faint);
+    font-size: 11px;
+    line-height: 16px;
+    font-weight: 440;
+    letter-spacing: 0.01px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .visual-task-title {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted-foreground);
+    font-size: 13px;
+    line-height: 16px;
+    font-weight: 530;
+    letter-spacing: -0.04px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .visual-task-card[data-selected="true"] .visual-task-title {
+    color: var(--foreground);
+  }
+
+  .visual-task-slot {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    width: 88px;
+    height: 16px;
+    /* The slot is chrome over the card trigger; only the real action may take the pointer. */
+    pointer-events: none;
+  }
+
+  .visual-task-status {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 0;
+    max-width: 100%;
+    height: 16px;
+    gap: 4px;
+    color: var(--muted-foreground);
+    font-size: 11px;
+    line-height: 16px;
+    font-weight: 530;
+    letter-spacing: 0.01px;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .visual-task-status[data-tone="working"] {
+    color: var(--status-working);
+  }
+
+  .visual-task-status[data-tone="done"] {
+    color: var(--status-done);
+  }
+
+  .visual-task-status[data-tone="error"] {
+    color: var(--status-error);
+  }
+
+  .visual-task-status[data-tone="blocked"] {
+    color: var(--status-blocked);
+  }
+
+  /* A woke row says so until the user looks at it or dismisses the notice. The slot ignores the
+   pointer for every other label; this button is the one thing in it that a click must reach. */
+  .visual-task-woke {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 3px;
+    height: 16px;
+    padding: 0 2px;
+    border: 0;
+    border-radius: 3px;
+    background: none;
+    color: var(--status-blocked);
+    font: inherit;
+    font-size: 11px;
+    line-height: 16px;
+    font-weight: 600;
+    letter-spacing: 0.01px;
+    white-space: nowrap;
+    cursor: default;
+    pointer-events: auto;
+  }
+
+  /* The row's actions answer a hover with a pressed background and a default cursor; a link's
+   underline is not part of the shell's vocabulary. */
+  .visual-task-woke:hover,
+  .visual-task-woke:focus-visible {
+    background: var(--pressed);
+  }
+
+  .visual-task-woke:focus-visible {
+    outline: 2px solid var(--status-blocked);
+    outline-offset: 1px;
+  }
+
+  /* Unlike the status label, the pill stays while the row is hovered, so the settle action takes
+   its own place in the slot instead of covering it. */
+  .visual-task-card[data-woke="true"] .visual-task-slot-action {
+    position: static;
+    flex: 0 0 auto;
+    width: auto;
+    margin-left: 4px;
+  }
+
+  /* A wake time is a state of its own, not a muted age: the accent keeps it visible at a glance. */
+  .visual-task-status[data-tone="snoozed"] {
+    color: var(--primary);
+  }
+
+  .visual-task-status[data-muted="true"] {
+    color: var(--faint);
+  }
+
+  .visual-task-status-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .visual-task-status-time {
+    flex: 0 0 auto;
+    color: var(--faint);
+  }
+
+  .visual-task-status[data-tone="working"] .visual-task-status-time,
+  .visual-task-status[data-tone="done"] .visual-task-status-time,
+  .visual-task-status[data-tone="error"] .visual-task-status-time,
+  .visual-task-status[data-tone="blocked"] .visual-task-status-time {
+    color: inherit;
+    opacity: 0.75;
+  }
+
+  .visual-task-slot-action {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .visual-task-card:hover .visual-task-status,
+  .visual-task-card:focus-within .visual-task-status {
+    opacity: 0;
+  }
+
+  .visual-task-card:hover .visual-task-slot-action,
+  .visual-task-card:focus-within .visual-task-slot-action {
+    opacity: 1;
+  }
+
+  .visual-task-card:hover .visual-task-action,
+  .visual-task-card:focus-within .visual-task-action {
+    pointer-events: auto;
+  }
+}

@@ -175,11 +175,11 @@ export function TerminalTaskComposer({
   };
 
   return (
-    <div className="task-composer-shell">
+    <div className="task-composer-shell flex flex-auto flex-col justify-center min-h-0 my-0 mx-auto">
       <form
         aria-label="New task"
         aria-busy={creating}
-        className="task-composer-form terminal-task-form"
+        className="flex flex-col gap-chrome-control min-w-0"
         onSubmit={(event) => {
           event.preventDefault();
           submit();
@@ -212,7 +212,7 @@ export function TerminalTaskComposer({
         }}
       >
         <ComposerSurface>
-          <div className="terminal-task-fields">
+          <div className="flex flex-col gap-chrome-control px-chrome-panel pt-chrome-panel">
             <FormField label="Title (optional)">
               <Input
                 ref={title}
@@ -248,8 +248,8 @@ export function TerminalTaskComposer({
             )}
           </div>
 
-          <div className="task-composer-row">
-            <div className="task-composer-row-left">
+          <div className="flex items-center gap-chrome min-w-0 px-chrome-row pb-chrome-row">
+            <div className="flex flex-auto items-center gap-chrome-half min-w-0">
               <Combobox
                 items={agentChoices.map(launchKey)}
                 value={agent === undefined ? null : launchKey(agent)}
@@ -297,7 +297,7 @@ export function TerminalTaskComposer({
                 </Button>
               )}
             </div>
-            <div className="task-composer-row-right">
+            <div className="flex flex-none items-center ml-auto">
               <Button
                 type="submit"
                 size="icon-sm"
@@ -310,7 +310,7 @@ export function TerminalTaskComposer({
           </div>
         </ComposerSurface>
 
-        <div className="task-composer-context">
+        <div className="task-composer-context flex flex-nowrap items-center gap-chrome-tight min-w-0 overflow-hidden text-muted-foreground text-chrome leading-chrome-line">
           <Button
             type="button"
             variant="ghost"
@@ -332,7 +332,7 @@ export function TerminalTaskComposer({
           </Button>
           {project !== undefined && (
             <>
-              <span className="task-composer-separator" aria-hidden="true">
+              <span className="flex-none text-faint" aria-hidden="true">
                 /
               </span>
               <Combobox
@@ -379,7 +379,7 @@ export function TerminalTaskComposer({
               </Combobox>
               {workspace.key === NEW_WORKTREE ? (
                 <>
-                  <span className="task-composer-separator" aria-hidden="true">
+                  <span className="flex-none text-faint" aria-hidden="true">
                     /
                   </span>
                   <BranchControl
@@ -397,10 +397,10 @@ export function TerminalTaskComposer({
                 </>
               ) : checkoutBranch !== undefined ? (
                 <>
-                  <span className="task-composer-separator" aria-hidden="true">
+                  <span className="flex-none text-faint" aria-hidden="true">
                     /
                   </span>
-                  <span className="task-composer-branch">
+                  <span className="task-composer-branch inline-flex items-center gap-chrome min-w-0 text-faint wrap-anywhere">
                     <Icon name="branch" size="row" />
                     <span className="min-w-0 truncate">{checkoutBranch}</span>
                   </span>
@@ -411,7 +411,7 @@ export function TerminalTaskComposer({
         </div>
 
         {projectMissing && !pickingProject && (
-          <p className="task-composer-error" role="alert">
+          <p className="m-0 text-status-error text-chrome leading-chrome-line" role="alert">
             The selected project is no longer available. Choose another project or No project.
           </p>
         )}
@@ -419,21 +419,21 @@ export function TerminalTaskComposer({
         {baseRefState?.status === "failed" &&
           baseRefState.error !== undefined &&
           failure === undefined && (
-            <p className="task-composer-error" role="alert">
+            <p className="m-0 text-status-error text-chrome leading-chrome-line" role="alert">
               {baseRefState.error}
             </p>
           )}
 
         {configuredDisabled !== undefined && !agentOpen && (
-          <p className="task-composer-note">{configuredDisabled}</p>
+          <p className="m-0 text-faint text-chrome leading-chrome-line">{configuredDisabled}</p>
         )}
         {agentProblem !== undefined && !agentOpen && (
-          <p className="task-composer-error" role="alert">
+          <p className="m-0 text-status-error text-chrome leading-chrome-line" role="alert">
             {agentProblem}
           </p>
         )}
         {failure !== undefined && (
-          <p className="task-composer-error" role="alert">
+          <p className="m-0 text-status-error text-chrome leading-chrome-line" role="alert">
             {failure}
           </p>
         )}

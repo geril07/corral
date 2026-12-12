@@ -30,7 +30,9 @@ export function KeyboardSection() {
               description={problem?.message}
               control={
                 binding === "unbound" ? (
-                  <span className="settings-row-value">unbound</span>
+                  <span className="min-w-0 text-muted-foreground font-mono text-xs leading-4 wrap-anywhere text-end">
+                    unbound
+                  </span>
                 ) : (
                   <Kbd>{binding}</Kbd>
                 )
@@ -51,7 +53,9 @@ export function KeyboardSection() {
               description={problem?.message}
               control={
                 binding === null ? (
-                  <span className="settings-row-value">unbound</span>
+                  <span className="min-w-0 text-muted-foreground font-mono text-xs leading-4 wrap-anywhere text-end">
+                    unbound
+                  </span>
                 ) : (
                   <Kbd>{binding}</Kbd>
                 )

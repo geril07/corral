@@ -1,0 +1,267 @@
+@layer components {
+  /* The strip lives in the 40 px chrome band; the band itself then owns the inset. */
+  .visual-main-chrome:has(.visual-tab-band) {
+    padding: 0;
+  }
+
+  .visual-tab-band {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    height: var(--visual-band);
+    min-width: 0;
+    padding: 0 8px;
+  }
+
+  /* The band is a row of its own: a hairline on the side that faces the pane, so the strip separates
+   from the content whether it sits under the title row or at the bottom of the card. */
+  .visual-tab-band[data-position="top"] {
+    border-bottom: 1px solid var(--border);
+  }
+
+  .visual-tab-band[data-position="bottom"] {
+    border-top: 1px solid var(--border);
+  }
+
+  /* The main band shares the chrome row with the reserved sidebar-toggle slot. */
+  .visual-main-chrome > .visual-tab-band {
+    flex: 1 1 auto;
+    width: auto;
+  }
+
+  .visual-tab-viewport {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 100%;
+  }
+
+  .visual-tab-scroll {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .visual-tab-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* The tablist holds exactly the tabs; the add control follows it inside the scroller. The list
+   itself has no box, so the tabs stay the scroller's flex items: they shrink to their 72 px
+   minimums and only then does the strip scroll, with `+` after the last one. */
+  .visual-tab-list {
+    display: contents;
+  }
+
+  .visual-tab-add {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+  }
+
+  .visual-tab-fade {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 1;
+    width: 24px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 150ms ease;
+  }
+
+  .visual-tab-fade[data-edge="start"] {
+    left: 0;
+    background: linear-gradient(to right, var(--canvas), transparent);
+  }
+
+  .visual-tab-fade[data-edge="end"] {
+    right: 0;
+    background: linear-gradient(to left, var(--canvas), transparent);
+  }
+
+  .visual-tab-fade[data-visible="true"] {
+    opacity: 1;
+  }
+
+  .visual-tab {
+    position: relative;
+    display: flex;
+    flex: 0 1 auto;
+    align-items: center;
+    height: 28px;
+    min-width: 72px;
+    max-width: 200px;
+  }
+
+  .visual-tab[data-dragging] {
+    opacity: 0.35;
+  }
+
+  .visual-tab[data-drop="before"] {
+    box-shadow: -3px 0 0 var(--ring);
+  }
+
+  .visual-tab[data-drop="after"] {
+    box-shadow: 3px 0 0 var(--ring);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .visual-tab {
+      transition: none !important;
+    }
+  }
+
+  /* A hairline between neighbours: 12 px tall, inset 8 px, and it fades out around hover or the
+   selected tab so the pill never carries a line through it. */
+  .visual-tab + .visual-tab::before {
+    content: "";
+    position: absolute;
+    top: 8px;
+    bottom: 8px;
+    left: -3.5px;
+    width: 1px;
+    background: var(--border);
+  }
+
+  .visual-tab:hover::before,
+  .visual-tab:hover + .visual-tab::before,
+  .visual-tab[data-selected]::before,
+  .visual-tab[data-selected] + .visual-tab::before {
+    opacity: 0;
+  }
+
+  .visual-tab-trigger {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .visual-tab-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    height: 28px;
+    min-width: 72px;
+    padding: 0 28px 0 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    text-align: left;
+    cursor: default;
+    outline: none;
+  }
+
+  .visual-tab-main:hover {
+    background: var(--hover);
+    color: var(--foreground);
+  }
+
+  .visual-tab[data-selected] .visual-tab-main {
+    background: var(--pressed);
+    color: var(--foreground);
+  }
+
+  .visual-tab-main:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -1px;
+  }
+
+  .visual-tab-number {
+    min-width: 9px;
+    color: var(--faint);
+    font-size: 11px;
+    line-height: 16px;
+    font-weight: 440;
+    text-align: center;
+  }
+
+  .visual-tab-glyph {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    color: var(--icon-muted);
+  }
+
+  .visual-tab[data-selected] .visual-tab-glyph {
+    color: var(--icon);
+  }
+
+  .visual-tab-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    line-height: 16px;
+    font-weight: 530;
+  }
+
+  /* Close and a session's status share the trailing 20 px slot; close is hover/focus only. */
+  .visual-tab-close {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--icon-muted);
+    opacity: 0;
+    pointer-events: none;
+    outline: none;
+    cursor: default;
+  }
+
+  .visual-tab:hover .visual-tab-close,
+  .visual-tab:focus-within .visual-tab-close {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .visual-tab-close:hover {
+    background: var(--pressed);
+    color: var(--icon);
+  }
+
+  .visual-tab-close:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+
+  .visual-tab-panel {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .visual-tab-panel-fill {
+    min-height: 0;
+  }
+
+  .visual-workspace-pane {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+  }
+}

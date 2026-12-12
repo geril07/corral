@@ -1,0 +1,85 @@
+@layer components {
+  /* The task's identity row: the project context, then the task's title. */
+  .visual-task-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    min-width: 0;
+    padding: 0 8px;
+  }
+
+  .visual-main-task {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    max-width: none;
+    min-width: 0;
+  }
+
+  .visual-task-header .visual-main-task {
+    flex: 1 1 auto;
+  }
+
+  /* The identity reads as one line: the project, then the task's title, exactly as the row above
+   names the same task. A long title gives way first, then the project name. */
+  .visual-main-project {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted-foreground);
+    font-size: 13px;
+    line-height: 16px;
+    font-weight: 440;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .visual-main-divider {
+    flex: 0 0 auto;
+    color: var(--faint);
+    font-size: 13px;
+    line-height: 16px;
+  }
+
+  .visual-main-title {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--foreground);
+    font-size: 13px;
+    line-height: 16px;
+    font-weight: 530;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .visual-task-header .visual-project-avatar {
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    font-size: 10px;
+  }
+
+  /* Chrome geometry: the row above the working area and the tab strip are one band, and the sidebar
+   footer's row is that band less its own hairline, so the strip's rule and the footer's rule meet
+   on one line. A module names the row through `h-(--visual-footer-row)` rather than a pixel. */
+  :root {
+    --visual-band: 40px;
+    --visual-footer-row: calc(var(--visual-band) - 1px);
+  }
+
+  /* A real chrome row is reserved in the main surface, so its Show toggle never sits over the title. */
+  .visual-main-chrome {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    height: var(--visual-band);
+    padding: 0 8px;
+    overflow: hidden;
+  }
+}

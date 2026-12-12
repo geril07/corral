@@ -138,9 +138,9 @@ function ProjectPicker({
       ) : entries.length === 0 ? (
         <SettingsRow title="No projects yet" description="Add one from the workspace sidebar" />
       ) : (
-        <ul className="settings-picker" aria-label="Projects">
+        <ul className="flex flex-col m-0 p-0 list-none" aria-label="Projects">
           {entries.map((entry) => (
-            <li key={entry.key} className="settings-picker-item">
+            <li key={entry.key} className="settings-picker-item flex">
               <Button
                 variant="ghost"
                 layout="picker-row"
@@ -148,12 +148,14 @@ function ProjectPicker({
                 onClick={() => onSelect(entry.path)}
               >
                 <Icon name="project" />
-                <span className="settings-picker-text">
-                  <span className="settings-picker-name">
+                <span className="flex min-w-0 flex-auto flex-col gap-px">
+                  <span className="overflow-hidden text-foreground text-body leading-4.5 font-label text-ellipsis whitespace-nowrap">
                     {entry.name}
                     {!entry.added && " · not an added project"}
                   </span>
-                  <span className="settings-picker-path">{entry.path}</span>
+                  <span className="overflow-hidden text-faint font-mono text-caption leading-4 text-ellipsis whitespace-nowrap">
+                    {entry.path}
+                  </span>
                 </span>
               </Button>
             </li>

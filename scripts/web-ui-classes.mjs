@@ -10,10 +10,11 @@ const CLASS_LIKE =
   /(?:^|[\s:])(?:flex|grid|block|inline|hidden|absolute|relative|fixed|sticky|w-|h-|min-|max-|p-|px-|py-|pt-|pb-|pl-|pr-|m-|mx-|my-|gap-|items-|justify-|text-|bg-|border|rounded|font-|leading-|tracking-|overflow-|truncate|whitespace-|cursor-|select-|shadow|ring-|outline-|opacity-|transition|duration-|ease-|animate-|animation-|fade-|zoom-|blur-|backdrop-|z-|top-|left-|right-|bottom-|inset-|col-|row-|self-|place-|content-|list-|object-|align-|order-|basis-|grow|shrink|space-|divide-|fill-|stroke-|from-|via-|to-)/;
 const ARBITRARY = /\[[^\]]+\]/;
 const OBSOLETE_TOKEN =
-  /(?:^|[\s:])(?:bg-surface(?:-raised|-active)?|text-text(?:-muted)?|(?:bg|text|border)-danger(?:-strong|-foreground)?|(?:bg|text|border)-accent-strong|(?:bg|text)-status-[a-z]+|outline-focus-ring|rounded-(?:control|panel|\(--control-radius\)))(?=\/|\s|$)/;
+  /(?:^|[\s:])(?:bg-surface(?:-raised|-active)?|text-text(?:-muted)?|(?:bg|text|border)-danger(?:-strong|-foreground)?|(?:bg|text|border)-accent-strong|(?:bg|text|border)-status-(?!(?:working|done|error|blocked|attention)(?=\/|\s|$))[a-z-]+|outline-focus-ring|rounded-(?:control|panel|\(--control-radius\)))(?=\/|\s|$)/;
 const RAW_COLOUR = /\b(?:rgb|hsl)a?\(|#[0-9a-fA-F]{3,8}\b/;
 /** Tailwind's spacing unit is the rhythm; a module names one of these steps, never a value. */
-const SPACING_STEPS = "0|0\\.5|1|1\\.5|2|2\\.5|3|4|5|6";
+const SPACING_STEPS =
+  "0|0\\.5|1|1\\.5|2|2\\.5|3|4|5|6|px|chrome(?:-half|-tight|-row|-control|-panel|-section)?";
 const SPACING = new RegExp(
   `(?:^|[\\s:])(?:p|px|py|pt|pb|pl|pr|gap|gap-x|gap-y)-(?!(?:${SPACING_STEPS})!?(?=$|[\\s]))[^\\s]+`,
 );

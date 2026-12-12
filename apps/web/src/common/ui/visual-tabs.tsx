@@ -503,7 +503,7 @@ function TabCell({ item, onSelect, onClose, onStep }: TabCellProps) {
           onPointerDown={(event) => event.stopPropagation()}
           onClick={() => onClose(item.id)}
         >
-          <Icon name="close" />
+          <Icon name="close" className="size-[14px]" />
         </button>
       )}
     </>

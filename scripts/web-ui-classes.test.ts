@@ -99,7 +99,7 @@ describe("class literals", () => {
 
   it("accepts semantic tokens and standard layout utilities", () => {
     const source =
-      'const cls = "flex items-center gap-2 p-4 text-muted-foreground border-border rounded-md hover:bg-accent md:grid-cols-2 w-full truncate";';
+      'const cls = "flex items-center gap-2 p-4 text-muted-foreground border-border rounded-md hover:bg-accent md:grid-cols-2 w-full truncate bg-canvas bg-layer-01 bg-layer-02 bg-layer-03 text-faint text-status-working text-status-blocked bg-status-done border-status-error shadow-floating gap-chrome-row";';
     expect(classViolations(source, "sample.tsx")).toEqual([]);
   });
 
@@ -111,8 +111,8 @@ describe("class literals", () => {
       "bg-danger-strong",
       "rounded-control",
       "rounded-(--control-radius)",
-      "text-status-blocked",
-      "bg-status-done",
+      "text-status-unknown",
+      "bg-status-failed",
       "focus-visible:outline-focus-ring",
     ]) {
       expect(messages(`const cls = "${token}";`)).toEqual([
@@ -522,7 +522,7 @@ describe("guard CLI", () => {
 
   it("lets the kit's own stylesheet select on its data-slot", () => {
     const root = fixture({
-      "apps/web/src/common/ui/visual-shell.css":
+      "apps/web/src/common/ui/floating-surface.css":
         '.visual-menu [data-slot="dropdown-menu-item"] { padding: 0; }\n',
     });
     const result = guard(root);

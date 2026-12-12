@@ -1,0 +1,300 @@
+@layer components {
+  .visual-shell-sidebar {
+    position: relative;
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    /* The frame stays open so the resize grip can straddle its edge; the layer below clips. */
+    overflow: visible;
+    transition: width 240ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .visual-shell-sidebar[data-resizing="true"] {
+    transition: none;
+  }
+
+  .visual-shell-sidebar[data-hidden="true"] {
+    pointer-events: none;
+  }
+
+  /* Clips, not scrolls: focusing a card while the frame opens must not pan the fixed contents. */
+  .visual-sidebar-clip {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    width: 100%;
+    overflow: hidden;
+    overflow: clip;
+  }
+
+  /* The contents do not reflow while the frame's edge moves; the same width is clipped on every frame. */
+  .visual-sidebar-surface {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    /* The shell's one inset on the top, left and bottom; no right inset, so a row's hover runs to the
+     column's edge. The footer's bottom edge then sits on the tab band's. */
+    padding: 8px 0 8px 8px;
+    opacity: 1;
+    transition: opacity 120ms ease-out;
+  }
+
+  .visual-shell-sidebar[data-hidden="true"] .visual-sidebar-surface {
+    opacity: 0;
+    transition: opacity 80ms ease-in 100ms;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .visual-shell-sidebar,
+    .visual-sidebar-surface,
+    .visual-shell-sidebar[data-hidden="true"] .visual-sidebar-surface {
+      transition: none;
+    }
+  }
+
+  .visual-sidebar-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    height: 32px;
+    gap: 8px;
+  }
+
+  /* Reserved destinations for the one root-layer toggle; a slot is never interactive. */
+  .visual-toggle-slot {
+    display: inline-block;
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
+  }
+
+  /* The main-surface anchor exists for the handoff measurement, but it must not indent the strip
+   while the sidebar owns the visible toggle. */
+  .visual-toggle-slot-collapsed {
+    flex-basis: 0;
+    width: 0;
+  }
+
+  .visual-toggle-handoff {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 20;
+    width: 28px;
+    height: 28px;
+    will-change: transform;
+  }
+
+  .visual-wordmark {
+    min-width: 0;
+    overflow: hidden;
+    /* The rows below carry their own 8 px inset; the wordmark starts on that same line. */
+    padding-left: 8px;
+    color: var(--foreground);
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 530;
+    letter-spacing: -0.04px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: none;
+  }
+
+  .visual-sidebar-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 4px;
+    margin-top: 6px;
+  }
+
+  /* The sidebar's wide ghost rows: Search, the Settled shelf's disclosure and its Show more. */
+  .visual-sidebar-row {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: flex-start;
+    min-width: 0;
+    height: 28px;
+    gap: 8px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--faint);
+    font: inherit;
+    font-size: 13px;
+    line-height: 16px;
+    font-weight: 440;
+    text-align: left;
+    cursor: default;
+    outline: none;
+    user-select: none;
+  }
+
+  .visual-sidebar-row[data-tone="muted"] {
+    color: var(--muted-foreground);
+  }
+
+  /* Show more is an action, not the shelf's disclosure: its label centers and it has no chevron. */
+  .visual-sidebar-row[data-align="center"] {
+    justify-content: center;
+  }
+
+  .visual-sidebar-row:hover,
+  .visual-sidebar-row:focus-visible {
+    background: var(--hover);
+    color: var(--foreground);
+  }
+
+  /* A full-width row inside the clipped sidebar gets the inset ring, so the column's edge cannot
+   cut it: the surface has no right inset, and the frame clips. */
+  .visual-sidebar-row:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+
+  .visual-sidebar-row[aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
+  .visual-sidebar-row[aria-disabled="true"] svg,
+  .visual-sidebar-row[aria-disabled="true"] .visual-sidebar-label {
+    opacity: 0.5;
+  }
+
+  .visual-sidebar-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .visual-task-scroll {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    margin-top: 16px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* A scrollbar lane would shift every row by its width when the shelf opens and crosses the
+     viewport. T3 hides its sidebar scrollbar for the same reason. */
+    scrollbar-width: none;
+    --visual-scroll-fade: 12px;
+    --visual-scroll-fade-top: 0px;
+    --visual-scroll-fade-bottom: 0px;
+  }
+
+  .visual-task-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .visual-task-scroll[data-fade-top] {
+    --visual-scroll-fade-top: var(--visual-scroll-fade);
+  }
+
+  .visual-task-scroll[data-fade-bottom] {
+    --visual-scroll-fade-bottom: var(--visual-scroll-fade);
+  }
+
+  .visual-task-scroll[data-fade-top],
+  .visual-task-scroll[data-fade-bottom] {
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      black var(--visual-scroll-fade-top),
+      black calc(100% - var(--visual-scroll-fade-bottom)),
+      transparent 100%
+    );
+  }
+
+  .visual-task-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .visual-list-state {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 8px;
+    color: var(--faint);
+    font-size: 13px;
+    line-height: 16px;
+    font-weight: 440;
+  }
+
+  .visual-list-state-title {
+    color: var(--muted-foreground);
+    font-weight: 530;
+  }
+
+  .visual-list-state-detail {
+    overflow-wrap: anywhere;
+  }
+
+  /* The shelves sit after the active rows in the same scroller and rest at the bottom while the
+   list is short; opening one grows the scroller's content, never the active list's rows. The free
+   space is one margin above the group; the insets are the group's too, because a per-shelf bottom
+   inset would double between two shelves and a per-shelf margin would push them apart. */
+  /* Unsent drafts sit above the task list in the same scroller. The heading keeps them a section
+   rather than a second list of tasks, and the preview is what the row's second line shows. */
+  .visual-drafts {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 3px;
+    padding-bottom: 8px;
+  }
+
+  .visual-draft-heading {
+    margin: 0;
+    padding: 0 8px 2px;
+    color: var(--faint);
+    font-size: 11px;
+    line-height: 16px;
+    font-weight: 530;
+    letter-spacing: 0.01px;
+  }
+
+  .visual-shelves {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: auto;
+    padding: 8px 0;
+  }
+
+  .visual-shelf {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  /* Icon buttons centre a 16 px glyph in a 28 px box, so the row starts 6 px before the column the
+   rows above use: the glyphs, not the boxes, are what line up. */
+  .visual-sidebar-footer {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    margin-top: 8px;
+    padding-left: 2px;
+  }
+}

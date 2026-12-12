@@ -1,0 +1,142 @@
+@layer components {
+  /* A palette is the picker card with one column: the shared search band, then one grouped list that
+   keeps its box whatever the query finds, so the card never resizes as results change. T3 supplies
+   the structure — the modal card, one list, the row that carries its own meta — and OpenCode the
+   type: 13/16 rows 28 px high, one 4 px inset, a reserved trailing cell for a key. */
+  .visual-command {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .visual-palette-list {
+    height: 18rem;
+    min-height: 0;
+    padding: 0.25rem 0.375rem 0.5rem;
+    overflow-x: hidden;
+    overflow-y: auto;
+    outline: none;
+  }
+
+  .visual-palette-list[data-variant="content"] {
+    height: auto;
+    max-height: 18rem;
+  }
+
+  /* Rows own the whole inset; the group adds no second one. */
+  .visual-palette-group {
+    padding: 0;
+  }
+
+  .visual-palette-group + .visual-palette-group {
+    margin-top: 0.5rem;
+  }
+
+  .visual-palette-group [cmdk-group-heading] {
+    display: flex;
+    align-items: center;
+    height: 1.75rem;
+    padding: 0 0.375rem;
+    color: var(--faint);
+    font-size: 0.6875rem;
+    font-weight: 530;
+    line-height: 1rem;
+    letter-spacing: 0.05px;
+    user-select: none;
+  }
+
+  /* A row grows only for content that needs it: a disabled entry's reason sits under its label. */
+  .visual-palette-item {
+    position: relative;
+    display: flex;
+    min-height: 1.75rem;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0 0.375rem;
+    border-radius: 0.25rem;
+    color: var(--foreground);
+    font-size: 0.8125rem;
+    line-height: 1rem;
+    letter-spacing: -0.04px;
+    cursor: default;
+    outline: none;
+    user-select: none;
+  }
+
+  .visual-palette-item[data-selected="true"] {
+    background: var(--hover);
+  }
+
+  .visual-palette-item[data-disabled="true"] {
+    opacity: 0.5;
+    pointer-events: none;
+  }
+
+  .visual-palette-item svg {
+    flex: none;
+  }
+
+  .visual-palette-empty {
+    display: flex;
+    height: 1.75rem;
+    align-items: center;
+    padding: 0 0.375rem;
+    color: var(--muted-foreground);
+    font-size: 0.8125rem;
+    line-height: 1rem;
+    letter-spacing: -0.04px;
+  }
+
+  /* Full-bleed inside the list's inset, as in the menus. */
+  .visual-palette-separator {
+    height: 1px;
+    margin: 0.25rem -0.375rem;
+    background: var(--border);
+  }
+
+  .visual-palette-shortcut {
+    flex: none;
+    margin-left: auto;
+    color: var(--faint);
+    font-size: 0.6875rem;
+    font-weight: 530;
+    line-height: 0.6875rem;
+    letter-spacing: 0.05px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* A row reads left to right: what it is, then what qualifies it. */
+  .visual-palette-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 530;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .visual-palette-branch {
+    display: flex;
+    flex: 0 1 auto;
+    max-width: 33%;
+    min-width: 0;
+    align-items: baseline;
+    gap: 0.375rem;
+    color: var(--muted-foreground);
+  }
+
+  .visual-palette-branch-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .visual-palette-branch-qualifier {
+    flex: none;
+    color: var(--faint);
+    font-size: 0.6875rem;
+    letter-spacing: 0.05px;
+  }
+}

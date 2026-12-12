@@ -22,13 +22,17 @@ export function SettingsSection({
       id={`settings-panel-${id}`}
       hidden={id !== current}
       aria-labelledby={heading}
-      className="settings-section"
+      className="settings-section flex grow shrink-0 flex-col gap-chrome-section"
     >
-      <header className="settings-section-header">
-        <h2 id={heading} tabIndex={-1} className="settings-section-title">
+      <header className="flex flex-col gap-chrome mb-chrome">
+        <h2
+          id={heading}
+          tabIndex={-1}
+          className="settings-section-title m-0 text-foreground text-title leading-5 font-title"
+        >
           {section.title}
         </h2>
-        <p className="settings-section-description">{section.description}</p>
+        <p className="m-0 text-muted-foreground text-body leading-5">{section.description}</p>
       </header>
       {children}
     </section>
@@ -50,14 +54,14 @@ export function SettingsCard({
     <div
       id={id}
       tabIndex={id === undefined ? undefined : -1}
-      className="settings-card"
+      className="settings-card overflow-hidden py-0 px-chrome-section rounded-chrome bg-layer-01"
       role="group"
       aria-label={title}
     >
       {title !== undefined && (
-        <div className="settings-card-heading">
-          <h3 className="settings-card-title">{title}</h3>
-          {note !== undefined && <p className="settings-card-note">{note}</p>}
+        <div className="flex items-baseline justify-between gap-chrome-panel pt-chrome-panel pb-chrome">
+          <h3 className="m-0 text-muted-foreground text-xs leading-4 font-label">{title}</h3>
+          {note !== undefined && <p className="m-0 text-faint text-caption leading-4">{note}</p>}
         </div>
       )}
       {children}
@@ -92,27 +96,36 @@ export function SettingsRow({
     <div
       id={id}
       tabIndex={id === undefined ? undefined : -1}
-      className="settings-row"
+      className="settings-row grid items-center gap-chrome-section py-chrome-section"
       aria-describedby={description === undefined ? undefined : descriptionId}
     >
-      <div className="settings-row-text">
-        <div className="settings-row-title-line">
-          <span className="settings-row-title">{title}</span>
+      <div className="flex min-w-0 flex-col gap-chrome-half">
+        <div className="flex min-h-chrome-icon items-center gap-chrome-tight">
+          <span className="settings-row-title text-foreground text-body leading-5 font-label">
+            {title}
+          </span>
           {reset}
         </div>
         {description !== undefined && (
-          <p id={descriptionId} className="settings-row-description">
+          <p
+            id={descriptionId}
+            className="settings-row-description m-0 text-muted-foreground text-xs leading-4 wrap-anywhere"
+          >
             {description}
           </p>
         )}
         {children}
       </div>
       {(source !== undefined || value !== undefined || control !== undefined) && (
-        <div className="settings-row-trailing">
-          {value !== undefined && <span className="settings-row-value">{value}</span>}
+        <div className="flex min-w-0 items-center justify-end gap-chrome-row">
+          {value !== undefined && (
+            <span className="min-w-0 text-muted-foreground font-mono text-xs leading-4 wrap-anywhere text-end">
+              {value}
+            </span>
+          )}
           {source !== undefined && (
             <span
-              className="settings-source"
+              className="settings-source flex-none rounded-tag bg-layer-03 text-caption leading-3.5 font-book"
               data-source={source === "project" ? "project" : undefined}
             >
               {source}
@@ -126,7 +139,7 @@ export function SettingsRow({
 }
 
 export function SettingsNote({ children }: { children: ReactNode }) {
-  return <p className="settings-note">{children}</p>;
+  return <p className="settings-note m-0 text-faint text-xs leading-4.5">{children}</p>;
 }
 
 /** Problems where the content lives; Diagnostics keeps the whole list too. */
@@ -151,19 +164,26 @@ export function SettingsProblems({
   }
   return (
     <SettingsCard id={id} title={title} note={`${problems.length}`}>
-      <div className="settings-problems">
+      <div className="flex flex-col gap-chrome-panel py-chrome-section">
         {problems.map((problem) => (
           <div
             key={`${problem.severity}:${problem.path}:${problem.message}`}
-            className="settings-problem"
+            className="flex flex-col gap-chrome-half"
           >
-            <div className="settings-problem-head">
-              <span className="settings-problem-severity" data-severity={problem.severity}>
+            <div className="flex items-baseline gap-chrome-row">
+              <span
+                className="settings-problem-severity text-caption leading-4 font-label"
+                data-severity={problem.severity}
+              >
                 {problem.severity}
               </span>
-              <span className="settings-problem-path">{problem.path || "(whole file)"}</span>
+              <span className="min-w-0 text-faint font-mono text-caption leading-4 wrap-anywhere">
+                {problem.path || "(whole file)"}
+              </span>
             </div>
-            <p className="settings-problem-message">{problem.message}</p>
+            <p className="m-0 text-foreground text-body leading-4.5 wrap-anywhere">
+              {problem.message}
+            </p>
           </div>
         ))}
       </div>

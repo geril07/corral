@@ -1,0 +1,182 @@
+@layer components {
+  /* Shared by every kit tooltip: one restrained enter/exit, cancelled instantly on a warm hop. */
+  .visual-tooltip-surface {
+    opacity: 1;
+    transform: scale(1);
+    transform-origin: var(--transform-origin);
+    transition:
+      opacity 120ms ease-out,
+      transform 120ms ease-out;
+  }
+
+  .visual-tooltip-surface[data-starting-style],
+  .visual-tooltip-surface[data-ending-style] {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+
+  .visual-tooltip-surface[data-ending-style] {
+    transition-duration: 80ms;
+    transition-timing-function: ease-in;
+  }
+
+  .visual-tooltip-surface[data-instant] {
+    transition: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .visual-tooltip-surface {
+      transition: none;
+    }
+  }
+
+  .visual-tooltip {
+    z-index: 1000;
+    display: inline-flex;
+    align-items: center;
+    max-width: 320px;
+    padding: 5px 6px;
+    gap: 6px;
+    border-radius: 4px;
+    background: var(--layer-01);
+    box-shadow: var(--elevation-floating);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 11px;
+    line-height: 12px;
+    font-weight: 530;
+    letter-spacing: 0.05px;
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+    pointer-events: none;
+  }
+
+  /* A reason is readable prose, so it goes under the action title, never beside it in a label column. */
+  .visual-tooltip-explanation {
+    flex-direction: column;
+    align-items: stretch;
+    width: max-content;
+    max-width: 280px;
+    padding: 7px 8px;
+    gap: 4px;
+  }
+
+  .visual-tooltip-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .visual-tooltip-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .visual-tooltip-reason {
+    color: var(--muted-foreground);
+    font-weight: 440;
+    line-height: 15px;
+    overflow-wrap: anywhere;
+  }
+
+  .visual-keycaps {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 2px;
+  }
+
+  /* A keycap is OpenCode's keybind — 14 px tall, 4 px of side padding, the 2 px radius, 11 px at 530
+   in tabular figures over the third layer — and the one recipe for a key in the shell: the tooltip,
+   the path picker and the model picker all draw `Kbd`, so a key looks the same wherever it sits.
+   Uppercase is the reference's keycap voice; a chord is still one cap, because the binding arrives
+   as one formatted string. */
+  .visual-keycap {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 4px;
+    border-radius: 2px;
+    background: var(--layer-03);
+    color: var(--muted-foreground);
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1;
+    font-weight: 530;
+    letter-spacing: 0.05px;
+    text-transform: uppercase;
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+    pointer-events: none;
+  }
+
+  .visual-metadata-tooltip {
+    z-index: 1000;
+    display: flex;
+    flex-direction: column;
+    width: 256px;
+    max-width: calc(100dvw - 24px);
+    padding: 12px;
+    gap: 4px;
+    border-radius: 6px;
+    background: var(--canvas);
+    box-shadow: var(--elevation-floating);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    font-weight: 440;
+    letter-spacing: -0.04px;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+    user-select: none;
+    pointer-events: none;
+  }
+
+  .visual-metadata-title {
+    color: var(--foreground);
+    font-weight: 530;
+    overflow-wrap: anywhere;
+  }
+
+  .visual-metadata-facts {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .visual-metadata-fact {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
+    color: var(--muted-foreground);
+  }
+
+  .visual-metadata-fact > svg {
+    flex: 0 0 auto;
+    margin-top: 3.5px;
+  }
+
+  .visual-metadata-value {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .visual-metadata-truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .visual-metadata-fact[data-tone="error"] {
+    color: var(--status-error);
+  }
+}
