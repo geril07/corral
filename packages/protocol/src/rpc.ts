@@ -6,6 +6,7 @@ import {
   ChatDriverCapabilities,
   ChatItemId,
   ChatModelRef,
+  ChatPendingFirstTurn,
   ChatRememberedChoice,
   ChatSequencedItem,
   ChatStreamMessage,
@@ -708,6 +709,12 @@ export const Session = z.object({
    * a resolved environment value. `null` when nothing failed. Not persisted.
    */
   launchError: z.string().nullable(),
+  /**
+   * The first turn a structured-chat launch definitely did not dispatch, kept for an explicit
+   * retry. `null` or absent when no launch failed before dispatch; an ambiguous failure after
+   * dispatch never carries one.
+   */
+  pendingFirstTurn: ChatPendingFirstTurn.nullable().optional(),
 });
 export type Session = z.infer<typeof Session>;
 
@@ -871,6 +878,13 @@ export const ChatRetrySwitchInput = z.object({
   sessionId: SessionId,
 });
 export type ChatRetrySwitchInput = z.infer<typeof ChatRetrySwitchInput>;
+
+/** Retries a failed first turn once; `target` edits or switches the launch before resending. */
+export const ChatRetryFirstTurnInput = z.object({
+  sessionId: SessionId,
+  target: ChatSwitchTarget.optional(),
+});
+export type ChatRetryFirstTurnInput = z.infer<typeof ChatRetryFirstTurnInput>;
 
 /** Stages a target for the next message (`null` clears it); it never switches on its own. */
 export const ChatStageSwitchInput = z.object({
@@ -1722,6 +1736,21 @@ export const contract = {
       })
       .input(ChatRetrySwitchInput)
       .output(ChatItemId),
+    /**
+     * Sends a failed first structured-chat turn once, with its persisted text, files and chosen
+     * target, optionally on an edited/switched target. Only a definite pre-dispatch failure has
+     * one; an ambiguous delivery is never replayed through this procedure.
+     */
+    retryFirstTurn: authenticated
+      .errors({
+        ...sessionNotFound,
+        ...chatUnavailable,
+        AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
+        ...launchRefused,
+        ...chatAttachmentUnknown,
+      })
+      .input(ChatRetryFirstTurnInput)
+      .output(z.void()),
     /**
      * Full-text search over active chat items. Results carry the `seq` a client uses to open the
      * matching window with `chat.history`.

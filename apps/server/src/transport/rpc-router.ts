@@ -236,6 +236,7 @@ const RPC_REQUIRED_SCOPES = {
   "chat.reload": "write",
   "chat.switchProvider": "write",
   "chat.retrySwitch": "write",
+  "chat.retryFirstTurn": "write",
   "chat.search": "read",
   "chat.fork": "write",
   "chat.rewind": "write",
@@ -1297,6 +1298,18 @@ export function createRpcRouter({
       retrySwitch: os.chat.retrySwitch.handler(({ input, errors }) =>
         translating(
           () => sessions.retryChatProviderSwitch(input.sessionId),
+          (error) => {
+            if (error instanceof SessionNotFoundError)
+              return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
+            if (error instanceof AgentNotFoundError)
+              return errors.AGENT_NOT_FOUND({ data: { command: error.command } });
+            return launchError(error, errors) ?? chatError(error, errors);
+          },
+        ),
+      ),
+      retryFirstTurn: os.chat.retryFirstTurn.handler(({ input, errors }) =>
+        translating(
+          () => sessions.retryFirstTurn(input.sessionId, input.target),
           (error) => {
             if (error instanceof SessionNotFoundError)
               return errors.SESSION_NOT_FOUND({ data: { id: error.id } });

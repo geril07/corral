@@ -1,3 +1,4 @@
+import type { ChatPendingFirstTurn, ChatTurnChoice } from "@corral/protocol/chat";
 import type {
   ChatReloadOutput,
   Session,
@@ -83,6 +84,41 @@ export function startPrimarySession(
   );
 }
 
+/**
+ * The exact first turn a launch was made with. A failure before `launchFrontend` hands the
+ * prompt to a driver is the only case that keeps it for retry, so the text and files here are
+ * what the agent has definitely not received.
+ */
+function pendingFirstTurn(
+  kind: Exclude<SessionKind, "shell">,
+  stored: StoredSession,
+  choice: SessionStartChoice,
+): ChatPendingFirstTurn | null {
+  const attachmentIds = choice.attachments?.ids ?? [];
+  const text = choice.prompt ?? (attachmentIds.length > 0 ? "" : null);
+  if (text === null) return null;
+  const launchModel = stored.launch?.model ?? null;
+  const model =
+    choice.expectedModel ??
+    choice.thinking?.model ??
+    (launchModel === null ? null : { provider: stored.launch?.provider ?? null, id: launchModel });
+  const target: ChatTurnChoice = {
+    kind,
+    profileId: stored.launch?.profile?.id ?? null,
+    profileRevision: stored.launch?.profile?.revision ?? null,
+    ...(kind === "acp" ? { acpAgentId: stored.acpAgentId ?? null } : {}),
+    model,
+    level: choice.thinking?.level ?? null,
+    ...(choice.thinking?.variant === undefined ? {} : { variant: choice.thinking.variant }),
+  };
+  return {
+    text,
+    attachmentIds: [...attachmentIds],
+    target,
+    remembered: choice.thinking?.remembered === true,
+  };
+}
+
 async function start(
   runtime: SessionRuntime,
   taskId: string,
@@ -117,6 +153,7 @@ async function start(
   };
   let privateLaunch: PrivateLaunchSpec | null = null;
   let inserted = false;
+  let claimedAttachments = false;
   try {
     stored.view = runtime.viewFor(kind, choice.view);
     if (choice.attachments !== undefined && (stored.view !== "chat" || kind === "shell"))
@@ -280,12 +317,14 @@ async function start(
         : undefined,
     );
     inserted = true;
-    if (choice.attachments !== undefined)
+    if (choice.attachments !== undefined) {
       runtime.chat.claimStagedAttachments(
         choice.attachments.ownerId,
         choice.attachments.ids,
         stored.id,
       );
+      claimedAttachments = true;
+    }
     await launchFrontend(
       runtime,
       stored,
@@ -310,7 +349,31 @@ async function start(
     runtime.tools?.revoke(failed.id);
     if (inserted) runtime.store.setState(failed.id, "stopped");
     else runtime.store.insert(failed, privateLaunch);
+    // A failure before the try claimed the staged files (a disabled agent, an invalid launch
+    // snapshot) still has the session row now, so claim them to it. Without this the pending turn
+    // would name uploads no session owns; a claim failure leaves no retry rather than a broken one.
+    if (!claimedAttachments && choice.attachments !== undefined) {
+      try {
+        runtime.chat.claimStagedAttachments(
+          choice.attachments.ownerId,
+          choice.attachments.ids,
+          failed.id,
+        );
+        claimedAttachments = true;
+      } catch {
+        claimedAttachments = false;
+      }
+    }
     runtime.launchErrors.set(failed.id, reason);
+    // This throw happened before `launchFrontend` handed the first turn to a live driver, so the
+    // prompt is definitely unsent. An ambiguous post-start failure never reaches this branch.
+    if (keepFailedLaunch && kind !== "shell" && failed.view === "chat") {
+      const pending =
+        choice.attachments !== undefined && !claimedAttachments
+          ? null
+          : pendingFirstTurn(kind, failed, choice);
+      if (pending !== null) runtime.pendingFirstTurns.set(failed.id, pending);
+    }
     runtime.changes.notify();
     console.error(
       `corral-server: could not start ${keepFailedLaunch ? "the primary session" : "a session"} of task ${taskId} (${kind}): ${reason}`,
@@ -587,6 +650,9 @@ export async function launchFrontend(
       ...(runId === undefined ? {} : { explicitRunId: runId }),
       ...(attachmentIds === undefined ? {} : { attachmentIds }),
     });
+    // A launch that started a frontend hands its prompt to that frontend; a later ambiguous
+    // delivery is the turn queue's problem and must not leave a one-click replay behind.
+    runtime.pendingFirstTurns.delete(stored.id);
     return;
   }
   await launchTerminal(runtime, {

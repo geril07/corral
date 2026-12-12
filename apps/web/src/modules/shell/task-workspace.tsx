@@ -409,6 +409,14 @@ export function useTaskWorkspace({
     [client, companionSession, focusPane, report, setFailure],
   );
 
+  const changeFirstTurnTarget = useCallback(
+    (session: Session) => {
+      setFailure(undefined);
+      setDialog({ kind: "first-turn-target", session });
+    },
+    [setDialog, setFailure],
+  );
+
   const reloadSession = useCallback(
     async (session: Session) => {
       setFailure(undefined);
@@ -791,6 +799,11 @@ export function useTaskWorkspace({
             .stageSwitch({ sessionId: session.id, target: null })
             .catch(report);
         }}
+        onRetryFirstTurn={() => {
+          setFailure(undefined);
+          void chat?.retryFirstTurn().catch(report);
+        }}
+        onChangeFirstTurnTarget={() => changeFirstTurnTarget(session)}
         terminalChat={tabActions.terminalChats.has(session.id)}
         submissionActions={terminalSubmissionActions}
         terminal={terminal}

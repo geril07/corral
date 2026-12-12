@@ -506,6 +506,116 @@ test("a file alone creates a structured chat task named by the file", async () =
   expect(session).toMatchObject({ kind: "pi", view: "chat" });
 });
 
+test("a first launch that fails before dispatch keeps the file and offers Retry first message", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await openDraft(project.name);
+  await pickAgent("pi");
+  dropFile(new File(["hello"], "notes.txt", { type: "text/plain" }));
+  await writeConfig({ agents: { pi: { command: "/nonexistent/pi" } } });
+  await vi.waitFor(() =>
+    expect(client.config.getSnapshot().config.agents.pi.command.value).toBe("/nonexistent/pi"),
+  );
+
+  try {
+    await composer().getByRole("button", { name: "Create task" }).click();
+    await expect.element(card("notes.txt")).toHaveAttribute("aria-current", "true");
+    const session = await vi.waitFor(() => {
+      const task = client.tasks
+        .getSnapshot()
+        .tasks.find((candidate) => candidate.title === "notes.txt");
+      const found = client.sessions
+        .getSnapshot()
+        .sessions.find((candidate) => candidate.id === task?.primarySessionId);
+      if (found?.pendingFirstTurn == null) throw new Error("the pending first turn is not visible");
+      return found;
+    });
+    expect(session).toMatchObject({
+      state: "stopped",
+      pendingFirstTurn: { text: "", target: { kind: "pi" } },
+    });
+    expect(
+      client.tasks.getSnapshot().tasks.filter((candidate) => candidate.title === "notes.txt"),
+    ).toHaveLength(1);
+    await expect.element(page.getByRole("button", { name: "Retry first message" })).toBeVisible();
+
+    await writeConfig(null);
+    await vi.waitFor(() =>
+      expect(client.config.getSnapshot().config.agents.pi.command.value).toBe("pi"),
+    );
+    await page.getByRole("button", { name: "Retry first message" }).click();
+    await expect
+      .element(page.getByRole("log", { name: "Chat transcript" }))
+      .toMatchTextContent("notes.txt");
+    await expect
+      .element(page.getByRole("button", { name: "Retry first message" }))
+      .not.toBeInTheDocument();
+  } finally {
+    await writeConfig(null);
+  }
+});
+
+test("a kept first turn can retry on a switched target", async () => {
+  // The picker needs the restored executable to list the new model.
+  const { client, project } = await appWithProject(newClient());
+  await openDraft(project.name);
+  await pickAgent("pi");
+  dropFile(new File(["hello"], "notes.txt", { type: "text/plain" }));
+  await writeConfig({ agents: { pi: { command: "/nonexistent/pi" } } });
+  await vi.waitFor(() =>
+    expect(client.config.getSnapshot().config.agents.pi.command.value).toBe("/nonexistent/pi"),
+  );
+
+  try {
+    await composer().getByRole("button", { name: "Create task" }).click();
+    await expect.element(card("notes.txt")).toHaveAttribute("aria-current", "true");
+    await vi.waitFor(() => {
+      const task = client.tasks
+        .getSnapshot()
+        .tasks.find((candidate) => candidate.title === "notes.txt");
+      const session = client.sessions
+        .getSnapshot()
+        .sessions.find((candidate) => candidate.id === task?.primarySessionId);
+      if (session?.pendingFirstTurn == null)
+        throw new Error("the pending first turn is not visible");
+    });
+
+    await writeConfig(null);
+    await vi.waitFor(() =>
+      expect(client.config.getSnapshot().config.agents.pi.command.value).toBe("pi"),
+    );
+    await page.getByRole("button", { name: "Change target" }).click();
+    const dialog = page.getByRole("dialog", { name: "Agent and model" });
+    const model = dialog.getByRole("option", { name: /Stub Two/ });
+    await expect.element(model).toBeVisible();
+    await model.click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    const session = await vi.waitFor(
+      () => {
+        const task = client.tasks
+          .getSnapshot()
+          .tasks.find((candidate) => candidate.title === "notes.txt");
+        const found = client.sessions
+          .getSnapshot()
+          .sessions.find((candidate) => candidate.id === task?.primarySessionId);
+        if (found?.kind !== "pi" || found.state !== "running" || found.launch?.model !== "stub-2")
+          throw new Error("the first turn did not run on the switched target");
+        return found;
+      },
+      { timeout: 10_000 },
+    );
+    expect(session.pendingFirstTurn ?? null).toBeNull();
+    await vi.waitFor(
+      () => {
+        const log = page.getByRole("log", { name: "Chat transcript" }).element();
+        expect(log.textContent).toContain("notes.txt");
+      },
+      { timeout: 10_000 },
+    );
+  } finally {
+    await writeConfig(null);
+  }
+});
+
 test("removing the only attached file leaves the composer without a submittable first turn", async () => {
   const { project } = await appWithProject(newClient());
   await openDraft(project.name);

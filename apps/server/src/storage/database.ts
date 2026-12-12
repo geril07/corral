@@ -336,6 +336,19 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX import_bindings_by_task ON import_bindings(task_id);
     `);
   },
+  /**
+   * The first turn of a structured chat launch that definitely never reached its agent. Kept on
+   * the session, with the exact text, file ids and target, so one explicit retry can send it once;
+   * a successful launch of any kind clears it.
+   */
+  `CREATE TABLE chat_pending_first_turns (
+     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+     text TEXT NOT NULL,
+     attachment_ids TEXT NOT NULL,
+     target TEXT NOT NULL,
+     remembered INTEGER NOT NULL DEFAULT 0,
+     created_at INTEGER NOT NULL
+   ) STRICT;`,
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */

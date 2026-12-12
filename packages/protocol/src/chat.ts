@@ -151,6 +151,20 @@ export type ChatQueueStatus = z.infer<typeof ChatQueueStatus>;
 export const ChatSwitchTarget = ChatTurnChoice;
 export type ChatSwitchTarget = ChatTurnChoice;
 
+/**
+ * The first turn a structured-chat launch never handed to its agent. It is kept only for a
+ * definite failure before dispatch, with the exact text, files and choice the launch was made
+ * with, so an explicit retry can send that turn once instead of replaying it automatically.
+ */
+export const ChatPendingFirstTurn = z.object({
+  text: z.string(),
+  attachmentIds: z.array(z.string().min(1)),
+  target: ChatSwitchTarget,
+  /** The level came from shared memory rather than an explicit launch choice. */
+  remembered: z.boolean().optional(),
+});
+export type ChatPendingFirstTurn = z.infer<typeof ChatPendingFirstTurn>;
+
 export const ChatQueuedMessage = z.object({
   id: ChatItemId,
   text: z.string(),

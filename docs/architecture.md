@@ -97,7 +97,10 @@ SQLite. A truncated summary names the newest omitted item ids, and the agent rea
 the session-scoped `corral_read_history` MCP tool: it sees only its own session's active rows and
 redacts the same secrets as the handoff builder. Historical `chat_runs` are never resumed natively;
 switching back creates a new run with a fresh handoff. Post-cutover launch or dispatch failures mark the new run `failed` while keeping the
-conversation intact and retryable via `chat.retrySwitch` without duplicating the handoff wrapper.
+conversation intact and retryable via `chat.retrySwitch` without duplicating the handoff wrapper. A first
+structured-chat launch that definitely fails before dispatch keeps the task, its claimed files and the intended
+first turn; `chat.retryFirstTurn` sends that turn once on the same or an edited target, and an ambiguous
+post-start failure never exposes that replay.
 In-place `chat.setModel` updates `chat_runs.model` and the session's launch snapshot so restarts and
 status cards reflect the model that actually ran. Stopped, exited, settled, and post-restart chat
 sessions cold-open directly from SQLite via paged `chat.history` with zero provider launches and no
