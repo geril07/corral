@@ -683,7 +683,10 @@ export function ChatView({
         ))}
         {queueEntries.map((entry, index) => {
           const canCancel =
-            entry.status === "queued" && entry.id !== undefined && onCancelQueued !== undefined;
+            (entry.status === "queued" ||
+              (entry.status === "undelivered" && entry.switchTarget === undefined)) &&
+            entry.id !== undefined &&
+            onCancelQueued !== undefined;
           const variantFailure =
             entry.status === "undelivered" && entry.id !== undefined && entry.variant !== undefined
               ? snapshot.items.find(
