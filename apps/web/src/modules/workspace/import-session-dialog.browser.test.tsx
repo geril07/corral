@@ -269,7 +269,11 @@ test("a failed stale import refreshes the vanished candidate", async () => {
     async () => {
       calls += 1;
       return {
-        candidates: [candidate("one", calls === 1 ? "Vanished row" : "Refreshed row")],
+        candidates: [
+          candidate("one", calls === 1 ? "Vanished row" : "Refreshed row", {
+            candidateKey: `key-one-${calls}`,
+          }),
+        ],
         nextCursor: null,
         truncated: false,
       };
