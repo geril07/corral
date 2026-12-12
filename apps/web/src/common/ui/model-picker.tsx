@@ -17,7 +17,6 @@ export interface PickerInstance {
   key: string;
   kind: AgentKind;
   name: string;
-  detail?: string | undefined;
   badge?: string | undefined;
   /** Cannot be chosen in this context; `hint` says why when hovered or focused. */
   disabled?: boolean | undefined;
@@ -414,12 +413,9 @@ function PickerContent({
             estimatedListSize={{ width: 44, height: 340 }}
             className="model-picker-rail-list"
             renderItem={({ item, index }: { item: PickerInstance; index: number }) => (
-              // The rail shows a glyph and a badge, so the instance's name and detail are a hint:
-              // hover and keyboard focus both reveal it, unlike a native `title`.
-              <Hint
-                content={item.hint ?? [item.name, item.detail].filter(Boolean).join(" · ")}
-                side="right"
-              >
+              // The rail shows a glyph and a badge, so the instance's name is a hint: hover and
+              // keyboard focus both reveal it, unlike a native `title`.
+              <Hint content={item.hint ?? item.name} side="right">
                 <button
                   type="button"
                   role="radio"

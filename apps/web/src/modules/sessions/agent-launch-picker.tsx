@@ -61,19 +61,16 @@ export function launchPickerInstances(options: readonly LaunchSelection[]): Pick
     key: launchKey(option),
     kind: option.kind,
     name: launchName(option),
-    ...(option.acpAgent
-      ? {}
-      : option.profile
-        ? {
-            badge: option.profile.name
-              .split(/[\s_-]+/)
-              .map((word) => word[0] ?? "")
-              .join("")
-              .slice(0, 2)
-              .toUpperCase(),
-            detail: option.profile.provider ?? option.profile.model ?? "Configured profile",
-          }
-        : { detail: "Native defaults" }),
+    ...(option.profile
+      ? {
+          badge: option.profile.name
+            .split(/[\s_-]+/)
+            .map((word) => word[0] ?? "")
+            .join("")
+            .slice(0, 2)
+            .toUpperCase(),
+        }
+      : {}),
   }));
 }
 

@@ -927,8 +927,8 @@ test("the instance rail names an instance on focus as well as hover", async () =
     <ModelPicker
       title="Models"
       instances={[
-        { key: "native:pi", kind: "pi", name: "pi", detail: "Native defaults" },
-        { key: "native:claude", kind: "claude", name: "claude", detail: "Native defaults" },
+        { key: "native:pi", kind: "pi", name: "pi" },
+        { key: "native:claude", kind: "claude", name: "claude" },
       ]}
       instance="native:pi"
       onInstance={() => {}}
@@ -942,8 +942,8 @@ test("the instance rail names an instance on focus as well as hover", async () =
   await userEvent.keyboard("{Tab}");
   const checked = page.getByRole("radio", { name: "pi" });
   await expect.element(checked).toHaveFocus();
-  // The name and its detail are a hint, so the focused instance explains itself without a pointer.
-  await expect.element(page.getByRole("tooltip")).toHaveTextContent("pi · Native defaults");
+  // The name is a hint, so the focused instance explains itself without a pointer.
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent("pi");
   expect(checked.element().getAttribute("title")).toBeNull();
 });
 
