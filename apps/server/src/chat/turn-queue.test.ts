@@ -511,6 +511,51 @@ test("a successful switch retry removes the stale not-sent transcript item", asy
     .toEqual([]);
 });
 
+test("a successful cutover retires the refusal on the replacement timeline", async () => {
+  const { queue, makeDriver } = createHarness();
+  const oldDriver = makeDriver();
+  queue.attach(oldDriver, launchRequest(), oldDriver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  oldDriver.timeline.setState({
+    turn: "working",
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+  const replacement = makeDriver();
+  const id = queue.enqueueSwitch("s1", oldDriver, "cutover clears me", {
+    kind: "claude",
+    profileId: null,
+    profileRevision: null,
+    model: null,
+    level: null,
+  });
+  oldDriver.timeline.put({
+    kind: "error",
+    id: `chat:queue:${id}`,
+    text: "This queued message was not sent",
+  });
+  replacement.timeline.put({
+    kind: "error",
+    id: `chat:queue:${id}`,
+    text: "This queued message was not sent",
+  });
+  queue.setProviderSwitchHandler((_sessionId, entry) => {
+    queue.transferQueued("s1", entry.id);
+    queue.detach("s1", oldDriver, { preserveQueue: true });
+    queue.attach(replacement, launchRequest(), replacement.timeline, {
+      requiresPreparationSignal: false,
+      orderedTurnBoundaries: true,
+    });
+    return { outcome: "transferred" };
+  });
+  oldDriver.timeline.setState({ turn: "settled" });
+
+  await expect
+    .poll(() => replacement.timeline.snapshot().items.map((entry) => entry.item.id))
+    .toEqual([]);
+});
+
 test("detaching with an in-flight attempt marks it uncertain until resumed idle recovery clears it", async () => {
   const { choices, queue, makeDriver } = createHarness();
   const receipt = deferred<Error | null>();
