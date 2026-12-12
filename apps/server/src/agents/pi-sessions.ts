@@ -93,10 +93,12 @@ function recordOf(line: string): Record<string, unknown> | undefined {
   return json as Record<string, unknown>;
 }
 
-function sessionInfoName(record: Record<string, unknown>): string | undefined {
-  if (record["type"] !== "session_info") return undefined;
+/** A `session_info` name, or `null` for a record that clears it. */
+function sessionInfoName(record: Record<string, unknown>): string | null {
   const name = record["name"];
-  return typeof name === "string" && name.trim() !== "" ? name.trim() : undefined;
+  if (typeof name !== "string") return null;
+  const trimmed = name.trim();
+  return trimmed === "" ? null : trimmed;
 }
 
 function userText(record: Record<string, unknown>): string | undefined {
@@ -125,7 +127,8 @@ export async function readPiSessionTitle(
     const scan = (line: string) => {
       const record = recordOf(line);
       if (record === undefined) return;
-      title = sessionInfoName(record) ?? title;
+      // A later rename replaces the title; a present but empty name clears it.
+      if (record["type"] === "session_info") title = sessionInfoName(record) ?? undefined;
       firstUserText ??= userText(record);
     };
     for await (const chunk of stream) {
