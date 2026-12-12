@@ -10,12 +10,7 @@ import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { writeConfig } from "../../../test/config-command.ts";
 import { realServerClients } from "../../../test/real-client.ts";
-import {
-  appWithProject,
-  openTaskDraftForProject,
-  promptField,
-  titleField,
-} from "../../../test/task-flows.tsx";
+import { appWithProject, openTaskDraftForProject, promptField } from "../../../test/task-flows.tsx";
 
 const { newClient } = realServerClients();
 const CHAT_CHECK_FAILED = "Could not check Chat availability.";
@@ -123,7 +118,7 @@ async function chatDefaults(client: CorralClient) {
   });
 }
 
-test("an unknown Chat support failure keeps the prompt and offers Retry or Use Terminal", async () => {
+test("an unknown Chat support failure keeps the prompt and retries in place", async () => {
   const real = newClient();
   await chatDefaults(real);
   const capabilities = withCapabilities(real);
@@ -144,32 +139,15 @@ test("an unknown Chat support failure keeps the prompt and offers Retry or Use T
     expect(capabilities.retry).toHaveBeenCalledTimes(1);
     // A repeated failure is still a failure with a way out, not a permanent block.
     await expect.element(dialog.getByText(CHAT_CHECK_FAILED)).toBeVisible();
+    // The picker never offers a terminal switch; terminal creation is its own surface.
+    expect(dialog.getByRole("button", { name: "Use Terminal" }).elements()).toHaveLength(0);
+    expect(dialog.getByText("Terminal only").elements()).toHaveLength(0);
 
-    // Opening Terminal starts nothing and gives a direct way back to the same draft.
-    await dialog.getByRole("button", { name: "Use Terminal" }).click();
-    await expect.element(titleField()).toBeVisible();
-    await expect.element(promptField()).not.toBeInTheDocument();
-    await expect.element(createButton()).toBeEnabled();
-    expect(client.tasks.getSnapshot().tasks).toEqual([]);
-
-    await composer().getByRole("button", { name: "Back to Chat" }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
     await expect.element(promptField()).toHaveValue(prompt);
     await expect.element(createButton()).toBeDisabled();
     expect(client.tasks.getSnapshot().tasks).toEqual([]);
-
-    await agentButton().click();
-    await agentDialog().getByRole("button", { name: "Use Terminal" }).click();
-    await createButton().click();
-    await expect.element(composer()).not.toBeInTheDocument();
-    const [terminalTask] = client.tasks.getSnapshot().tasks;
-    expect(terminalTask).toMatchObject({ prompt: null });
-    expect(
-      client.sessions
-        .getSnapshot()
-        .sessions.find((session) => session.id === terminalTask?.primarySessionId),
-    ).toMatchObject({ kind: "pi", view: "terminal" });
-    await openDraft(project.name);
-    await expect.element(promptField()).toHaveValue(prompt);
 
     // A successful Retry enables the same draft in place: no new selection, prompt or submit.
     await agentButton().click();
@@ -183,7 +161,7 @@ test("an unknown Chat support failure keeps the prompt and offers Retry or Use T
     await expect.element(recovered).not.toBeInTheDocument();
     await expect.element(createButton()).toBeEnabled();
     await expect.element(promptField()).toHaveValue(prompt);
-    expect(client.tasks.getSnapshot().tasks.map((task) => task.id)).toEqual([terminalTask?.id]);
+    expect(client.tasks.getSnapshot().tasks).toEqual([]);
   } finally {
     await screen.unmount();
   }

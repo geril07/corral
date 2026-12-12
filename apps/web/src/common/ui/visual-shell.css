@@ -2692,7 +2692,9 @@
 
 .model-picker-list-status[data-error] {
   top: auto;
+  right: 0;
   bottom: 0;
+  left: 0;
   padding: 0.5rem;
   background: var(--visual-bg-base);
 }
