@@ -26,9 +26,13 @@ export interface PickerInstance {
 
 export interface PickerModel {
   key: string;
+  /** The one visible label: a trimmed display name, or the id when there is none. */
   name: string;
   provider?: string | undefined;
+  /** A refusal or state reason, shown beside the label only on a row that cannot be chosen. */
   detail?: string | undefined;
+  /** The model id and any other identity text search must still match without rendering it. */
+  searchText?: string | undefined;
   current?: boolean | undefined;
   /** The configured default for this instance, marked in the model column. */
   default?: boolean | undefined;
@@ -107,6 +111,10 @@ export interface ModelPickerProps {
   onRetryStatus?: (() => void) | undefined;
   /** Reloads a live model catalog whose status this picker reports instead. */
   onRetryModels?: (() => void) | undefined;
+  /** Why the level or variant the user just activated was refused, shown in that column. */
+  levelError?: string | undefined;
+  /** The option currently being applied, so its pending state stays at the option. */
+  pendingLevel?: string | undefined;
   /** Why reasoning cannot be selected in this context. */
   reasoningStatus?: string | undefined;
   error?: string | undefined;
@@ -115,7 +123,6 @@ export interface ModelPickerProps {
   footer?: React.ReactNode;
   focus?: "instance" | "search" | "thinking" | undefined;
   onQuickChoice?: ((index: number) => void) | undefined;
-  onInstanceEnter?: (() => void) | undefined;
   restoreFocus?: "dialog" | "anchor" | "composer" | undefined;
   /** The return target when this picker renders as its own dialog, e.g. nested in another dialog. */
   finalFocus?: React.ComponentProps<typeof TaskDialog>["finalFocus"];
@@ -204,12 +211,13 @@ function PickerContent({
   modelStatus,
   onRetryStatus,
   onRetryModels,
+  levelError,
+  pendingLevel,
   reasoningStatus,
   error,
   busy,
   footer,
   onQuickChoice,
-  onInstanceEnter,
   searchRef,
   instanceRef,
   thinkingRef,
@@ -259,10 +267,19 @@ function PickerContent({
     focus();
     return () => cancelAnimationFrame(frame);
   }, [id, instance, instances]);
-  const [highlight, setHighlight] = useState<string | null>(null);
+  // A rail activation loads another instance's catalog. Keeping the highlight together with the
+  // instance it belongs to means a row key from the previous list cannot select an unrelated
+  // model in the new one.
+  const [highlightState, setHighlightState] = useState<{ instance: string; key: string | null }>({
+    instance,
+    key: null,
+  });
+  const highlight = highlightState.instance === instance ? highlightState.key : null;
+  const setHighlight = (key: string | null) => setHighlightState({ instance, key });
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const visible = models.filter((model) => {
-    const text = `${model.name} ${model.provider ?? ""} ${model.detail ?? ""}`.toLowerCase();
+    const text =
+      `${model.name} ${model.provider ?? ""} ${model.detail ?? ""} ${model.searchText ?? ""}`.toLowerCase();
     return terms.every((term) => text.includes(term));
   });
   // Provider headings are rows of their own, so a heading and a model never share one height.
@@ -379,10 +396,6 @@ function PickerContent({
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
               moveInstance(event.key === "ArrowDown" ? 1 : -1);
-            }
-            if (event.key === "Enter" && onInstanceEnter && !busy) {
-              event.preventDefault();
-              onInstanceEnter();
             }
             if (/^[1-9]$/.test(event.key) && onQuickChoice && !busy) {
               event.preventDefault();
@@ -542,6 +555,15 @@ function PickerContent({
                   aria-current={item.model.current ? "true" : undefined}
                   className="model-picker-option"
                   data-active={item.model.key === selected?.key || undefined}
+                  onKeyDown={(event) => {
+                    if (event.key !== "ArrowRight" || busy) return;
+                    const button =
+                      levelsRoot.current?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+                    if (button) {
+                      event.preventDefault();
+                      button.focus();
+                    }
+                  }}
                   onMouseMove={(event) => {
                     const anchor = pointerAnchor.current;
                     const panel = levelsPanel.current?.getBoundingClientRect();
@@ -578,13 +600,9 @@ function PickerContent({
                   </span>
                   <div className="model-picker-option-main">
                     <Name name={item.model.name} className="model-picker-option-name" />
-                    {item.model.detail &&
-                      (item.model.disabled ||
-                        models.some(
-                          (other) => other.key !== item.model.key && other.name === item.model.name,
-                        )) && (
-                        <Name name={item.model.detail} className="model-picker-option-detail" />
-                      )}
+                    {item.model.detail && item.model.disabled && (
+                      <Name name={item.model.detail} className="model-picker-option-detail" />
+                    )}
                   </div>
                   <div className="model-picker-option-tail">
                     {item.model.default && <span className="visual-marker">Default</span>}
@@ -646,7 +664,7 @@ function PickerContent({
           className="model-picker-thinking"
           role="group"
           aria-label={levelTitle === "Thinking" ? "Thinking levels" : `${levelTitle} options`}
-          aria-busy={pendingLevels || undefined}
+          aria-busy={pendingLevels || pendingLevel !== undefined || undefined}
           onKeyDown={(event) => {
             if (event.key === "ArrowLeft") {
               event.preventDefault();
@@ -677,8 +695,10 @@ function PickerContent({
                       ref={value === level || (!level && index === 0) ? thinkingRef : undefined}
                       type="button"
                       data-level={value}
+                      data-pending={value === pendingLevel || undefined}
                       className="model-picker-level"
                       aria-pressed={canChangeLevel && value === level}
+                      aria-busy={value === pendingLevel || undefined}
                       disabled={busy || (canChangeLevel ? !onLevel : !canChooseCandidateLevel)}
                       onClick={(event) => {
                         wantedLevel.current = value;
@@ -707,10 +727,16 @@ function PickerContent({
                     {levelStatus}
                   </div>
                 )}
+                {levelError !== undefined && (
+                  <div className="model-picker-levels-empty" role="alert">
+                    {levelError}
+                  </div>
+                )}
               </>
             ) : (
-              <div className="model-picker-levels-empty">
-                {levelStatus ??
+              <div className="model-picker-levels-empty" role={levelError ? "alert" : undefined}>
+                {levelError ??
+                  levelStatus ??
                   (selected?.levels === undefined
                     ? "Reasoning levels are unavailable."
                     : "This model has no reasoning levels.")}

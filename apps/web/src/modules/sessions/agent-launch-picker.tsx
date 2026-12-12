@@ -23,10 +23,10 @@ import {
   launchCatalogRow,
   launchName,
   launchOptions,
-  modelOverride,
   launchCurrentModelRow,
   CHAT_SUPPORT_CHECK_FAILED,
   CHAT_SUPPORT_CHECK_PENDING,
+  CONFIGURED_DEFAULT,
   CURRENT_ROW_KEY,
   type ChatSupport,
   type LaunchSelection,
@@ -36,17 +36,12 @@ export function ChatSupportNotice({
   support,
   failed,
   onRetry,
-  action,
 }: {
   support: ChatSupport;
   failed?: boolean | undefined;
   onRetry?: (() => void) | undefined;
-  /** The explicit way out when Chat cannot be confirmed; never submitted on its own. */
-  action?: { label: string; onClick: () => void } | undefined;
 }) {
-  if (support === "supported") return null;
-  if (support === "unsupported")
-    return <span className="text-xs text-muted-foreground">Terminal only</span>;
+  if (support === "supported" || support === "unsupported") return null;
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-2">
       <span className="text-xs text-muted-foreground" role="status">
@@ -55,11 +50,6 @@ export function ChatSupportNotice({
       {failed === true && onRetry !== undefined && (
         <Button size="sm" variant="outline" onClick={onRetry}>
           Retry
-        </Button>
-      )}
-      {failed === true && action !== undefined && (
-        <Button size="sm" variant="ghost" onClick={action.onClick}>
-          {action.label}
         </Button>
       )}
     </span>
@@ -87,6 +77,14 @@ export function launchPickerInstances(options: readonly LaunchSelection[]): Pick
   }));
 }
 
+/** A center-column choice for an agent whose models cannot be enumerated. */
+const NATIVE_ROW_KEY = "\u0000native";
+
+function displayName(model: { name: string; id: string }): string {
+  const name = model.name.trim();
+  return name === "" ? model.id : name;
+}
+
 /** The same launch selection for a new task and an additional agent; neither invents a catalog. */
 export function AgentLaunchPicker({
   title,
@@ -107,6 +105,7 @@ export function AgentLaunchPicker({
   footer,
   thinkingEnabled = false,
   focus = "search",
+  excludedKinds,
 }: {
   title: string;
   context?: ModelContext | undefined;
@@ -129,8 +128,10 @@ export function AgentLaunchPicker({
   footer?: React.ReactNode;
   thinkingEnabled?: boolean;
   focus?: "search" | "thinking";
+  /** Agent kinds this build has no structured chat driver for; their PTY flow is separate. */
+  excludedKinds?: readonly string[] | undefined;
 }) {
-  const [highlight, setHighlight] = useState<string | null>(null);
+  const [browsedKey, setBrowsedKey] = useState(() => launchKey(selection));
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -138,40 +139,63 @@ export function AgentLaunchPicker({
       mounted.current = false;
     };
   }, []);
-  const options = launchOptions(profiles, agents, acpAgents);
   const key = launchKey(selection);
+  const options = launchOptions(profiles, agents, acpAgents).filter(
+    (option) => launchKey(option) === key || excludedKinds?.includes(option.kind) !== true,
+  );
   const instances = launchPickerInstances(options);
+  const browseOption = options.find((option) => launchKey(option) === browsedKey);
+  const browsing = browseOption !== undefined && browsedKey !== key;
+  // Browsing loads this instance's own catalog; the committed draft is not written until a
+  // center or right column action names a model.
+  const browseSelection: LaunchSelection =
+    browseOption === undefined || !browsing
+      ? selection
+      : {
+          ...browseOption,
+          model: "",
+          expectedModel: undefined,
+          thinking: undefined,
+        };
   const menu = useModelMenu({
-    scope: launchScope(selection),
+    scope: launchScope(browseSelection),
     context: context ?? {},
-    ...(selection.profile ? { expectedProfileRevision: selection.profile.revision } : {}),
+    ...(browseSelection.profile
+      ? { expectedProfileRevision: browseSelection.profile.revision }
+      : {}),
   });
-  // The configured default names this instance; another instance has no configured model of its
-  // own, so its baseline is the native default.
   const catalogUsable = menu.catalog?.status === "ready" || menu.catalog?.status === "partial";
   const configured =
-    defaultSelection !== undefined && launchKey(defaultSelection) === key
+    !browsing && defaultSelection !== undefined && launchKey(defaultSelection) === key
       ? defaultSelection
       : undefined;
   const configuredRow =
     configured === undefined ? undefined : launchCatalogRow(configured, menu.all);
-  // OpenCode has no model launch flag: a model chosen for its chat is carried on the session and
-  // applied before the first prompt, so the picker offers catalog rows and remembers the ref
-  // instead of a flag value.
-  const chatCarriesModel = thinkingEnabled && selection.kind === "opencode";
-  const expectedRef = chatCarriesModel ? selection.expectedModel : undefined;
+  // OpenCode, Antigravity and a configured ACP agent carry their model on the session rather than
+  // a launch flag, so the picker offers catalog rows and remembers the ref instead.
+  const chatCarriesModel =
+    thinkingEnabled &&
+    (browseSelection.kind === "opencode" ||
+      browseSelection.kind === "antigravity" ||
+      browseSelection.kind === "acp");
+  const expectedRef = browsing ? undefined : chatCarriesModel ? selection.expectedModel : undefined;
   const modelSelectable = (model: (typeof menu.all)[number]): boolean =>
-    chatCarriesModel ? model.provider !== null : catalogLaunchModel(selection, model) !== undefined;
-  const currentRow =
-    expectedRef === undefined
+    chatCarriesModel ? true : catalogLaunchModel(browseSelection, model) !== undefined;
+  const currentRow = browsing
+    ? undefined
+    : expectedRef === undefined
       ? chatCarriesModel
         ? undefined
         : launchCatalogRow(selection, menu.all)
       : menu.all.find(
           (model) => model.provider === expectedRef.provider && model.id === expectedRef.id,
         );
-  const supportsThinking = selection.kind === "pi" || selection.kind === "claude";
-  const supportsVariants = selection.kind === "opencode";
+  const supportsThinking =
+    browseSelection.kind === "pi" ||
+    browseSelection.kind === "claude" ||
+    browseSelection.kind === "antigravity" ||
+    browseSelection.kind === "acp";
+  const supportsVariants = browseSelection.kind === "opencode";
   const choiceValues = (
     model: { reasoningLevels?: string[] | undefined; variants?: string[] | undefined } | undefined,
   ) =>
@@ -187,6 +211,7 @@ export function AgentLaunchPicker({
   const currentMemory = rememberedFor(currentRow);
   const currentVariantMemory =
     currentMemory?.variant === undefined ? undefined : variantChoiceKey(currentMemory.variant);
+  const [highlight, setHighlight] = useState<string | null>(null);
   const highlighted =
     highlight === null ? undefined : menu.models.find((model) => modelKey(model) === highlight);
   const highlightMemory = rememberedFor(highlighted);
@@ -214,7 +239,8 @@ export function AgentLaunchPicker({
   // hides is still known and selectable, not unconfirmed.
   const unconfirmedCurrent = chatCarriesModel && expectedRef !== undefined && !expectedKnown;
   const current = chatCarriesModel
-    ? expectedRef !== undefined &&
+    ? !browsing &&
+      expectedRef !== undefined &&
       !menu.models.some(
         (model) => model.provider === expectedRef.provider && model.id === expectedRef.id,
       )
@@ -226,39 +252,96 @@ export function AgentLaunchPicker({
           detail: expectedKnown ? "Current · hidden by filter" : "Current · not confirmed",
         }
       : undefined
-    : launchCurrentModelRow(selection, menu.all, menu.models.map(modelKey), blocked);
+    : !browsing
+      ? launchCurrentModelRow(selection, menu.all, menu.models.map(modelKey), blocked)
+      : undefined;
+  const nativeChoice =
+    browsing &&
+    !blocked &&
+    browseSelection.profile?.model == null &&
+    menu.models.length === 0 &&
+    menu.catalog !== undefined;
+  // A profile's configured model is a center-column choice when the visible catalog has no row
+  // for it; when the row exists it is that catalog row, marked Default, rather than a second raw-ID
+  // entry. A pinned profile can never use the "Native defaults" row, which would launch its model.
+  const browseConfiguredRow = browsing ? launchCatalogRow(browseSelection, menu.models) : undefined;
+  const browseDefault =
+    browsing && browseSelection.profile?.model != null && browseConfiguredRow === undefined
+      ? {
+          key: CURRENT_ROW_KEY,
+          name: browseSelection.profile.model,
+          detail: CONFIGURED_DEFAULT,
+          default: true,
+          disabled: false,
+        }
+      : undefined;
   const models: PickerModel[] = [
-    // The synthetic row already names a configured default in its detail; one mark per row.
     ...(current ? [current] : []),
+    ...(browseDefault ? [browseDefault] : []),
     ...menu.models.map((model) => ({
       key: modelKey(model),
-      name: model.name,
+      name: displayName(model),
       provider: model.provider ?? undefined,
-      detail: modelSelectable(model) ? model.id : "Not selectable by this launch adapter/provider",
+      searchText: model.id,
       // A failed refresh keeps the last known rows visible, but they are not fresh validation of
       // a choice; the configured/current row and an explicit Retry remain the safe paths.
-      disabled: blocked || !modelSelectable(model) || menu.catalog?.status === "stale",
+      disabled:
+        (blocked && !browsing) || !modelSelectable(model) || menu.catalog?.status === "stale",
       favorite: menu.favorite(model),
       current: currentRow === undefined ? false : modelKey(currentRow) === modelKey(model),
-      default: configuredRow !== undefined && modelKey(configuredRow) === modelKey(model),
+      default:
+        (configuredRow !== undefined && modelKey(configuredRow) === modelKey(model)) ||
+        (browseConfiguredRow !== undefined && modelKey(browseConfiguredRow) === modelKey(model)),
       levels: thinkingEnabled ? choiceValues(model) : undefined,
     })),
+    ...(nativeChoice
+      ? [
+          {
+            key: NATIVE_ROW_KEY,
+            name: CONFIGURED_DEFAULT,
+            detail: "Native defaults",
+            disabled: false,
+          },
+        ]
+      : []),
   ];
-  // Another instance means another runtime and model space: the previous model text is not
-  // carried over, because doing so would switch the model silently.
-  // Re-picking the instance already shown changes nothing, so its configured model stays.
-  const select = (option: LaunchSelection) =>
-    onChange(
-      launchKey(option) === key
+  const browse = (option: LaunchSelection) => {
+    if (launchKey(option) === browsedKey) return;
+    setHighlight(null);
+    setBrowsedKey(launchKey(option));
+  };
+  const commit = (target: LaunchSelection) => {
+    onChange(target, "model");
+    onCommit(target);
+  };
+  const targetFor = (
+    model: { provider: string | null; id: string },
+    level: string | undefined,
+  ): LaunchSelection => {
+    const rememberedVariant =
+      supportsVariants && level !== undefined
         ? {
-            ...option,
-            model: selection.model,
-            thinking: selection.thinking,
-            expectedModel: selection.expectedModel,
+            model: { provider: model.provider, id: model.id },
+            variant: variantChoiceOf(level),
           }
-        : { ...option, model: "" },
-      "instance",
-    );
+        : undefined;
+    const rememberedLevel =
+      supportsThinking && level !== undefined
+        ? {
+            model: { provider: model.provider, id: model.id },
+            level,
+            remembered: true,
+          }
+        : undefined;
+    return {
+      ...browseSelection,
+      // pi and Claude name the model on their launch flag, so the draft must carry it as well as
+      // the expected ref; session-config agents keep the raw field empty and apply the ref live.
+      model: catalogLaunchModel(browseSelection, model) ?? "",
+      expectedModel: { provider: model.provider, id: model.id },
+      thinking: rememberedVariant ?? rememberedLevel,
+    };
+  };
   return (
     <ModelPicker
       focus={focus}
@@ -266,86 +349,100 @@ export function AgentLaunchPicker({
       anchor={anchor}
       restoreFocus={restoreFocus}
       instances={instances}
-      instance={key}
+      instance={browsedKey}
       onInstance={(next) => {
         const option = options.find((candidate) => launchKey(candidate) === next);
-        if (option) select(option);
+        if (option) browse(option);
       }}
       models={models}
       onModel={(model) => {
+        if (model === NATIVE_ROW_KEY) {
+          commit({ ...browseSelection, model: "", expectedModel: undefined, thinking: undefined });
+          return;
+        }
         if (model === CURRENT_ROW_KEY) {
-          onCommit(selection);
+          commit(
+            browsing
+              ? { ...browseSelection, expectedModel: undefined, thinking: undefined }
+              : selection,
+          );
           return;
         }
         const reported = menu.models.find((m) => modelKey(m) === model);
         if (reported === undefined) return;
-        if (chatCarriesModel) {
-          if (reported.provider === null) return;
+        const variant = (() => {
+          if (!chatCarriesModel || !supportsVariants) return undefined;
           const offered = variantPickerKeys(reported.variants);
           const memory = rememberedFor(reported);
           const previewed =
             launchPreview?.key === modelKey(reported)
               ? variantChoiceOf(launchPreview.level)
               : undefined;
-          const variant =
+          return (
             previewed ??
             (memory?.variant !== undefined && offered.includes(variantChoiceKey(memory.variant)!)
               ? memory.variant
-              : undefined);
-          const rememberedVariant =
-            variant === undefined
-              ? undefined
-              : {
-                  model: { provider: reported.provider, id: reported.id },
-                  variant,
-                  remembered: true,
-                };
-          const target = {
-            ...selection,
+              : undefined)
+          );
+        })();
+        if (chatCarriesModel) {
+          if (browseSelection.kind === "opencode" && reported.provider === null) return;
+          commit({
+            ...browseSelection,
             model: "",
             expectedModel: { provider: reported.provider, id: reported.id },
-            thinking: rememberedVariant,
-          };
-          onChange(target, "model");
-          onCommit(target);
+            thinking:
+              variant === undefined
+                ? supportsThinking
+                  ? (() => {
+                      const level =
+                        launchPreview?.key === modelKey(reported)
+                          ? launchPreview.level
+                          : (rememberedFor(reported)?.level ?? undefined);
+                      return level === undefined
+                        ? undefined
+                        : {
+                            model: { provider: reported.provider, id: reported.id },
+                            level,
+                            remembered: true,
+                          };
+                    })()
+                  : undefined
+                : {
+                    model: { provider: reported.provider, id: reported.id },
+                    variant,
+                    remembered: true,
+                  },
+          });
           return;
         }
-        const value = catalogLaunchModel(selection, reported);
+        const value = catalogLaunchModel(browseSelection, reported);
         if (value === undefined) return;
-        const commit = (level: string | null) => {
-          if (!mounted.current) return;
-          const remembered =
-            level !== null && reported.reasoningLevels?.includes(level)
-              ? { model: { provider: reported.provider, id: reported.id }, level, remembered: true }
-              : undefined;
-          const target = {
-            ...selection,
-            model: value,
-            expectedModel:
-              selection.kind === "pi" || selection.kind === "claude"
-                ? { provider: reported.provider, id: reported.id }
-                : undefined,
-            thinking: remembered,
-          };
-          onChange(target, "model");
-          onCommit(target);
-        };
-        if (!thinkingEnabled || !supportsThinking || !catalogUsable) {
-          commit(null);
-          return;
-        }
-        // The click uses exactly the value this picker loaded and could have previewed; a fresh
-        // read here could apply another client's change the user never saw.
-        commit(
+        const level =
           launchPreview?.key === modelKey(reported)
             ? launchPreview.level
-            : (rememberedFor(reported)?.level ?? null),
-        );
+            : (rememberedFor(reported)?.level ?? null);
+        commit({
+          ...browseSelection,
+          model: value,
+          expectedModel:
+            browseSelection.kind === "pi" || browseSelection.kind === "claude"
+              ? { provider: reported.provider, id: reported.id }
+              : undefined,
+          thinking:
+            level !== null && reported.reasoningLevels?.includes(level)
+              ? {
+                  model: { provider: reported.provider, id: reported.id },
+                  level,
+                  remembered: true,
+                }
+              : undefined,
+        });
       }}
       previewLevel={launchPreview}
       onHighlightModel={setHighlight}
       levels={
-        thinkingEnabled && (supportsThinking || supportsVariants) && catalogUsable
+        !browsing && thinkingEnabled && (supportsThinking || supportsVariants) && catalogUsable
           ? currentRow === undefined && chatCarriesModel
             ? []
             : choiceValues(currentRow)
@@ -354,12 +451,15 @@ export function AgentLaunchPicker({
       levelTitle={supportsVariants ? "Variant" : "Thinking"}
       levelLabel={supportsVariants ? variantChoiceLabel : undefined}
       level={
-        selection.thinking?.variant !== undefined
+        !browsing && selection.thinking?.variant !== undefined
           ? variantChoiceKey(selection.thinking.variant)
-          : (selection.thinking?.level ??
-            (supportsVariants ? currentVariantMemory : currentMemory?.level))
+          : !browsing
+            ? (selection.thinking?.level ??
+              (supportsVariants ? currentVariantMemory : currentMemory?.level))
+            : undefined
       }
       onLevel={
+        !browsing &&
         thinkingEnabled &&
         (supportsThinking || supportsVariants) &&
         catalogUsable &&
@@ -369,14 +469,23 @@ export function AgentLaunchPicker({
               // The draft carries the explicit choice into the actual launch; writing the shared
               // preference here would make a picker click outlive the draft that never started.
               const model = { provider: currentRow.provider, id: currentRow.id };
-              const target = {
+              commit({
                 ...selection,
                 thinking: supportsVariants
                   ? { model, variant: variantChoiceOf(level) }
                   : { model, level },
-              };
-              onChange(target, "model");
-              onCommit(target);
+              });
+            }
+          : undefined
+      }
+      onModelLevel={
+        thinkingEnabled && (supportsThinking || supportsVariants) && catalogUsable
+          ? (modelKeyValue, level) => {
+              const reported = menu.models.find(
+                (model) => modelKey(model) === modelKeyValue && !blocked,
+              );
+              if (reported === undefined) return;
+              commit(targetFor(reported, level));
             }
           : undefined
       }
@@ -395,14 +504,10 @@ export function AgentLaunchPicker({
             : undefined
       }
       footer={footer}
-      onInstanceEnter={() => onCommit(selection)}
       onQuickChoice={(index) => {
-        if (selection.profile || modelOverride(selection.model)) return;
+        // The shortcut is the same catalog browse as the rail, never a launch.
         const native = options.filter((option) => option.profile === null)[index];
-        if (native) {
-          onChange(native, "instance");
-          onCommit(native);
-        }
+        if (native) browse(native);
       }}
       onClose={onClose}
     />

@@ -148,7 +148,14 @@ async function start(
         (thinking === undefined || thinking.level === undefined) &&
         (thinking === undefined ||
           (thinking.model.id === expected.id && thinking.model.provider === expected.provider));
-      if (!launchMatches && !conversationMatches) {
+      // Antigravity and a configured ACP agent choose the model on the session, not on the launch
+      // command, so any catalog row offered for that instance is a valid request to carry.
+      const sessionConfigMatches =
+        (kind === "antigravity" || kind === "acp") &&
+        stored.view === "chat" &&
+        (thinking === undefined ||
+          (thinking.model.id === expected.id && thinking.model.provider === expected.provider));
+      if (!launchMatches && !conversationMatches && !sessionConfigMatches) {
         throw new LaunchSpawnError(kind, "This launch cannot confirm the selected model.");
       }
       stored.launch = {
@@ -186,11 +193,26 @@ async function start(
             kind,
             "This launch cannot apply the selected model and thinking level.",
           );
+      } else if (kind === "antigravity" || kind === "acp") {
+        if (
+          stored.view !== "chat" ||
+          thinking.level === undefined ||
+          thinking.variant !== undefined ||
+          thinking.model.id !== expected?.id
+        )
+          throw new LaunchSpawnError(
+            kind,
+            "This launch cannot apply the selected model and thinking level.",
+          );
       } else {
         throw new LaunchSpawnError(kind, "This agent cannot select a level before launch.");
       }
     }
-    if (kind === "claude" && thinking?.level !== undefined && thinking.remembered !== true) {
+    if (
+      (kind === "claude" || kind === "antigravity" || kind === "acp") &&
+      thinking?.level !== undefined &&
+      thinking.remembered !== true
+    ) {
       // A ready catalog is the pre-spawn refusal. A failed discovery is not evidence that the
       // level is gone, so it must not block an otherwise valid configured launch; the live
       // driver revalidates before the first prompt.

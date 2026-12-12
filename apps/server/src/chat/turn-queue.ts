@@ -485,30 +485,42 @@ export class TurnQueue {
     void this.#serialize(control.sessionId, control.driver, async () => {
       await this.#recoverIdle(control);
       if (
-        !control.resumed &&
         control.expectedModel !== undefined &&
         control.selection === null &&
         !sameModelRef(control.driver.state.model, control.expectedModel)
       ) {
-        control.initialPending = false;
-        control.selection = { model: control.expectedModel, level: null };
-        this.#choices.setSelection(sessionId, control.selection);
-        this.#publish(control);
-        if (text !== null) {
-          const entry = this.#createEntry(control, text, {
-            id: initialId(sessionId),
-            first: true,
-          });
-          this.#setQueueStatus(control, entry.id, "undelivered");
-          this.#surfaceQueued(control, entry.id, "the selected model was not confirmed");
+        // An ACP session applies its model through `session/set_config_option`, so a launch that
+        // named one is a real selection to apply before the first prompt rather than a mismatch
+        // to refuse. A resume re-applies it too, so a stop before the first prompt cannot fall
+        // back to the native default. Other agents name the model on their launch flag.
+        if (control.scope.kind === "antigravity" || control.scope.kind === "acp") {
+          control.selection = { model: control.expectedModel, level: null };
+          this.#choices.setSelection(sessionId, control.selection);
+          this.#publish(control);
+        } else if (control.resumed) {
+          // A resumed native launch keeps its own conversation; only the ACP session-config
+          // path has a live model write to apply here.
         } else {
-          this.#surfaceError(
-            control,
-            "chat:initial-model",
-            "The selected model was not confirmed. Choose a model and thinking level before sending.",
-          );
+          control.initialPending = false;
+          control.selection = { model: control.expectedModel, level: null };
+          this.#choices.setSelection(sessionId, control.selection);
+          this.#publish(control);
+          if (text !== null) {
+            const entry = this.#createEntry(control, text, {
+              id: initialId(sessionId),
+              first: true,
+            });
+            this.#setQueueStatus(control, entry.id, "undelivered");
+            this.#surfaceQueued(control, entry.id, "the selected model was not confirmed");
+          } else {
+            this.#surfaceError(
+              control,
+              "chat:initial-model",
+              "The selected model was not confirmed. Choose a model and thinking level before sending.",
+            );
+          }
+          return;
         }
-        return;
       }
       this.#selections.restoreInitialLevel(control);
       control.initialPending = false;

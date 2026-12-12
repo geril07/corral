@@ -26,11 +26,13 @@ async function openDraft(projectName: string) {
 
 async function pickAgent(name: string) {
   await picker(/^Agent /).click();
-  await page
-    .getByRole("dialog", { name: "Agent and model" })
-    .getByRole("radio", { name, exact: true })
-    .click();
-  await userEvent.keyboard("{Escape}");
+  const dialog = page.getByRole("dialog", { name: "Agent and model" });
+  await dialog.getByRole("radio", { name, exact: true }).click();
+  // The rail only filters the catalog; the center column commits the choice.
+  const model = dialog.getByRole("option").first();
+  await expect.element(model).toBeVisible();
+  await model.click();
+  await expect.element(dialog).not.toBeInTheDocument();
 }
 
 test("a prompt typed into the composer creates the task and its agent works on it", async () => {
@@ -125,35 +127,16 @@ test("a new Claude task offers its discovered model and effort before the first 
   expect(client.sessions.getSnapshot().sessions).toHaveLength(sessionsBefore);
 });
 
-test("a new Codex task is terminal only and keeps its selected model on the launch", async () => {
+test("the structured chat picker excludes a terminal-only agent", async () => {
   const { client, project } = await appWithProject(newClient());
   await vi.waitFor(() => expect(client.chatCapabilities.getSnapshot().loaded).toBe(true));
   await openDraft(project.name);
   await picker(/^Agent /).click();
   const models = page.getByRole("dialog", { name: "Agent and model" });
-  await models.getByRole("radio", { name: "codex", exact: true }).click();
-  await vi.waitFor(() => expect(models.element().textContent).toContain("Stub Two"));
-  await expect.element(models).toMatchTextContent("Terminal only");
-  await models.getByRole("option", { name: /Stub Two/ }).click();
-  await expect.element(models).not.toBeInTheDocument();
-
-  await promptField().fill("First Codex selection");
-  await userEvent.keyboard("{Enter}");
-  // No chat lane: the task's primary session is the plain CLI with the prompt as its first turn.
-  await expect.element(page.getByRole("log", { name: "Chat transcript" })).not.toBeInTheDocument();
-
-  const task = await vi.waitFor(() => {
-    const found = client.tasks
-      .getSnapshot()
-      .tasks.find((entry) => entry.title === "First Codex selection");
-    if (found === undefined) throw new Error("the task is not in the list yet");
-    return found;
-  });
-  const session = client.sessions
-    .getSnapshot()
-    .sessions.find((entry) => entry.id === task.primarySessionId);
-  expect(session).toMatchObject({ kind: "codex", view: "terminal" });
-  expect(session?.launch).toMatchObject({ model: "stub-two" });
+  await expect.element(models.getByRole("radio", { name: "pi", exact: true })).toBeVisible();
+  // Codex runs only in the terminal; its separate creation surface owns that choice.
+  expect(models.getByRole("radio", { name: "codex", exact: true }).elements()).toHaveLength(0);
+  expect(models.getByText("Terminal only").elements()).toHaveLength(0);
 });
 
 test("each project's own defaults prefill the composer and name the agent the task starts", async () => {
@@ -201,7 +184,6 @@ test("a project's chat view default opens the new task as chat", async () => {
   );
 
   await openDraft(project.name);
-  await pickAgent("codex");
   await pickAgent("pi");
 
   await userEvent.click(promptField());
@@ -236,11 +218,20 @@ test("a disabled agent disappears from the pickers and the task starts one still
   await vi.waitFor(() => expect(client.chatCapabilities.getSnapshot().loaded).toBe(true));
 
   await openDraft(project.name);
-  // The default falls to the first agent still offered; claude is not in the list at all.
-  await expect.element(picker(/^Agent /)).toHaveAccessibleName("Agent codex");
   await userEvent.click(picker(/^Agent /));
+  // The disabled agent is not in the rail at all.
   await expect.element(page.getByRole("radio", { name: /^claude/ })).not.toBeInTheDocument();
-  await userEvent.keyboard("{Escape}");
+  // A PTY-only default is refused in place; pick an enabled structured-chat agent explicitly.
+  await page
+    .getByRole("dialog", { name: "Agent and model" })
+    .getByRole("radio", {
+      name: "pi",
+      exact: true,
+    })
+    .click();
+  const model = page.getByRole("dialog", { name: "Agent and model" }).getByRole("option").first();
+  await expect.element(model).toBeVisible();
+  await model.click();
   await userEvent.click(promptField());
   await userEvent.keyboard("Enabled agent only{Enter}");
   await expect.element(card("Enabled agent only")).toHaveAttribute("aria-current", "true");
@@ -248,8 +239,8 @@ test("a disabled agent disappears from the pickers and the task starts one still
   await vi.waitFor(async () => {
     const fresh = (await agentLaunches())
       .slice(before)
-      .filter((launch) => !(launch.agent === "codex" && launch.argv.join(" ") === "app-server"));
-    expect(fresh.map((launch) => launch.agent)).toEqual(["codex"]);
+      .filter((launch) => launch.env["CORRAL_SESSION_ID"] !== undefined);
+    expect(fresh.map((launch) => launch.agent)).toEqual(["pi"]);
   });
 
   await writeConfig(null);
@@ -302,11 +293,181 @@ test("a configured local ACP agent is offered by its label in the agent picker",
   const radio = models.getByRole("radio", { name: "My ACP Agent", exact: true });
   await expect.element(radio).toBeVisible();
   await radio.click();
-  await userEvent.keyboard("{Escape}");
+  // The ACP catalog may not enumerate models; its explicit native launch is a center row.
+  const nativeChoice = models.getByRole("option", { name: /^Configured default/ });
+  await expect.element(nativeChoice).toBeVisible();
+  await nativeChoice.click();
+  await expect.element(models).not.toBeInTheDocument();
   await expect.element(picker(/^Agent My ACP Agent/)).toBeVisible();
 
   await writeConfig(null);
   await vi.waitFor(() =>
     expect(client.config.getSnapshot().config.acpAgents["my-acp"]).toBeUndefined(),
   );
+});
+
+test("the rail, arrows and 1-9 only browse the catalog; the draft changes on a model commit", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await openDraft(project.name);
+  const label = () => composer().getByRole("button", { name: /^Agent / });
+  const initial = label().element().textContent;
+  await picker(/^Agent /).click();
+  const dialog = page.getByRole("dialog", { name: "Agent and model" });
+  const claude = dialog.getByRole("radio", { name: "claude", exact: true });
+  await expect.element(claude).toBeVisible();
+  await claude.click();
+  await userEvent.keyboard("{ArrowDown}{ArrowUp}");
+  claude.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("Space");
+  expect(dialog.getByRole("radio", { name: "claude", exact: true })).toBeChecked();
+  expect(dialog.getByRole("radio", { name: "pi", exact: true })).not.toBeChecked();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+  // Dismissal discarded only the browse; the committed draft is exactly what it was.
+  expect(label().element().textContent).toBe(initial);
+  expect(client.tasks.getSnapshot().tasks).toEqual([]);
+
+  // The numeric shortcut is a browse too, not a commit.
+  await picker(/^Agent /).click();
+  const reopened = page.getByRole("dialog", { name: "Agent and model" });
+  reopened
+    .getByRole("radiogroup")
+    .element()
+    .dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }));
+  await expect
+    .element(reopened.getByRole("radio", { name: "opencode", exact: true }))
+    .toBeChecked();
+  await userEvent.keyboard("{Escape}");
+  expect(label().element().textContent).toBe(initial);
+
+  // A center-column model commits the browsed instance and closes.
+  await picker(/^Agent /).click();
+  const committed = page.getByRole("dialog", { name: "Agent and model" });
+  await committed.getByRole("radio", { name: "claude", exact: true }).click();
+  const model = committed.getByRole("option").first();
+  await expect.element(model).toBeVisible();
+  await model.click();
+  await expect.element(committed).not.toBeInTheDocument();
+  expect(label().element().textContent).toContain("claude");
+});
+
+test("a candidate's thinking option commits its model and level in one action", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await openDraft(project.name);
+  await picker(/^Agent /).click();
+  const dialog = page.getByRole("dialog", { name: "Agent and model" });
+  await dialog.getByRole("radio", { name: "pi", exact: true }).click();
+  const candidate = dialog.getByRole("option", { name: /Stub Two/ });
+  await expect.element(candidate).toBeVisible();
+  await candidate.hover();
+  const high = dialog.getByRole("button", { name: /^high/ });
+  await expect.element(high).toBeVisible();
+  // No prior model click: the option is the whole choice.
+  await high.click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect
+    .element(composer().getByRole("button", { name: "Agent pi · stub/stub-2" }))
+    .toBeVisible();
+  await expect.element(composer().getByRole("button", { name: "Reasoning high" })).toBeVisible();
+  expect(client.tasks.getSnapshot().tasks).toEqual([]);
+
+  // The draft must carry the model as its launch value, not only as a display label.
+  await promptField().fill("Candidate option launch");
+  await userEvent.keyboard("{Enter}");
+  const task = await vi.waitFor(() => {
+    const found = client.tasks
+      .getSnapshot()
+      .tasks.find((entry) => entry.prompt === "Candidate option launch");
+    if (found === undefined) throw new Error("the task is not in the store yet");
+    return found;
+  });
+  const session = client.sessions
+    .getSnapshot()
+    .sessions.find((candidate) => candidate.id === task.primarySessionId);
+  expect(session?.launch).toMatchObject({ model: "stub/stub-2" });
+});
+
+test("a pinned profile's catalog row is shown once and marked Default", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await writeConfig({
+    profiles: { "pi-work": { name: "pi work", agent: "pi", model: "stub-1" } },
+  });
+  await vi.waitFor(() =>
+    expect(
+      client.config.getSnapshot().profiles.find((each) => each.id === "pi-work"),
+    ).toBeDefined(),
+  );
+  await openDraft(project.name);
+  await picker(/^Agent /).click();
+  const dialog = page.getByRole("dialog", { name: "Agent and model" });
+  await dialog.getByRole("radio", { name: /pi work/ }).click();
+  const configured = dialog.getByRole("option", { name: /^Stub One · stub · Default$/ });
+  await expect.element(configured).toBeVisible();
+  // No second raw-ID row, and the ID is not rendered beside the label.
+  expect(dialog.getByRole("option", { name: /stub-1/ }).elements()).toHaveLength(0);
+  expect(configured.element().textContent).not.toContain("stub-1");
+  expect(dialog.getByRole("option", { name: /^Stub One/ }).elements()).toHaveLength(1);
+  await writeConfig(null);
+});
+
+test("a pinned profile with no catalog row offers it without a Native defaults row", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await writeConfig({
+    profiles: { "pi-work": { name: "pi work", agent: "pi", model: "native-only" } },
+  });
+  await vi.waitFor(() =>
+    expect(
+      client.config.getSnapshot().profiles.find((each) => each.id === "pi-work"),
+    ).toBeDefined(),
+  );
+  await openDraft(project.name);
+  await picker(/^Agent /).click();
+  const dialog = page.getByRole("dialog", { name: "Agent and model" });
+  await dialog.getByRole("radio", { name: /pi work/ }).click();
+  await expect
+    .element(dialog.getByRole("option", { name: /^native-only · Configured default/ }))
+    .toBeVisible();
+  expect(dialog.getByRole("option", { name: /Native defaults/ }).elements()).toHaveLength(0);
+  await writeConfig(null);
+});
+
+test("a pinned profile with a ready-but-empty catalog offers no Native defaults row", async () => {
+  const real = newClient();
+  const catalog = real.connection.api.models.catalog.bind(real.connection.api.models);
+  const api = new Proxy(real.connection.api, {
+    get(target, property, receiver) {
+      if (property !== "models") return Reflect.get(target, property, receiver);
+      const models = Reflect.get(target, property, receiver) as object;
+      return new Proxy(models, {
+        get(modelTarget, modelProperty, modelReceiver) {
+          if (modelProperty !== "catalog") {
+            return Reflect.get(modelTarget, modelProperty, modelReceiver);
+          }
+          return async (input: Parameters<typeof catalog>[0]) =>
+            input.scope.profileId === "pi-work"
+              ? { models: [], status: "ready" as const, fetchedAt: null, message: null }
+              : catalog(input);
+        },
+      });
+    },
+  });
+  const client = { ...real, connection: { ...real.connection, api } };
+  await writeConfig({
+    profiles: { "pi-work": { name: "pi work", agent: "pi", model: "stub-1" } },
+  });
+  const { project } = await appWithProject(client);
+  await vi.waitFor(() =>
+    expect(real.config.getSnapshot().profiles.find((each) => each.id === "pi-work")).toBeDefined(),
+  );
+  await openDraft(project.name);
+  await picker(/^Agent /).click();
+  const dialog = page.getByRole("dialog", { name: "Agent and model" });
+  await dialog.getByRole("radio", { name: /pi work/ }).click();
+  await expect
+    .element(dialog.getByRole("option", { name: /^stub-1 · Configured default/ }))
+    .toBeVisible();
+  // A pinned profile can never reach the Native defaults row, which would launch its own model.
+  expect(dialog.getByRole("option", { name: /Native defaults/ }).elements()).toHaveLength(0);
+  await writeConfig(null);
 });

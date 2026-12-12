@@ -140,6 +140,7 @@ function LiveChat({ client, session }: { client: CorralClient; session: Session 
           launch={session.launch}
           profiles={config.profiles}
           agents={config.config.agents}
+          context={{ taskId: session.taskId }}
           levelsSupported
           anchor={anchor}
           onSetModel={async (model) => {
@@ -343,12 +344,13 @@ test("the configured default row is marked in the real launch picker", async () 
     .click();
   const agentPicker = page.getByRole("dialog", { name: "Agent and model", exact: true });
   const row = agentPicker.getByRole("option", {
-    name: /^Stub One · stub · stub-1 · Default$/,
+    name: /^Stub One · stub · Default$/,
   });
   await expect.element(row).toBeVisible();
   const element = row.element();
   expect(element.querySelector(".model-picker-option-name")).not.toBeNull();
   expect(element.querySelector(".model-picker-option-detail")).toBeNull();
+  expect(element.textContent).not.toContain("stub-1");
   expect(agentPicker.getByText("Configured default").elements()).toHaveLength(0);
 });
 
@@ -374,7 +376,7 @@ test("a refused preferences watch does not leave the launch picker loading forev
   ).toBeNull();
 });
 
-test("the chat picker refuses another agent and keeps its columns stable", async () => {
+test("the chat picker browses another agent without staging a switch", async () => {
   const client = newClient();
   await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
   const repo = await createGitRepo("picker-instance");
@@ -410,7 +412,18 @@ test("the chat picker refuses another agent and keeps its columns stable", async
       .element(dialog.getByRole("radio", { name: /^pi$/ }))
       .toHaveAttribute("aria-checked", "true");
     await other.click();
-    await expect.element(dialog).not.toBeInTheDocument();
+    // Browsing filters the center column; it never stages the opencode target or closes.
+    await expect.element(dialog).toBeVisible();
+    await expect.element(other).toHaveAttribute("aria-checked", "true");
+    await expect
+      .element(dialog.getByRole("radio", { name: /^pi$/ }))
+      .not.toHaveAttribute("aria-checked", "true");
+    expectSamePickerGeometry(before, await settledPickerGeometry());
+    await dialog.getByRole("radio", { name: /^pi$/ }).click();
+    await expect.element(dialog).toBeVisible();
+    await expect
+      .element(dialog.getByRole("radio", { name: /^pi$/ }))
+      .toHaveAttribute("aria-checked", "true");
   } finally {
     await screen.unmount();
   }
@@ -1279,6 +1292,12 @@ async function assertPreviewReturnsFocus(width: number, height: number) {
   await expect.element(previewDialog()).toBeVisible();
   await expect.element(previewDialog().getByRole("option", { name: /Stub One/ })).toBeDisabled();
   await expect.element(previewDialog().getByRole("option", { name: /Stub Two/ })).toBeDisabled();
+  // The preview follows the one-label rule: no id beside the model name.
+  const previewOne = previewDialog()
+    .getByRole("option", { name: /Stub One/ })
+    .element();
+  expect(previewOne.textContent).not.toMatch(/stub-\d/);
+  expect(previewOne.querySelector(".model-picker-option-detail")).toBeNull();
   // The preview is a picker view with no footer copy and no explanatory sentence.
   expect(previewDialog().element().querySelectorAll("p")).toHaveLength(0);
 
@@ -1315,5 +1334,59 @@ test("closing the Models Preview returns the keyboard to its button while Settin
     expect(document.activeElement).toBe(settingsEntry().element());
   } finally {
     await page.viewport(originalViewport.width, originalViewport.height);
+  }
+});
+
+test("existing-chat discovery is scoped to the session's task", async () => {
+  const client = newClient();
+  await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
+  const repo = await createGitRepo("picker-scope");
+  const project = await client.connection.api.projects.add({ path: repo });
+  const task = await client.connection.api.tasks.create({
+    title: "Picker scope",
+    projectId: project.id,
+    workspace: { type: "main-worktree" },
+  });
+  const session = await client.connection.api.sessions.start({
+    taskId: task.id,
+    kind: "pi",
+    view: "chat",
+    size: { cols: 80, rows: 24 },
+  });
+  const recorded: Array<{
+    scope: { kind: string };
+    context: { taskId?: string | undefined };
+  }> = [];
+  const catalog = client.connection.api.models.catalog.bind(client.connection.api.models);
+  const api = new Proxy(client.connection.api, {
+    get(target, property, receiver) {
+      if (property !== "models") return Reflect.get(target, property, receiver);
+      const models = Reflect.get(target, property, receiver) as object;
+      return new Proxy(models, {
+        get(modelTarget, modelProperty, modelReceiver) {
+          if (modelProperty !== "catalog") {
+            return Reflect.get(modelTarget, modelProperty, modelReceiver);
+          }
+          return async (input: Parameters<typeof catalog>[0]) => {
+            recorded.push({ scope: input.scope, context: input.context });
+            return catalog(input);
+          };
+        },
+      });
+    },
+  });
+  const scoped = { ...client, connection: { ...client.connection, api } };
+  const screen = await render(<LiveChat client={scoped} session={session} />);
+  try {
+    await page.getByRole("button", { name: "Model Stub One", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Chat model", exact: true });
+    await expect.element(dialog).toBeVisible();
+    await dialog.getByRole("radio", { name: /^opencode/ }).click();
+    await vi.waitFor(() =>
+      expect(recorded.some((entry) => entry.scope.kind === "opencode")).toBe(true),
+    );
+    expect(recorded.find((entry) => entry.scope.kind === "opencode")?.context.taskId).toBe(task.id);
+  } finally {
+    await screen.unmount();
   }
 });
