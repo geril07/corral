@@ -635,6 +635,33 @@ test("Import session leaves an unsent New task draft intact", async () => {
   await screen.unmount();
 });
 
+test("adding a project from the importer resumes the importer on that project", async () => {
+  const repo = await createGitRepo("import-add-project");
+  const client = newClient();
+  await connected(client);
+  const screen = await renderApp(client);
+  await expect.poll(() => client.projects.getSnapshot().loaded).toBe(true);
+
+  await newTaskButton().click();
+  await projectChoice().getByRole("button", { name: "Import agent session" }).click();
+
+  const addProject = page.getByRole("dialog", { name: "Add project" });
+  await expect.element(addProject).toBeVisible();
+  await addProject.getByRole("combobox").fill(repo);
+  await userEvent.keyboard("{Enter}");
+
+  await expect.element(page.getByRole("dialog", { name: "Import session" })).toBeVisible();
+  const project = await vi.waitFor(() => {
+    const found = client.projects.getSnapshot().projects.find((each) => each.path === repo);
+    if (found === undefined) throw new Error("the added project is not registered yet");
+    return found;
+  });
+  await expect
+    .element(page.getByRole("combobox", { name: "Import project" }))
+    .toHaveTextContent(project.name);
+  await screen.unmount();
+});
+
 test("Import agent session appears once the host connects, not from a read at mount", async () => {
   // Every socket fails until the app has mounted, so the shell's first render cannot see a host.
   // A capability read taken once at mount would reject here and leave import off for good.

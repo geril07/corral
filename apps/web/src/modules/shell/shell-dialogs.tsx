@@ -31,8 +31,9 @@ import { reportFailure } from "./report-failure.ts";
 
 export type ShellDialog =
   | { kind: "search" }
-  | { kind: "import"; opener: HTMLElement | null }
-  | { kind: "addProject" }
+  | { kind: "import"; opener: HTMLElement | null; projectId?: string }
+  /** `resume` continues the flow that needed a project: the import the user asked for. */
+  | { kind: "addProject"; resume?: "import"; opener?: HTMLElement | null }
   | { kind: "chooseProject" }
   | { kind: "rename"; target: RenameTarget }
   | { kind: "remove"; task: Task }
@@ -59,6 +60,8 @@ interface ShellDialogsProps {
   openDraft: (projectId: string | null) => void;
   /** Opens the importer from the New task frame; absent when the host cannot import. */
   onImportSession?: (() => void) | undefined;
+  /** Reopens the importer on the project the user just added, instead of ending the flow. */
+  onImportProject?: ((projectId: string, opener: HTMLElement | null) => void) | undefined;
 }
 
 export function ShellDialogs({
@@ -78,12 +81,16 @@ export function ShellDialogs({
   selectChatHit,
   openDraft,
   onImportSession,
+  onImportProject,
 }: ShellDialogsProps) {
   const client = useCorralClient();
   const { config, profiles, agents: agentAvailability } = useConfig();
   // Whether the open project choice ended in a draft. The picker is replaced by the composer in one
   // commit, so the dialog's final-focus callback reads this ref instead of the render it closed in.
   const pickedProject = useRef(false);
+  // The project registered by this dialog's Add. The dialog closes itself after a successful add,
+  // so the close path is where the import that asked for a project resumes.
+  const addedProject = useRef<string | undefined>(undefined);
   // A search choice hands the keyboard to the new pane; a cancel returns to the shell.
   const searchChosen = useRef(false);
   const removeSucceeded = useRef(false);
@@ -188,7 +195,7 @@ export function ShellDialogs({
         <ImportSessionDialog
           client={client}
           projects={projects}
-          projectId={currentProjectId}
+          projectId={dialog.projectId ?? currentProjectId}
           config={config}
           profiles={profiles}
           agents={config.agents}
@@ -206,9 +213,21 @@ export function ShellDialogs({
         <AddProjectDialog
           onBrowse={browse}
           onAdd={async (path) => {
-            await client.connection.api.projects.add({ path });
+            const project = await client.connection.api.projects.add({ path });
+            addedProject.current = project.id;
           }}
-          onClose={onClose}
+          onClose={() => {
+            const projectId = addedProject.current;
+            if (
+              dialog.resume === "import" &&
+              onImportProject !== undefined &&
+              projectId !== undefined
+            ) {
+              onImportProject(projectId, dialog.opener ?? null);
+              return;
+            }
+            onClose();
+          }}
         />
       );
     case "chooseProject":
