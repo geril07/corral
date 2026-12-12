@@ -158,9 +158,9 @@ export function ChatChoiceDialog({
     state.stagedSwitch == null
       ? null
       : stagedSwitchOf(state.stagedSwitch, { profiles, acpAgents, models: state.models });
-  // The server's durable target wins; the prop is the local optimistic copy only until the
-  // owning stage call settles and the workspace clears it.
-  const effectiveStaged = serverStaged ?? stagedSwitch ?? null;
+  // The prop is the local optimistic copy and outranks a durable target from an earlier stage
+  // call; the workspace clears it when its own stage call settles, so the server value wins then.
+  const effectiveStaged = stagedSwitch ?? serverStaged ?? null;
   const current: LaunchSelection = {
     kind: agent,
     model: launch?.model ?? "",
