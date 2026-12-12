@@ -387,3 +387,47 @@ test("a candidate's thinking option commits its model and level in one action", 
     .sessions.find((candidate) => candidate.id === task.primarySessionId);
   expect(session?.launch).toMatchObject({ model: "stub/stub-2" });
 });
+
+test("a pinned profile's catalog row is shown once and marked Default", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await writeConfig({
+    profiles: { "pi-work": { name: "pi work", agent: "pi", model: "stub-1" } },
+  });
+  await vi.waitFor(() =>
+    expect(
+      client.config.getSnapshot().profiles.find((each) => each.id === "pi-work"),
+    ).toBeDefined(),
+  );
+  await openDraft(project.name);
+  await picker(/^Agent /).click();
+  const dialog = page.getByRole("dialog", { name: "Agent and model" });
+  await dialog.getByRole("radio", { name: /pi work/ }).click();
+  const configured = dialog.getByRole("option", { name: /^Stub One · stub · Default$/ });
+  await expect.element(configured).toBeVisible();
+  // No second raw-ID row, and the ID is not rendered beside the label.
+  expect(dialog.getByRole("option", { name: /stub-1/ }).elements()).toHaveLength(0);
+  expect(configured.element().textContent).not.toContain("stub-1");
+  expect(dialog.getByRole("option", { name: /^Stub One/ }).elements()).toHaveLength(1);
+  await writeConfig(null);
+});
+
+test("a pinned profile with no catalog row offers it without a Native defaults row", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await writeConfig({
+    profiles: { "pi-work": { name: "pi work", agent: "pi", model: "native-only" } },
+  });
+  await vi.waitFor(() =>
+    expect(
+      client.config.getSnapshot().profiles.find((each) => each.id === "pi-work"),
+    ).toBeDefined(),
+  );
+  await openDraft(project.name);
+  await picker(/^Agent /).click();
+  const dialog = page.getByRole("dialog", { name: "Agent and model" });
+  await dialog.getByRole("radio", { name: /pi work/ }).click();
+  await expect
+    .element(dialog.getByRole("option", { name: /^native-only · Configured default/ }))
+    .toBeVisible();
+  expect(dialog.getByRole("option", { name: /Native defaults/ }).elements()).toHaveLength(0);
+  await writeConfig(null);
+});

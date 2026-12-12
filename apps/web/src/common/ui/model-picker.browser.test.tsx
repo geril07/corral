@@ -953,3 +953,30 @@ test("the bottom status strip spans the model column at compact width and larger
     await page.viewport(original.width, original.height);
   }
 });
+
+test("the pending option carries aria-busy while the level column stays busy", async () => {
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={[{ key: "a", name: "Alpha", current: true }]}
+      levels={["low", "high"]}
+      level="low"
+      onLevel={() => {}}
+      pendingLevel="high"
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const high = page.getByRole("button", { name: "high", exact: true });
+  await expect.element(high).toHaveAttribute("aria-busy", "true");
+  expect(high.element().dataset["pending"]).toBe("true");
+  await expect
+    .element(page.getByRole("group", { name: "Thinking levels" }))
+    .toHaveAttribute("aria-busy", "true");
+  await expect
+    .element(page.getByRole("button", { name: "low", exact: true }))
+    .not.toHaveAttribute("aria-busy", "true");
+});
