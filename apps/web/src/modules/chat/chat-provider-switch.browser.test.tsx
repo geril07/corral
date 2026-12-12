@@ -241,31 +241,46 @@ test("an undelivered switch row offers explicit retry with its captured file, no
   await vi.waitFor(() => expect(retried).toEqual(["queued:switch"]));
 });
 
-test("the server staged target outranks a stale local copy and another client's clear wins", async () => {
-  const local: StagedProviderSwitch = {
+test("rapid picks keep the newer optimistic target until it settles, then the server value wins", async () => {
+  const older: StagedProviderSwitch = {
     key: "native:opencode",
-    label: "Local OpenCode",
+    label: "older-model",
     target: {
       kind: "opencode",
       profileId: null,
       profileRevision: null,
-      model: { provider: "openai", id: "local-model" },
+      model: { provider: "openai", id: "older-model" },
       level: null,
     },
   };
-  const serverTarget: ChatSwitchTarget = {
-    kind: "claude",
-    profileId: null,
-    profileRevision: null,
-    model: { provider: null, id: "server-model" },
-    level: null,
+  const newer: StagedProviderSwitch = {
+    key: "native:opencode",
+    label: "newer-model",
+    target: {
+      kind: "opencode",
+      profileId: null,
+      profileRevision: null,
+      model: { provider: "openai", id: "newer-model" },
+      level: null,
+    },
+  };
+  const other: StagedProviderSwitch = {
+    key: "native:opencode",
+    label: "other-client-model",
+    target: {
+      kind: "opencode",
+      profileId: null,
+      profileRevision: null,
+      model: { provider: "openai", id: "other-client-model" },
+      level: null,
+    },
   };
   const { store, pushState } = createControlledStore([], {
     ...IDLE_CHAT,
-    stagedSwitch: serverTarget,
+    stagedSwitch: null,
   });
   let cancelled = 0;
-  const screen = await render(
+  const view = (staged: StagedProviderSwitch | null) => (
     <ChatView
       store={store}
       agent="pi"
@@ -276,42 +291,38 @@ test("the server staged target outranks a stale local copy and another client's 
       onRespond={async () => undefined}
       onChangeModel={() => undefined}
       onChangeReasoning={() => undefined}
-      stagedSwitch={local}
+      stagedSwitch={staged}
       onCancelStagedSwitch={() => {
         cancelled += 1;
       }}
-    />,
+    />
   );
 
   const banner = page.getByRole("status", { name: "Staged provider switch" });
-  await expect.element(banner).toHaveTextContent("Next turn: server-model");
-  await expect.element(banner).not.toHaveTextContent("Local OpenCode");
+  const screen = await render(view(older));
+  await expect.element(banner).toHaveTextContent("Next turn: older-model");
 
-  // Another client clears the durable target; the owning stage call has settled and drops the
-  // local copy, so nothing reappears.
+  // A rapid second pick replaces the first before either stage call settles.
+  await screen.rerender(view(newer));
+  await expect.element(banner).toHaveTextContent("Next turn: newer-model");
+
+  // An older response publishing its durable target must not mask the newer un-settled pick.
+  pushState({ ...IDLE_CHAT, stagedSwitch: older.target });
+  await expect.element(banner).toHaveTextContent("Next turn: newer-model");
+
+  // Once the newer stage call settles, the local copy is dropped and a different value another
+  // client set in the meantime becomes visible.
+  pushState({ ...IDLE_CHAT, stagedSwitch: other.target });
+  await screen.rerender(view(null));
+  await expect.element(banner).toHaveTextContent("Next turn: other-client-model");
+
+  // With no local copy, another client's clear and replacement both converge.
   pushState({ ...IDLE_CHAT, stagedSwitch: null });
-  await screen.rerender(
-    <ChatView
-      store={store}
-      agent="pi"
-      followUp={true}
-      files={NO_FILES}
-      onSend={async () => undefined}
-      onAbort={async () => undefined}
-      onRespond={async () => undefined}
-      onChangeModel={() => undefined}
-      onChangeReasoning={() => undefined}
-      stagedSwitch={null}
-      onCancelStagedSwitch={() => {
-        cancelled += 1;
-      }}
-    />,
-  );
   await expect.element(banner).not.toBeInTheDocument();
+  pushState({ ...IDLE_CHAT, stagedSwitch: newer.target });
+  await expect.element(banner).toHaveTextContent("Next turn: newer-model");
 
   // An explicit local cancel is still delivered without affecting the server value by itself.
-  pushState({ ...IDLE_CHAT, stagedSwitch: serverTarget });
-  await expect.element(banner).toBeVisible();
   (page.getByRole("button", { name: "Cancel provider switch" }).element() as HTMLElement).click();
   await vi.waitFor(() => expect(cancelled).toBe(1));
 });
