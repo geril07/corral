@@ -11,6 +11,7 @@ export const StoredSession = Session.omit({
   terminalId: true,
   status: true,
   launchError: true,
+  pendingFirstTurn: true,
 });
 export type StoredSession = z.infer<typeof StoredSession>;
 

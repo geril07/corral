@@ -9,6 +9,7 @@ import {
   type ChatSessionHandle,
   type StagedProviderSwitch,
 } from "../chat/index.ts";
+import { AgentLaunchPicker, launchSelectionOfTarget, retryTargetOf } from "../sessions/index.ts";
 import { RenameDialog, type RenameTarget } from "../workspace/index.ts";
 import { stageSwitchWithSettle } from "./stage-switch.ts";
 import type { ChatDriverInfo } from "./task-session-surface.tsx";
@@ -22,6 +23,7 @@ const stageRequests = new Map<string, number>();
 export type DialogState =
   | { kind: "chat-model"; session: Session }
   | { kind: "chat-reasoning"; session: Session }
+  | { kind: "first-turn-target"; session: Session }
   | { kind: "chat-rewind"; session: Session; keepUpToSeq: number; epoch: string; prompt: string }
   | { kind: "rename"; target: RenameTarget; origin: DialogOrigin };
 
@@ -179,6 +181,42 @@ export function TaskDialogs({
                   ? () => client.connection.api.chat.refreshModels({ sessionId: dialog.session.id })
                   : undefined
               }
+              onClose={() => setDialog(undefined)}
+            />
+          );
+        })()}
+      {dialog?.kind === "first-turn-target" &&
+        (() => {
+          const live = sessionById.get(dialog.session.id);
+          if (live === undefined || live.pendingFirstTurn == null) return null;
+          const chat = chatFor(live);
+          if (chat === undefined) return null;
+          const excludedKinds = capabilitiesReady
+            ? Object.keys(config.agents).filter(
+                (kind) => !drivers.some((driver) => driver.kind === kind),
+              )
+            : undefined;
+          return (
+            <AgentLaunchPicker
+              title="Agent and model"
+              context={{ taskId: live.taskId }}
+              restoreFocus="dialog"
+              profiles={profiles}
+              agents={config.agents}
+              acpAgents={config.acpAgents}
+              selection={launchSelectionOfTarget(
+                live.pendingFirstTurn.target,
+                profiles,
+                config.acpAgents,
+              )}
+              thinkingEnabled
+              excludedKinds={excludedKinds}
+              onChange={() => undefined}
+              onCommit={(next) => {
+                setDialog(undefined);
+                setFailure(undefined);
+                void chat.retryFirstTurn(retryTargetOf(next)).catch(report);
+              }}
               onClose={() => setDialog(undefined)}
             />
           );

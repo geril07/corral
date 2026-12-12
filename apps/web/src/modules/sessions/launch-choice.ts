@@ -9,7 +9,12 @@ import {
   type ResolvedTaskSettings,
   type TaskView,
 } from "@corral/protocol/config";
-import type { ChatModel, ChatModelRef, ChatVariantChoice } from "@corral/protocol/chat";
+import type {
+  ChatModel,
+  ChatModelRef,
+  ChatTurnChoice,
+  ChatVariantChoice,
+} from "@corral/protocol/chat";
 import { modelKey, modelScopeKey, type ModelScope } from "@corral/protocol/models";
 import { agentDisabled, profileChanged, profileMissing } from "@corral/client/launch-messages";
 import type { AgentKind } from "@corral/protocol/rpc";
@@ -71,6 +76,67 @@ export function modelProblem(kind: AgentKind, text: string): string | undefined 
   return NATIVE_MODEL_ID.test(model)
     ? undefined
     : "Use a native model id (letters, digits and . _ : / @ + - only).";
+}
+
+/**
+ * A retry target as the picker edits it. It keeps the pending turn's agent, profile, ACP entry
+ * and catalog ref, so switching before retry never invents a different launch than the choice
+ * the picker shows.
+ */
+export function launchSelectionOfTarget(
+  target: ChatTurnChoice,
+  profiles: readonly LaunchProfile[],
+  acpAgents: Readonly<Record<string, AcpAgentDefinition>> = {},
+): LaunchSelection {
+  const profile =
+    target.profileId === null
+      ? null
+      : (profiles.find((candidate) => candidate.id === target.profileId) ?? {
+          id: target.profileId,
+          name: target.profileId,
+          revision: target.profileRevision ?? "",
+          model: target.model?.id ?? null,
+          provider: target.model?.provider ?? null,
+        });
+  return {
+    kind: target.kind,
+    profile,
+    acpAgent:
+      target.acpAgentId == null
+        ? null
+        : {
+            id: target.acpAgentId,
+            label: acpAgents[target.acpAgentId]?.label ?? target.acpAgentId,
+          },
+    model: target.model?.id ?? "",
+    expectedModel: target.model ?? undefined,
+    thinking:
+      target.model === null || (target.level === null && target.variant === undefined)
+        ? undefined
+        : {
+            model: target.model,
+            level: target.level ?? undefined,
+            ...(target.variant === undefined ? {} : { variant: target.variant }),
+          },
+  };
+}
+
+/** The retry target for the picker's committed selection. */
+export function retryTargetOf(selection: LaunchSelection): ChatTurnChoice {
+  const model =
+    selection.expectedModel ??
+    (selection.model.trim() === ""
+      ? null
+      : { provider: selection.profile?.provider ?? null, id: selection.model.trim() });
+  return {
+    kind: selection.kind,
+    profileId: selection.profile?.id ?? null,
+    profileRevision: selection.profile?.revision ?? null,
+    ...(selection.acpAgent == null ? {} : { acpAgentId: selection.acpAgent.id }),
+    model,
+    level: selection.thinking?.level ?? null,
+    ...(selection.thinking?.variant === undefined ? {} : { variant: selection.thinking.variant }),
+  };
 }
 
 export function launchKey(selection: LaunchSelection): string {

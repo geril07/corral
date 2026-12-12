@@ -10,6 +10,8 @@ export {
   defaultLaunch,
   launchOptions,
   launchChoice,
+  launchSelectionOfTarget,
+  retryTargetOf,
   launchKey,
   launchScope,
   catalogLaunchModel,

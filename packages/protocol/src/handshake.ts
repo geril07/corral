@@ -23,8 +23,10 @@ import { z } from "zod";
  * on staged targets and queued messages; an older server has no stage procedure.
  * 42 adds `attachmentIds` on `tasks.create` and the staged upload query: an older server's strict
  * create input rejects the field.
+ * 43 adds `chat.retryFirstTurn` and the pending first turn on sessions: an older server has no
+ * retry procedure.
  */
-export const PROTOCOL_VERSION = 42;
+export const PROTOCOL_VERSION = 43;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

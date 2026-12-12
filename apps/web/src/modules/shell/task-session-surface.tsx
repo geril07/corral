@@ -46,6 +46,10 @@ export interface TaskSessionSurfaceProps {
   stagedProfiles: readonly LaunchProfile[];
   stagedAcpAgents: Readonly<Record<string, AcpAgentDefinition>>;
   onCancelStagedSwitch: () => void;
+  /** Sends a kept first turn once; the workspace reports a refusal beside the pane. */
+  onRetryFirstTurn?: (() => void) | undefined;
+  /** Opens the launch picker for a kept first turn so the retry can run on another target. */
+  onChangeFirstTurnTarget?: (() => void) | undefined;
   /** Showing the TUI's own conversation instead of the terminal: a presentation choice. */
   terminalChat: boolean;
   submissionActions: ComponentProps<typeof TerminalChatView>["submissionActions"];
@@ -91,6 +95,8 @@ export function TaskSessionSurface({
   stagedProfiles,
   stagedAcpAgents,
   onCancelStagedSwitch,
+  onRetryFirstTurn,
+  onChangeFirstTurnTarget,
   terminalChat,
   submissionActions,
   terminal,
@@ -153,10 +159,28 @@ export function TaskSessionSurface({
               {stoppedState.badge}
             </span>
           )}
-          {stoppedState.action !== undefined && (
-            <Button type="button" variant="outline" size="sm" onClick={onRestart}>
-              {stoppedState.action}
-            </Button>
+          {session.pendingFirstTurn != null ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onRetryFirstTurn ?? (() => void chat.retryFirstTurn())}
+              >
+                Retry first message
+              </Button>
+              {onChangeFirstTurnTarget !== undefined && (
+                <Button type="button" variant="ghost" size="sm" onClick={onChangeFirstTurnTarget}>
+                  Change target
+                </Button>
+              )}
+            </>
+          ) : (
+            stoppedState.action !== undefined && (
+              <Button type="button" variant="outline" size="sm" onClick={onRestart}>
+                {stoppedState.action}
+              </Button>
+            )
           )}
         </div>
       );

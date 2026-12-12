@@ -20,6 +20,7 @@ import type { ProviderSwitchResult } from "../chat/turn-queue.ts";
 import type { TerminalChatTarget } from "../chat/terminal-chat.ts";
 import { forkChat, rewindChat } from "./chat-branch-coordinator.ts";
 import { chatSubject, launchChat, promptSubject } from "./chat-launch.ts";
+import { retryFirstTurnChat } from "./chat-first-turn-coordinator.ts";
 import {
   executeQueuedProviderSwitch,
   retryChatProviderSwitch,
@@ -414,6 +415,11 @@ export class SessionService {
   /** Retries the most recent failed provider-switch cutover without duplicating the handoff block. */
   retryChatProviderSwitch(sessionId: string): Promise<string> {
     return this.#runtime.queue.run(() => retryChatProviderSwitch(this.#runtime, sessionId));
+  }
+
+  /** Sends a persisted first turn once, optionally on an edited or switched target. */
+  retryFirstTurn(sessionId: string, target?: ChatSwitchTarget): Promise<void> {
+    return this.#runtime.queue.run(() => retryFirstTurnChat(this.#runtime, sessionId, target));
   }
 
   /** Copies a conversation into a new task on the same workspace; the source is untouched. */

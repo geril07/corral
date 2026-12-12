@@ -49,6 +49,8 @@ export interface ChatSessionHandle {
   attachments: ChatAttachmentApi;
   /** Retries a failed provider-switch cutover without duplicating the handoff wrapper. */
   retrySwitch: () => Promise<void>;
+  /** Sends the first turn a definite pre-dispatch failure kept, on the same or a new target. */
+  retryFirstTurn: (target?: ChatSwitchTarget) => Promise<void>;
   /** The child conversation whose timeline replaces the main one, if any. */
   subagentId: string | null;
   subagentStore: ChatStore | undefined;
@@ -259,6 +261,17 @@ export function useChatSession(
     await client.connection.api.chat.retrySwitch({ sessionId });
     refresh();
   }, [client, refresh, sessionId]);
+  const retryFirstTurn = useCallback(
+    async (target?: ChatSwitchTarget) => {
+      if (sessionId === undefined) return;
+      await client.connection.api.chat.retryFirstTurn({
+        sessionId,
+        ...(target === undefined ? {} : { target }),
+      });
+      refresh();
+    },
+    [client, refresh, sessionId],
+  );
   const fork = useCallback(
     async (upToSeq: number, epoch: string, title?: string) => {
       if (sessionId === undefined) throw new Error("no chat session");
@@ -297,6 +310,7 @@ export function useChatSession(
         switchProvider,
         attachments,
         retrySwitch,
+        retryFirstTurn,
         subagentId,
         subagentStore,
         openSubagent: setSubagentId,

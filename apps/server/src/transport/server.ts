@@ -49,6 +49,7 @@ import type { ChatDriverRegistry, ChatTimeouts } from "../chat/chat-driver.ts";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
 import { SqliteChatChoices } from "../chat/sqlite-chat-choices.ts";
 import { SqliteChatRunStore } from "../chat/chat-runs.ts";
+import { SqlitePendingFirstTurnStore } from "../chat/pending-first-turns.ts";
 import { SqliteChatSubagentRunStore } from "../chat/subagent-runs.ts";
 import { SqliteChatTimelineStore } from "../chat/chat-timeline-store.ts";
 import { ChangesService } from "../changes/changes-service.ts";
@@ -363,6 +364,7 @@ export function startServer(options: {
     secrets,
     home,
     modelCatalog,
+    pendingFirstTurns: new SqlitePendingFirstTurnStore(database),
     // Defined below, once there is a TaskService to notify; called only after startup.
     taskEvents: {
       primarySessionRemoved: () => tasks.primarySessionRemoved(),

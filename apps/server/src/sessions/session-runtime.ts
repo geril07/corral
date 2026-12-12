@@ -23,6 +23,10 @@ import type { DelegationManager } from "../chat/delegation-manager.ts";
 import type { OpenCodeServerAddress, OpenCodeServers } from "../chat/opencode-server.ts";
 import type { OpenCodeTerminalActivity } from "../chat/opencode-terminal-activity.ts";
 import type { OpenCodeTuiIdentity } from "../chat/opencode-tui-identity.ts";
+import {
+  MemoryPendingFirstTurnStore,
+  type PendingFirstTurnStore,
+} from "../chat/pending-first-turns.ts";
 import { ChangeFeed } from "../changes/change-feed.ts";
 import type { ConfigWatcher } from "../config/config-watcher.ts";
 import type { AgentToolSessions } from "../mcp/session-tools.ts";
@@ -165,6 +169,8 @@ export interface SessionRuntimeOptions {
   tools?: Pick<AgentToolSessions, "begin" | "revoke" | "revokeAll">;
   /** Corral-managed subagent orchestrator for cascade stop, status aggregation, and cleanup. */
   delegation?: DelegationManager;
+  /** The first turns a chat launch definitely did not dispatch; defaults to memory. */
+  pendingFirstTurns?: PendingFirstTurnStore;
 }
 
 /**
@@ -191,6 +197,7 @@ export class SessionRuntime {
   readonly home: string;
   readonly modelCatalog: Pick<ModelCatalogService, "catalog"> | undefined;
   readonly taskEvents: SessionTasks;
+  readonly pendingFirstTurns: PendingFirstTurnStore;
   readonly live = new Map<string, Live>();
   // Kept after the process is gone: a `done` or `error` outlives it. Not persisted.
   readonly statuses = new Map<string, AgentStatus>();
@@ -233,6 +240,7 @@ export class SessionRuntime {
     this.tools = options.tools;
     this.delegation = options.delegation;
     this.modelCatalog = options.modelCatalog;
+    this.pendingFirstTurns = options.pendingFirstTurns ?? new MemoryPendingFirstTurnStore();
   }
 
   stored(id: string): StoredSession {
@@ -279,6 +287,7 @@ export class SessionRuntime {
       terminalId: live?.terminalId ?? null,
       status: this.effectiveStatus(stored.id),
       launchError: this.launchErrors.get(stored.id) ?? null,
+      pendingFirstTurn: this.pendingFirstTurns.get(stored.id),
     };
   }
 
