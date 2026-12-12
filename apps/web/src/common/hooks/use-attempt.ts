@@ -1,17 +1,42 @@
-import { useState } from "react";
+import { describeError } from "@corral/client/rpc-errors";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
-/** Runs a submit action, tracking whether it is under way and what it failed with. */
+type Attempt = { status: "idle" | "pending" } | { status: "error"; error: unknown };
+
 export function useAttempt() {
-  const [state, setState] = useState<{ pending: boolean; error?: unknown }>({ pending: false });
-
-  const run = async (work: () => Promise<void>) => {
-    setState({ pending: true });
+  const [state, setState] = useState<Attempt>({ status: "idle" });
+  const mounted = useRef(false);
+  const running = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const run = useCallback(async (work: () => Promise<void>) => {
+    if (!mounted.current || running.current) return;
+    running.current = true;
+    setState({ status: "pending" });
     try {
       await work();
-      setState({ pending: false });
+      if (mounted.current) setState({ status: "idle" });
     } catch (error) {
-      setState({ pending: false, error });
+      if (mounted.current) setState({ status: "error", error });
+    } finally {
+      running.current = false;
     }
+  }, []);
+  const reset = useCallback(() => {
+    if (mounted.current && !running.current) setState({ status: "idle" });
+  }, []);
+  const failed = state.status === "error";
+  return {
+    status: state.status,
+    pending: state.status === "pending",
+    failed,
+    error: failed ? state.error : undefined,
+    message: failed ? describeError(state.error) : undefined,
+    run,
+    reset,
   };
-  return { pending: state.pending, error: state.error, failed: "error" in state, run };
 }

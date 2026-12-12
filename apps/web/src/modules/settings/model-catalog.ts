@@ -3,11 +3,12 @@ import {
   defaultModelPolicy,
   modelScopeKey,
   type ModelCatalog,
-  ModelCatalogInput,
+  type ModelCatalogInput,
   type ModelScope,
 } from "@corral/protocol/models";
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { useCorralClient } from "../connection/index.ts";
+import { useRef, useSyncExternalStore } from "react";
+import { useRpcQuery } from "../../common/hooks/use-rpc-query.ts";
+import { useConnection, useCorralClient } from "../connection/index.ts";
 
 const DEFAULT_POLICY = defaultModelPolicy();
 export interface KnownModelCatalog {
@@ -45,17 +46,9 @@ export function useModelCatalog(
   known?: KnownModelCatalog,
 ) {
   const client = useCorralClient();
-  const connection = useSyncExternalStore(
-    client.connection.state.subscribe,
-    client.connection.state.getSnapshot,
-  );
+  const connection = useConnection();
   const key = JSON.stringify(input);
-  const [refresh, setRefresh] = useState(0);
-  const [result, setResult] = useState<{
-    key: string;
-    catalog: ModelCatalog;
-    refreshing: boolean;
-  }>();
+  const refresh = useRef(false);
   const currentKnown =
     known &&
     modelScopeKey(known.scope) === modelScopeKey(input.scope) &&
@@ -64,41 +57,20 @@ export function useModelCatalog(
     known.profileRevision === input.expectedProfileRevision
       ? known
       : undefined;
-  useEffect(() => {
-    if (!active || currentKnown || connection.status !== "connected") return undefined;
-    let live = true;
-    setResult((previous) =>
-      previous?.key === key ? { ...previous, refreshing: true } : undefined,
-    );
-    void client.connection.api.models
-      .catalog({ ...ModelCatalogInput.parse(JSON.parse(key)), refresh: refresh > 0 })
-      .then((catalog) => {
-        if (live) setResult({ key, catalog, refreshing: false });
-      })
-      .catch(() => {
-        if (live)
-          setResult((previous) => ({
-            key,
-            refreshing: false,
-            catalog:
-              previous?.key === key && previous.catalog.models.length > 0
-                ? {
-                    ...previous.catalog,
-                    status: "stale",
-                    message: "Could not load models. Showing the previous catalog.",
-                  }
-                : {
-                    models: [],
-                    status: "error",
-                    fetchedAt: null,
-                    message: "Could not load models.",
-                  },
-          }));
-      });
-    return () => {
-      live = false;
-    };
-  }, [client, key, active, currentKnown !== undefined, refresh, connection.status]);
+  const query = useRpcQuery(
+    (signal) =>
+      client.connection.api.models.catalog({ ...input, refresh: refresh.current }, { signal }),
+    key,
+    { enabled: active && !currentKnown },
+  );
+  const previous = query.data;
+  const fallback: ModelCatalog = previous?.models.length
+    ? {
+        ...previous,
+        status: "stale",
+        message: "Could not load models. Showing the previous catalog.",
+      }
+    : { models: [], status: "error", fetchedAt: null, message: "Could not load models." };
   const reported: ModelCatalog | undefined = currentKnown
     ? {
         models: [...currentKnown.models],
@@ -106,14 +78,17 @@ export function useModelCatalog(
         fetchedAt: null,
         message: "Reported by the running chat.",
       }
-    : result?.key === key
-      ? result.catalog
-      : undefined;
+    : query.status === "error"
+      ? fallback
+      : previous;
   return {
     catalog: reported,
     loading: active && !reported,
     disconnected: connection.status !== "connected",
-    refreshing: !currentKnown && result?.key === key && result.refreshing,
-    refresh: () => setRefresh((value) => value + 1),
+    refreshing: query.reloading,
+    refresh: () => {
+      refresh.current = true;
+      query.reload();
+    },
   };
 }

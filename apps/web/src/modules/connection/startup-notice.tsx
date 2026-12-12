@@ -5,7 +5,7 @@ import { isAccessToken, PROTOCOL_VERSION } from "@corral/protocol/handshake";
 import { useEffect, useState, type ComponentProps } from "react";
 import { useNow } from "../../common/hooks/use-now.ts";
 import { Button, ContentLane, FormField, Input, TaskDialog } from "../../common/ui/index.ts";
-import { useCorralClient, useConnection } from "./client-context.tsx";
+import { useCorralClient, useConnection } from "../../common/hooks/client-context.tsx";
 import { isDesktopHost } from "./host.ts";
 
 /** Everything the framed notice can be about. */

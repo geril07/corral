@@ -1,22 +1,15 @@
 import type { ChatModel } from "@corral/protocol/chat";
 import {
-  matchesModel,
   modelKey,
   modelScopeKey,
   modelVisible,
   orderModels,
-  providerDenied,
-  setModelVisible,
-  setProviderVisible,
-  toggleModelFavorite,
   type ModelContext,
-  type ModelPolicy,
   type ModelScope,
 } from "@corral/protocol/models";
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import {
   Button,
-  Checkbox,
   Combobox,
   ComboboxButton,
   ComboboxContent,
@@ -25,10 +18,7 @@ import {
   ComboboxList,
   ComboboxSearch,
   FormError,
-  Input,
-  Icon,
   ModelPicker,
-  useTruncatedText,
 } from "../../common/ui/index.ts";
 import { useCorralClient } from "../connection/index.ts";
 import { useConfig } from "../keymap/index.ts";
@@ -37,16 +27,11 @@ import type { Project } from "@corral/protocol/rpc";
 import { ProjectOption, projectOptionLabel } from "../projects/index.ts";
 // launch-choice is a leaf that imports no settings, so this avoids a settings/index cycle.
 // oxlint-disable-next-line import/no-restricted-imports -- avoids a settings/index cycle
-import { CONFIGURED_DEFAULT, configuredDefaultRow } from "../sessions/launch-choice.ts";
-import { useModelCatalog, useModelPreferences } from "./model-catalog.ts";
+import { configuredDefaultRow } from "../sessions/launch-choice.ts";
+import { useModelCatalog } from "./model-catalog.ts";
 import { modelFooterText } from "./model-footer.ts";
-import {
-  acknowledgeSavedPreferences,
-  adoptWatchedPreferences,
-  initialSavedPreferences,
-  watchedRevisionIsOld,
-  type SavedPreferences,
-} from "./saved-preferences.ts";
+import { useModelPolicyDraft } from "./use-model-policy-draft.ts";
+import { MissingRules, ModelPolicyList } from "./model-policy-list.tsx";
 
 const HOME = "server-home";
 
@@ -75,20 +60,9 @@ export function ModelManagement({
     client.projects.subscribe,
     client.projects.getSnapshot,
   ).projects;
-  const options = [
-    ...AgentKind.options
-      .filter((kind) => kind !== "acp")
-      .map((kind) => ({ scope: { kind, profileId: null }, name: kind })),
-    ...config.profiles.map((profile) => ({
-      scope: { kind: profile.agent, profileId: profile.id },
-      name: profile.name,
-    })),
-  ];
   const [scope, setScope] = useState<ModelScope>(() => ({ kind: "pi", profileId: null }));
   const [context, setContext] = useState<ModelContext>({});
   const [dirty, setDirty] = useState(false);
-  const [switchError, setSwitchError] = useState(false);
-  const option = options.find((o) => modelScopeKey(o.scope) === modelScopeKey(scope));
   const profile = config.profiles.find((p) => p.id === scope.profileId && p.agent === scope.kind);
   const inventory = useModelCatalog(
     { scope, context, ...(profile ? { expectedProfileRevision: profile.revision } : {}) },
@@ -105,6 +79,62 @@ export function ModelManagement({
           inventory.catalog.models,
         )
       : undefined;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <ModelToolbar
+        projects={projects}
+        scope={scope}
+        setScope={setScope}
+        context={context}
+        setContext={setContext}
+        dirty={dirty}
+      />
+      <ModelPolicyEditor
+        key={modelScopeKey(scope)}
+        scope={scope}
+        catalog={inventory.catalog?.models ?? []}
+        status={inventory.catalog?.message ?? (inventory.loading ? "Loading native models…" : "")}
+        loaded={inventory.catalog !== undefined}
+        configuredDefault={configuredDefault}
+        refreshing={inventory.refreshing || inventory.loading}
+        refresh={inventory.refresh}
+        onBusy={onBusy}
+        onDirty={(value) => {
+          setDirty(value);
+          onDirty(value);
+        }}
+      />
+    </div>
+  );
+}
+
+function ModelToolbar({
+  projects,
+  scope,
+  setScope,
+  context,
+  setContext,
+  dirty,
+}: {
+  projects: readonly Project[];
+  scope: ModelScope;
+  setScope: (scope: ModelScope) => void;
+  context: ModelContext;
+  setContext: (context: ModelContext) => void;
+  dirty: boolean;
+}) {
+  const config = useConfig();
+  const options = [
+    ...AgentKind.options
+      .filter((kind) => kind !== "acp")
+      .map((kind) => ({ scope: { kind, profileId: null }, name: kind })),
+    ...config.profiles.map((profile) => ({
+      scope: { kind: profile.agent, profileId: profile.id },
+      name: profile.name,
+    })),
+  ];
+  const [switchError, setSwitchError] = useState(false);
+  const option = options.find((o) => modelScopeKey(o.scope) === modelScopeKey(scope));
   const changeScope = (key: string | null) => {
     if (dirty) {
       setSwitchError(true);
@@ -123,7 +153,7 @@ export function ModelManagement({
     return project ? projectOptionLabel(project) : id;
   };
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
+    <>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
         <Combobox
           items={options.map((o) => modelScopeKey(o.scope))}
@@ -191,95 +221,9 @@ export function ModelManagement({
       {switchError && dirty && (
         <FormError>Save or discard the draft before editing another profile.</FormError>
       )}
-      <ModelPolicyEditor
-        key={modelScopeKey(scope)}
-        scope={scope}
-        catalog={inventory.catalog?.models ?? []}
-        status={inventory.catalog?.message ?? (inventory.loading ? "Loading native models…" : "")}
-        loaded={inventory.catalog !== undefined}
-        configuredDefault={configuredDefault}
-        refreshing={inventory.refreshing || inventory.loading}
-        refresh={inventory.refresh}
-        onBusy={onBusy}
-        onDirty={(value) => {
-          setDirty(value);
-          onDirty(value);
-        }}
-      />
-    </div>
+    </>
   );
 }
-
-function ModelName({ name }: { name: string }) {
-  const { observe, clipped } = useTruncatedText(name);
-  return (
-    <span ref={observe} className="block min-w-0 truncate" title={clipped ? name : undefined}>
-      {name}
-    </span>
-  );
-}
-
-function moveOrder<T>(
-  configured: readonly T[],
-  displayed: readonly T[],
-  value: T,
-  direction: -1 | 1,
-  key: (item: T) => string,
-): T[] {
-  const index = displayed.findIndex((item) => key(item) === key(value));
-  const neighbor = displayed[index + direction];
-  if (index < 0 || neighbor === undefined) return [...configured];
-  const next = [...configured];
-  const keys = new Set(next.map(key));
-  for (const item of displayed) {
-    if (!keys.has(key(item))) {
-      next.push(item);
-      keys.add(key(item));
-    }
-  }
-  const from = next.findIndex((item) => key(item) === key(value));
-  const to = next.findIndex((item) => key(item) === key(neighbor));
-  [next[from], next[to]] = [next[to]!, next[from]!];
-  return next;
-}
-
-function OrderButtons({
-  label,
-  index,
-  count,
-  disabled,
-  onMove,
-}: {
-  label: string;
-  index: number;
-  count: number;
-  disabled: boolean;
-  onMove: (direction: -1 | 1) => void;
-}) {
-  return (
-    <div className="flex shrink-0" role="group" aria-label={`Order ${label}`}>
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        aria-label={`Move ${label} up`}
-        disabled={disabled || index <= 0}
-        onClick={() => onMove(-1)}
-      >
-        <Icon name="up" size="chrome" />
-      </Button>
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        aria-label={`Move ${label} down`}
-        disabled={disabled || index < 0 || index >= count - 1}
-        onClick={() => onMove(1)}
-      >
-        <Icon name="down" size="chrome" />
-      </Button>
-    </div>
-  );
-}
-
 function ModelPolicyEditor({
   scope,
   catalog,
@@ -301,22 +245,18 @@ function ModelPolicyEditor({
   onDirty: (dirty: boolean) => void;
   onBusy: (busy: boolean) => void;
 }) {
-  const client = useCorralClient();
-  const latest = useModelPreferences(scope);
-  const [saved, setSaved] = useState<SavedPreferences>(() =>
-    initialSavedPreferences({ scope, revision: latest.revision, policy: latest.policy }),
-  );
-  const base = saved.current;
-  const [policy, applyPolicy] = useState<ModelPolicy>(base.policy);
-  const setPolicy = (next: ModelPolicy) => {
-    applyPolicy(next);
-    onDirty(JSON.stringify(next) !== JSON.stringify(base.policy));
-  };
-  const [query, setQuery] = useState("");
-  const [provider, setProvider] = useState<string>();
-  const [view, setView] = useState("all");
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string>();
+  const {
+    latest,
+    base,
+    policy,
+    setPolicy,
+    dirty,
+    stale,
+    save: submit,
+    discard,
+    busy,
+    failed,
+  } = useModelPolicyDraft(scope, onDirty, onBusy);
   const [retrying, setRetrying] = useState(false);
   const [retryFrom, setRetryFrom] = useState(latest.failure);
   const [retryFromSnapshot, setRetryFromSnapshot] = useState(latest.snapshot);
@@ -325,30 +265,14 @@ function ModelPolicyEditor({
   const saveButton = useRef<HTMLButtonElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const statusLine = useRef<HTMLSpanElement>(null);
-  const returnFocus = useRef<"status" | "save" | null>(null);
+  const returnFocus = useRef(false);
   const retryFocus = useRef(false);
   const conflictReason = useId();
-  const dirty = JSON.stringify(policy) !== JSON.stringify(base.policy);
-  // A watched snapshot of a revision the acknowledgement replaced is not a conflict, even though
-  // its opaque number differs from the saved one.
-  const stale =
-    dirty && !watchedRevisionIsOld(saved, latest.revision) && latest.revision !== base.revision;
   const hidesConfiguredDefault =
     configuredDefault !== undefined &&
     dirty &&
     modelVisible(base.policy, configuredDefault) &&
     !modelVisible(policy, configuredDefault);
-  if (!dirty) {
-    const next = adoptWatchedPreferences(saved, {
-      scope,
-      revision: latest.revision,
-      policy: latest.policy,
-    });
-    if (next !== saved) {
-      setSaved(next);
-      applyPolicy(next.current.policy);
-    }
-  }
   // A retry settles on a delivered snapshot or a new refusal, never on `loaded` alone: a loaded
   // snapshot outlives the refusal that Retry clears synchronously.
   if (
@@ -357,88 +281,23 @@ function ModelPolicyEditor({
       (latest.failure === undefined && latest.snapshot !== retryFromSnapshot))
   )
     setRetrying(false);
-  const catalogOrder = orderModels({ ...policy, favorites: [] }, catalog);
-  const providerModels = new Map<string | null, ChatModel[]>();
-  const modelIndices = new Map<string, number>();
-  for (const model of catalogOrder) {
-    let group = providerModels.get(model.provider);
-    if (!group) {
-      group = [];
-      providerModels.set(model.provider, group);
-    }
-    modelIndices.set(modelKey(model), group.length);
-    group.push(model);
-  }
-  const favoriteKeys = new Set(policy.favorites.map(modelKey));
-  const favoriteModels = orderModels(policy, catalog).filter((model) =>
-    favoriteKeys.has(modelKey(model)),
-  );
-  const favoriteIndices = new Map(favoriteModels.map((model, index) => [modelKey(model), index]));
-  const providers = [...new Set(catalogOrder.map((model) => model.provider))];
-  const namedProviders = providers.filter((value): value is string => value !== null);
-  const selectedProvider = providers.some((p) => JSON.stringify(p) === provider)
-    ? provider
-    : undefined;
-  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const rows = (view === "favorites" ? orderModels(policy, catalog) : catalogOrder).filter(
-    (m) =>
-      (selectedProvider === undefined || JSON.stringify(m.provider) === selectedProvider) &&
-      terms.every((term) =>
-        (m.name + " " + m.id + " " + (m.provider ?? "")).toLowerCase().includes(term),
-      ) &&
-      (view === "all" ||
-        (view === "visible" && modelVisible(policy, m)) ||
-        (view === "hidden" && !modelVisible(policy, m)) ||
-        (view === "favorites" && policy.favorites.some((f) => modelKey(f) === modelKey(m)))),
-  );
   const visible = orderModels(
     policy,
     catalog.filter((model) => modelVisible(policy, model)),
   );
-  const orderingDisabled = busy || !latest.loaded || terms.length > 0;
-  const missing = (["allow", "deny"] as const).flatMap((action) =>
-    [...new Map(policy[action].map((rule) => [JSON.stringify(rule), rule])).values()]
-      .filter((rule) => !catalog.some((m) => matchesModel(rule, m)))
-      .map((rule) => ({ action, rule })),
-  );
-  const save = async () => {
-    if (busy || !latest.loaded) return;
-    const fromSave = document.activeElement === saveButton.current;
-    setBusy(true);
-    onBusy(true);
-    setFailure(undefined);
-    try {
-      const next = await client.connection.api.models.save({
-        scope,
-        revision: base.revision,
-        policy,
-      });
-      setSaved((current) => acknowledgeSavedPreferences(current, next));
-      applyPolicy(next.policy);
-      onDirty(false);
-      if (fromSave) returnFocus.current = "status";
-    } catch {
-      setFailure(
-        "Could not save. Your draft is intact. If another client changed these preferences, load the latest version before retrying.",
-      );
-      if (fromSave) returnFocus.current = "save";
-    } finally {
-      setBusy(false);
-      onBusy(false);
-    }
+  const save = () => {
+    if (document.activeElement === saveButton.current) returnFocus.current = true;
+    return submit();
   };
   // Disabling Save for the request drops the keyboard to the body, so return it to the outcome
   // (or to Save when the request failed) unless the user moved it while the save was in flight.
   useEffect(() => {
     const target = returnFocus.current;
-    if (!target || (target === "status" && dirty) || (target === "save" && busy)) return;
-    returnFocus.current = null;
+    if (!target || busy) return;
+    returnFocus.current = false;
     if (document.activeElement !== document.body) return;
     const saveTarget = saveButton.current;
-    (target === "status" || !saveTarget || saveTarget.disabled
-      ? statusLine.current
-      : saveTarget
-    )?.focus();
+    (!dirty || !saveTarget || saveTarget.disabled ? statusLine.current : saveTarget)?.focus();
   }, [busy, dirty]);
   const retryPreferences = () => {
     if (retrying) return;
@@ -455,19 +314,6 @@ function ModelPolicyEditor({
     retryFocus.current = false;
     (latest.failure ? retryButton.current : statusLine.current)?.focus();
   }, [retrying, latest.failure]);
-  const discard = () => {
-    // Discard adopts what the watch really shows, through the same owner; a snapshot the last
-    // acknowledgement replaced cannot pull the editor back to an older policy.
-    const next = adoptWatchedPreferences(saved, {
-      scope,
-      revision: latest.revision,
-      policy: latest.policy,
-    });
-    setSaved(next);
-    applyPolicy(next.current.policy);
-    onDirty(false);
-    setFailure(undefined);
-  };
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2" aria-label="Model visibility editor">
       {(latest.failure || retrying) && (
@@ -534,247 +380,25 @@ function ModelPolicyEditor({
           : "New models appear unless their provider or exact ID is excluded."}{" "}
         Exclusions win.
       </p>
-      <div className="flex shrink-0 items-center gap-2">
-        <Input
-          aria-label="Find models"
-          placeholder="Find models, IDs or providers…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <Combobox
-          items={["all", "visible", "hidden", "favorites"]}
-          value={view}
-          onValueChange={(value) => value && setView(value)}
-        >
-          <ComboboxButton aria-label="Model rows">{view}</ComboboxButton>
-          <ComboboxContent>
-            <ComboboxList>
-              {["all", "visible", "hidden", "favorites"].map((v) => (
-                <ComboboxItem key={v} value={v}>
-                  {v}
-                </ComboboxItem>
-              ))}
-            </ComboboxList>
-          </ComboboxContent>
-        </Combobox>
-        <Button size="sm" variant="ghost" disabled={refreshing} onClick={refresh}>
-          Refresh
-        </Button>
-      </div>
-      {status && (
-        <p className="m-0 shrink-0 text-xs text-muted-foreground" role="status">
-          {status}
-        </p>
+      <ModelPolicyList
+        catalog={catalog}
+        loaded={loaded}
+        status={status}
+        configuredDefault={configuredDefault}
+        refreshing={refreshing}
+        refresh={refresh}
+        policy={policy}
+        setPolicy={setPolicy}
+        disabled={busy || !latest.loaded}
+        visibleCount={visible.length}
+      />
+      <MissingRules catalog={catalog} policy={policy} setPolicy={setPolicy} busy={busy} />
+      {failed && (
+        <FormError>
+          Could not save. Your draft is intact. If another client changed these preferences, load
+          the latest version before retrying.
+        </FormError>
       )}
-      <p className="m-0 shrink-0 text-xs text-muted-foreground">
-        Use the arrows to order providers and models. Choose Favorites to order favorites
-        separately. Clear search to change order.
-      </p>
-      <div className="flex min-h-32 flex-1 overflow-hidden rounded-lg border border-border">
-        <nav
-          aria-label="Model providers"
-          className="flex w-52 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border p-1"
-        >
-          <Button
-            size="sm"
-            layout="navigation"
-            variant={selectedProvider === undefined ? "secondary" : "ghost"}
-            onClick={() => setProvider(undefined)}
-          >
-            All providers
-          </Button>
-          {providers.map((p) => {
-            const group = providerModels.get(p) ?? [];
-            const count = group.filter((m) => modelVisible(policy, m)).length;
-            const key = JSON.stringify(p);
-            const denied = providerDenied(policy, p);
-            const wholeProvider =
-              !denied &&
-              (policy.mode === "all" ||
-                policy.allow.some((rule) => rule.type === "provider" && rule.provider === p));
-            return (
-              <div key={key} className="flex min-w-0 items-center gap-1">
-                {p !== null && (
-                  <Checkbox
-                    aria-label={`Show provider ${p} including future models`}
-                    checked={wholeProvider && count === group.length}
-                    indeterminate={!denied && (wholeProvider ? count < group.length : count > 0)}
-                    disabled={busy || !latest.loaded}
-                    onCheckedChange={(value) => setPolicy(setProviderVisible(policy, p, value))}
-                  />
-                )}
-                <Button
-                  size="sm"
-                  layout="tree"
-                  variant={selectedProvider === key ? "secondary" : "ghost"}
-                  onClick={() => setProvider(key)}
-                >
-                  <span className="min-w-0 flex-1">
-                    <ModelName name={p ?? "Ungrouped"} />
-                  </span>
-                  <span className="text-xs">
-                    {count}/{group.length}
-                  </span>
-                </Button>
-                {p !== null && (
-                  <OrderButtons
-                    label={`provider ${p}`}
-                    index={namedProviders.indexOf(p)}
-                    count={namedProviders.length}
-                    disabled={orderingDisabled}
-                    onMove={(direction) =>
-                      setPolicy({
-                        ...policy,
-                        providerOrder: moveOrder(
-                          policy.providerOrder,
-                          namedProviders,
-                          p,
-                          direction,
-                          (value) => value,
-                        ),
-                      })
-                    }
-                  />
-                )}
-              </div>
-            );
-          })}
-        </nav>
-        <div
-          className="min-w-0 flex-1 overflow-y-auto"
-          aria-label="Catalog models"
-          aria-busy={refreshing}
-        >
-          {!loaded ? (
-            <p className="p-3 text-xs text-muted-foreground">Loading is not an empty catalog.</p>
-          ) : rows.length === 0 ? (
-            <div className="p-3 text-xs text-muted-foreground">
-              {query ? (
-                <>
-                  No matches.{" "}
-                  <Button size="sm" variant="ghost" onClick={() => setQuery("")}>
-                    Clear search
-                  </Button>
-                </>
-              ) : catalog.length === 0 ? (
-                "No native inventory is available in this context."
-              ) : visible.length === 0 ? (
-                "All models are hidden by these rules. The empty allowlist is kept."
-              ) : (
-                "No models in this view."
-              )}
-            </div>
-          ) : (
-            rows.map((model) => {
-              const checked = modelVisible(policy, model);
-              const excluded = providerDenied(policy, model.provider);
-              const favorite = policy.favorites.some((f) => modelKey(f) === modelKey(model));
-              const configured =
-                configuredDefault !== undefined && modelKey(configuredDefault) === modelKey(model);
-              const group =
-                view === "favorites" ? favoriteModels : (providerModels.get(model.provider) ?? []);
-              const index = (view === "favorites" ? favoriteIndices : modelIndices).get(
-                modelKey(model),
-              );
-              const orderLabel = `${view === "favorites" ? "favorite" : "model"} ${model.name} · ${model.provider ?? model.id}`;
-              return (
-                <div
-                  key={modelKey(model)}
-                  role="group"
-                  aria-label={`${model.name} · ${model.provider ?? model.id}`}
-                  className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2"
-                >
-                  <Checkbox
-                    aria-label={`Show ${model.name} · ${model.provider ?? model.id}`}
-                    checked={checked}
-                    disabled={busy || !latest.loaded || excluded}
-                    onCheckedChange={(value) => setPolicy(setModelVisible(policy, model, value))}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <ModelName name={model.name} />
-                    <p className="m-0 text-xs text-muted-foreground">
-                      <ModelName
-                        name={`${model.provider ? model.provider + "/" : ""}${model.id}`}
-                      />
-                    </p>
-                    {configured && (
-                      <p className="m-0 text-xs text-muted-foreground">{CONFIGURED_DEFAULT}</p>
-                    )}
-                    {excluded && (
-                      <p className="m-0 text-xs text-muted-foreground">
-                        Excluded by provider; show the provider first.
-                      </p>
-                    )}
-                  </div>
-                  <OrderButtons
-                    label={orderLabel}
-                    index={index ?? -1}
-                    count={group.length}
-                    disabled={orderingDisabled || (view !== "all" && view !== "favorites")}
-                    onMove={(direction) => {
-                      const field = view === "favorites" ? "favorites" : "modelOrder";
-                      setPolicy({
-                        ...policy,
-                        [field]: moveOrder(policy[field], group, model, direction, modelKey),
-                      });
-                    }}
-                  />
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={`Favorite ${model.name} · ${model.provider ?? model.id}`}
-                    aria-pressed={favorite}
-                    disabled={busy || !latest.loaded}
-                    onClick={() => setPolicy(toggleModelFavorite(policy, model))}
-                  >
-                    {favorite ? "★" : "☆"}
-                  </Button>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
-      {missing.length > 0 && (
-        <details className="shrink-0 text-xs text-muted-foreground">
-          <summary>{missing.length} rules outside this inventory (kept)</summary>
-          <div className="max-h-28 overflow-y-auto">
-            {missing.map(({ action, rule }) => (
-              <div
-                key={`${action}:${JSON.stringify(rule)}`}
-                className="flex items-center justify-between gap-2"
-              >
-                <span className="min-w-0 flex-1">
-                  <span>{action === "allow" ? "Allow" : "Exclude"} · </span>
-                  <ModelName
-                    name={
-                      rule.type === "provider"
-                        ? rule.provider + " (provider)"
-                        : (rule.provider ?? "") + "/" + rule.id
-                    }
-                  />
-                </span>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() =>
-                    setPolicy({
-                      ...policy,
-                      [action]: policy[action].filter(
-                        (r) => JSON.stringify(r) !== JSON.stringify(rule),
-                      ),
-                    })
-                  }
-                >
-                  Remove rule
-                </Button>
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-      {failure && <FormError>{failure}</FormError>}
       {stale && (
         <FormError id={conflictReason}>
           Changed in another client. Your draft is kept, but Save is unavailable. Discard loads the
