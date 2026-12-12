@@ -1613,6 +1613,7 @@ export const contract = {
         ...sessionNotFound,
         ...chatUnavailable,
         ...nativeSessionNotFound,
+        IMPORT_SOURCE_READ_FAILED: { data: z.object({ kind: AgentKind, message: z.string() }) },
         ...chatAttachmentUnknown,
         ...chatMessageEmpty,
         CHAT_MODEL_UNSUPPORTED: { data: z.object({ model: ChatModelRef }) },
@@ -1679,6 +1680,7 @@ export const contract = {
         ...chatUnavailable,
         ...chatTurnActive,
         ...nativeSessionNotFound,
+        IMPORT_SOURCE_READ_FAILED: { data: z.object({ kind: AgentKind, message: z.string() }) },
       })
       .input(z.object({ sessionId: SessionId }))
       .output(ChatReloadOutput),

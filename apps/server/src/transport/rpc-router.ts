@@ -489,9 +489,17 @@ function chatError(
     CHAT_ATTACHMENT_UNKNOWN?: (options: { data: { id: string } }) => Error;
     CHAT_MESSAGE_EMPTY?: () => Error;
     NATIVE_SESSION_NOT_FOUND?: (options: { data: { kind: AgentKind } }) => Error;
+    IMPORT_SOURCE_READ_FAILED?: (options: { data: { kind: AgentKind; message: string } }) => Error;
   },
 ): Error | undefined {
-  if (error instanceof NativeSessionNotFoundError)
+  if (error instanceof ImportSourceReadError)
+    return errors.IMPORT_SOURCE_READ_FAILED?.({
+      data: { kind: error.kind, message: error.message },
+    });
+  if (
+    error instanceof NativeSessionNotFoundError ||
+    error instanceof ChatNativeSessionNotFoundError
+  )
     return errors.NATIVE_SESSION_NOT_FOUND?.({ data: { kind: error.kind } });
   if (error instanceof ChatUnavailableError)
     return errors.CHAT_UNAVAILABLE?.({ data: { message: error.message, reason: error.reason } });

@@ -485,8 +485,7 @@ export class AcpDriver implements ChatDriver {
         /not found|unknown session|no session|does not exist/i.test(detail)
       ) {
         this.#fail(
-          new ChatNativeSessionNotFoundError(this.#name === "antigravity" ? "antigravity" : "acp")
-            .message,
+          new ChatNativeSessionNotFoundError(this.#name === "antigravity" ? "antigravity" : "acp"),
         );
         return;
       }
