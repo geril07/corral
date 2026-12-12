@@ -92,6 +92,15 @@ export function StoppedChatNotice({
 }) {
   const state = describeSessionState(session);
   const failure = session.launchError ?? session.pendingFirstTurn?.error ?? null;
+  // A stopped conversation is not a problem to announce: the composer's next message starts it,
+  // and T3 has no separate stopped banner either. Only a failure, a kept first turn, or a
+  // conversation that cannot resume needs a decision here.
+  if (
+    (failure === null || failure === "") &&
+    session.pendingFirstTurn == null &&
+    state.badge === "stopped"
+  )
+    return null;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
       {failure !== null && failure !== "" && (
