@@ -1,5 +1,6 @@
 import type {
   ChatAnswer,
+  ChatModel,
   ChatModelRef,
   ChatModelSelection,
   ChatSessionState,
@@ -113,6 +114,7 @@ export class AcpDriver implements ChatDriver {
   #readyTimer: NodeJS.Timeout | undefined;
   #permissionCounter = 0;
   #deleteSessionSupported = false;
+  #closeSessionSupported = false;
   #closed = false;
   #stopping = false;
   #failureReason: string | undefined;
@@ -298,12 +300,93 @@ export class AcpDriver implements ChatDriver {
   }
 
   /**
-   * Removes the conversation a metadata launch created. Only a discovery run calls this, and only
-   * an agent that advertises `session/delete`; a failed delete must not fail the catalog.
+   * Reads the offered models and each model's dependent thought levels from a metadata session.
+   * ACP reports thought levels for one selected model at a time, so the list is re-read per model;
+   * a level the agent refuses is not offered for that model, which is how a per-model restriction
+   * (for example Carbon rejecting `xhigh`) stays visible without a static table.
+   */
+  async modelCatalog(): Promise<ChatModel[]> {
+    const sessionId = this.#session;
+    const configId = this.#projection.modelConfigId();
+    if (sessionId === null || configId === undefined) return [...this.state.models];
+    const thoughtId = this.#projection.thoughtConfigId();
+    const names = new Map(this.state.models.map((model) => [model.id, model.name]));
+    const values = this.#projection.offeredModels();
+    const originalModel = this.state.model?.id;
+    const originalLevel = this.state.reasoning;
+    const models: ChatModel[] = [];
+    const deadline = Date.now() + this.#request.readyTimeoutMs;
+    for (const value of values) {
+      const model: ChatModel = { provider: null, id: value, name: names.get(value) ?? value };
+      const selected = await this.#client
+        .request(
+          "session/set_config_option",
+          { sessionId, configId, value },
+          Math.max(1, deadline - Date.now()),
+        )
+        .catch(() => undefined);
+      if (isRecord(selected)) this.#projection.loadModelState(selected["configOptions"]);
+      const levels = thoughtId === undefined ? [] : await this.#acceptedLevels(thoughtId, deadline);
+      if (levels !== undefined && levels.length > 0) model.reasoningLevels = levels;
+      models.push(model);
+    }
+    if (originalModel !== undefined)
+      await this.#client
+        .request(
+          "session/set_config_option",
+          { sessionId, configId, value: originalModel },
+          Math.max(1, deadline - Date.now()),
+        )
+        .catch(() => undefined);
+    if (thoughtId !== undefined && originalLevel !== null)
+      await this.#client
+        .request(
+          "session/set_config_option",
+          { sessionId, configId: thoughtId, value: originalLevel },
+          Math.max(1, deadline - Date.now()),
+        )
+        .catch(() => undefined);
+    return models;
+  }
+
+  /** Levels this model accepts; `undefined` when the read was not a refusal and should not trim. */
+  async #acceptedLevels(configId: string, deadline: number): Promise<string[] | undefined> {
+    const sessionId = this.#session;
+    if (sessionId === null) return undefined;
+    const offered = this.#projection.offeredLevels();
+    const accepted: string[] = [];
+    for (const level of offered) {
+      try {
+        await this.#client.request(
+          "session/set_config_option",
+          { sessionId, configId, value: level },
+          Math.max(1, deadline - Date.now()),
+        );
+        accepted.push(level);
+      } catch (error) {
+        // A JSON-RPC refusal is the agent's own per-model restriction. Anything else may be a
+        // transport failure, where an empty result would falsely report every level as gone.
+        if (!(error instanceof AcpRpcError)) return undefined;
+      }
+    }
+    return accepted;
+  }
+
+  /**
+   * Removes the conversation a metadata launch created. `session/close` is the supported cleanup
+   * when the agent advertises it; `session/delete` removes it from `session/list` where offered.
+   * A failed cleanup must not fail the catalog.
    */
   async discardSession(): Promise<void> {
     const sessionId = this.#session;
-    if (!this.#deleteSessionSupported || sessionId === null || this.#closed) return;
+    if (sessionId === null || this.#closed) return;
+    if (this.#closeSessionSupported) {
+      await this.#client
+        .request("session/close", { sessionId }, this.#request.readyTimeoutMs)
+        .catch(() => undefined);
+      return;
+    }
+    if (!this.#deleteSessionSupported) return;
     await this.#client
       .request("session/delete", { sessionId }, this.#request.readyTimeoutMs)
       .catch(() => undefined);
@@ -329,6 +412,11 @@ export class AcpDriver implements ChatDriver {
         isRecord(initialized["agentCapabilities"]) &&
         isRecord(initialized["agentCapabilities"]["sessionCapabilities"]) &&
         isRecord(initialized["agentCapabilities"]["sessionCapabilities"]["delete"]);
+      this.#closeSessionSupported =
+        isRecord(initialized) &&
+        isRecord(initialized["agentCapabilities"]) &&
+        isRecord(initialized["agentCapabilities"]["sessionCapabilities"]) &&
+        isRecord(initialized["agentCapabilities"]["sessionCapabilities"]["close"]);
       const mcpServers = this.#mcpServers();
       const resumedId = this.#request.how === "resume" ? this.#request.agentSessionId : null;
       let firstStart = true;

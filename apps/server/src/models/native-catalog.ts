@@ -93,7 +93,7 @@ export async function readNativeCatalog(
     try {
       driver.start();
       await driver.whenReady();
-      const models = [...driver.state.models];
+      const models = await driver.modelCatalog();
       await driver.discardSession();
       return { models, partial: false };
     } finally {

@@ -1,7 +1,7 @@
 import type { ChatItem, ChatSessionState, ChatStreamMessage } from "@corral/protocol/chat";
 import { ConfigState } from "@corral/protocol/config";
 import { readFile } from "node:fs/promises";
-import { expect, test } from "vite-plus/test";
+import { expect, test, vi } from "vite-plus/test";
 import { useFakeAgents } from "../../test/fake-agents.ts";
 import { addProject } from "../../test/project-fixture.ts";
 import { launchesOf, sessionsOf } from "../../test/session-helpers.ts";
@@ -127,4 +127,76 @@ test("an antigravity chat task launches agy acp, persists its session id and str
   expect((await acpRequests()).filter((entry) => entry.method === "session/delete")).toHaveLength(
     1,
   );
+});
+
+test("discovery closes a metadata session and trims levels the model refuses", async () => {
+  vi.stubEnv("FAKE_ACP_CLOSE_ONLY", "1");
+  vi.stubEnv("FAKE_ACP_PER_MODEL_LEVELS", "1");
+  const { project } = await addProject(server);
+  const api = await server.rpc();
+  const task = await api.tasks.create({
+    projectId: project.id,
+    title: "Discovery close",
+    agent: { kind: "antigravity", view: "chat" },
+    workspace: { type: "main-worktree" },
+  });
+  const catalog = await api.models.catalog({
+    scope: { kind: "antigravity", profileId: null },
+    context: { taskId: task.id },
+  });
+  expect(catalog.status).toBe("ready");
+  expect(catalog.models.map((model) => [model.id, model.reasoningLevels])).toEqual([
+    ["gemini-test-low", ["low", "medium"]],
+    ["gemini-test-high", ["low", "medium", "high"]],
+  ]);
+  const requests = await acpRequests();
+  expect(requests.filter((entry) => entry.method === "session/close")).toHaveLength(1);
+  expect(requests.filter((entry) => entry.method === "session/delete")).toHaveLength(0);
+});
+
+test("an antigravity first turn applies the chosen model and thinking before the prompt", async () => {
+  const { project } = await addProject(server);
+  const api = await server.rpc();
+  const task = await api.tasks.create({
+    projectId: project.id,
+    prompt: "Say hello",
+    agent: {
+      kind: "antigravity",
+      view: "chat",
+      expectedModel: { provider: null, id: "gemini-test-high" },
+      thinking: { model: { provider: null, id: "gemini-test-high" }, level: "high" },
+    },
+    workspace: { type: "main-worktree" },
+  });
+  const session = (await sessionsOf(api)).find(
+    (candidate) => candidate.id === task.primarySessionId,
+  );
+  const updates = await api.chat.watch({ sessionId: session!.id });
+  try {
+    const state = await within(settledAnswer(updates, "reply:Say hello"), "the first turn");
+    expect(state.model).toMatchObject({ id: "gemini-test-high" });
+    expect(state.reasoning).toBe("high");
+  } finally {
+    await updates.return?.();
+  }
+  const requests = await acpRequests();
+  const promptAt = requests.findIndex((entry) => entry.method === "session/prompt");
+  expect(promptAt).toBeGreaterThan(0);
+  const before = requests.slice(0, promptAt);
+  expect(
+    before.some(
+      (entry) =>
+        entry.method === "session/set_config_option" &&
+        entry.params["configId"] === "model" &&
+        entry.params["value"] === "gemini-test-high",
+    ),
+  ).toBe(true);
+  expect(
+    before.some(
+      (entry) =>
+        entry.method === "session/set_config_option" &&
+        entry.params["configId"] === "thought_level" &&
+        entry.params["value"] === "high",
+    ),
+  ).toBe(true);
 });

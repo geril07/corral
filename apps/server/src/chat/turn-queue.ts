@@ -490,25 +490,34 @@ export class TurnQueue {
         control.selection === null &&
         !sameModelRef(control.driver.state.model, control.expectedModel)
       ) {
-        control.initialPending = false;
-        control.selection = { model: control.expectedModel, level: null };
-        this.#choices.setSelection(sessionId, control.selection);
-        this.#publish(control);
-        if (text !== null) {
-          const entry = this.#createEntry(control, text, {
-            id: initialId(sessionId),
-            first: true,
-          });
-          this.#setQueueStatus(control, entry.id, "undelivered");
-          this.#surfaceQueued(control, entry.id, "the selected model was not confirmed");
+        // An ACP session applies its model through `session/set_config_option`, so a launch that
+        // named one is a real selection to apply before the first prompt rather than a mismatch
+        // to refuse. Other agents name the model on their launch flag.
+        if (control.scope.kind === "antigravity" || control.scope.kind === "acp") {
+          control.selection = { model: control.expectedModel, level: null };
+          this.#choices.setSelection(sessionId, control.selection);
+          this.#publish(control);
         } else {
-          this.#surfaceError(
-            control,
-            "chat:initial-model",
-            "The selected model was not confirmed. Choose a model and thinking level before sending.",
-          );
+          control.initialPending = false;
+          control.selection = { model: control.expectedModel, level: null };
+          this.#choices.setSelection(sessionId, control.selection);
+          this.#publish(control);
+          if (text !== null) {
+            const entry = this.#createEntry(control, text, {
+              id: initialId(sessionId),
+              first: true,
+            });
+            this.#setQueueStatus(control, entry.id, "undelivered");
+            this.#surfaceQueued(control, entry.id, "the selected model was not confirmed");
+          } else {
+            this.#surfaceError(
+              control,
+              "chat:initial-model",
+              "The selected model was not confirmed. Choose a model and thinking level before sending.",
+            );
+          }
+          return;
         }
-        return;
       }
       this.#selections.restoreInitialLevel(control);
       control.initialPending = false;
