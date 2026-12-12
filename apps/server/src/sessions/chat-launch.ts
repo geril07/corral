@@ -17,6 +17,8 @@ export interface ChatFrontendLaunch {
   /** The single resume decision `launchFrontend` made, shared with the terminal leg. */
   resume: boolean;
   prompt: string | null;
+  /** Staged ids already claimed to the session; the first turn carries them. */
+  attachmentIds?: readonly string[];
   sensitiveValues: string[];
   explicitRunId?: string | null;
 }
@@ -32,8 +34,18 @@ export async function launchChat(
   runtime: SessionRuntime,
   launch: ChatFrontendLaunch,
 ): Promise<void> {
-  const { stored, kind, spec, env, statusToken, resume, prompt, sensitiveValues, explicitRunId } =
-    launch;
+  const {
+    stored,
+    kind,
+    spec,
+    env,
+    statusToken,
+    resume,
+    prompt,
+    attachmentIds,
+    sensitiveValues,
+    explicitRunId,
+  } = launch;
   const activeRun =
     explicitRunId != null
       ? runtime.chat.runs.get(explicitRunId)
@@ -108,6 +120,7 @@ export async function launchChat(
       // The decision `launchFrontend` already made for this launch, shared with the terminal leg.
       how: resume ? "resume" : "start",
       prompt,
+      ...(attachmentIds === undefined ? {} : { attachments: attachmentIds }),
       ...(server === undefined ? {} : { server }),
       onStatus: (status) => {
         const current = runtime.live.get(stored.id);

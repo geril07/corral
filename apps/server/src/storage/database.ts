@@ -263,6 +263,7 @@ export const MIGRATIONS: readonly Migration[] = [
     addColumn(db, "chat_queue", "attachment_ids", "TEXT");
   },
   /**
+  /**
    * The composer's staged provider target is server-owned state, so a reload or another client
    * sees the same next-message target instead of losing it with a component's local state.
    */
@@ -271,6 +272,36 @@ export const MIGRATIONS: readonly Migration[] = [
      target TEXT NOT NULL,
      updated_at INTEGER NOT NULL
    ) STRICT;`,
+  /**
+   * Uploads for a task that has no session yet. They carry the owner principal and the staging
+   * token the client used, are claimed by the created session, and never store bytes here.
+   */
+  `CREATE TABLE chat_attachment_staging (
+     id TEXT PRIMARY KEY,
+     draft_id TEXT NOT NULL,
+     owner_id TEXT NOT NULL,
+     mime_type TEXT NOT NULL,
+     filename TEXT,
+     byte_size INTEGER NOT NULL,
+     sha256 TEXT NOT NULL,
+     rel_path TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     claimed_session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE
+   ) STRICT;
+   CREATE INDEX chat_attachment_staging_by_draft
+     ON chat_attachment_staging(draft_id);
+   CREATE INDEX chat_attachment_staging_unclaimed
+     ON chat_attachment_staging(created_at) WHERE claimed_session_id IS NULL;`,
+  /**
+   * A create retried after its response was lost returns the task the first attempt recorded
+   * instead of creating a duplicate. The key is derived from its staged attachments.
+   */
+  (db) => {
+    addColumn(db, "tasks", "creation_key", "TEXT");
+    db.exec(
+      "CREATE UNIQUE INDEX tasks_by_creation_key ON tasks(creation_key) WHERE creation_key IS NOT NULL",
+    );
+  },
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */

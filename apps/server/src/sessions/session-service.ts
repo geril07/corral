@@ -82,8 +82,15 @@ export class SessionService {
    * task keeps what the user made and can start it again. Nothing here throws for the launch
    * itself; the caller keeps the task either way.
    */
-  startPrimary(taskId: string, agent: TaskAgent, prompt: string | null): Promise<Session> {
-    return this.#runtime.queue.run(() => startPrimarySession(this.#runtime, taskId, agent, prompt));
+  startPrimary(
+    taskId: string,
+    agent: TaskAgent,
+    prompt: string | null,
+    attachments?: { ownerId: string; ids: readonly string[] },
+  ): Promise<Session> {
+    return this.#runtime.queue.run(() =>
+      startPrimarySession(this.#runtime, taskId, agent, prompt, attachments),
+    );
   }
 
   /** Starts a stopped session again, an agent resumed. */

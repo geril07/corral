@@ -35,6 +35,16 @@ async function pickAgent(name: string) {
   await expect.element(dialog).not.toBeInTheDocument();
 }
 
+function dropFile(file: File) {
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  composer()
+    .element()
+    .dispatchEvent(
+      new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }),
+    );
+}
+
 test("a prompt typed into the composer creates the task and its agent works on it", async () => {
   const { client, project } = await appWithProject(newClient());
   await openDraft(project.name);
@@ -470,4 +480,119 @@ test("a pinned profile with a ready-but-empty catalog offers no Native defaults 
   // A pinned profile can never reach the Native defaults row, which would launch its own model.
   expect(dialog.getByRole("option", { name: /Native defaults/ }).elements()).toHaveLength(0);
   await writeConfig(null);
+});
+
+test("a file alone creates a structured chat task named by the file", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await openDraft(project.name);
+  await pickAgent("pi");
+  await expect.element(composer().getByRole("button", { name: "Attach files" })).toBeEnabled();
+
+  dropFile(new File(["hello"], "notes.txt", { type: "text/plain" }));
+  await expect
+    .element(composer().getByRole("group", { name: "Attached files" }))
+    .toMatchTextContent("notes.txt");
+  await composer().getByRole("button", { name: "Create task" }).click();
+
+  await expect.element(card("notes.txt")).toHaveAttribute("aria-current", "true");
+  const task = client.tasks
+    .getSnapshot()
+    .tasks.find((candidate) => candidate.title === "notes.txt");
+  expect(task).toMatchObject({ title: "notes.txt", titleSource: "seed", prompt: null });
+  expect(task?.primarySessionId).not.toBeNull();
+  const session = client.sessions
+    .getSnapshot()
+    .sessions.find((candidate) => candidate.id === task?.primarySessionId);
+  expect(session).toMatchObject({ kind: "pi", view: "chat" });
+});
+
+test("removing the only attached file leaves the composer without a submittable first turn", async () => {
+  const { project } = await appWithProject(newClient());
+  await openDraft(project.name);
+  await pickAgent("pi");
+  await expect.element(composer().getByRole("button", { name: "Attach files" })).toBeEnabled();
+
+  dropFile(new File(["hello"], "notes.txt", { type: "text/plain" }));
+  await expect.element(composer().getByRole("button", { name: "Create task" })).toBeEnabled();
+  await composer().getByRole("button", { name: "Remove notes.txt" }).click();
+
+  await expect
+    .element(composer().getByRole("group", { name: "Attached files" }))
+    .not.toBeInTheDocument();
+  await expect.element(composer().getByRole("button", { name: "Create task" })).toBeDisabled();
+});
+
+test("the New Task picker and paste paths add attachment chips", async () => {
+  const { project } = await appWithProject(newClient());
+  await openDraft(project.name);
+  await pickAgent("pi");
+  await expect.element(composer().getByRole("button", { name: "Attach files" })).toBeEnabled();
+
+  const form = composer().element();
+  const input = form.querySelector<HTMLInputElement>('input[type="file"]');
+  if (input === null) throw new Error("the attachment input is missing");
+  const picked = new DataTransfer();
+  picked.items.add(new File(["picked"], "picked.txt", { type: "text/plain" }));
+  input.files = picked.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  await expect
+    .element(composer().getByRole("group", { name: "Attached files" }))
+    .toMatchTextContent("picked.txt");
+
+  const pasted = new DataTransfer();
+  pasted.items.add(new File(["pasted"], "pasted.txt", { type: "text/plain" }));
+  promptField()
+    .element()
+    .dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: pasted,
+      }),
+    );
+  await expect
+    .element(composer().getByRole("group", { name: "Attached files" }))
+    .toMatchTextContent("pasted.txt");
+});
+
+test("chips disable Send when the server stops advertising attachment support", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await openDraft(project.name);
+  await pickAgent("pi");
+  await expect.element(composer().getByRole("button", { name: "Attach files" })).toBeEnabled();
+  dropFile(new File(["hello"], "blocked.txt", { type: "text/plain" }));
+  await expect.element(composer().getByRole("button", { name: "Create task" })).toBeEnabled();
+
+  const info = await client.connection.api.server.info();
+  const original = client.connection.api;
+  const withoutFeature = new Proxy(original, {
+    get(target, property, receiver) {
+      if (property !== "server") return Reflect.get(target, property, receiver);
+      const server: object = Reflect.get(target, property, receiver);
+      return new Proxy(server, {
+        get(serverTarget, serverProperty, serverReceiver) {
+          if (serverProperty === "info")
+            return async () => ({
+              ...info,
+              features: info.features.filter((feature) => feature !== "tasks.attachments.v1"),
+            });
+          return Reflect.get(serverTarget, serverProperty, serverReceiver);
+        },
+      });
+    },
+  });
+  Object.defineProperty(client.connection, "api", {
+    value: withoutFeature,
+    configurable: true,
+  });
+  client.forceReconnect();
+  await expect.element(composer().getByRole("button", { name: "Create task" })).toBeDisabled();
+
+  await promptField().fill("must not send attachment ids");
+  await userEvent.keyboard("{Enter}");
+  expect(
+    client.tasks
+      .getSnapshot()
+      .tasks.filter((task) => task.title === "must not send attachment ids"),
+  ).toHaveLength(0);
 });

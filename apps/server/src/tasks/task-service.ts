@@ -40,6 +40,7 @@ import {
   BlankTaskTitleError,
   SettledTaskSnoozeError,
   SnoozeTimeError,
+  TaskAttachmentsUnsupportedError,
   TaskNeedsUserError,
   TaskNotFoundError,
   WorktreeDirtyError,
@@ -112,15 +113,31 @@ export interface TaskSessions {
    * throw: it leaves the session `stopped` with its launch error, so the task keeps it and the
    * user can start it again.
    */
-  startPrimary(taskId: string, agent: TaskAgent, prompt: string | null): Promise<Session>;
+  startPrimary(
+    taskId: string,
+    agent: TaskAgent,
+    prompt: string | null,
+    attachments?: { ownerId: string; ids: readonly string[] },
+  ): Promise<Session>;
   /** Whether this build has a chat driver for the agent, so a configured `chat` view can apply. */
   hasChatDriver(kind: TaskAgent["kind"]): boolean;
+}
+
+/** Staged uploads a create may claim after it writes the task. */
+export interface TaskAttachments {
+  /** Validates ownership whether the upload is still staged or already claimed. */
+  assertOwner(ownerId: string, ids: readonly string[]): void;
+  staged(
+    ownerId: string,
+    ids: readonly string[],
+  ): readonly { filename?: string | null | undefined }[];
 }
 
 export class TaskService implements ProjectTasks {
   readonly #store: TaskStore;
   readonly #projects: ProjectStore;
   readonly #sessions: TaskSessions;
+  readonly #attachments: TaskAttachments | undefined;
   readonly #settings: TaskSettings;
   readonly #naming: NamingSettingsSource;
   readonly #worktree: WorktreeOperations;
@@ -138,6 +155,8 @@ export class TaskService implements ProjectTasks {
     sessions: TaskSessions;
     settings: TaskSettings;
     naming: NamingSettingsSource;
+    /** Staged uploads a create claims; absent refuses `attachmentIds`. */
+    attachments?: TaskAttachments;
     /** Test seam; production runs git. */
     worktree?: Partial<WorktreeOperations>;
     workspaces?: SerialQueue;
@@ -147,6 +166,7 @@ export class TaskService implements ProjectTasks {
     this.#dataDir = options.dataDir;
     this.#projects = options.projects;
     this.#sessions = options.sessions;
+    this.#attachments = options.attachments;
     this.#settings = options.settings;
     this.#naming = options.naming;
     this.#worktree = { ...gitWorktrees, ...options.worktree };
@@ -168,8 +188,8 @@ export class TaskService implements ProjectTasks {
     return this.#changes.watch(() => this.list(), signal);
   }
 
-  create(input: CreateTaskInput): Promise<Task> {
-    return this.#create(input);
+  create(input: CreateTaskInput, ownerId?: string): Promise<Task> {
+    return this.#create(input, ownerId);
   }
 
   setState(id: string, state: Task["state"]): Promise<Task> {
@@ -379,25 +399,56 @@ export class TaskService implements ProjectTasks {
     this.#store.insert(task);
   }
 
-  async #create(input: CreateTaskInput): Promise<Task> {
+  async #create(input: CreateTaskInput, ownerId?: string): Promise<Task> {
     const { workspace } = input;
     // A blank prompt is the same as none; the wire schema trimmed it already.
     const prompt = input.prompt === undefined || input.prompt === "" ? null : input.prompt;
+    const attachmentIds = input.attachmentIds;
+    const attachments =
+      attachmentIds === undefined
+        ? undefined
+        : { ownerId: ownerId ?? "", ids: attachmentIds as readonly string[] };
+    if (attachments !== undefined) {
+      if (this.#attachments === undefined) throw new TaskAttachmentsUnsupportedError();
+      // Ownership is checked before idempotency: a wrong owner must never receive another
+      // principal's recorded task.
+      this.#attachments.assertOwner(attachments.ownerId, attachments.ids);
+      const project = input.projectId === null ? null : this.#project(input.projectId);
+      if (input.agent === undefined || this.#viewFor(project, input.agent) !== "chat")
+        throw new TaskAttachmentsUnsupportedError();
+    }
+    const creationKey =
+      attachmentIds === undefined ? undefined : attachmentCreationKey(attachmentIds);
+    if (creationKey !== undefined) {
+      // A create whose answer was lost may be retried with the same staged files. The first
+      // attempt's task is the answer; the files are already claimed by its session.
+      const existing = this.#store.findByCreationKey(creationKey);
+      if (existing !== undefined) return existing;
+    }
+    const staged =
+      attachments === undefined
+        ? undefined
+        : this.#attachments!.staged(attachments.ownerId, attachments.ids);
+    const firstAttachmentName = staged?.find((record) => record.filename !== null)?.filename;
     // An explicit title and an issue's title are the user's: the first was typed, the second seen
-    // and accepted. Only a prompt-only task gets the seed.
+    // and accepted. Only a prompt-only task gets the seed; a file-only task is named by its file.
     const named = input.title ?? input.source?.title;
-    const title = named ?? (prompt === null ? undefined : seedTitle(prompt));
+    const title =
+      named ?? (prompt !== null ? seedTitle(prompt) : (firstAttachmentName ?? undefined));
     const explicitTerminal = input.agent?.view === "terminal";
     // The contract requires one of the three, or an explicit terminal launch; this guard keeps
     // direct callers honest too.
     if (title === undefined && !explicitTerminal)
       throw new Error(
-        "a title is required unless the task comes from an issue source, a prompt or an explicit terminal launch",
+        "a title is required unless the task comes from an issue source, a prompt, attachments or an explicit terminal launch",
       );
     const titleSource: Task["titleSource"] = named === undefined ? "seed" : "user";
     if (workspace.type === "scratch") {
       if (input.projectId !== null) throw new Error("scratch cannot have a project");
       return this.#mutations.run(async () => {
+        const existing =
+          creationKey === undefined ? undefined : this.#store.findByCreationKey(creationKey);
+        if (existing !== undefined) return existing;
         const allocated = title ?? this.#allocateTitle();
         const id = newId();
         const date = new Date().toISOString().slice(0, 10);
@@ -429,7 +480,7 @@ export class TaskService implements ProjectTasks {
         };
         // Even an uncommitted failed create leaves the directory intact: files may have appeared
         // there between creation and failure, and are never ours to destroy.
-        return this.#record(task, input.agent);
+        return this.#record(task, input.agent, attachments, creationKey);
       });
     }
     if (input.projectId === null) throw new Error("project workspace requires a project");
@@ -461,6 +512,9 @@ export class TaskService implements ProjectTasks {
 
     if (workspace.type === "main-worktree") {
       return this.#mutations.run(async () => {
+        const existing =
+          creationKey === undefined ? undefined : this.#store.findByCreationKey(creationKey);
+        if (existing !== undefined) return existing;
         const allocated = title ?? this.#allocateTitle();
         const task = this.#newTask(input, project, {
           title: allocated,
@@ -468,7 +522,7 @@ export class TaskService implements ProjectTasks {
           prompt,
         });
         task.branch = (await currentBranch(project.path)) ?? "HEAD";
-        const recorded = await this.#record(task, input.agent);
+        const recorded = await this.#record(task, input.agent, attachments, creationKey);
         // The task is visible with its seed title now; a slow naming call must not hold the
         // response or the mutation queue. Its write is queued and never replaces a user's title.
         if (naming !== undefined)
@@ -489,6 +543,8 @@ export class TaskService implements ProjectTasks {
         name,
         generatedSlug: naming?.plan.generatedSlug === true,
         automaticSlug,
+        attachments,
+        creationKey,
       }),
     );
   }
@@ -535,8 +591,15 @@ export class TaskService implements ProjectTasks {
       name: NamingName | undefined;
       generatedSlug: boolean;
       automaticSlug: string | undefined;
+      attachments: { ownerId: string; ids: readonly string[] } | undefined;
+      creationKey: string | undefined;
     },
   ): Promise<Task> {
+    const existing =
+      fields.creationKey === undefined
+        ? undefined
+        : this.#store.findByCreationKey(fields.creationKey);
+    if (existing !== undefined) return existing;
     const branchPrefix = this.#settings.branchPrefix(project);
     const slug =
       fields.generatedSlug && fields.name !== undefined
@@ -581,13 +644,26 @@ export class TaskService implements ProjectTasks {
         task.branch = plan.branch;
         task.workspacePath = path;
         task.ownsWorktree = true;
-        return this.#recordTask(task);
+        const result = this.#recordTask(task, fields.creationKey);
+        if (!result.inserted) {
+          await undoWorktree(project.path, path, plan, createdBranch);
+          return { ...result, task: undefined };
+        }
+        return { ...result, task };
       } catch (error) {
         await undoWorktree(project.path, path, plan, createdBranch);
         throw error;
       }
     });
-    return this.#startPrimary(task, input.agent, recordedProject);
+    if (recordedProject.task === undefined) {
+      const recorded =
+        fields.creationKey === undefined
+          ? undefined
+          : this.#store.findByCreationKey(fields.creationKey);
+      if (recorded !== undefined) return recorded;
+      throw new Error("the task could not be recorded");
+    }
+    return this.#startPrimary(task, input.agent, recordedProject.project, fields.attachments);
   }
 
   /**
@@ -699,24 +775,38 @@ export class TaskService implements ProjectTasks {
    * prompt. One notification covers both, so a client never sees a task without the session it
    * was created with.
    */
-  async #record(task: Task, agent: TaskAgent | undefined): Promise<Task> {
-    const project = this.#recordTask(task);
-    return this.#startPrimary(task, agent, project);
+  async #record(
+    task: Task,
+    agent: TaskAgent | undefined,
+    attachments: { ownerId: string; ids: readonly string[] } | undefined,
+    creationKey: string | undefined,
+  ): Promise<Task> {
+    const { project, inserted } = this.#recordTask(task, creationKey);
+    if (!inserted) {
+      const existing =
+        creationKey === undefined ? undefined : this.#store.findByCreationKey(creationKey);
+      if (existing !== undefined) return existing;
+      throw new Error("the task could not be recorded");
+    }
+    return this.#startPrimary(task, agent, project, attachments);
   }
 
-  #recordTask(task: Task): Project | null {
+  #recordTask(task: Task, creationKey?: string): { project: Project | null; inserted: boolean } {
     // A create names the project before a network call and the worktree, and `projects.remove` is
     // not on this queue: re-read it immediately before the insert, with no await between, so the
     // project-removal race is the contract's PROJECT_NOT_FOUND rather than a foreign-key error.
     const project = task.projectId === null ? null : this.#project(task.projectId);
-    this.#store.insert(task);
-    return project;
+    let inserted = true;
+    if (creationKey === undefined) this.#store.insert(task);
+    else inserted = this.#store.insertIfAbsent(task, creationKey);
+    return { project, inserted };
   }
 
   async #startPrimary(
     task: Task,
     agent: TaskAgent | undefined,
     project: Project | null,
+    attachments: { ownerId: string; ids: readonly string[] } | undefined,
   ): Promise<Task> {
     try {
       if (agent !== undefined) {
@@ -724,6 +814,7 @@ export class TaskService implements ProjectTasks {
           task.id,
           { ...agent, view: this.#viewFor(project, agent) },
           task.prompt,
+          attachments,
         );
         this.#store.setPrimarySession(task.id, session.id);
       }
@@ -801,6 +892,11 @@ export class TaskService implements ProjectTasks {
     this.#store.delete(id);
     this.#changes.notify();
   }
+}
+
+/** Stable per staged file set, so a retried create reaches the task the first attempt recorded. */
+function attachmentCreationKey(ids: readonly string[]): string {
+  return `attachments:${[...ids].toSorted().join(",")}`;
 }
 
 /** Leaves the repository as it was before the attempt; a branch this attempt created goes too. */

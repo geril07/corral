@@ -46,8 +46,29 @@ export interface ChatAttachmentRecord {
   readonly createdAt: number;
 }
 
+/** An upload that no session owns yet; the created session claims it before its first turn. */
+export interface ChatAttachmentStagedRecord {
+  readonly id: string;
+  readonly draftId: string;
+  readonly ownerId: string;
+  readonly mimeType: string;
+  readonly filename: string | null;
+  readonly byteSize: number;
+  readonly sha256: string;
+  readonly relPath: string;
+  readonly createdAt: number;
+}
+
 export interface ChatAttachmentUpload {
   readonly sessionId: string;
+  readonly filename: string | null;
+  readonly mimeType: string;
+  readonly bytes: Buffer;
+}
+
+export interface ChatAttachmentStageUpload {
+  readonly draftId: string;
+  readonly ownerId: string;
   readonly filename: string | null;
   readonly mimeType: string;
   readonly bytes: Buffer;
@@ -92,6 +113,7 @@ export class ChatAttachmentStore {
   readonly #blobsDir: string;
   readonly #limits: ChatAttachmentLimits;
   readonly #insertAttachment: StatementSync;
+  readonly #insertStaged: StatementSync;
 
   constructor(db: DatabaseSync, dataDir: string, limits?: Partial<ChatAttachmentLimits>) {
     this.#db = db;
@@ -103,6 +125,11 @@ export class ChatAttachmentStore {
          (id, session_id, mime_type, filename, byte_size, sha256, rel_path, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
+    this.#insertStaged = db.prepare(
+      `INSERT INTO chat_attachment_staging
+         (id, draft_id, owner_id, mime_type, filename, byte_size, sha256, rel_path, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
   }
 
   get limits(): ChatAttachmentLimits {
@@ -111,28 +138,16 @@ export class ChatAttachmentStore {
 
   /** Stores one upload and its row. Identical bytes reuse the same blob path. */
   upload(input: ChatAttachmentUpload): ChatAttachmentRecord {
-    const mimeType = input.mimeType.toLowerCase();
-    if (!MIME_PATTERN.test(mimeType)) {
-      throw new TypeError("the attachment has no usable MIME type");
-    }
-    const limit = isChatImageMime(mimeType)
-      ? this.#limits.imageMaxBytes
-      : this.#limits.fileMaxBytes;
-    if (input.bytes.byteLength > limit) throw new ChatAttachmentTooLargeError(limit);
-
-    const sha256 = createHash("sha256").update(input.bytes).digest("hex");
-    const relPath = `blobs/${sha256}`;
-    this.#writeBlob(relPath, input.bytes);
-
+    const { mimeType, filename, byteSize, sha256, relPath, now } = this.#stored(input);
     const record: ChatAttachmentRecord = {
       id: randomUUID(),
       sessionId: input.sessionId,
       mimeType,
-      filename: safeFilename(input.filename, mimeType),
-      byteSize: input.bytes.byteLength,
+      filename,
+      byteSize,
       sha256,
       relPath,
-      createdAt: Date.now(),
+      createdAt: now,
     };
     this.#insertAttachment.run(
       record.id,
@@ -145,6 +160,131 @@ export class ChatAttachmentStore {
       record.createdAt,
     );
     return record;
+  }
+
+  /** Stores an upload before any session exists; the owner principal and draft id are its claim. */
+  stage(input: ChatAttachmentStageUpload): ChatAttachmentStagedRecord {
+    const { mimeType, filename, byteSize, sha256, relPath, now } = this.#stored(input);
+    const record: ChatAttachmentStagedRecord = {
+      id: randomUUID(),
+      draftId: input.draftId,
+      ownerId: input.ownerId,
+      mimeType,
+      filename,
+      byteSize,
+      sha256,
+      relPath,
+      createdAt: now,
+    };
+    this.#insertStaged.run(
+      record.id,
+      record.draftId,
+      record.ownerId,
+      record.mimeType,
+      record.filename,
+      record.byteSize,
+      record.sha256,
+      record.relPath,
+      record.createdAt,
+    );
+    return record;
+  }
+
+  /**
+   * Every id must belong to this owner, claimed or not. A retried create uses this before it
+   * returns the task the first attempt recorded, so a wrong owner cannot reach that answer.
+   */
+  assertOwner(ownerId: string, ids: readonly string[]): void {
+    const find = this.#db.prepare(
+      `SELECT 1 AS present FROM chat_attachment_staging WHERE id = ? AND owner_id = ?`,
+    );
+    for (const id of ids) {
+      if (find.get(id, ownerId) === undefined) throw new ChatAttachmentUnknownError(id);
+    }
+  }
+
+  /**
+   * Every id must be an unclaimed upload of this owner, or the first refusal names the id.
+   * Validation completes before the caller changes task state.
+   */
+  staged(ownerId: string, ids: readonly string[]): ChatAttachmentStagedRecord[] {
+    const records: ChatAttachmentStagedRecord[] = [];
+    for (const id of ids) {
+      const row = this.#db
+        .prepare(
+          `SELECT id, draft_id, owner_id, mime_type, filename, byte_size, sha256, rel_path, created_at
+             FROM chat_attachment_staging
+            WHERE id = ? AND owner_id = ? AND claimed_session_id IS NULL`,
+        )
+        .get(id, ownerId);
+      if (row === undefined) throw new ChatAttachmentUnknownError(id);
+      records.push(stagedFromRow(row));
+    }
+    return records;
+  }
+
+  /**
+   * Copies every staged id to the session and marks it claimed in one transaction. A retry that
+   * finds any id claimed fails before writing, so one upload never belongs to two sessions.
+   */
+  claim(ownerId: string, ids: readonly string[], sessionId: string): void {
+    const records = this.staged(ownerId, ids);
+    this.#db.exec("BEGIN");
+    try {
+      for (const record of records) {
+        this.#insertAttachment.run(
+          record.id,
+          sessionId,
+          record.mimeType,
+          record.filename,
+          record.byteSize,
+          record.sha256,
+          record.relPath,
+          record.createdAt,
+        );
+        this.#db
+          .prepare(
+            `UPDATE chat_attachment_staging
+                SET claimed_session_id = ?
+              WHERE id = ? AND claimed_session_id IS NULL`,
+          )
+          .run(sessionId, record.id);
+      }
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  #stored(input: { filename: string | null; mimeType: string; bytes: Buffer }): {
+    mimeType: string;
+    filename: string | null;
+    byteSize: number;
+    sha256: string;
+    relPath: string;
+    now: number;
+  } {
+    const mimeType = input.mimeType.toLowerCase();
+    if (!MIME_PATTERN.test(mimeType)) {
+      throw new TypeError("the attachment has no usable MIME type");
+    }
+    const limit = isChatImageMime(mimeType)
+      ? this.#limits.imageMaxBytes
+      : this.#limits.fileMaxBytes;
+    if (input.bytes.byteLength > limit) throw new ChatAttachmentTooLargeError(limit);
+
+    const sha256 = createHash("sha256").update(input.bytes).digest("hex");
+    const relPath = `blobs/${sha256}`;
+    this.#writeBlob(relPath, input.bytes);
+    return {
+      mimeType,
+      filename: safeFilename(input.filename, mimeType),
+      byteSize: input.bytes.byteLength,
+      sha256,
+      relPath,
+      now: Date.now(),
+    };
   }
 
   /**
@@ -280,6 +420,20 @@ function recordFromRow(row: Record<string, unknown>): ChatAttachmentRecord {
   };
 }
 
+function stagedFromRow(row: Record<string, unknown>): ChatAttachmentStagedRecord {
+  return {
+    id: String(row["id"]),
+    draftId: String(row["draft_id"]),
+    ownerId: String(row["owner_id"]),
+    mimeType: String(row["mime_type"]),
+    filename: typeof row["filename"] === "string" ? row["filename"] : null,
+    byteSize: Number(row["byte_size"]),
+    sha256: String(row["sha256"]),
+    relPath: String(row["rel_path"]),
+    createdAt: Number(row["created_at"]),
+  };
+}
+
 export interface ChatAttachmentHttpOptions {
   readonly store: ChatAttachmentStore;
   readonly sessions: SessionStore;
@@ -348,7 +502,7 @@ async function handle(
       sendJson(response, 403, { error: "forbidden" });
       return;
     }
-    await upload(request, response, url, options);
+    await upload(request, response, url, principal, options);
     return;
   }
   if (request.method !== "GET") {
@@ -370,17 +524,25 @@ async function upload(
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,
+  principal: Principal,
   options: ChatAttachmentHttpOptions,
 ): Promise<void> {
   const sessionId = url.searchParams.get("sessionId");
-  if (sessionId === null || sessionId.length === 0) {
+  const draftId = url.searchParams.get("draftId");
+  if ((sessionId === null) === (draftId === null)) {
     sendJson(response, 400, { error: "invalid_request", field: "sessionId" });
     return;
   }
-  const session = options.sessions.get(sessionId);
-  if (session === undefined || session.view !== "chat") {
-    sendJson(response, 404, { error: "session_not_found" });
+  if (draftId !== null && (draftId.length === 0 || draftId.length > 128)) {
+    sendJson(response, 400, { error: "invalid_request", field: "draftId" });
     return;
+  }
+  if (sessionId !== null) {
+    const session = options.sessions.get(sessionId);
+    if (session === undefined || session.view !== "chat") {
+      sendJson(response, 404, { error: "session_not_found" });
+      return;
+    }
   }
   const mimeType = declaredMimeType(request.headers["content-type"]);
   if (mimeType === null) {
@@ -406,14 +568,24 @@ async function upload(
     throw error;
   }
   const filename = url.searchParams.get("filename");
-  let record: ChatAttachmentRecord;
+  let ref: ReturnType<typeof toAttachmentRef>;
   try {
-    record = options.store.upload({
-      sessionId,
-      filename: filename === null ? null : filename,
-      mimeType,
-      bytes,
-    });
+    const stored =
+      sessionId !== null
+        ? options.store.upload({
+            sessionId,
+            filename: filename === null ? null : filename,
+            mimeType,
+            bytes,
+          })
+        : options.store.stage({
+            draftId: draftId!,
+            ownerId: principal.id,
+            filename: filename === null ? null : filename,
+            mimeType,
+            bytes,
+          });
+    ref = toAttachmentRef(stored);
   } catch (error) {
     if (error instanceof ChatAttachmentTooLargeError) {
       sendJson(response, 413, { error: "attachment_too_large", limitBytes: error.limitBytes });
@@ -425,7 +597,7 @@ async function upload(
     }
     throw error;
   }
-  sendJson(response, 201, { attachment: toAttachmentRef(record) });
+  sendJson(response, 201, { attachment: ref });
 }
 
 function serve(

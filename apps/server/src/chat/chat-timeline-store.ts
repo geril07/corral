@@ -243,6 +243,7 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
   readonly #selectAttachmentPaths: StatementSync;
   readonly #countAttachmentPath: StatementSync;
   readonly #deleteAttachmentRows: StatementSync;
+  readonly #deleteStagedRows: StatementSync;
   readonly #selectActiveSeq: StatementSync;
   readonly #retireAfter: StatementSync;
   readonly #selectRetirementSeq: StatementSync;
@@ -351,12 +352,19 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
         LIMIT ?`,
     );
     this.#selectAttachmentPaths = db.prepare(
-      `SELECT rel_path FROM chat_attachments WHERE session_id = ?`,
+      `SELECT rel_path FROM chat_attachments WHERE session_id = ?
+       UNION
+       SELECT rel_path FROM chat_attachment_staging WHERE claimed_session_id = ?`,
     );
     this.#countAttachmentPath = db.prepare(
-      `SELECT COUNT(*) AS count FROM chat_attachments WHERE rel_path = ?`,
+      `SELECT
+         (SELECT COUNT(*) FROM chat_attachments WHERE rel_path = ?) +
+         (SELECT COUNT(*) FROM chat_attachment_staging WHERE rel_path = ?) AS count`,
     );
     this.#deleteAttachmentRows = db.prepare(`DELETE FROM chat_attachments WHERE session_id = ?`);
+    this.#deleteStagedRows = db.prepare(
+      `DELETE FROM chat_attachment_staging WHERE claimed_session_id = ?`,
+    );
     this.#selectActiveSeq = db.prepare(
       `SELECT 1 AS present FROM chat_items
         WHERE scope_id = ? AND seq = ? AND retired_by IS NULL`,
@@ -642,16 +650,17 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
   }
 
   /**
-   * Removes this session's attachment rows and unlinks each blob only when no other row still
-   * references it: identical bytes share one `rel_path`, so deleting one session must not break a
-   * deduplicated blob another session still uses.
+   * Removes this session's attachment and staged rows and unlinks each blob only when neither
+   * table still references it: identical bytes share one `rel_path`, so deleting one session must
+   * not break a deduplicated blob another session or an unclaimed staged upload still uses.
    */
   deleteSessionAttachments(sessionId: string): void {
-    const rows = this.#selectAttachmentPaths.all(sessionId);
+    const rows = this.#selectAttachmentPaths.all(sessionId, sessionId);
     const relPaths = new Set(rows.map((row) => String(row["rel_path"])));
     this.#deleteAttachmentRows.run(sessionId);
+    this.#deleteStagedRows.run(sessionId);
     for (const relPath of relPaths) {
-      const remaining = Number(this.#countAttachmentPath.get(relPath)?.["count"] ?? 0);
+      const remaining = Number(this.#countAttachmentPath.get(relPath, relPath)?.["count"] ?? 0);
       if (remaining > 0) continue;
       const fullPath = resolveAttachmentPath(this.#attachmentsDir, relPath);
       if (fullPath === null) continue;

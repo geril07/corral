@@ -388,6 +388,10 @@ export function startServer(options: {
     // `naming` and its profiles, read on every create so an edit applies without a restart.
     naming: configNaming(config, secrets, home),
     workspaces,
+    attachments: {
+      assertOwner: (ownerId, ids) => chat.assertStagedAttachmentsOwner(ownerId, ids),
+      staged: (ownerId, ids) => chat.stagedAttachments(ownerId, ids),
+    },
     workspaceChanged: (id) => changes.workspaceChanged(id, { byTask: true }),
   });
   taskService = tasks;

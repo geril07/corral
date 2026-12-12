@@ -13,6 +13,7 @@ export interface ChatMaintenanceScope {
 export interface ChatMaintenanceStats {
   readonly deletedOrphanFiles: number;
   readonly purgedRetiredItems: number;
+  readonly purgedStagedUploads: number;
   readonly checkpointed: boolean;
   readonly optimized: boolean;
 }
@@ -24,6 +25,8 @@ export interface ChatMaintenanceOptions {
   readonly orphanGraceMs?: number;
   /** Retired timeline rows older than this are purged; 30 days by default. */
   readonly retiredRetentionMs?: number;
+  /** An unclaimed staged upload is abandoned after this; a day by default. */
+  readonly stagedRetentionMs?: number;
   /** Delay between scheduled passes; `0` keeps a startup pass only. */
   readonly intervalMs?: number;
   /** `PRAGMA incremental_vacuum` is harmless on a database opened with full or no auto-vacuum. */
@@ -41,11 +44,13 @@ export interface ChatMaintenanceOptions {
 
 const DEFAULT_ORPHAN_GRACE_MS = 60 * 60 * 1000;
 const DEFAULT_RETIRED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const DEFAULT_STAGED_RETENTION_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 const EMPTY_STATS: ChatMaintenanceStats = {
   deletedOrphanFiles: 0,
   purgedRetiredItems: 0,
+  purgedStagedUploads: 0,
   checkpointed: false,
   optimized: false,
 };
@@ -61,6 +66,7 @@ export class ChatMaintenance {
   readonly #attachmentsDir: string;
   readonly #orphanGraceMs: number;
   readonly #retiredRetentionMs: number;
+  readonly #stagedRetentionMs: number;
   readonly #intervalMs: number;
   readonly #incrementalVacuum: boolean;
   readonly #now: () => number;
@@ -76,6 +82,7 @@ export class ChatMaintenance {
     this.#attachmentsDir = join(options.dataDir, "attachments");
     this.#orphanGraceMs = options.orphanGraceMs ?? DEFAULT_ORPHAN_GRACE_MS;
     this.#retiredRetentionMs = options.retiredRetentionMs ?? DEFAULT_RETIRED_RETENTION_MS;
+    this.#stagedRetentionMs = options.stagedRetentionMs ?? DEFAULT_STAGED_RETENTION_MS;
     this.#intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
     this.#incrementalVacuum = options.incrementalVacuum ?? true;
     this.#now = options.now ?? Date.now;
@@ -107,6 +114,13 @@ export class ChatMaintenance {
   run(): ChatMaintenanceStats {
     if (this.#closed) return EMPTY_STATS;
     const now = this.#now();
+
+    let purgedStagedUploads = 0;
+    try {
+      purgedStagedUploads = this.#purgeStagedUploads(now);
+    } catch (error) {
+      this.#onError(error);
+    }
 
     let deletedOrphanFiles = 0;
     try {
@@ -147,7 +161,13 @@ export class ChatMaintenance {
       }
     }
 
-    const stats = { deletedOrphanFiles, purgedRetiredItems, checkpointed, optimized };
+    const stats = {
+      deletedOrphanFiles,
+      purgedRetiredItems,
+      purgedStagedUploads,
+      checkpointed,
+      optimized,
+    };
     this.#onPass?.(stats);
     return stats;
   }
@@ -225,7 +245,24 @@ export class ChatMaintenance {
       const relPath = row["rel_path"];
       if (typeof relPath === "string") paths.add(normalizeRelPath(relPath));
     }
+    // A staged upload whose session was never created is still the user's file until it expires.
+    for (const row of this.#db
+      .prepare("SELECT DISTINCT rel_path FROM chat_attachment_staging")
+      .all()) {
+      const relPath = row["rel_path"];
+      if (typeof relPath === "string") paths.add(normalizeRelPath(relPath));
+    }
     return paths;
+  }
+
+  /** Staged uploads no task ever claimed are abandoned; a claimed row lives with its session. */
+  #purgeStagedUploads(now: number): number {
+    const result = this.#db
+      .prepare(
+        "DELETE FROM chat_attachment_staging WHERE claimed_session_id IS NULL AND created_at < ?",
+      )
+      .run(now - this.#stagedRetentionMs);
+    return Number(result.changes);
   }
 
   #purgeRetiredItems(now: number): number {

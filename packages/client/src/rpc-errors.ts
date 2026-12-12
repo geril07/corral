@@ -116,6 +116,8 @@ export function describeError(error: unknown): string {
       case "CHAT_UNAVAILABLE":
         // The server's own sentence; the RPC message is only the code.
         return String(field(data, "message"));
+      case "CHAT_ATTACHMENT_UNKNOWN":
+        return "An attached file is no longer available. Attach it again.";
       case "ALREADY_RUNNING":
         return "This session is already running.";
       case "AGENT_NOT_FOUND": {

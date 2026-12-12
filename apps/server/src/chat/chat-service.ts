@@ -22,7 +22,7 @@ import {
   type ChatSendMode,
 } from "@corral/protocol/rpc";
 import { CHAT_DRIVER_REGISTRY } from "./chat-drivers.ts";
-import type { ChatAttachmentStore } from "./chat-attachments.ts";
+import { toAttachmentRef, type ChatAttachmentStore } from "./chat-attachments.ts";
 import { MemoryChatChoices, type ChatChoiceScope, type ChatChoiceStore } from "./chat-choices.ts";
 import type {
   ChatDispatchAttachment,
@@ -815,6 +815,27 @@ export class ChatService {
       throw new ChatAttachmentUnknownError(ids[0] ?? "");
     }
     return this.#attachments.resolve(sessionId, ids);
+  }
+
+  /**
+   * The staged uploads a task create named, validated against the creating principal before the
+   * row is written, so a wrong-owner id refuses before any worktree or task exists.
+   */
+  stagedAttachments(ownerId: string, ids: readonly string[]): ChatAttachmentRef[] {
+    if (this.#attachments === undefined) throw new ChatAttachmentUnknownError(ids[0] ?? "");
+    return this.#attachments.staged(ownerId, ids).map((record) => toAttachmentRef(record));
+  }
+
+  /** Ownership alone, claimed or not, so a retried create cannot answer for another principal. */
+  assertStagedAttachmentsOwner(ownerId: string, ids: readonly string[]): void {
+    if (this.#attachments === undefined) throw new ChatAttachmentUnknownError(ids[0] ?? "");
+    this.#attachments.assertOwner(ownerId, ids);
+  }
+
+  /** Claims staged uploads to the new primary session before its first turn is dispatched. */
+  claimStagedAttachments(ownerId: string, ids: readonly string[], sessionId: string): void {
+    if (this.#attachments === undefined) throw new ChatAttachmentUnknownError(ids[0] ?? "");
+    this.#attachments.claim(ownerId, ids, sessionId);
   }
 
   /** Copies attachment rows to a forked session and returns the fresh refs for the copied item. */
