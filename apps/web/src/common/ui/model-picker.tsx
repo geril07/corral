@@ -521,9 +521,10 @@ function PickerContent({
             extraData={`${query}:${highlight ?? ""}:${!!busy}`}
             recycleItems={false}
             keyExtractor={(item: PickerRow) => item.key}
-            estimatedItemSize={34}
+            estimatedItemSize={28}
             estimatedListSize={{ width: 356, height: 348 }}
             className="model-picker-list"
+            contentContainerClassName="model-picker-list-content"
             stickyHeaderIndices={rows.flatMap((row, index) =>
               row.type === "group" ? [index] : [],
             )}

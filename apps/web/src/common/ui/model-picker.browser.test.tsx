@@ -157,6 +157,90 @@ test("the thinking column keeps its place while the highlighted model changes", 
   expect(onModel).not.toHaveBeenCalled();
 });
 
+test("the provider heading and the first level start on one line", async () => {
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={[
+        { key: "a", name: "Alpha", provider: "Alpha", current: true },
+        { key: "b", name: "Beta", provider: "Alpha" },
+        { key: "c", name: "Gamma", provider: "Beta" },
+      ]}
+      levels={["off", "low"]}
+      level="off"
+      onLevel={() => {}}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  await settledGeometry();
+  // The list and the levels may not share a top inset, but their first lines must: a provider
+  // heading is a label, and an uneven inset makes the levels look pushed down.
+  expect(
+    Math.abs(
+      firstLineTop(document.querySelector(".model-picker-provider")!) -
+        firstLineTop(document.querySelector(".model-picker-level")!),
+    ),
+  ).toBeLessThan(2);
+  expect(
+    Math.abs(
+      document.querySelector(".model-picker-list")!.getBoundingClientRect().top -
+        document.querySelector(".model-picker-levels")!.getBoundingClientRect().top,
+    ),
+  ).toBeLessThan(1);
+  // The first group gets the same air above it as a later group does after the previous group's
+  // last model, so the provider runs scan as one rhythm instead of a tight top and a wide break.
+  const headings = [...document.querySelectorAll(".model-picker-provider")];
+  const lastAlpha = document.querySelectorAll(".model-picker-option-name")[1]!;
+  expect(
+    Math.abs(
+      firstLineTop(headings[0]!) -
+        document.querySelector(".model-picker-list")!.getBoundingClientRect().top -
+        (firstLineTop(headings[1]!) - firstLineBottom(lastAlpha)),
+    ),
+  ).toBeLessThan(2);
+});
+
+test("an empty levels column keeps the provider heading's first line", async () => {
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={[{ key: "a", name: "Alpha", provider: "Alpha", current: true }]}
+      levels={[]}
+      onLevel={() => {}}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  await settledGeometry();
+  expect(
+    Math.abs(
+      firstLineTop(document.querySelector(".model-picker-provider")!) -
+        firstLineTop(document.querySelector(".model-picker-levels-empty")!),
+    ),
+  ).toBeLessThan(2);
+});
+
+function firstLineTop(element: Element): number {
+  return firstLine(element).top;
+}
+
+function firstLineBottom(element: Element): number {
+  return firstLine(element).bottom;
+}
+
+function firstLine(element: Element): DOMRect {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  return range.getBoundingClientRect();
+}
+
 test("the arrow marks only a highlighted model that offers levels", async () => {
   await render(
     <ModelPicker
