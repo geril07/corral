@@ -348,17 +348,21 @@ export function VisualWorkspace({
 
   const openImport = useCallback(
     (opener?: HTMLElement | null) => {
+      const returnTo = opener === undefined ? currentOpener() : opener;
+      // Candidates are scoped to a project, so a host with none gets one added first; the add
+      // dialog then resumes this import rather than leaving the user to start it again.
       if (projects.projects.length === 0) {
-        setDialog({ kind: "addProject" });
+        setDialog({ kind: "addProject", resume: "import", opener: returnTo });
         return;
       }
-      setDialog({
-        kind: "import",
-        opener: opener === undefined ? currentOpener() : opener,
-      });
+      setDialog({ kind: "import", opener: returnTo });
     },
     [projects.projects.length],
   );
+
+  const openImportForProject = useCallback((projectId: string, opener: HTMLElement | null) => {
+    setDialog({ kind: "import", opener, projectId });
+  }, []);
 
   /** The New task picker closes under this action, so the keyboard returns to the picker's own trigger. */
   const openImportFromNewTask = useCallback(() => {
@@ -600,6 +604,7 @@ export function VisualWorkspace({
           selectChatHit={selectChatHit}
           openDraft={openDraft}
           onImportSession={importSupported ? openImportFromNewTask : undefined}
+          onImportProject={importSupported ? openImportForProject : undefined}
         />
       )}
     </>
