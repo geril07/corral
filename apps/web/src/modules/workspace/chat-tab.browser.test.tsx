@@ -1343,6 +1343,27 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     });
     await expect.element(dialog.getByRole("button", { name: "high", exact: true })).toBeVisible();
     await expect.element(dialog).not.toMatchTextContent("Could not load reasoning levels.");
+
+    // A successful but incomplete live list omits the selected model: it stays named, the
+    // composer's variant is not predicted as Default, and refresh is offered in place.
+    chatState.set({
+      ...chatState.getSnapshot(),
+      sequence: 9,
+      state: {
+        ...state,
+        model: null,
+        selection: { model: { provider: "stub", id: "missing-model" }, level: null },
+        modelsStatus: "ready",
+        reasoningStatus: "ready",
+        models: [state.models[1]!],
+      },
+    });
+    await expect.element(dialog).toMatchTextContent("The selected model was not confirmed");
+    await expect
+      .element(dialog.getByRole("button", { name: "Default", exact: true }))
+      .not.toBeInTheDocument();
+    await dialog.getByRole("button", { name: "Retry" }).click();
+    await vi.waitFor(() => expect(refreshModels).toHaveBeenCalledTimes(3));
   } finally {
     tasks.set({ loaded: true, tasks: [] });
     sessions.set({ loaded: true, sessions: [] });

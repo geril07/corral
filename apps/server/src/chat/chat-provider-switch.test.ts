@@ -1,5 +1,9 @@
 import type { ChatItem, ChatProviderSwitch, ChatSessionState } from "@corral/protocol/chat";
+import { ConfigState } from "@corral/protocol/config";
+import { ACCESS_TOKEN_HEADER } from "@corral/protocol/handshake";
+import { CHAT_ATTACHMENTS_PATH } from "@corral/protocol/rpc";
 import { expect, test, vi } from "vite-plus/test";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DATABASE_FILE } from "../storage/database.ts";
@@ -216,6 +220,56 @@ function readRuns(dataDir: string, sessionId: string) {
   }
 }
 
+function readQueue(dataDir: string, sessionId: string) {
+  const db = new DatabaseSync(join(dataDir, DATABASE_FILE));
+  try {
+    return db
+      .prepare(
+        "SELECT id, text, selection, switch_target, attachment_ids, status FROM chat_queue WHERE session_id = ? ORDER BY rowid",
+      )
+      .all(sessionId);
+  } finally {
+    db.close();
+  }
+}
+
+async function uploadAttachment(sessionId: string): Promise<string> {
+  const url = new URL(CHAT_ATTACHMENTS_PATH, server.url.replace(/^ws/, "http"));
+  url.searchParams.set("sessionId", sessionId);
+  url.searchParams.set("filename", "switch-note.txt");
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      [ACCESS_TOKEN_HEADER]: server.accessToken,
+      "content-type": "text/plain",
+    },
+    body: new Blob([Uint8Array.from(Buffer.from("switch this file"))]),
+  });
+  expect([200, 201]).toContain(response.status);
+  const body = (await response.json()) as { attachment: { id: string } };
+  return body.attachment.id;
+}
+
+/** Writes the server config and waits for the watcher to report the expected state. */
+async function writeConfig(
+  value: unknown,
+  until: (state: ConfigState) => boolean,
+): Promise<ConfigState> {
+  await mkdir(server.configDir, { recursive: true });
+  await writeFile(join(server.configDir, "settings.json"), JSON.stringify(value));
+  const api = await server.rpc();
+  const updates = await api.config.watch();
+  try {
+    for await (const raw of updates) {
+      const state = ConfigState.parse(raw);
+      if (until(state)) return state;
+    }
+    throw new Error("config.watch ended before the expected state");
+  } finally {
+    await updates.return?.();
+  }
+}
+
 test("single main agent invariant refuses a second agent on the same task while allowing shells", async () => {
   vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Single agent");
@@ -426,6 +480,232 @@ test("chat.switchProvider while working queues the switch behind the active turn
       ),
     )
     .toBe(true);
+});
+
+test("a staged provider target survives a restart without switching the running provider", async () => {
+  harness.launches.length = 0;
+  const { api, task } = await addTask(server, "Staged switch");
+  const session = await api.sessions.start({
+    taskId: task.id,
+    kind: "pi",
+    view: "chat",
+    size: SIZE,
+  });
+  const target = {
+    kind: "claude" as const,
+    profileId: null,
+    profileRevision: null,
+    model: { provider: null, id: "claude-model-2" },
+    level: null,
+  };
+  await api.chat.stageSwitch({ sessionId: session.id, target });
+  const other = await server.rpc();
+  const secondTarget = {
+    ...target,
+    kind: "claude" as const,
+    model: { provider: null, id: "other-model" },
+  };
+  await other.chat.stageSwitch({ sessionId: session.id, target: secondTarget });
+
+  const readStaged = () => {
+    const db = new DatabaseSync(join(server.dataDir, DATABASE_FILE));
+    try {
+      const row = db
+        .prepare("SELECT target FROM chat_staged_switches WHERE session_id = ?")
+        .get(session.id);
+      return typeof row?.["target"] === "string" ? JSON.parse(row["target"]) : null;
+    } finally {
+      db.close();
+    }
+  };
+  // The last client's target is the server value both clients read.
+  expect(readStaged()).toEqual(secondTarget);
+  expect((await sessionsOf(api)).find((s) => s.id === session.id)?.kind).toBe("pi");
+
+  await server.restart();
+  const after = await server.rpc();
+  expect(readStaged()).toEqual(secondTarget);
+  expect((await sessionsOf(after)).find((s) => s.id === session.id)?.kind).toBe("pi");
+  await after.chat.stageSwitch({ sessionId: session.id, target: null });
+  expect(readStaged()).toBeNull();
+});
+
+test("a queued switch refused at the boundary keeps its text, file and target, and stays on the old provider", async () => {
+  harness.launches.length = 0;
+  harness.setHoldPiTurn(true);
+  const { api, task } = await addTask(server, "Queued switch refusal");
+  const session = await api.sessions.start({
+    taskId: task.id,
+    kind: "pi",
+    view: "chat",
+    size: SIZE,
+  });
+
+  await api.chat.send({ sessionId: session.id, text: "Working turn", mode: "prompt" });
+  const piLaunch = harness.launches.find((l) => l.kind === "pi")!;
+  const attachmentId = await uploadAttachment(session.id);
+
+  const queuedId = await api.chat.switchProvider({
+    sessionId: session.id,
+    target: {
+      kind: "claude",
+      profileId: null,
+      profileRevision: null,
+      model: { provider: null, id: "claude-model-2" },
+      level: null,
+    },
+    text: "Keep this with its file",
+    mode: "follow-up",
+    attachmentIds: [attachmentId],
+  });
+
+  // The target existed when queued; by the boundary its workspace is gone, so preflight refuses.
+  await rm(task.workspacePath, { recursive: true, force: true });
+  piLaunch.settleNext?.();
+
+  await expect
+    .poll(() => readQueue(server.dataDir, session.id).map((row) => [row["id"], row["status"]]))
+    .toEqual([[queuedId, "undelivered"]]);
+  const [row] = readQueue(server.dataDir, session.id);
+  expect(row).toMatchObject({
+    text: "Keep this with its file",
+    attachment_ids: JSON.stringify([attachmentId]),
+  });
+  expect(JSON.parse(String(row!["switch_target"]))).toMatchObject({
+    kind: "claude",
+    model: { provider: null, id: "claude-model-2" },
+  });
+  expect((await sessionsOf(api)).find((s) => s.id === session.id)?.kind).toBe("pi");
+  expect(harness.launches.filter((l) => l.kind === "claude")).toHaveLength(0);
+
+  // A restart keeps the same recoverable row; it is never dispatched on its own.
+  await server.restart();
+  const after = await server.rpc();
+  expect(readQueue(server.dataDir, session.id).map((entry) => entry["status"])).toEqual([
+    "undelivered",
+  ]);
+  expect((await sessionsOf(after)).find((s) => s.id === session.id)?.kind).toBe("pi");
+});
+
+test("an explicit retry of a refused queued switch sends its captured payload once after recovery", async () => {
+  harness.launches.length = 0;
+  harness.setHoldPiTurn(true);
+  const { api, task } = await addTask(server, "Retry refused switch");
+  const session = await api.sessions.start({
+    taskId: task.id,
+    kind: "pi",
+    view: "chat",
+    size: SIZE,
+  });
+  await api.chat.send({ sessionId: session.id, text: "Working turn", mode: "prompt" });
+  const piLaunch = harness.launches.find((l) => l.kind === "pi")!;
+  const attachmentId = await uploadAttachment(session.id);
+  const queuedId = await api.chat.switchProvider({
+    sessionId: session.id,
+    target: {
+      kind: "claude",
+      profileId: null,
+      profileRevision: null,
+      model: { provider: null, id: "claude-model-2" },
+      level: null,
+    },
+    text: "Retry this switch",
+    mode: "follow-up",
+    attachmentIds: [attachmentId],
+  });
+
+  await rm(task.workspacePath, { recursive: true, force: true });
+  piLaunch.settleNext?.();
+  await expect
+    .poll(() => readQueue(server.dataDir, session.id).map((row) => row["status"]))
+    .toEqual(["undelivered"]);
+  expect(harness.launches.filter((l) => l.kind === "claude")).toHaveLength(0);
+
+  // Retrying while the target is still invalid does not auto-resubmit or start a cutover.
+  await expect(
+    api.chat.retryQueuedSwitch({ sessionId: session.id, id: queuedId }),
+  ).resolves.toBeUndefined();
+  await expect
+    .poll(() => readQueue(server.dataDir, session.id).map((row) => row["status"]))
+    .toEqual(["undelivered"]);
+  expect(harness.launches.filter((l) => l.kind === "claude")).toHaveLength(0);
+
+  // Once the target is valid again, the explicit retry carries the same text and file once.
+  await mkdir(task.workspacePath, { recursive: true });
+  await api.chat.retryQueuedSwitch({ sessionId: session.id, id: queuedId });
+  await expect.poll(() => harness.launches.filter((l) => l.kind === "claude").length).toBe(1);
+  await expect.poll(() => readQueue(server.dataDir, session.id)).toEqual([]);
+  const claude = harness.launches.find((l) => l.kind === "claude")!;
+  expect(claude.sent.filter((text) => text.includes("Retry this switch"))).toHaveLength(1);
+  const history = await api.chat.history({ sessionId: session.id });
+  expect(history.items.some((entry) => entry.item.id === `chat:queue:${queuedId}`)).toBe(false);
+  expect(
+    history.items.some(
+      (entry) =>
+        entry.item.kind === "error" && entry.item.text.includes("This queued message was not sent"),
+    ),
+  ).toBe(false);
+});
+
+test("a queued profile switch refuses at the boundary when its revision changed", async () => {
+  harness.launches.length = 0;
+  harness.setHoldPiTurn(true);
+  const firstConfig = await writeConfig(
+    {
+      profiles: {
+        "switch-target": {
+          name: "Switch target",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+        },
+      },
+    },
+    (state) => state.profiles.some((profile) => profile.id === "switch-target"),
+  );
+  const profile = firstConfig.profiles.find((entry) => entry.id === "switch-target")!;
+
+  const { api, task } = await addTask(server, "Changed switch profile");
+  const session = await api.sessions.start({
+    taskId: task.id,
+    kind: "pi",
+    view: "chat",
+    size: SIZE,
+  });
+  await api.chat.send({ sessionId: session.id, text: "Working turn", mode: "prompt" });
+  const piLaunch = harness.launches.find((l) => l.kind === "pi")!;
+  const queuedId = await api.chat.switchProvider({
+    sessionId: session.id,
+    target: {
+      kind: "claude",
+      profileId: profile.id,
+      profileRevision: profile.revision,
+      model: null,
+      level: null,
+    },
+    text: "Use the profile I picked",
+    mode: "follow-up",
+  });
+
+  await writeConfig(
+    {
+      profiles: {
+        "switch-target": {
+          name: "Switch target",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          env: [{ targetName: "ANTHROPIC_AUTH_TOKEN", fromEnv: "PROFILE_CHANGED_TOKEN" }],
+        },
+      },
+    },
+    (state) => state.profiles[0]?.revision !== profile.revision,
+  );
+  piLaunch.settleNext?.();
+
+  await expect
+    .poll(() => readQueue(server.dataDir, session.id).map((row) => [row["id"], row["status"]]))
+    .toEqual([[queuedId, "undelivered"]]);
+  expect((await sessionsOf(api)).find((s) => s.id === session.id)?.kind).toBe("pi");
+  expect(harness.launches.filter((l) => l.kind === "claude")).toHaveLength(0);
 });
 
 test("in-place chat.setModel persists on chat_runs and survives server restart (#351)", async () => {

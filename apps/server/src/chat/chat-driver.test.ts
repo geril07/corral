@@ -379,6 +379,9 @@ test("selection issues follow the selected model and level during a running turn
     expect(driver.state.selectionIssue).toBeNull();
     await chat.send(session, "C", "follow-up");
     expect(driver.state.queue?.find((entry) => entry.text === "C")?.selection).toEqual({
+      kind: "claude",
+      profileId: null,
+      profileRevision: null,
       model: c,
       level: null,
     });
@@ -471,7 +474,7 @@ test("a driver is one registry entry: it answers chat.capabilities and starts th
     expect(recordsOf(chat.capabilities())).toEqual([
       "claude:modelSwitch,reasoningLevels",
       "pi:steer,followUp,approvals,modelSwitch,reasoningLevels",
-      "opencode:steer,followUp,approvals,modelSwitch,variants",
+      "opencode:steer,followUp,approvals,modelSwitch,modelRefresh,variants",
       "antigravity:followUp,approvals,modelSwitch,reasoningLevels",
       "acp:followUp,approvals,modelSwitch,reasoningLevels",
     ]);
@@ -1616,7 +1619,7 @@ test("the registry refuses an agent kind this build has no driver for", async ()
     expect(recordsOf(chatService().capabilities())).toEqual([
       "claude:steer,followUp,approvals,modelSwitch,reasoningLevels",
       "pi:steer,followUp,approvals,modelSwitch,reasoningLevels",
-      "opencode:steer,followUp,approvals,modelSwitch,variants",
+      "opencode:steer,followUp,approvals,modelSwitch,modelRefresh,variants",
       "antigravity:followUp,approvals,modelSwitch,reasoningLevels",
       "acp:followUp,approvals,modelSwitch,reasoningLevels",
     ]);

@@ -1,16 +1,22 @@
 import type {
   ChatItem,
   ChatModelRef,
-  ChatModelSelection,
   ChatQueuedMessage,
   ChatQueueStatus,
   ChatSelectionIssue,
   ChatSessionState,
   ChatSwitchTarget,
+  ChatTurnChoice,
   ChatTurnState,
 } from "@corral/protocol/chat";
 import { chatVariantMessageFailure } from "@corral/protocol/chat";
-import { sameModelRef, selectionKey, type ChatChoiceStore } from "./chat-choices.ts";
+import {
+  sameModelRef,
+  selectionKey,
+  selectionOfChoice,
+  turnChoice,
+  type ChatChoiceStore,
+} from "./chat-choices.ts";
 import type {
   ChatDispatchAttachment,
   ChatDriver,
@@ -58,6 +64,10 @@ interface DispatchAttempt {
  */
 interface TurnControl extends SelectionSessionContext {
   queue: ChatQueuedMessage[];
+  /** The profile revision the session launched with, when it named one. */
+  profileRevision: string | null;
+  /** The composer's durable staged target for the next message, if any. */
+  stagedSwitch: ChatTurnChoice | null;
   /** The driver has reported a model or a list; nothing can be applied before that. */
   ready: boolean;
   /** The turn state the boundary observer last saw. */
@@ -87,6 +97,16 @@ interface TurnControl extends SelectionSessionContext {
   unsubscribe: () => void;
 }
 
+/**
+ * What a queued provider-switch boundary did with its payload. `transferred` means the new run (or
+ * its failed-run recovery record) now owns the message; `refused` means the old provider is still
+ * live and the same queue row keeps the text, attachments and target for recovery.
+ */
+export interface ProviderSwitchResult {
+  outcome: "transferred" | "refused" | "restored";
+  reason?: string;
+}
+
 export interface TurnQueueOptions {
   choices: ChatChoiceStore;
   selections: ChatSelectionManager;
@@ -97,7 +117,10 @@ export interface TurnQueueOptions {
   /** Resolves validated ids to local blobs at dispatch time; throws for one this session lost. */
   resolveAttachments: (sessionId: string, ids: readonly string[]) => ChatDispatchAttachment[];
   /** Invoked when a queued provider-switch boundary reaches the head of the queue. */
-  onProviderSwitch?: (sessionId: string, entry: ChatQueuedMessage) => void | Promise<void>;
+  onProviderSwitch?: (
+    sessionId: string,
+    entry: ChatQueuedMessage,
+  ) => ProviderSwitchResult | void | Promise<ProviderSwitchResult | void>;
 }
 
 export interface TurnAttachOptions {
@@ -130,7 +153,10 @@ export class TurnQueue {
   }
 
   setProviderSwitchHandler(
-    handler: (sessionId: string, entry: ChatQueuedMessage) => void | Promise<void>,
+    handler: (
+      sessionId: string,
+      entry: ChatQueuedMessage,
+    ) => ProviderSwitchResult | Promise<ProviderSwitchResult>,
   ): void {
     this.#onProviderSwitch = handler;
   }
@@ -160,8 +186,10 @@ export class TurnQueue {
       driver,
       sessionId: request.sessionId,
       scope: { kind: request.kind, profileId: request.profileId ?? null },
+      profileRevision: request.profileRevision ?? null,
       selection: this.#choices.selection(request.sessionId),
       selectionIssue: null,
+      stagedSwitch: this.#choices.stagedSwitch(request.sessionId),
       queue,
       ready: false,
       lastTurn: driver.state.turn,
@@ -188,7 +216,7 @@ export class TurnQueue {
     this.#turns.set(request.sessionId, control);
     // A fresh session has nothing to publish; writing the empty defaults would be an event that
     // says nothing and would move the timeline off its reserved start before the driver starts.
-    if (control.selection !== null || control.queue.length > 0) {
+    if (control.selection !== null || control.queue.length > 0 || control.stagedSwitch !== null) {
       this.#publish(control);
       this.#surfaceStopped(control);
     }
@@ -210,6 +238,62 @@ export class TurnQueue {
   hasLiveControl(sessionId: string, driver: ChatDriver): boolean {
     const control = this.#turns.get(sessionId);
     return control !== undefined && control.driver === driver;
+  }
+
+  /**
+   * Stores (or, with `null`, clears) the composer's provider target. It is durable and never
+   * switches by itself: only the message sent with it does.
+   */
+  stageSwitch(sessionId: string, driver: ChatDriver, target: ChatSwitchTarget | null): void {
+    const control = this.#control(sessionId, driver);
+    if (target === null) this.#choices.clearStagedSwitch(sessionId);
+    else this.#choices.setStagedSwitch(sessionId, target);
+    control.stagedSwitch = target;
+    this.#publish(control);
+  }
+
+  /**
+   * Hands one queued row to a provider cutover that already passed preflight. Called from inside
+   * the boundary pass, so it is not a second mutation: the row must leave before the replacement
+   * frontend attaches, or that frontend would run the same switch again.
+   */
+  transferQueued(sessionId: string, id: string): void {
+    const control = this.#turns.get(sessionId);
+    if (control !== undefined) this.#removeQueued(control, id);
+  }
+
+  /**
+   * Re-queues one undefined provider-switch row after the user explicitly asks to retry it. The
+   * row keeps the text, attachment ids and target it captured; a still-refused target leaves it
+   * undelivered again, and nothing is replayed without this call.
+   */
+  retryQueuedSwitch(sessionId: string, driver: ChatDriver, id: string): void {
+    const control = this.#control(sessionId, driver);
+    const entry = control.queue.find((candidate) => candidate.id === id);
+    if (entry === undefined || entry.switchTarget === undefined || entry.status !== "undelivered")
+      throw new ChatUnavailableError(
+        "This queued switch is not waiting to be retried.",
+        "not-started",
+      );
+    this.#setQueueStatus(control, entry.id, "queued");
+    this.#scheduleDrive(control);
+  }
+
+  /** Restores a switch row a cutover could not start, retaining its text, files and target. */
+  restoreQueuedSwitch(sessionId: string, entry: ChatQueuedMessage): void {
+    const restored: ChatQueuedMessage = { ...entry, status: "undelivered" };
+    const control = this.#turns.get(sessionId);
+    if (control === undefined) {
+      if (!this.#choices.queue(sessionId).some((candidate) => candidate.id === entry.id))
+        this.#choices.enqueueFirst(sessionId, restored);
+      return;
+    }
+    if (control.queue.some((candidate) => candidate.id === entry.id)) return;
+    // It was the head switch when the cutover took it; putting it back at the head is what lets a
+    // barrier hide the rows behind it and makes an explicit retry run the switch first.
+    this.#choices.enqueueFirst(sessionId, restored);
+    control.queue = [restored, ...control.queue];
+    this.#publish(control);
   }
 
   selectionContext(sessionId: string, driver: ChatDriver): SelectionSessionContext {
@@ -254,14 +338,14 @@ export class TurnQueue {
       });
     } catch (error) {
       if (error instanceof ChatVariantUnconfirmedError)
-        this.#recordVariantRefusal(control, text, error.variant, "unconfirmed");
+        this.#recordVariantRefusal(control, text, error.variant, "unconfirmed", attachmentIds);
       throw error;
     }
     // A skipped level or variant is not a reason to deliver the words on whatever the agent
     // happens to have: the user asked for this one, and the state says it cannot be applied.
     if (issue !== null) {
       if (issue.variant !== undefined)
-        this.#recordVariantRefusal(control, text, issue.variant, issue.reason);
+        this.#recordVariantRefusal(control, text, issue.variant, issue.reason, attachmentIds);
       throw issueError(issue);
     }
     if (this.#blocked(control) || driver.timeline.state.turn === "working") throw turnUnconfirmed();
@@ -338,6 +422,10 @@ export class TurnQueue {
       status: "queued",
     };
     this.#choices.enqueue(sessionId, message);
+    // The queued row now owns the target; the composer's staged copy is spent and must not be
+    // applied twice. A later refusal keeps the row (and its target) recoverable.
+    this.#choices.clearStagedSwitch(sessionId);
+    control.stagedSwitch = null;
     control.queue = [...control.queue, message];
     this.#publish(control);
     if (driver.state.turn !== "working") this.#scheduleDrive(control);
@@ -352,10 +440,37 @@ export class TurnQueue {
   cancelQueued(sessionId: string, driver: ChatDriver, id: string): { text: string | null } {
     const control = this.#control(sessionId, driver);
     const entry = control.queue.find((candidate) => candidate.id === id);
-    if (entry === undefined || entry.status !== "queued" || control.attempt?.id === id)
+    if (
+      entry === undefined ||
+      (entry.status !== "queued" && entry.status !== "undelivered") ||
+      control.attempt?.id === id
+    )
       return { text: null };
     this.#removeQueued(control, id);
+    control.driver.timeline.remove(`chat:queue:${id}`);
     return { text: entry.text };
+  }
+
+  /**
+   * Ends the rows queued behind a refused provider switch. They were captured for the new
+   * provider; releasing them on the old one would run words on an agent the user did not choose.
+   * Nothing is deleted or retried, so text, files and targets stay recoverable.
+   */
+  #haltRowsAfter(control: TurnControl, id: string, reason?: string): void {
+    const index = control.queue.findIndex((entry) => entry.id === id);
+    if (index < 0) return;
+    let changed = false;
+    control.queue = control.queue.map((entry, position) => {
+      if (position <= index || entry.status !== "queued") return entry;
+      changed = true;
+      this.#choices.setQueueStatus(control.sessionId, entry.id, "undelivered");
+      return { ...entry, status: "undelivered" };
+    });
+    if (!changed) return;
+    this.#publish(control);
+    for (const entry of control.queue.slice(index + 1)) {
+      if (entry.status === "undelivered") this.#surfaceEntry(control, entry, reason);
+    }
   }
 
   /** Halts pending queued turns while preserving any in-flight attempt for the abort to resolve. */
@@ -490,6 +605,7 @@ export class TurnQueue {
     control.driver.timeline.setState({
       selection: control.selection,
       selectionIssue: control.selectionIssue,
+      stagedSwitch: control.stagedSwitch,
       queue: control.queue.filter((entry) => entry.status !== "completed"),
       followUp: control.queue
         .filter((entry) => entry.status === "queued")
@@ -652,16 +768,37 @@ export class TurnQueue {
 
   async #runQueued(control: TurnControl, entry: ChatQueuedMessage): Promise<void> {
     if (entry.switchTarget !== undefined) {
-      this.#removeQueued(control, entry.id);
-      if (this.#onProviderSwitch !== undefined) {
-        await this.#onProviderSwitch(control.sessionId, entry);
+      let result: ProviderSwitchResult;
+      try {
+        result = (await this.#onProviderSwitch?.(control.sessionId, entry)) ?? {
+          outcome: "transferred",
+        };
+      } catch (error) {
+        result = { outcome: "refused", reason: messageOf(error) };
       }
+      if (result.outcome === "refused" || result.outcome === "restored") {
+        // The old provider is untouched and the row still owns the text, files and target; only a
+        // later explicit send retries it. Every later row was queued for the new provider, so it
+        // must not run on the old one while the switch is refused.
+        this.#setQueueStatus(control, entry.id, "undelivered");
+        this.#haltRowsAfter(control, entry.id, result.reason);
+        this.#surfaceQueued(control, entry.id, result.reason);
+        return;
+      }
+      // The new run, or its failed-run recovery record, now owns the payload. Removing the row is
+      // the single handoff; the message is never dispatched a second time from here.
+      this.#removeQueued(control, entry.id);
+      // A queued switch replaced the frontend, so the refusal item lives in the old timeline while
+      // clients now watch the replacement. Retire it through whichever control is current.
+      const current = this.#turns.get(control.sessionId) ?? control;
+      current.driver.timeline.remove(`chat:queue:${entry.id}`);
       return;
     }
     const driver = control.driver;
+    const selection = selectionOfChoice(entry.selection);
     let issue: ChatSelectionIssue | null;
     try {
-      issue = await this.#selections.applySelection(control, entry.selection, {
+      issue = await this.#selections.applySelection(control, selection, {
         strict: false,
         forDispatch: true,
       });
@@ -720,7 +857,7 @@ export class TurnQueue {
         entry.attachmentIds === undefined || entry.attachmentIds.length === 0
           ? undefined
           : this.#resolveAttachments(control.sessionId, entry.attachmentIds);
-      receipt = driver.send(entry.text, "prompt", entry.selection, attachments);
+      receipt = driver.send(entry.text, "prompt", selectionOfChoice(entry.selection), attachments);
     } catch (error) {
       this.#settleAttempt(control, attempt);
       this.#setQueueStatus(control, entry.id, "undelivered");
@@ -844,12 +981,14 @@ export class TurnQueue {
   }
 
   /**
-   * What a new prompt or queued row captures: the session's explicit choice, or the model the live
-   * frontend confirmed.
+   * What a new prompt or queued row captures: the complete session choice, or the model the live
+   * frontend confirmed with the session's agent/profile identity.
    */
-  #entrySelection(control: TurnControl): ChatModelSelection | null {
-    if (control.selection !== null) return control.selection;
-    return appliedSelection(control.driver);
+  #entrySelection(control: TurnControl): ChatTurnChoice | null {
+    if (control.selection !== null)
+      return turnChoice(control.scope, control.selection, control.profileRevision);
+    const applied = appliedSelection(control.driver);
+    return applied === null ? null : turnChoice(control.scope, applied, control.profileRevision);
   }
 
   #createEntry(
@@ -858,7 +997,7 @@ export class TurnQueue {
     options: {
       id?: string;
       first?: boolean;
-      selection?: ChatModelSelection | null;
+      selection?: ChatTurnChoice | null;
       status?: "queued" | "undelivered";
       attachmentIds?: readonly string[];
     } = {},
@@ -993,6 +1132,7 @@ export class TurnQueue {
     text: string,
     variant: string,
     reason: "unconfirmed" | "unavailable",
+    attachmentIds?: readonly string[],
   ): void {
     const selection = control.selection;
     if (
@@ -1003,7 +1143,11 @@ export class TurnQueue {
       !this.#isCurrentDriver(control.sessionId, control.driver)
     )
       return;
-    const entry = this.#createEntry(control, text, { selection, status: "undelivered" });
+    const entry = this.#createEntry(control, text, {
+      selection: this.#entrySelection(control),
+      status: "undelivered",
+      ...(attachmentIds === undefined ? {} : { attachmentIds }),
+    });
     this.#surfaceVariantFailure(control, entry.id, variant, reason);
   }
 

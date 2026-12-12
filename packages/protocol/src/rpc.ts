@@ -776,12 +776,26 @@ export const ChatRetrySwitchInput = z.object({
 });
 export type ChatRetrySwitchInput = z.infer<typeof ChatRetrySwitchInput>;
 
+/** Stages a target for the next message (`null` clears it); it never switches on its own. */
+export const ChatStageSwitchInput = z.object({
+  sessionId: SessionId,
+  target: ChatSwitchTarget.nullable(),
+});
+export type ChatStageSwitchInput = z.infer<typeof ChatStageSwitchInput>;
+
 export const ChatCancelQueuedInput = z.object({
   sessionId: SessionId,
   /** The `id` of a queued entry in the session's `queue`. */
   id: ChatItemId,
 });
 export type ChatCancelQueuedInput = z.infer<typeof ChatCancelQueuedInput>;
+
+/** Explicitly retries one undelivered provider-switch row with its captured text, files and target. */
+export const ChatRetryQueuedSwitchInput = z.object({
+  sessionId: SessionId,
+  id: ChatItemId,
+});
+export type ChatRetryQueuedSwitchInput = z.infer<typeof ChatRetryQueuedSwitchInput>;
 
 /** The cancelled entry's text, or `null` when it had already left the queue. */
 export const ChatCancelQueuedOutput = z.object({
@@ -1426,6 +1440,11 @@ export const contract = {
       .errors({ ...sessionNotFound, ...chatUnavailable })
       .input(ChatCancelQueuedInput)
       .output(ChatCancelQueuedOutput),
+    /** Explicitly retries one undelivered provider-switch row with its captured payload. */
+    retryQueuedSwitch: authenticated
+      .errors({ ...sessionNotFound, ...chatUnavailable })
+      .input(ChatRetryQueuedSwitchInput)
+      .output(z.void()),
     /**
      * Sends a message: starts a turn, steers the running one, or queues one after it. A prompt
      * starts on the session's `selection`; a steer uses the turn already running and never changes
@@ -1485,6 +1504,14 @@ export const contract = {
     refreshModels: authenticated
       .errors({ ...sessionNotFound, ...chatUnavailable })
       .input(z.object({ sessionId: SessionId }))
+      .output(z.void()),
+    /**
+     * Stages a provider switch for the composer's next message, or clears it. The target is
+     * durable and changes no running turn or applied choice; only a send acts on it.
+     */
+    stageSwitch: authenticated
+      .errors({ ...sessionNotFound, ...chatUnavailable })
+      .input(ChatStageSwitchInput)
       .output(z.void()),
     /**
      * Reopens the session's live provider driver, refreshing its skills, MCPs, login and model

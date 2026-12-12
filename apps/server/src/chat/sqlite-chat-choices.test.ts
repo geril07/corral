@@ -39,7 +39,13 @@ function insertQueue(
   ).run(id, sessionId, text, selection, status, 1);
 }
 
-const SELECTION = JSON.stringify({ model: { provider: "stub", id: "stub-1" }, level: null });
+const SELECTION = JSON.stringify({
+  kind: "pi",
+  profileId: null,
+  profileRevision: null,
+  model: { provider: "stub", id: "stub-1" },
+  level: null,
+});
 
 test("opening the store turns an interrupted attempt uncertain and a waiting one undelivered", () => {
   const db = openDatabase(dataDir);
@@ -163,6 +169,30 @@ test("a confirmed OpenCode variant is stored apart from a level, including expli
     });
     // An explicit Default is not read back as a thinking level or an absent row.
     expect(choices.rememberedLevel(scope, model)).toBeNull();
+  } finally {
+    db.close();
+  }
+});
+
+test("a staged provider target is durable and cleared only explicitly", () => {
+  const db = openDatabase(dataDir);
+  try {
+    const sessionId = seedSession(db);
+    const choices = new SqliteChatChoices(db);
+    const target = {
+      kind: "claude" as const,
+      profileId: "instance-1",
+      profileRevision: "rev-2",
+      model: { provider: null, id: "claude-model" },
+      level: null,
+    };
+    choices.setStagedSwitch(sessionId, target);
+
+    // A second store on the same database is what a restarted server reads.
+    expect(new SqliteChatChoices(db).stagedSwitch(sessionId)).toEqual(target);
+
+    choices.clearStagedSwitch(sessionId);
+    expect(new SqliteChatChoices(db).stagedSwitch(sessionId)).toBeNull();
   } finally {
     db.close();
   }

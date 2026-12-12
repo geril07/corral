@@ -8,6 +8,7 @@ import {
   type ChatSwitchTarget,
   type ChatUserMessage,
 } from "@corral/protocol/chat";
+import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
 import type { AgentKind, ChatSendMode } from "@corral/protocol/rpc";
 import {
   useCallback,
@@ -48,6 +49,7 @@ import {
 } from "./chat-attachments.tsx";
 import { variantChoiceKey, variantChoiceLabel } from "../../common/chat-variants.ts";
 import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
+import { stagedSwitchOf } from "./chat-choice-dialog.tsx";
 import { ChatContextMeter } from "./chat-context.tsx";
 import { ChatFocusContext } from "./chat-focus.ts";
 import { ChatSubagentView, SubagentPill } from "./chat-subagents.tsx";
@@ -129,8 +131,13 @@ export interface ChatViewProps {
   onChangeReasoning: () => void;
   /** Provider switch staged for the next message in this composer, if any. */
   stagedSwitch?: StagedProviderSwitch | null | undefined;
+  /** Configured names for a server-restored staged target. */
+  stagedProfiles?: readonly LaunchProfile[] | undefined;
+  stagedAcpAgents?: Readonly<Record<string, AcpAgentDefinition>> | undefined;
   /** Cancels the staged provider switch and reverts to the current provider. */
   onCancelStagedSwitch?: (() => void) | undefined;
+  /** Explicitly retries an undelivered provider-switch row with its captured payload. */
+  onRetryQueuedSwitch?: ((id: string) => Promise<void>) | undefined;
   /** Executes a staged provider switch when the user submits their next message. */
   onSwitchProvider?:
     | ((
@@ -223,7 +230,10 @@ export function ChatView({
   onChangeModel,
   onChangeReasoning,
   stagedSwitch = null,
+  stagedProfiles,
+  stagedAcpAgents,
   onCancelStagedSwitch,
+  onRetryQueuedSwitch,
   onSwitchProvider,
   onRetrySwitch,
   modelControls = true,
@@ -248,6 +258,17 @@ export function ChatView({
   attachments: attachmentApi,
 }: ChatViewProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  // The server's durable staged target is authoritative. The prop is the client's optimistic copy
+  // until the workspace clears it when its stage call settles.
+  const serverStaged =
+    snapshot.state.stagedSwitch == null
+      ? null
+      : stagedSwitchOf(snapshot.state.stagedSwitch, {
+          profiles: stagedProfiles,
+          acpAgents: stagedAcpAgents,
+          models: snapshot.state.models,
+        });
+  const effectiveStaged = serverStaged ?? stagedSwitch;
   /**
    * A search jump first loads the page that holds the hit, then hands the timeline an item to
    * reveal; doing the two in order keeps the scroll target in `rows` when it runs.
@@ -528,6 +549,17 @@ export function ChatView({
     }
   };
 
+  /** An undelivered switch is retried only by this explicit action, with its captured payload. */
+  const retryQueuedSwitch = async (id: string) => {
+    if (onRetryQueuedSwitch === undefined) return;
+    setFailure(undefined);
+    try {
+      await onRetryQueuedSwitch(id);
+    } catch (error) {
+      setFailure(describeError(error));
+    }
+  };
+
   const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
     if (!canSend) return;
     const text = draft.trim();
@@ -536,7 +568,7 @@ export function ChatView({
     if (
       mode === "steer" &&
       steerDiffers &&
-      stagedSwitch === null &&
+      effectiveStaged === null &&
       options.bypassSteerCheck !== true
     ) {
       setSteerChoice(selectionSignature);
@@ -547,9 +579,9 @@ export function ChatView({
     setSending(true);
     setFailure(undefined);
     try {
-      if (stagedSwitch !== null && onSwitchProvider !== undefined) {
+      if (effectiveStaged !== null && onSwitchProvider !== undefined) {
         await onSwitchProvider(
-          stagedSwitch.target,
+          effectiveStaged.target,
           text,
           working ? "follow-up" : "prompt",
           attachmentIds,
@@ -589,9 +621,16 @@ export function ChatView({
     text: string;
     status: ChatQueueStatus;
     variant?: string | undefined;
+    switchTarget?: ChatSwitchTarget | undefined;
+    attachmentCount: number;
   }> =
     snapshot.state.queue === undefined
-      ? snapshot.state.followUp.map((text) => ({ id: undefined, text, status: "queued" }))
+      ? snapshot.state.followUp.map((text) => ({
+          id: undefined,
+          text,
+          status: "queued",
+          attachmentCount: 0,
+        }))
       : snapshot.state.queue
           .filter((entry) => entry.status !== "completed")
           .map((entry) => ({
@@ -600,6 +639,8 @@ export function ChatView({
             status: entry.status,
             variant:
               entry.selection?.variant?.kind === "named" ? entry.selection.variant.name : undefined,
+            switchTarget: entry.switchTarget,
+            attachmentCount: entry.attachmentIds?.length ?? 0,
           }));
   const waitingForDelivery =
     snapshot.state.turn !== "working" &&
@@ -642,7 +683,10 @@ export function ChatView({
         ))}
         {queueEntries.map((entry, index) => {
           const canCancel =
-            entry.status === "queued" && entry.id !== undefined && onCancelQueued !== undefined;
+            (entry.status === "queued" ||
+              (entry.status === "undelivered" && entry.switchTarget === undefined)) &&
+            entry.id !== undefined &&
+            onCancelQueued !== undefined;
           const variantFailure =
             entry.status === "undelivered" && entry.id !== undefined && entry.variant !== undefined
               ? snapshot.items.find(
@@ -663,7 +707,26 @@ export function ChatView({
               <div className="flex min-w-0 items-start gap-1">
                 <p className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">
                   {queueLabels[entry.status]}: {entry.text}
+                  {entry.attachmentCount > 0
+                    ? ` (${entry.attachmentCount} ${entry.attachmentCount === 1 ? "file" : "files"})`
+                    : ""}
                 </p>
+                {entry.status === "undelivered" &&
+                  entry.switchTarget !== undefined &&
+                  entry.id !== undefined &&
+                  onRetryQueuedSwitch !== undefined && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={(event) => {
+                        keepKeyboardInComposer(event);
+                        void retryQueuedSwitch(entry.id!);
+                      }}
+                    >
+                      Retry switch
+                    </Button>
+                  )}
                 <IconButton
                   label="Cancel this queued message"
                   tooltip={canCancel ? undefined : queueLabels[entry.status]}
@@ -798,17 +861,26 @@ export function ChatView({
               </div>
             )}
             {hints}
-            {stagedSwitch !== null && (
+            {effectiveStaged !== null && (
               <div
                 role="status"
                 aria-label="Staged provider switch"
                 className="flex items-center gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground"
               >
-                <AgentIcon kind={stagedSwitch.target.kind} size="chrome" />
+                <AgentIcon kind={effectiveStaged.target.kind} size="chrome" />
                 <span className="min-w-0 truncate">
                   Next turn:{" "}
-                  <span className="font-medium text-foreground">{stagedSwitch.label}</span>
-                  {stagedSwitch.target.model != null ? ` / ${stagedSwitch.target.model.id}` : ""}
+                  <span
+                    className="font-medium text-foreground"
+                    title={[
+                      effectiveStaged.target.model?.provider,
+                      effectiveStaged.target.model?.id,
+                    ]
+                      .filter(Boolean)
+                      .join("/")}
+                  >
+                    {effectiveStaged.label}
+                  </span>
                 </span>
                 {onCancelStagedSwitch !== undefined && (
                   <span className="ml-auto">

@@ -72,6 +72,28 @@ export const ChatModelSelection = z.object({
 export type ChatModelSelection = z.infer<typeof ChatModelSelection>;
 
 /**
+ * One complete structured-chat choice for a turn: which agent instance the turn runs, its pinned
+ * profile revision when it has one, the full provider/model ref or a deliberate native choice
+ * (`null`), and the level or variant. Variant absence means untouched; `{kind:"default"}` is an
+ * explicit reset and a named entry (even one literally called `Default`) stays named.
+ *
+ * It is the same shape for a New Task draft, the next turn, a staged provider switch and a queued
+ * message, so no path can carry less than the others. Display names are never identity.
+ */
+export const ChatTurnChoice = z.object({
+  kind: AgentKind,
+  profileId: z.string().min(1).nullable().default(null),
+  profileRevision: z.string().min(1).nullable().default(null),
+  acpAgentId: AcpAgentId.nullable().optional(),
+  /** `null` is a deliberate native choice, not an unknown model. */
+  model: ChatModelRef.nullable().default(null),
+  /** `null` means no explicit level; a non-empty string is the explicit level the turn must run on. */
+  level: z.string().min(1).nullable().default(null),
+  variant: ChatVariantChoice.optional(),
+});
+export type ChatTurnChoice = z.infer<typeof ChatTurnChoice>;
+
+/**
  * Why a selection's level or variant is stored but will not be applied. The choice itself stays in
  * `selection` and in the agent's remembered preference: `unavailable` is a fresh report that does
  * not offer it, while `unconfirmed` is a report that is loading, failed or absent, which is not
@@ -91,6 +113,13 @@ export function chatVariantMessageFailure(
 ): string {
   return `Variant ${variant} ${reason}. Message not sent.`;
 }
+
+/**
+ * One sentence for a selected model the live report has not confirmed. It is a refresh/reselection
+ * cause, not a removal, so the driver, the picker and the launch picker share this definition.
+ */
+export const CHAT_MODEL_UNCONFIRMED =
+  "The selected model was not confirmed by the running agent. Refresh the model list or choose another model.";
 
 /** The remembered choice for a model: at most one of a level or an OpenCode variant. */
 export const ChatRememberedChoice = z.object({
@@ -118,17 +147,9 @@ export const ChatQueueStatus = z.enum([
 ]);
 export type ChatQueueStatus = z.infer<typeof ChatQueueStatus>;
 
-/** Target provider/profile/model/thinking choice for a staged provider switch. */
-export const ChatSwitchTarget = z.object({
-  kind: AgentKind,
-  profileId: z.string().min(1).nullable().optional(),
-  /** Which `acpAgents.<id>` to run when `kind` is `acp`; required for `acp`, absent otherwise. */
-  acpAgentId: AcpAgentId.nullable().optional(),
-  model: ChatModelRef.nullable().optional(),
-  level: z.string().min(1).nullable().optional(),
-  variant: ChatVariantChoice.nullable().optional(),
-});
-export type ChatSwitchTarget = z.infer<typeof ChatSwitchTarget>;
+/** A staged or queued provider switch target: the same complete choice shape, mapped at the edges. */
+export const ChatSwitchTarget = ChatTurnChoice;
+export type ChatSwitchTarget = ChatTurnChoice;
 
 export const ChatQueuedMessage = z.object({
   id: ChatItemId,
@@ -138,8 +159,8 @@ export const ChatQueuedMessage = z.object({
    * dispatch, so a queued row keeps its files across a restart without storing bytes or paths.
    */
   attachmentIds: z.array(z.string().min(1)).optional(),
-  /** The selection captured when it was queued; `null` when the agent had reported no model. */
-  selection: ChatModelSelection.nullable(),
+  /** The complete choice captured when it was queued; `null` when nothing has been reported. */
+  selection: ChatTurnChoice.nullable(),
   /** Present when this queued entry is a provider-switch boundary that cuts over before dispatching. */
   switchTarget: ChatSwitchTarget.optional(),
   /**
@@ -346,6 +367,12 @@ export const ChatModel = ChatModelRef.extend({
    * a named entry.
    */
   variants: z.array(z.string()).optional(),
+  /**
+   * Retained from an earlier live read that the latest successful list did not include. It is
+   * useful to keep visible while a plugin list settles, but it is not confirmation: a choice on it
+   * must be refreshed before dispatch.
+   */
+  stale: z.boolean().optional(),
 });
 export type ChatModel = z.infer<typeof ChatModel>;
 
@@ -425,6 +452,12 @@ export const ChatSessionState = z.object({
    * the user did not choose. The stored preference and `selection` are not cleared by it.
    */
   selectionIssue: ChatSelectionIssue.nullable(),
+  /**
+   * A provider target staged in the composer for the next message. It is durable and distinct from
+   * the running provider and from `selection`; a send uses it, while an untouched composer leaves
+   * the running turn and its choice alone.
+   */
+  stagedSwitch: ChatSwitchTarget.nullable().optional(),
   /** Levels the driver accepts, in its order; empty when it has none. */
   reasoningLevels: z.array(z.string()),
   /** State of the current model's level discovery, when the driver reports it separately. */
@@ -501,6 +534,11 @@ export const ChatEvent = z.discriminatedUnion("type", [
      */
     itemId: ChatItemId,
     text: z.string(),
+  }),
+  z.object({
+    type: z.literal("remove"),
+    /** The item retired from the transcript; a client removes it if it holds it. */
+    itemId: ChatItemId,
   }),
   z.object({
     type: z.literal("state"),

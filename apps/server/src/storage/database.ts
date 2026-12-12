@@ -95,6 +95,11 @@ export const MIGRATIONS: readonly Migration[] = [
      selection TEXT NOT NULL,
      updated_at INTEGER NOT NULL
    ) STRICT;
+   CREATE TABLE chat_staged_switches (
+     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+     target TEXT NOT NULL,
+     updated_at INTEGER NOT NULL
+   ) STRICT;
    CREATE TABLE chat_thinking_memory (
      scope TEXT NOT NULL,
      model TEXT NOT NULL,
@@ -257,6 +262,15 @@ export const MIGRATIONS: readonly Migration[] = [
   (db) => {
     addColumn(db, "chat_queue", "attachment_ids", "TEXT");
   },
+  /**
+   * The composer's staged provider target is server-owned state, so a reload or another client
+   * sees the same next-message target instead of losing it with a component's local state.
+   */
+  `CREATE TABLE IF NOT EXISTS chat_staged_switches (
+     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+     target TEXT NOT NULL,
+     updated_at INTEGER NOT NULL
+   ) STRICT;`,
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */

@@ -214,7 +214,9 @@ const RPC_REQUIRED_SCOPES = {
   "chat.setModel": "write",
   "chat.setReasoning": "write",
   "chat.cancelQueued": "write",
+  "chat.retryQueuedSwitch": "write",
   "chat.refreshModels": "write",
+  "chat.stageSwitch": "write",
   "chat.reload": "write",
   "chat.switchProvider": "write",
   "chat.retrySwitch": "write",
@@ -1057,6 +1059,19 @@ export function createRpcRouter({
               : chatError(error, errors),
         ),
       ),
+      retryQueuedSwitch: os.chat.retryQueuedSwitch.handler(({ input, errors }) =>
+        translating(
+          async () => {
+            const subject = sessions.chatSubject(input.sessionId);
+            if (!subject) throw new SessionNotFoundError(input.sessionId);
+            await chat.retryQueuedSwitch(subject, input.id);
+          },
+          (error) =>
+            error instanceof SessionNotFoundError
+              ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
+              : chatError(error, errors),
+        ),
+      ),
       abort: os.chat.abort.handler(({ input, errors }) =>
         translating(
           async () => {
@@ -1123,6 +1138,19 @@ export function createRpcRouter({
             const subject = sessions.chatSubject(input.sessionId);
             if (!subject) throw new SessionNotFoundError(input.sessionId);
             await chat.refreshModels(subject);
+          },
+          (error) =>
+            error instanceof SessionNotFoundError
+              ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
+              : chatError(error, errors),
+        ),
+      ),
+      stageSwitch: os.chat.stageSwitch.handler(({ input, errors }) =>
+        translating(
+          async () => {
+            const subject = sessions.chatSubject(input.sessionId);
+            if (!subject) throw new SessionNotFoundError(input.sessionId);
+            await chat.stageSwitch(subject, input.target);
           },
           (error) =>
             error instanceof SessionNotFoundError

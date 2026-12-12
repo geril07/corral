@@ -1,4 +1,5 @@
 import { AGENTS } from "@corral/client/session-state";
+import type { ChatVariantChoice } from "@corral/protocol/chat";
 import type { CreateTaskInput } from "@corral/protocol/rpc";
 import type { LaunchSelection } from "../sessions/index.ts";
 import { emptyTaskComposerDraft, type TaskComposerDraft } from "../tasks/index.ts";
@@ -254,7 +255,6 @@ function readComposer(entry: Record<string, unknown>): TaskComposerDraft | undef
   )
     return undefined;
   const agent = readLaunchSelection(composer["agent"]);
-  if (composer["agent"] !== undefined && agent === undefined) return undefined;
   return {
     projectId,
     prompt,
@@ -285,12 +285,23 @@ function readLaunchSelection(value: unknown): LaunchSelection | undefined {
   if (kind === undefined || typeof model !== "string") return undefined;
   const acpAgent = readAcpAgent(record["acpAgent"]);
   if (acpAgent === undefined) return undefined;
+  let expectedModel: LaunchSelection["expectedModel"];
+  if (record["expectedModel"] !== undefined) {
+    expectedModel = readChatModelRef(record["expectedModel"]);
+    if (expectedModel === undefined) return undefined;
+  }
+  let thinking: LaunchSelection["thinking"];
+  if (record["thinking"] !== undefined) {
+    thinking = readLaunchThinking(record["thinking"]);
+    if (thinking === undefined) return undefined;
+  }
+  const extras = { expectedModel, thinking };
   if (acpAgent !== null) {
     if (kind !== "acp" || record["profile"] !== null) return undefined;
-    return { kind, profile: null, acpAgent, model };
+    return { kind, profile: null, acpAgent, model, ...extras };
   }
   if (kind === "acp") return undefined;
-  if (record["profile"] === null) return { kind, profile: null, model };
+  if (record["profile"] === null) return { kind, profile: null, model, ...extras };
   const profile = recordOf(record["profile"]);
   if (profile === undefined) return undefined;
   const { id, name, revision, model: profileModel, provider } = profile;
@@ -302,6 +313,44 @@ function readLaunchSelection(value: unknown): LaunchSelection | undefined {
     kind,
     profile: { id, name, revision, model: profileModel, provider },
     model,
+    ...extras,
+  };
+}
+
+function readChatModelRef(value: unknown): { provider: string | null; id: string } | undefined {
+  const record = recordOf(value);
+  if (record === undefined) return undefined;
+  const provider = record["provider"];
+  const id = record["id"];
+  if (provider !== null && typeof provider !== "string") return undefined;
+  if (typeof id !== "string" || id === "") return undefined;
+  return { provider: typeof provider === "string" ? provider : null, id };
+}
+
+/** A draft's whole reasoning choice: the level or named variant, and explicit Default. */
+function readLaunchThinking(value: unknown): LaunchSelection["thinking"] | undefined {
+  const record = recordOf(value);
+  if (record === undefined) return undefined;
+  const model = readChatModelRef(record["model"]);
+  if (model === undefined) return undefined;
+  const level = record["level"];
+  if (level !== undefined && typeof level !== "string") return undefined;
+  let variant: ChatVariantChoice | undefined;
+  if (record["variant"] !== undefined) {
+    const raw = recordOf(record["variant"]);
+    if (raw === undefined) return undefined;
+    if (raw["kind"] === "default") variant = { kind: "default" };
+    else if (raw["kind"] === "named" && typeof raw["name"] === "string" && raw["name"] !== "")
+      variant = { kind: "named", name: raw["name"] };
+    else return undefined;
+  }
+  const remembered = record["remembered"];
+  if (remembered !== undefined && typeof remembered !== "boolean") return undefined;
+  return {
+    model,
+    ...(level === undefined ? {} : { level }),
+    ...(variant === undefined ? {} : { variant }),
+    ...(remembered === undefined ? {} : { remembered }),
   };
 }
 

@@ -5,6 +5,7 @@ import type {
   ChatModelSelection,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
+import { CHAT_MODEL_UNCONFIRMED } from "@corral/protocol/chat";
 import type { ChatSendMode, AgentStatus } from "@corral/protocol/rpc";
 import { readFileSync } from "node:fs";
 import { OpenCodeVariantNames } from "../models/opencode-variants.ts";
@@ -76,6 +77,17 @@ const RECONNECT_DELAY_MS = 250;
 const REQUEST_TIMEOUT_MS = 10_000;
 /** The page size asked of `GET /api/session/:id/message`; the server may return fewer. */
 const HISTORY_PAGE_LIMIT = 200;
+/**
+ * How long one unconfirmed model or variant is polled for a live `GET /api/model` pair. A
+ * successful list may still be incomplete while plugins settle; the bound keeps a send from
+ * hanging forever, and its absence after it is still not evidence of removal.
+ *
+ * Measured on OpenCode v2.4.5 (isolated config/data): successive 200 responses on one server
+ * generation listed 0, then 581, then 384 enabled models; a selected pair present in the second was
+ * absent from the third. That is why neither a short list nor a later omission is a removal.
+ */
+const LIVE_REFRESH_TIMEOUT_MS = 1_500;
+const LIVE_REFRESH_DELAY_MS = 150;
 /**
  * The most pages one hydration walks. A cursor that repeats or a server that keeps inventing a
  * `cursor.next` must end the walk instead of holding the frontend on the hydrate path, so the
@@ -499,16 +511,21 @@ export class OpenCodeDriver implements ChatDriver {
     return model;
   }
 
-  /** A snapshot confirms a model's presence, never that a missing plugin model was removed. */
+  /**
+   * A snapshot confirms a model's presence, never that a missing plugin model was removed. A
+   * successful but incomplete list is therefore re-read for a bounded time before a choice is
+   * refused as unconfirmed.
+   */
   async #offeredModel(
     model: ChatModelRef,
     variant: ChatVariantChoice | undefined,
   ): Promise<ChatModel> {
     if (model.provider === null)
       throw new ChatModelUnsupportedError(model, "opencode models need a provider");
+    const deadline = Date.now() + LIVE_REFRESH_TIMEOUT_MS;
     let models: ChatModel[];
     try {
-      models = (await this.#catalog()).models;
+      models = (await this.#catalog(deadline)).models;
     } catch (error) {
       if (variant?.kind === "named") throw new ChatVariantUnconfirmedError(variant.name);
       throw new ChatUnavailableError(
@@ -516,13 +533,88 @@ export class OpenCodeDriver implements ChatDriver {
         "turn-unconfirmed",
       );
     }
-    if (!this.#closed) this.timeline.setState({ models });
-    const offered = models.find((entry) => sameModelRef(entry, model));
+    this.#publishModels(models, "ready");
+    let offered = models.find((entry) => sameModelRef(entry, model));
+    if (
+      offered === undefined ||
+      (variant?.kind === "named" && !offered.variants?.includes(variant.name))
+    ) {
+      offered = await this.#refreshForChoice(model, variant, deadline);
+    }
     if (offered === undefined && variant?.kind === "named")
       throw new ChatVariantUnconfirmedError(variant.name);
     if (offered === undefined)
-      throw new ChatUnavailableError("the selected model was not confirmed", "turn-unconfirmed");
+      throw new ChatUnavailableError(CHAT_MODEL_UNCONFIRMED, "turn-unconfirmed");
     return offered;
+  }
+
+  /** Refresh the live catalog in place, keeping partial data and treating failure as unknown. */
+  async refreshModels(): Promise<void> {
+    if (this.#closed) throw new ChatUnavailableError("the chat frontend was stopped", "exited");
+    this.timeline.setState({ modelsStatus: "loading" });
+    try {
+      const { models } = await this.#catalog();
+      this.#publishModels(models, "ready");
+    } catch (error) {
+      // Keep the previous rows: a failed refresh is not proof that a model was removed.
+      this.timeline.setState({ modelsStatus: "error" });
+      throw new ChatUnavailableError(
+        `opencode could not refresh its model list: ${messageOf(error)}`,
+        "turn-unconfirmed",
+      );
+    }
+  }
+
+  async #refreshForChoice(
+    model: ChatModelRef,
+    variant: ChatVariantChoice | undefined,
+    deadline: number,
+  ): Promise<ChatModel | undefined> {
+    if (this.#closed) return undefined;
+    this.timeline.setState({ modelsStatus: "loading" });
+    let sawSuccess = false;
+    let latest: ChatModel[] | undefined;
+    while (!this.#closed && Date.now() < deadline) {
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- polling a settling plugin list is the point
+        const { models } = await this.#catalog(deadline);
+        sawSuccess = true;
+        latest = models;
+        this.#publishModels(models, "ready");
+        const offered = models.find((entry) => sameModelRef(entry, model));
+        if (
+          offered !== undefined &&
+          (variant?.kind !== "named" || offered.variants?.includes(variant.name))
+        )
+          return offered;
+      } catch {
+        // A failed probe says nothing about the pair; keep polling until the bound.
+      }
+      // oxlint-disable-next-line no-await-in-loop -- see above
+      await delay(LIVE_REFRESH_DELAY_MS);
+    }
+    if (!this.#closed) this.timeline.setState({ modelsStatus: sawSuccess ? "ready" : "error" });
+    return latest?.find((entry) => sameModelRef(entry, model));
+  }
+
+  /** Merge a live list into the shown rows so a smaller partial response never erases useful data. */
+  #publishModels(models: ChatModel[], status: "ready" | "error"): void {
+    const incoming = new Map(models.map((model) => [modelIdentity(model), model]));
+    const merged = new Map<string, ChatModel>(
+      this.timeline.state.models.map((entry) => [
+        modelIdentity(entry),
+        incoming.has(modelIdentity(entry)) ? entry : { ...entry, stale: true },
+      ]),
+    );
+    for (const [key, model] of incoming) {
+      const fresh = { ...model };
+      delete fresh.stale;
+      merged.set(key, fresh);
+    }
+    this.timeline.setState({
+      models: [...merged.values()],
+      modelsStatus: status,
+    });
   }
 
   /** `POST …/model` with the ref shape OpenCode documents; `204` is the only success. */
@@ -558,8 +650,10 @@ export class OpenCodeDriver implements ChatDriver {
   }
 
   /** The enabled chat models and their context windows, from one `GET /api/model`. */
-  async #catalog(): Promise<{ models: ChatModel[]; windows: Map<string, number> }> {
-    return catalogOf(await this.#json("GET", "/api/model"));
+  async #catalog(
+    deadline?: number,
+  ): Promise<{ models: ChatModel[]; windows: Map<string, number> }> {
+    return catalogOf(await this.#json("GET", "/api/model", undefined, undefined, deadline));
   }
 
   /** Connect, hydrate, and keep the stream alive until the frontend stops or the server dies. */
@@ -658,8 +752,11 @@ export class OpenCodeDriver implements ChatDriver {
    */
   async #modelCatalog(): Promise<{ models: ChatModel[]; windows: Map<string, number> }> {
     try {
-      return await this.#catalog();
+      const catalog = await this.#catalog();
+      this.#publishModels(catalog.models, "ready");
+      return catalog;
     } catch {
+      this.timeline.setState({ modelsStatus: "error" });
       return { models: [], windows: new Map() };
     }
   }
@@ -740,7 +837,6 @@ export class OpenCodeDriver implements ChatDriver {
       ]);
       const list = history?.messages ?? [];
       this.#projection.setModelWindows(catalog.windows);
-      if (catalog.models.length > 0) this.timeline.setState({ models: catalog.models });
       if (!skipHistory && history !== undefined) {
         this.#projection.loadHistory(list);
         if (history.truncated) {
@@ -1031,7 +1127,10 @@ export class OpenCodeDriver implements ChatDriver {
     path: string,
     body?: unknown,
     expectedStatus?: number,
+    deadline?: number,
   ): Promise<unknown> {
+    const timeout =
+      deadline === undefined ? REQUEST_TIMEOUT_MS : Math.max(1, deadline - Date.now());
     const response = await fetch(this.#url(path), {
       method,
       headers: {
@@ -1040,7 +1139,7 @@ export class OpenCodeDriver implements ChatDriver {
         accept: "application/json",
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeout),
     });
     if (!response.ok) {
       const text = await response.text().catch(() => "");
@@ -1161,6 +1260,10 @@ function sameModelRef(left: ChatModelRef, right: ChatModelRef): boolean {
   return left.provider === right.provider && left.id === right.id;
 }
 
+function modelIdentity(model: ChatModelRef): string {
+  return `${model.provider ?? ""}/${model.id}`;
+}
+
 /** The native session's model, with the variant it currently has if OpenCode reports one. */
 type SessionModel = ChatModelRef & { variant?: string };
 
@@ -1241,6 +1344,7 @@ export const openCodeChatDriver: ChatDriverRegistration = {
     followUp: true,
     approvals: true,
     modelSwitch: true,
+    modelRefresh: true,
     reasoningLevels: false,
     variants: true,
   },

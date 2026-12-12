@@ -10,10 +10,14 @@ import {
   type StagedProviderSwitch,
 } from "../chat/index.ts";
 import { RenameDialog, type RenameTarget } from "../workspace/index.ts";
+import { stageSwitchWithSettle } from "./stage-switch.ts";
 import type { ChatDriverInfo } from "./task-session-surface.tsx";
 import type { TaskTabGroup, TaskTabLayout } from "./task-tabs.ts";
 
 export type DialogOrigin = "menu" | "key";
+
+/** Latest stage call per session, so a slow earlier response cannot clear a newer optimistic target. */
+const stageRequests = new Map<string, number>();
 
 export type DialogState =
   | { kind: "chat-model"; session: Session }
@@ -140,7 +144,16 @@ export function TaskDialogs({
               acpAgents={config.acpAgents}
               chatDriverKinds={capabilitiesReady ? drivers.map((entry) => entry.kind) : undefined}
               stagedSwitch={stagedSwitches.get(liveSession.id) ?? null}
-              onStageSwitch={(next) => setStagedSwitch(liveSession.id, next)}
+              onStageSwitch={(next) => {
+                void stageSwitchWithSettle({
+                  sessionId: liveSession.id,
+                  next,
+                  pending: stageRequests,
+                  set: setStagedSwitch,
+                  request: (target) =>
+                    client.connection.api.chat.stageSwitch({ sessionId: liveSession.id, target }),
+                }).catch(report);
+              }}
               levelsSupported={driver?.reasoningLevels ?? false}
               variantsSupported={driver?.variants ?? false}
               modelSwitchSupported={driver?.modelSwitch ?? false}
