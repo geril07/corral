@@ -25,7 +25,6 @@ import {
   ComboboxList,
   Hint,
   Input,
-  Kbd,
   TaskDialog,
 } from "../../common/ui/index.ts";
 import {
@@ -138,7 +137,6 @@ export function ImportSessionDialog({
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<ImportCandidate[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -190,7 +188,6 @@ export function ImportSessionDialog({
       lastIdentity.current = identity;
       setCandidates([]);
       setCursor(null);
-      setTruncated(false);
       setHighlight(0);
       setRowErrors(new Map());
       setLoadingMore(false);
@@ -222,7 +219,6 @@ export function ImportSessionDialog({
           if (token.current !== current) return;
           setCandidates(page.candidates);
           setCursor(page.nextCursor);
-          setTruncated(page.truncated);
           setPageOwner(`${project.id}|${launchKey(source)}`);
           setHighlight(0);
           setLoading(false);
@@ -231,7 +227,6 @@ export function ImportSessionDialog({
           if (token.current !== current) return;
           setCandidates([]);
           setCursor(null);
-          setTruncated(false);
           setError(describeError(failure));
           setLoading(false);
         });
@@ -255,7 +250,6 @@ export function ImportSessionDialog({
         if (token.current !== current) return;
         setCandidates((all) => [...all, ...page.candidates]);
         setCursor(page.nextCursor);
-        setTruncated(page.truncated);
       })
       .catch((failure: unknown) => {
         if (token.current !== current) return;
@@ -559,27 +553,6 @@ export function ImportSessionDialog({
                   </Button>
                 </div>
               )}
-              {truncated && (
-                <p className="px-3 py-2 text-xs text-muted-foreground">
-                  This source has more conversations than were listed. Older results may be missing.
-                </p>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-3 border-t px-4 py-2 text-xs text-muted-foreground">
-              <span>
-                Continuing writes to the original conversation. Close the external CLI using it
-                first.
-              </span>
-              <span className="hidden shrink-0 items-center gap-2 sm:flex">
-                <Kbd>↑</Kbd>
-                <Kbd>↓</Kbd>
-                <span>Select</span>
-                <Kbd>Enter</Kbd>
-                <span>Import</span>
-                <Kbd>Esc</Kbd>
-                <span>Back</span>
-              </span>
             </div>
           </div>
         </div>
