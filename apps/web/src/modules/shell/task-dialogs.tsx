@@ -70,6 +70,7 @@ export function TaskDialogs({
   stagedSwitches,
   setStagedSwitch,
   companionSessionId,
+  onRetriedFirstTurn,
   onRewindConfirmed,
   anchors,
   layout,
@@ -92,6 +93,7 @@ export function TaskDialogs({
   stagedSwitches: ReadonlyMap<string, StagedProviderSwitch>;
   setStagedSwitch: (sessionId: string, next: StagedProviderSwitch | null) => void;
   companionSessionId: string | undefined;
+  onRetriedFirstTurn: (session: Session) => void;
   onRewindConfirmed: (session: Session, keepUpToSeq: number, epoch: string, prompt: string) => void;
   anchors: TaskDialogAnchors;
   layout: TaskTabLayout | undefined;
@@ -215,7 +217,10 @@ export function TaskDialogs({
               onCommit={(next) => {
                 setDialog(undefined);
                 setFailure(undefined);
-                void chat.retryFirstTurn(retryTargetOf(next)).catch(report);
+                void chat
+                  .retryFirstTurn(retryTargetOf(next))
+                  .then(() => onRetriedFirstTurn(live))
+                  .catch(report);
               }}
               onClose={() => setDialog(undefined)}
             />

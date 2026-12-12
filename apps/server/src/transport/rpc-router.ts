@@ -1040,7 +1040,7 @@ export function createRpcRouter({
             if (error instanceof AlreadyRunningError) return errors.ALREADY_RUNNING();
             if (error instanceof AgentNotFoundError)
               return errors.AGENT_NOT_FOUND({ data: { command: error.command } });
-            return launchError(error, errors);
+            return launchError(error, errors) ?? chatError(error, errors);
           },
         ),
       ),

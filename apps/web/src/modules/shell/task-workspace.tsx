@@ -393,6 +393,13 @@ export function useTaskWorkspace({
     return bySession;
   }, [changeFor, client, mainSession, companionSession, markPendingTerminal, task]);
 
+  const focusSessionPane = useCallback(
+    (session: Session) => {
+      focusPane(session.id === companionSession?.id ? "companion" : "main");
+    },
+    [companionSession, focusPane],
+  );
+
   const restartSession = useCallback(
     async (session: Session) => {
       setFailure(undefined);
@@ -663,18 +670,20 @@ export function useTaskWorkspace({
             paneId,
             menu: (
               <>
-                {session.view === "chat" && session.kind !== "shell" && (
-                  <DropdownMenuItem
-                    availability={availabilityOf(
-                      chatTurnOf(session) !== "working",
-                      "The turn is still working.",
-                    )}
-                    onClick={() => void reloadSession(session)}
-                  >
-                    Reload agent
-                  </DropdownMenuItem>
-                )}
-                {session.state !== "running" && (
+                {session.view === "chat" &&
+                  session.kind !== "shell" &&
+                  session.pendingFirstTurn == null && (
+                    <DropdownMenuItem
+                      availability={availabilityOf(
+                        chatTurnOf(session) !== "working",
+                        "The turn is still working.",
+                      )}
+                      onClick={() => void reloadSession(session)}
+                    >
+                      Reload agent
+                    </DropdownMenuItem>
+                  )}
+                {session.state !== "running" && session.pendingFirstTurn == null && (
                   <DropdownMenuItem onClick={() => void restartSession(session)}>
                     {described.action ?? "Restart"} {label}
                   </DropdownMenuItem>
@@ -801,7 +810,10 @@ export function useTaskWorkspace({
         }}
         onRetryFirstTurn={() => {
           setFailure(undefined);
-          void chat?.retryFirstTurn().catch(report);
+          void chat
+            ?.retryFirstTurn()
+            .then(() => focusSessionPane(session))
+            .catch(report);
         }}
         onChangeFirstTurnTarget={() => changeFirstTurnTarget(session)}
         terminalChat={tabActions.terminalChats.has(session.id)}
@@ -867,6 +879,7 @@ export function useTaskWorkspace({
       stagedSwitches={stagedSwitches}
       setStagedSwitch={setStagedSwitch}
       companionSessionId={companionSession?.id}
+      onRetriedFirstTurn={focusSessionPane}
       onRewindConfirmed={confirmRewind}
       anchors={{
         mainModel: mainModelAnchor,

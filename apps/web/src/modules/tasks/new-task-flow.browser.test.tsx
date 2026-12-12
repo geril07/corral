@@ -531,12 +531,27 @@ test("a first launch that fails before dispatch keeps the file and offers Retry 
     });
     expect(session).toMatchObject({
       state: "stopped",
-      pendingFirstTurn: { text: "", target: { kind: "pi" } },
+      pendingFirstTurn: {
+        text: "",
+        error: expect.stringContaining("/nonexistent/pi"),
+        target: { kind: "pi" },
+      },
     });
     expect(
       client.tasks.getSnapshot().tasks.filter((candidate) => candidate.title === "notes.txt"),
     ).toHaveLength(1);
     await expect.element(page.getByRole("button", { name: "Retry first message" })).toBeVisible();
+    sessionTab(/^pi/)
+      .element()
+      .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+    const menu = page.getByRole("menu", { name: /Session actions for pi/ });
+    await expect
+      .element(menu.getByRole("menuitem", { name: /Restart pi/ }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(menu.getByRole("menuitem", { name: "Reload agent" }))
+      .not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
 
     await writeConfig(null);
     await vi.waitFor(() =>
@@ -546,6 +561,9 @@ test("a first launch that fails before dispatch keeps the file and offers Retry 
     await expect
       .element(page.getByRole("log", { name: "Chat transcript" }))
       .toMatchTextContent("notes.txt");
+    await vi.waitFor(() =>
+      expect(document.activeElement?.closest("#task-main-pane")).not.toBeNull(),
+    );
     await expect
       .element(page.getByRole("button", { name: "Retry first message" }))
       .not.toBeInTheDocument();
@@ -610,6 +628,9 @@ test("a kept first turn can retry on a switched target", async () => {
         expect(log.textContent).toContain("notes.txt");
       },
       { timeout: 10_000 },
+    );
+    await vi.waitFor(() =>
+      expect(document.activeElement?.closest("#task-main-pane")).not.toBeNull(),
     );
   } finally {
     await writeConfig(null);

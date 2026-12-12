@@ -111,6 +111,7 @@ export async function retryFirstTurnChat(
     runtime.pendingFirstTurns.set(sessionId, {
       ...pending,
       target,
+      error: reason,
       ...(override === undefined ? {} : { remembered: false }),
     });
     runtime.launchErrors.set(sessionId, reason);

@@ -13,7 +13,7 @@ export interface SessionStateText {
 }
 
 export function describeSessionState(
-  session: Pick<Session, "kind" | "state" | "status" | "launchError">,
+  session: Pick<Session, "kind" | "state" | "status" | "launchError" | "pendingFirstTurn">,
 ): SessionStateText {
   if (session.state === "running") {
     return { badge: undefined, action: undefined, note: undefined };
@@ -26,7 +26,12 @@ export function describeSessionState(
     };
   }
   return {
-    badge: session.launchError != null || session.status?.state === "error" ? "failed" : "stopped",
+    badge:
+      session.launchError != null ||
+      session.pendingFirstTurn != null ||
+      session.status?.state === "error"
+        ? "failed"
+        : "stopped",
     action: "Restart",
     note:
       session.kind === "shell"

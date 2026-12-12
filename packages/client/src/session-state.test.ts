@@ -71,6 +71,29 @@ test("a failed start is named failed and offers the same restart", () => {
   ).toBe("failed");
 });
 
+test("a kept first turn is failed even when the in-memory launch error is gone", () => {
+  expect(
+    describeSessionState({
+      kind: "pi",
+      state: "stopped",
+      status: null,
+      launchError: null,
+      pendingFirstTurn: {
+        text: "",
+        attachmentIds: ["file-1"],
+        target: {
+          kind: "pi",
+          profileId: null,
+          profileRevision: null,
+          model: null,
+          level: null,
+        },
+        error: "the executable was missing",
+      },
+    }).badge,
+  ).toBe("failed");
+});
+
 test("an unresumable session offers a new conversation and says why", () => {
   expect(
     describeSessionState({ kind: "codex", state: "unresumable", status: null, launchError: null }),

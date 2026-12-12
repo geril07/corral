@@ -1519,6 +1519,7 @@ export const contract = {
       .errors({
         ...sessionNotFound,
         ALREADY_RUNNING: {},
+        ...chatUnavailable,
         AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
         ...launchRefused,
       })
