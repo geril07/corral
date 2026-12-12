@@ -286,6 +286,7 @@ test("a failed stale import refreshes the vanished candidate", async () => {
   await expect.element(option(/Vanished row/)).toBeVisible();
   await option(/Vanished row/).click();
   await expect.element(option(/Refreshed row/)).toBeVisible();
+  await expect.element(option(/Refreshed row/)).toMatchTextContent(/candidate expired/);
   expect(calls).toBeGreaterThanOrEqual(2);
 });
 
@@ -352,4 +353,24 @@ test("successful import leaves focus for the destination instead of the opener",
   await screen.unmount();
   target.remove();
   opener.remove();
+});
+
+test("Enter while a source change is loading submits nothing", async () => {
+  const pi = deferred<ImportCandidatesOutput>();
+  const { client, importSession } = stub((input) =>
+    input.source.kind === "claude"
+      ? Promise.resolve({
+          candidates: [candidate("old", "Old row")],
+          nextCursor: null,
+          truncated: false,
+        })
+      : pi.promise,
+  );
+  await render(<ImportSessionDialog {...props(client)} />);
+  await expect.element(option(/Old row/)).toBeVisible();
+  await dialog().getByRole("radio", { name: "Pi · pi" }).click();
+  await userEvent.keyboard("{Enter}");
+  expect(importSession).not.toHaveBeenCalled();
+  pi.resolve({ candidates: [candidate("new", "New row")], nextCursor: null, truncated: false });
+  await expect.element(option(/New row/)).toBeVisible();
 });

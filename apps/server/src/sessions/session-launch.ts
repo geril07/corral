@@ -13,6 +13,7 @@ import {
 } from "../chat/chat-errors.ts";
 import { TaskAttachmentsUnsupportedError } from "../tasks/errors.ts";
 import { workspaceExists } from "../files/file-access.ts";
+import { ImportSourceReadError } from "../imports/errors.ts";
 import { WorkspaceMissingError } from "../files/errors.ts";
 import { newId } from "../storage/ids.ts";
 import { newStatusToken } from "../status/status-token.ts";
@@ -405,7 +406,8 @@ export async function resumeChatForSend(
       runtime.tools?.revoke(stored.id);
       runtime.launchErrors.set(id, reason);
       runtime.changes.notify();
-      if (error instanceof NativeSessionNotFoundError) throw error;
+      if (error instanceof NativeSessionNotFoundError || error instanceof ImportSourceReadError)
+        throw error;
       throw new ChatUnavailableError(reason, "exited");
     }
     if (exitedTerminal !== null) await runtime.terminals.close(exitedTerminal);
@@ -458,7 +460,8 @@ export async function reloadChat(runtime: SessionRuntime, id: string): Promise<C
     runtime.tools?.revoke(stored.id);
     runtime.launchErrors.set(id, reason);
     runtime.changes.notify();
-    if (error instanceof NativeSessionNotFoundError) throw error;
+    if (error instanceof NativeSessionNotFoundError || error instanceof ImportSourceReadError)
+      throw error;
     throw new ChatUnavailableError(reason, "exited");
   }
   runtime.store.setState(id, "running");
@@ -563,12 +566,7 @@ export async function launchFrontend(
     (adapter.hasConversation?.(recordedConversationId, env) ?? true);
   // An imported binding must keep the exact native conversation. Falling back to a start would
   // silently create a second conversation under the same task, so it is a refusal instead.
-  const importedRun =
-    (
-      runtime.chat as {
-        runs?: { active(id: string): { imported: boolean } | undefined } | undefined;
-      }
-    ).runs?.active(stored.id)?.imported === true;
+  const importedRun = runtime.chat.runs.active(stored.id)?.imported === true;
   const importedTerminal =
     stored.view === "terminal" && runtime.importedSession?.(stored.id) === true;
   if ((importedRun || importedTerminal) && !resumable) {

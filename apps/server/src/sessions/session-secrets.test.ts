@@ -158,6 +158,7 @@ function service(options: {
     cancelInitialSelection: () => undefined,
     releaseWriterBeforeTerminal: async () => undefined,
     capabilities: () => [],
+    runs: { active: () => undefined },
   } as unknown as ChatService;
   const sessions = new SessionService({
     store: store as unknown as SessionStore,

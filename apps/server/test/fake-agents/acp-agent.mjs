@@ -226,6 +226,10 @@ function handle(message) {
         return;
       case "session/load": {
         const sessionId = message.params?.sessionId ?? "acp-session-new";
+        if (process.env.FAKE_ACP_MISSING_ID === sessionId) {
+          fail(message.id, -32602, "Session not found");
+          return;
+        }
         if (replay) {
           update(sessionId, {
             sessionUpdate: "user_message_chunk",

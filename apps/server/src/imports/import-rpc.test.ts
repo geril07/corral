@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { readFile, symlink, writeFile } from "node:fs/promises";
+import { chmod, readFile, symlink, writeFile } from "node:fs/promises";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
@@ -663,4 +663,80 @@ test("a conversation launched through a symlink resumes after import", async () 
   await expect(
     api.chat.send({ sessionId: imported.session.id, text: "continue", mode: "prompt" }),
   ).resolves.toBeDefined();
+});
+
+test("a transient store read failure during Send is a source error, not native-not-found", async () => {
+  const { project, repo } = await addProject(server, "transient-read");
+  const id = "019fb4b5-28f1-70fa-be76-253cee86f669";
+  const store = join(server.scratchDir, "transient-pi");
+  vi.stubEnv("PI_CODING_AGENT_DIR", store);
+  const directory = join(store, "sessions", "--fake--");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, `2026-07-30T20-26-39-217Z_${id}.jsonl`),
+    `${JSON.stringify({
+      type: "session",
+      version: 3,
+      id,
+      timestamp: "2026-07-30T20:26:39.217Z",
+      cwd: repo,
+    })}\n`,
+  );
+  mkdirSync(agents.piRpcHome, { recursive: true });
+  writeFileSync(
+    join(agents.piRpcHome, `${id}.json`),
+    JSON.stringify([
+      { role: "user", content: [{ type: "text", text: "question" }] },
+      { role: "assistant", content: [{ type: "text", text: "answer" }] },
+    ]),
+  );
+  const api = await server.rpc();
+  const listed = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "pi" },
+  });
+  const imported = await api.tasks.importSession({
+    projectId: project.id,
+    source: { kind: "pi" },
+    candidateKey: listed.candidates[0]!.candidateKey,
+  });
+  const before = await api.chat.history({ sessionId: imported.session.id });
+  await chmod(store, 0o000);
+  try {
+    await expect(
+      api.chat.send({ sessionId: imported.session.id, text: "continue", mode: "prompt" }),
+    ).rejects.toMatchObject({ code: "IMPORT_SOURCE_READ_FAILED" });
+  } finally {
+    await chmod(store, 0o700);
+  }
+  expect((await api.chat.history({ sessionId: imported.session.id })).items.length).toBe(
+    before.items.length,
+  );
+});
+
+test("an ACP session lost during load is native-not-found and starts no new session", async () => {
+  const { project, repo } = await addProject(server, "acp-missing-load");
+  const id = "220cf918-3c40-47e1-a68f-7f08e2c4537b";
+  vi.stubEnv(
+    "FAKE_ACP_SESSIONS",
+    JSON.stringify([{ sessionId: id, cwd: repo, title: "Gone ACP" }]),
+  );
+  vi.stubEnv("FAKE_ACP_MISSING_ID", id);
+  const api = await server.rpc();
+  const listed = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "antigravity" },
+  });
+  await expect(
+    api.tasks.importSession({
+      projectId: project.id,
+      source: { kind: "antigravity" },
+      candidateKey: listed.candidates[0]!.candidateKey,
+    }),
+  ).rejects.toMatchObject({ code: "NATIVE_SESSION_NOT_FOUND" });
+  const requests = (await readFile(agents.acpLog, "utf8"))
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as { method?: string });
+  expect(requests.some((entry) => entry.method === "session/new")).toBe(false);
 });
