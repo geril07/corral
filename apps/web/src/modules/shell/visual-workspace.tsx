@@ -28,6 +28,12 @@ import { reportFailure } from "./report-failure.ts";
 import { ShellDialogs, type ShellDialog } from "./shell-dialogs.tsx";
 import { useShellDrafts } from "./use-shell-drafts.ts";
 
+/** The element a dialog returns the keyboard to, or none when focus sits on the document. */
+function currentOpener(): HTMLElement | null {
+  const active = document.activeElement;
+  return active instanceof HTMLElement && active !== document.body ? active : null;
+}
+
 /**
  * The live shell: independent read-only stores, the production task composer, and one keymap
  * listener for the prefix and the three direct creation commands. Opening a draft writes nothing;
@@ -60,6 +66,9 @@ export function VisualWorkspace({
   const [passedWake, setPassedWake] = useState(0);
   const now = Math.max(useNow(30_000), passedWake);
   const [importSupported, setImportSupported] = useState(false);
+  // The New task trigger outlives its picker, so a dialog opened from that picker hands the
+  // keyboard back here instead of to a control the picker unmounted.
+  const newTaskOpener = useRef<HTMLElement | null>(null);
   useEffect(() => {
     let cancelled = false;
     void client.connection.api.server
@@ -323,7 +332,10 @@ export function VisualWorkspace({
     [addProjectBinding, prefix],
   );
 
-  const chooseProjectFirst = useCallback(() => setDialog({ kind: "chooseProject" }), []);
+  const chooseProjectFirst = useCallback(() => {
+    newTaskOpener.current = currentOpener();
+    setDialog({ kind: "chooseProject" });
+  }, []);
   const setProjectPinned = useCallback(
     (id: string, pinned: boolean) =>
       client.connection.api.projects.setPinned({ id, pinned }).then(() => undefined),
@@ -338,11 +350,11 @@ export function VisualWorkspace({
 
   const startInCurrentProject = useCallback(() => {
     if (currentProjectId === null) {
-      setDialog({ kind: "chooseProject" });
+      chooseProjectFirst();
       return;
     }
     openDraft(currentProjectId);
-  }, [currentProjectId, openDraft]);
+  }, [chooseProjectFirst, currentProjectId, openDraft]);
 
   const openImport = useCallback(
     (opener?: HTMLElement | null) => {
@@ -352,15 +364,16 @@ export function VisualWorkspace({
       }
       setDialog({
         kind: "import",
-        opener:
-          opener ??
-          (document.activeElement instanceof HTMLElement && document.activeElement !== document.body
-            ? document.activeElement
-            : null),
+        opener: opener === undefined ? currentOpener() : opener,
       });
     },
     [projects.projects.length],
   );
+
+  /** The New task picker closes under this action, so the keyboard returns to the picker's own trigger. */
+  const openImportFromNewTask = useCallback(() => {
+    openImport(newTaskOpener.current);
+  }, [openImport]);
 
   const direct = useMemo(
     () => ({
@@ -596,6 +609,7 @@ export function VisualWorkspace({
           onSelectTask={onSelectTask}
           selectChatHit={selectChatHit}
           openDraft={openDraft}
+          onImportSession={importSupported ? openImportFromNewTask : undefined}
         />
       )}
     </>

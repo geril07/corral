@@ -320,6 +320,29 @@ test("the Add project frame carries the field, the label and the list", async ()
   await screen.unmount();
 });
 
+test("the frame's import action calls its handler without choosing a project", async () => {
+  const onImportSession = vi.fn<() => void>();
+  const { screen, onChoose, onClose } = await renderDialog([alpha], { onImportSession });
+  const action = page.getByRole("button", { name: "Import agent session" });
+  const fieldRow = search().element().closest(".visual-path-input-row");
+  if (fieldRow === null) throw new Error("the search field is not in the frame's input row");
+  expect(fieldRow.contains(action.element())).toBe(true);
+
+  await userEvent.click(action);
+  expect(onImportSession).toHaveBeenCalledTimes(1);
+  expect(onChoose).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+  await screen.unmount();
+});
+
+test("a picker without an import handler draws no import action", async () => {
+  const { screen } = await renderDialog([alpha]);
+  await expect
+    .element(page.getByRole("button", { name: "Import agent session" }))
+    .not.toBeInTheDocument();
+  await screen.unmount();
+});
+
 test("the field takes plain letters, / and digits instead of hotkeys", async () => {
   const { onChoose, screen } = await renderDialog([alpha, beta]);
   await expect.element(search()).toHaveFocus();
