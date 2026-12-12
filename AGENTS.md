@@ -6,7 +6,8 @@ Keyboard-first workspace for running coding agents (structured chat primary, ter
 - Product boundary: structured chat is the primary agent interface; terminal agents are a minimal PTY mode without feature parity, while task capabilities are shared (`docs/decisions/0004-chat-primary-and-task-boundaries.md`).
 - Reference checkouts, never bases: `.refs/t3code` (visual, composition, chat, type) and `.refs/orca`
   (terminal, status, daemon). Gitignored; refresh with `git -C .refs/<name> pull`.
-- Code organization, dependencies or tests: read `docs/engineering.md`.
+- Code organization, dependencies or test setup: read `docs/engineering.md`.
+- Writing, reviewing or removing tests: read [Testing](docs/testing.md).
 - Comments: `docs/engineering.md` § Comments. A comment carries a reason, trap, invariant,
   measurement or test requirement, never a restatement or a line range.
 
