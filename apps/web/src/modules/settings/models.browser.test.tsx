@@ -275,8 +275,11 @@ test("refreshing the same inventory preserves unsaved visibility, favorites and 
   const refresh = models().getByRole("button", { name: "Refresh", exact: true });
   await refresh.click();
   await expect.element(refresh).toBeDisabled();
-  // A background check over known rows adds no second status line and rearranges nothing.
-  expect(models().getByRole("status").elements()).toHaveLength(1);
+  // A background check over known rows keeps them and the draft instead of a loading state.
+  await expect.element(modelRow("Stub Two · stub")).toBeVisible();
+  await expect.element(up).toBeDisabled();
+  await expect.element(favorite).toHaveAttribute("aria-pressed", "true");
+  await expect.element(hidden).not.toBeChecked();
   gate.release();
   await expect.element(refresh).toBeEnabled();
   await expect.element(up).toBeDisabled();

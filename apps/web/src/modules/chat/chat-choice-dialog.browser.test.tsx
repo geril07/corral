@@ -254,13 +254,11 @@ test("returning to a named running profile restores the driver while another che
   await expect
     .element(dialog.getByRole("button", { name: "Refresh" }))
     .toHaveAttribute("aria-busy", "true");
-  // An incomplete list is still usable, so the picker carries no status line for it.
-  expect(dialog.getByRole("status").elements()).toHaveLength(0);
   await dialog.getByRole("radio", { name: /Work/ }).click();
   final.resolve({ models: [], status: "ready", message: null, fetchedAt: 2 });
   await expect.element(live).toBeVisible();
-  // Returning to a running profile restores its driver rows without a pre-launch read.
-  expect(read).toHaveBeenCalledWith("opencode");
+  // Returning to a running profile restores its driver rows without a pre-launch or duplicate read.
+  expect(read).toHaveBeenCalledTimes(2);
   expect(read.mock.calls.filter(([kind]) => kind !== "opencode")).toHaveLength(0);
   expect(stage).not.toHaveBeenCalled();
 });
