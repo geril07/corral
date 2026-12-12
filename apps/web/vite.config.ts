@@ -1,9 +1,9 @@
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { defineConfig, type ProxyOptions } from "vite-plus";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { defineConfig, type Plugin, type ProxyOptions } from "vite-plus";
 import { playwright } from "vite-plus/test/browser-playwright";
 import { createGitRepo, createGitRepoWithRemote } from "./test/git-repos.ts";
 import { runGitIn } from "./test/run-git.ts";
@@ -83,6 +83,31 @@ function devProxy(): Record<string, ProxyOptions> | undefined {
 
 const proxy = devProxy();
 
+/**
+ * `pnpm dev` prints the page URL, but the web task picks its port when it starts, so the parent
+ * cannot know it: Vite takes the next free port when 5173 belongs to another checkout. Publish the
+ * bound URL where `scripts/dev.mjs` reads it. Only that script sets the variable, so tests and an
+ * ad-hoc `vp dev` never write into a dev stack's state directory.
+ */
+function publishDevWebUrl(): Plugin | undefined {
+  const file = process.env["CORRAL_WEB_URL_FILE"];
+  if (file === undefined) return undefined;
+  return {
+    name: "corral:dev-web-url",
+    apply: "serve",
+    configureServer(server) {
+      const publish = () => {
+        const url = server.resolvedUrls?.local[0];
+        if (url === undefined) return;
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, JSON.stringify({ pid: process.pid, url }));
+      };
+      server.httpServer?.once("listening", publish);
+      server.httpServer?.once("close", () => rmSync(file, { force: true }));
+    },
+  };
+}
+
 export default defineConfig({
   // Relative asset paths so Electron can load the build from a file:// URL.
   base: "./",
@@ -100,6 +125,7 @@ export default defineConfig({
     ],
   },
   plugins: [
+    publishDevWebUrl(),
     tanstackRouter({
       target: "react",
       routesDirectory: "./src/routes",
