@@ -283,7 +283,7 @@ export function ImportSessionDialog({
     }
     if (candidate.availability.status !== "available" || importing !== null) return;
     setImporting(candidate.candidateKey);
-    setRowErrors((errors) => without(errors, candidate.candidateKey));
+    setRowErrors((errors) => without(errors, candidate.agentSessionId));
     void client.connection.api.tasks
       .importSession({
         projectId: project.id,
@@ -302,7 +302,7 @@ export function ImportSessionDialog({
         setImporting(null);
         setRowErrors((errors) => {
           const next = new Map(errors);
-          next.set(candidate.candidateKey, describeError(failure));
+          next.set(candidate.agentSessionId, describeError(failure));
           return next;
         });
         // A candidate that vanished or changed while the dialog was open is re-read; a live one
@@ -486,7 +486,7 @@ export function ImportSessionDialog({
                 const state = candidate.availability.status;
                 const actionable =
                   state === "available" || state === "existing" || state === "worktree-in-use";
-                const rowError = rowErrors.get(candidate.candidateKey);
+                const rowError = rowErrors.get(candidate.agentSessionId);
                 const action =
                   importing === candidate.candidateKey
                     ? "Importing…"
