@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type { AgentAdapter } from "./agent-adapter.ts";
-import { piHasSession } from "./pi-sessions.ts";
 
 /**
  * `--session-id` opens the session or creates it when missing, so start and resume are the same
@@ -28,5 +27,4 @@ export const pi: AgentAdapter = {
     if (prompt.startsWith("@")) return [` ${prompt}`];
     return prompt.startsWith("-") ? ["--", prompt] : [prompt];
   },
-  hasConversation: (agentSessionId, env) => piHasSession(env, agentSessionId),
 };

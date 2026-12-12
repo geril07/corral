@@ -156,6 +156,7 @@ export class OpenCodeDriver implements ChatDriver {
   #promptSent = false;
   #hydrated = false;
   #failureReason: string | undefined;
+  #failureError: Error | undefined;
   /** The selection the service prepared for the next prompt; see `prepareSelection`. */
   #prepared: ChatModelSelection | null = null;
   #lastDurableSequence = -1;
@@ -739,6 +740,7 @@ export class OpenCodeDriver implements ChatDriver {
       return connected ? "connected" : "the opencode event stream ended before it connected";
     } catch (error) {
       if (this.#stopping || this.#closed) return "connected";
+      if (error instanceof ChatNativeSessionNotFoundError) this.#failureError ??= error;
       return `lost the opencode server: ${messageOf(error)}`;
     } finally {
       this.#connecting = false;
@@ -1085,7 +1087,9 @@ export class OpenCodeDriver implements ChatDriver {
   #finish(reason: string | null): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.#ready.reject(new Error(reason ?? "the opencode chat frontend stopped"));
+    this.#ready.reject(
+      this.#failureError ?? new Error(reason ?? "the opencode chat frontend stopped"),
+    );
     this.#subagents?.close();
     this.#clearTimers();
     this.#clearReadyTimer();

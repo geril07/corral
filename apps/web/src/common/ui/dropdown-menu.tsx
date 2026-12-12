@@ -86,13 +86,16 @@ function DropdownIconButton({
   label,
   icon,
   disabled,
+  buttonRef,
   ...props
 }: Omit<MenuPrimitive.Trigger.Props, "children"> & {
   label: string;
   icon: IconName;
+  buttonRef?: React.Ref<HTMLButtonElement> | undefined;
 }) {
   return (
     <MenuPrimitive.Trigger
+      ref={buttonRef}
       data-slot="dropdown-icon-button"
       aria-label={label}
       disabled={disabled}

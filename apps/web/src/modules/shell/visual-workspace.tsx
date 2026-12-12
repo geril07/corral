@@ -122,6 +122,7 @@ export function VisualWorkspace({
   const now = Math.max(useNow(30_000), passedWake);
   const [importingSession, setImportingSession] = useState(false);
   const [importSupported, setImportSupported] = useState(false);
+  const [importOpener, setImportOpener] = useState<HTMLElement | null>(null);
   useEffect(() => {
     let cancelled = false;
     void client.connection.api.server
@@ -734,13 +735,22 @@ export function VisualWorkspace({
     openDraft(currentProjectId);
   }, [currentProjectId, openDraft]);
 
-  const openImport = useCallback(() => {
-    if (projects.projects.length === 0) {
-      setAddingProject(true);
-      return;
-    }
-    setImportingSession(true);
-  }, [projects.projects.length]);
+  const openImport = useCallback(
+    (opener?: HTMLElement | null) => {
+      if (projects.projects.length === 0) {
+        setAddingProject(true);
+        return;
+      }
+      setImportOpener(
+        opener ??
+          (document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+            ? document.activeElement
+            : null),
+      );
+      setImportingSession(true);
+    },
+    [projects.projects.length],
+  );
 
   const direct = useMemo(
     () => ({
@@ -1138,6 +1148,7 @@ export function VisualWorkspace({
           onImported={(id) => {
             selectTask(id);
           }}
+          opener={importOpener}
           onClose={() => setImportingSession(false)}
         />
       )}

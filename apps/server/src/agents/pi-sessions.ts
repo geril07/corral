@@ -1,4 +1,4 @@
-import { createReadStream, readdirSync } from "node:fs";
+import { createReadStream } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -122,28 +122,4 @@ export async function listPiSessions(
     (left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id),
   );
   return { sessions, truncated };
-}
-
-/** Whether this store holds the full id; used by the terminal leg's resume decision. */
-export function piHasSession(env: NodeJS.ProcessEnv, agentSessionId: string): boolean {
-  // The adapter's check is synchronous, like Claude's transcript and Codex's rollout checks. The
-  // store root has at most a few hundred small headers; stopping at the first match keeps it cheap.
-  const root = piSessionsRoot(env);
-  const directories = readdirSyncSafe(root);
-  for (const directory of directories) {
-    for (const name of readdirSyncSafe(join(root, directory))) {
-      if (!name.endsWith(`_${agentSessionId}.jsonl`) && name !== `${agentSessionId}.jsonl`)
-        continue;
-      return true;
-    }
-  }
-  return false;
-}
-
-function readdirSyncSafe(path: string): string[] {
-  try {
-    return readdirSync(path);
-  } catch {
-    return [];
-  }
 }

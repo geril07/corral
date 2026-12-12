@@ -88,6 +88,8 @@ export interface ImportSessionDialogProps {
   onOpenTask: (id: string) => void;
   onImported: (taskId: string, sessionId: SessionId) => void;
   onClose: () => void;
+  /** The live control that opened the dialog; focus returns there on cancel. */
+  opener: HTMLElement | null;
 }
 
 /**
@@ -108,6 +110,7 @@ export function ImportSessionDialog({
   onOpenTask,
   onImported,
   onClose,
+  opener,
 }: ImportSessionDialogProps) {
   const [chosenProject, setChosenProject] = useState(projectId ?? projects[0]?.id ?? null);
   const project = projects.find((candidate) => candidate.id === chosenProject);
@@ -147,11 +150,6 @@ export function ImportSessionDialog({
   const success = useRef(false);
   const lastIdentity = useRef("");
   const id = useId();
-  const opener = useRef<HTMLElement | null>(
-    document.activeElement instanceof HTMLElement && document.activeElement !== document.body
-      ? document.activeElement
-      : null,
-  );
   useEffect(
     () => () => {
       mounted.current = false;
@@ -331,7 +329,7 @@ export function ImportSessionDialog({
       layout="picker"
       showCloseButton={false}
       initialFocus={search}
-      finalFocus={() => (success.current ? false : opener.current)}
+      finalFocus={() => (success.current ? false : opener)}
       onClose={onClose}
     >
       <div className="visual-import-dialog">
@@ -501,12 +499,30 @@ export function ImportSessionDialog({
                     size="row"
                     layout="result"
                     role="option"
+                    id={`${id}-option-${index}`}
+                    tabIndex={index === highlight ? 0 : -1}
                     aria-selected={index === highlight}
                     aria-disabled={!actionable || undefined}
                     aria-label={`${candidate.title}, ${action}`}
                     data-import-row=""
                     title={`${candidate.title}\n${candidate.launchCwd}\n${candidate.agentSessionId}`}
                     onMouseEnter={() => setHighlight(index)}
+                    onFocus={() => setHighlight(index)}
+                    onKeyDown={(event) => {
+                      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                        event.preventDefault();
+                        const step = event.key === "ArrowDown" ? 1 : -1;
+                        const next = (index + step + candidates.length) % candidates.length;
+                        setHighlight(next);
+                        document.getElementById(`${id}-option-${next}`)?.focus();
+                      } else if (event.key === "Enter") {
+                        event.preventDefault();
+                        choose(candidate);
+                      } else if (event.key === "ArrowLeft") {
+                        event.preventDefault();
+                        rail.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+                      }
+                    }}
                     onClick={() => choose(candidate)}
                   >
                     <span className="min-w-0 flex-1">

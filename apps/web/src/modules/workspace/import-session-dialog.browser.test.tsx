@@ -9,6 +9,7 @@ import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { Button } from "../../common/ui/index.ts";
+import { useState } from "react";
 import { ImportSessionDialog } from "./import-session-dialog.tsx";
 
 const project: Project = {
@@ -81,7 +82,7 @@ function stub(
   return { client, importCandidates, importSession: importSessionCall };
 }
 
-function props(client: CorralClient, onClose = vi.fn<() => void>()) {
+function props(client: CorralClient, onClose: () => void = vi.fn<() => void>()) {
   return {
     client,
     projects: [project],
@@ -95,6 +96,7 @@ function props(client: CorralClient, onClose = vi.fn<() => void>()) {
     onOpenTask: vi.fn<(id: string) => void>(),
     onImported: vi.fn<(taskId: string, sessionId: string) => void>(),
     onClose,
+    opener: null as HTMLElement | null,
   };
 }
 
@@ -208,10 +210,13 @@ test("Escape closes back to the opener", async () => {
       Open
     </Button>,
   );
-  const opener = page.getByRole("button", { name: "Import opener" }).element();
+  const openerElement = page.getByRole("button", { name: "Import opener" }).element();
+  if (!(openerElement instanceof HTMLElement)) throw new Error("opener is not an HTMLElement");
+  const opener = openerElement;
   opener.focus();
   const onClose = vi.fn<() => void>();
-  const screen = await render(<ImportSessionDialog {...props(client, onClose)} />);
+  const dialogProps = { ...props(client, onClose), opener };
+  const screen = await render(<ImportSessionDialog {...dialogProps} />);
   await expect.element(search()).toHaveFocus();
   await userEvent.keyboard("{Escape}");
   await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
@@ -236,4 +241,115 @@ test("the rail is one roving tab stop and arrows move within it", async () => {
   await userEvent.keyboard("{ArrowDown}");
   await expect.element(dialog().getByRole("radio", { name: "Claude · claude" })).not.toHaveFocus();
   expect(document.activeElement?.getAttribute("role")).toBe("radio");
+});
+
+test("result rows are one roving tab stop and arrows move focus inside the list", async () => {
+  const { client } = stub(async () => ({
+    candidates: [candidate("one", "First row"), candidate("two", "Second row")],
+    nextCursor: null,
+    truncated: false,
+  }));
+  await render(<ImportSessionDialog {...props(client)} />);
+  await expect.element(option(/First row/)).toBeVisible();
+  const rows = dialog()
+    .getByRole("option")
+    .elements()
+    .filter((element): element is HTMLElement => element instanceof HTMLElement);
+  expect(rows.filter((row) => row.tabIndex === 0)).toHaveLength(1);
+  rows[0]!.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(option(/Second row/)).toHaveFocus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(option(/First row/)).toHaveFocus();
+});
+
+test("a failed stale import refreshes the vanished candidate", async () => {
+  let calls = 0;
+  const { client } = stub(
+    async () => {
+      calls += 1;
+      return {
+        candidates: [candidate("one", calls === 1 ? "Vanished row" : "Refreshed row")],
+        nextCursor: null,
+        truncated: false,
+      };
+    },
+    async () => {
+      throw Object.assign(new Error("IMPORT_CANDIDATE_STALE"), {
+        defined: true,
+        code: "IMPORT_CANDIDATE_STALE",
+        data: { message: "This candidate expired; search again." },
+      });
+    },
+  );
+  await render(<ImportSessionDialog {...props(client)} />);
+  await expect.element(option(/Vanished row/)).toBeVisible();
+  await option(/Vanished row/).click();
+  await expect.element(option(/Refreshed row/)).toBeVisible();
+  expect(calls).toBeGreaterThanOrEqual(2);
+});
+
+test("a busy row is non-actionable, and an import-time busy refusal keeps its sentence", async () => {
+  let reject = false;
+  const { client, importSession } = stub(
+    async () => ({
+      candidates: [
+        candidate("busy", "Busy row", { availability: { status: "busy" } }),
+        candidate("live", "Live row"),
+      ],
+      nextCursor: null,
+      truncated: false,
+    }),
+    async (input: unknown) => {
+      const key = (input as { candidateKey: string }).candidateKey;
+      if (key === "key-live" && reject) {
+        throw Object.assign(new Error("IMPORT_SOURCE_BUSY"), {
+          defined: true,
+          code: "IMPORT_SOURCE_BUSY",
+          data: { kind: "opencode" },
+        });
+      }
+      return { status: "created", task: { id: "t1" }, session: { id: "s1" } };
+    },
+  );
+  await render(<ImportSessionDialog {...props(client)} />);
+  const busy = option(/Busy row/);
+  await expect.element(busy).toHaveAttribute("aria-disabled", "true");
+  busy.element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  expect(importSession).not.toHaveBeenCalled();
+  reject = true;
+  await option(/Live row/).click();
+  await expect.element(option(/Live row/)).toMatchTextContent(/still running/);
+});
+
+test("successful import leaves focus for the destination instead of the opener", async () => {
+  const { client } = stub(async () => ({
+    candidates: [candidate("one", "Import me")],
+    nextCursor: null,
+    truncated: false,
+  }));
+  const opener = document.createElement("button");
+  opener.textContent = "Opener";
+  document.body.append(opener);
+  const target = document.createElement("button");
+  target.id = "focus-target";
+  target.textContent = "Composer";
+  document.body.append(target);
+  const Host = () => {
+    const [open, setOpen] = useState(true);
+    return open ? (
+      <ImportSessionDialog
+        {...props(client, () => setOpen(false))}
+        opener={opener}
+        onImported={() => document.getElementById("focus-target")?.focus()}
+      />
+    ) : null;
+  };
+  const screen = await render(<Host />);
+  await expect.element(option(/Import me/)).toBeVisible();
+  await option(/Import me/).click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(target));
+  await screen.unmount();
+  target.remove();
+  opener.remove();
 });
