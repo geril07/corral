@@ -9,7 +9,13 @@ const pad = (value: number) => String(value).padStart(2, "0");
  */
 export function writeRollout(
   home: string,
-  rollout: { id: string; cwd: string; startedAt?: Date; firstLine?: string },
+  rollout: {
+    id: string;
+    cwd: string;
+    startedAt?: Date;
+    firstLine?: string;
+    records?: readonly unknown[];
+  },
 ): string {
   const startedAt = rollout.startedAt ?? new Date();
   const directory = join(
@@ -33,6 +39,8 @@ export function writeRollout(
       originator: "codex-tui",
     },
   };
-  writeFileSync(path, `${rollout.firstLine ?? JSON.stringify(meta)}\n`);
+  const lines = [rollout.firstLine ?? JSON.stringify(meta)];
+  for (const record of rollout.records ?? []) lines.push(JSON.stringify(record));
+  writeFileSync(path, `${lines.join("\n")}\n`);
   return path;
 }

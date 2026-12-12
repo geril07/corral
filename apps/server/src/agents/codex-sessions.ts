@@ -1,7 +1,7 @@
 // Workaround: Codex cannot be started under an id we choose, and Corral installs no hook in the
 // user's global Codex config. Instead the server finds the rollout file the new Codex process
 // writes in `$CODEX_HOME/sessions`. Everything that depends on Codex's file layout is in here.
-import { readdirSync } from "node:fs";
+import { createReadStream, readdirSync } from "node:fs";
 import { open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -144,6 +144,73 @@ export function parseRolloutHead(line: string): RolloutHead | undefined {
 export interface ListedCodexSession extends RolloutHead {
   updatedAt: number;
   file: string;
+  /** The first real user message, read from a bounded prefix; absent when none is in it. */
+  firstUserText?: string;
+}
+
+/** A rollout has no title; the first user line names it, within this bounded prefix. */
+const MAX_FIRST_USER_BYTES = 128 * 1024;
+
+/** Codex prepends its own context and instruction wrappers to the first user turn. */
+const USER_MESSAGE_WRAPPER = /<(environment_context|user_instructions)>[\s\S]*?<\/\1>/gu;
+
+function inputText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const item of content) {
+    if (item === null || typeof item !== "object") continue;
+    const text = (item as Record<string, unknown>)["text"];
+    if (typeof text === "string") parts.push(text);
+  }
+  return parts.join("\n");
+}
+
+function userMessageText(line: string): string | undefined {
+  let json: unknown;
+  try {
+    json = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (json === null || typeof json !== "object" || Array.isArray(json)) return undefined;
+  const record = json as Record<string, unknown>;
+  if (record["type"] !== "response_item") return undefined;
+  const payload = record["payload"];
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  const message = payload as Record<string, unknown>;
+  if (message["type"] !== "message" || message["role"] !== "user") return undefined;
+  const text = inputText(message["content"]).replace(USER_MESSAGE_WRAPPER, " ").trim();
+  return text === "" ? undefined : text;
+}
+
+/**
+ * The first user message in a Codex rollout, skipping the environment/instruction wrappers the
+ * CLI writes as user turns. Only a bounded prefix is read.
+ */
+export async function readRolloutFirstUserText(
+  path: string,
+  maxBytes = MAX_FIRST_USER_BYTES,
+): Promise<string | undefined> {
+  const stream = createReadStream(path, { encoding: "utf8", start: 0, end: maxBytes - 1 });
+  try {
+    let pending = "";
+    for await (const chunk of stream) {
+      pending += chunk;
+      let newline = pending.indexOf("\n");
+      while (newline >= 0) {
+        const text = userMessageText(pending.slice(0, newline));
+        if (text !== undefined) return text;
+        pending = pending.slice(newline + 1);
+        newline = pending.indexOf("\n");
+      }
+    }
+    return userMessageText(pending);
+  } catch {
+    return undefined;
+  } finally {
+    stream.destroy();
+  }
 }
 
 /**
@@ -178,7 +245,14 @@ export async function listCodexSessions(
     // oxlint-disable-next-line no-await-in-loop -- mtime belongs to the head that was just read
     const info = await stat(file).catch(() => undefined);
     const real = await realpath(file).catch(() => file);
-    sessions.push({ ...head, updatedAt: info?.mtimeMs ?? head.startedAt, file: real });
+    // oxlint-disable-next-line no-await-in-loop -- one bounded title read per validated file
+    const firstUserText = await readRolloutFirstUserText(real);
+    sessions.push({
+      ...head,
+      updatedAt: info?.mtimeMs ?? head.startedAt,
+      file: real,
+      ...(firstUserText === undefined ? {} : { firstUserText }),
+    });
   }
   sessions.sort(
     (left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id),

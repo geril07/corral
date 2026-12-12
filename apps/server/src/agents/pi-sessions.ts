@@ -20,7 +20,12 @@ export interface PiSessionHead {
   startedAt: number;
   updatedAt: number;
   file: string;
+  /** The first user message, read from a bounded prefix; absent when none is in it. */
+  firstUserText?: string;
 }
+
+/** First user text drives a title when the native store has none; a long prefix is not worth it. */
+const MAX_FIRST_USER_BYTES = 128 * 1024;
 
 /** The header of a pi session JSONL file; `undefined` for anything else. */
 export function parsePiSessionHead(
@@ -51,6 +56,65 @@ async function firstLine(path: string, maxBytes = 64 * 1024): Promise<string | u
       if (newline >= 0) return text.slice(0, newline);
     }
     return text === "" ? undefined : text;
+  } catch {
+    return undefined;
+  } finally {
+    stream.destroy();
+  }
+}
+
+function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const item of content) {
+    if (item === null || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    if (record["type"] === "text" && typeof record["text"] === "string") parts.push(record["text"]);
+  }
+  return parts.join("\n");
+}
+
+function userText(line: string): string | undefined {
+  let json: unknown;
+  try {
+    json = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (json === null || typeof json !== "object" || Array.isArray(json)) return undefined;
+  const record = json as Record<string, unknown>;
+  if (record["type"] !== "message") return undefined;
+  const message = record["message"];
+  if (message === null || typeof message !== "object" || Array.isArray(message)) return undefined;
+  const entry = message as Record<string, unknown>;
+  if (entry["role"] !== "user") return undefined;
+  const text = contentText(entry["content"]).trim();
+  return text === "" ? undefined : text;
+}
+
+/**
+ * The first user message in a pi session file. Only a bounded prefix is read, and a message
+ * outside it is treated as absent rather than scanned for.
+ */
+export async function readPiFirstUserText(
+  path: string,
+  maxBytes = MAX_FIRST_USER_BYTES,
+): Promise<string | undefined> {
+  const stream = createReadStream(path, { encoding: "utf8", start: 0, end: maxBytes - 1 });
+  try {
+    let pending = "";
+    for await (const chunk of stream) {
+      pending += chunk;
+      let newline = pending.indexOf("\n");
+      while (newline >= 0) {
+        const text = userText(pending.slice(0, newline));
+        if (text !== undefined) return text;
+        pending = pending.slice(newline + 1);
+        newline = pending.indexOf("\n");
+      }
+    }
+    return userText(pending);
   } catch {
     return undefined;
   } finally {
@@ -110,10 +174,13 @@ export async function listPiSessions(
       // oxlint-disable-next-line no-await-in-loop -- mtime beside the header that validated it
       const info = await stat(file).catch(() => undefined);
       const real = await realpath(file).catch(() => file);
+      // oxlint-disable-next-line no-await-in-loop -- one bounded title read per validated file
+      const firstUserText = await readPiFirstUserText(real);
       sessions.push({
         ...head,
         updatedAt: info?.mtimeMs ?? head.startedAt,
         file: real,
+        ...(firstUserText === undefined ? {} : { firstUserText }),
       });
     }
     if (truncated) break;
