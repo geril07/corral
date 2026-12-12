@@ -35,7 +35,6 @@ import {
   launchModelLabel,
   launchName,
   launchProblem,
-  launchView,
   type LaunchSelection,
 } from "../sessions/index.ts";
 import { defaultWorkspace } from "./new-task-defaults.ts";
@@ -154,8 +153,13 @@ export function TaskComposer({
   // failed check) the config snapshot's build fact still confirms support, and an unlisted agent
   // stays unknown rather than falling back to the terminal.
   const support = chatSupportFor(agent?.kind, chatDrivers, agentAvailability, capabilitiesReady);
-  const view = launchView("chat", support);
-  const chatUnknown = agent !== undefined && view === undefined;
+  // This composer only creates structured chat. A PTY-only agent is refused in place rather than
+  // silently downgraded to a terminal task; terminal creation has its own surface.
+  const chatUnsupported = agent !== undefined && support === "unsupported";
+  const chatUnknown = agent !== undefined && support === "unknown";
+  // This surface is structured chat; an unsupported or unknown agent disables create instead of
+  // changing the view.
+  const view = "chat" as const;
   const baseRefState = useProjectBaseRefs(loadBaseRefs, projectId);
   const workspace =
     COMPOSER_WORKSPACES.find((choice) => choice.key === draft.workspaceKey) ??
@@ -186,7 +190,7 @@ export function TaskComposer({
     !creating &&
     !projectMissing &&
     promptText !== "" &&
-    (agent === undefined || (agentProblem === undefined && !chatUnknown));
+    (agent === undefined || (agentProblem === undefined && !chatUnknown && !chatUnsupported));
 
   const submit = () => {
     if (!ready || projectMissing) return;
@@ -196,11 +200,7 @@ export function TaskComposer({
       ...(agent === undefined
         ? {}
         : {
-            agent: {
-              ...launchChoice(agent),
-              ...(view === "chat" ? {} : { thinking: undefined, expectedModel: undefined }),
-              view,
-            },
+            agent: { ...launchChoice(agent), view: "chat" },
           }),
       workspace:
         draft.projectId === null
@@ -474,6 +474,11 @@ export function TaskComposer({
         {agentProblem !== undefined && !pickingAgent && (
           <p className="task-composer-error" role="alert">
             {agentProblem}
+          </p>
+        )}
+        {chatUnsupported && !pickingAgent && agentProblem === undefined && (
+          <p className="task-composer-note" role="alert">
+            This agent has no structured chat driver.
           </p>
         )}
         {chatUnknown && !pickingAgent && (

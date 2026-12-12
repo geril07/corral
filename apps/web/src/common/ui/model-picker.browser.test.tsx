@@ -197,8 +197,8 @@ test("duplicate model names show one label each while their ids stay searchable"
       instance="pi"
       onInstance={() => {}}
       models={[
-        { key: "a", name, detail: "model-one", searchText: "model-one", current: true },
-        { key: "b", name, detail: "model-two", searchText: "model-two", levels: ["high"] },
+        { key: "a", name, searchText: "model-one", current: true },
+        { key: "b", name, searchText: "model-two", levels: ["high"] },
       ]}
       levels={["medium"]}
       level="medium"
@@ -214,14 +214,14 @@ test("duplicate model names show one label each while their ids stay searchable"
   // The ID is identity, not a second visible label, even when two display names are equal.
   expect(rows[0]!.textContent).not.toContain("model-one");
   expect(rows[1]!.textContent).not.toContain("model-two");
-  expect(rows[0]!.getAttribute("aria-label")).toContain("model-one");
-  expect(rows[1]!.getAttribute("aria-label")).toContain("model-two");
+  expect(rows[0]!.getAttribute("aria-label")).not.toContain("model-one");
+  expect(rows[1]!.getAttribute("aria-label")).not.toContain("model-two");
   const labels = rows.map((row) => row.querySelector<HTMLElement>(".model-picker-option-name")!);
   expect(
     Math.abs(labels[0]!.getBoundingClientRect().left - labels[1]!.getBoundingClientRect().left),
   ).toBeLessThan(1);
   const before = labels[1]!.getBoundingClientRect();
-  await page.getByRole("option", { name: new RegExp("model-two") }).hover();
+  await page.getByRole("option").nth(1).hover();
   const after = labels[1]!.getBoundingClientRect();
   expect(Math.abs(before.width - after.width)).toBeLessThan(1);
   expect(labels[0]!.getAttribute("title")).toBeNull();
@@ -229,7 +229,7 @@ test("duplicate model names show one label each while their ids stay searchable"
   await expect.element(page.getByRole("tooltip")).toHaveTextContent(name);
   const search = page.getByRole("combobox", { name: "Search models" });
   await search.fill("model-two");
-  await expect.element(page.getByRole("option", { name: /model-two/ })).toBeVisible();
+  await expect.element(page.getByRole("option")).toBeVisible();
   expect(page.getByRole("option").elements()).toHaveLength(1);
 });
 

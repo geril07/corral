@@ -182,23 +182,22 @@ export function ChatChoiceDialog({
     client.connection.state.getSnapshot,
   );
   const [failure, setFailure] = useState<{ message: string; disconnected: boolean }>();
+  const [failureAt, setFailureAt] = useState<"model" | "level">("model");
+  // The option the user just activated, so pending and refusal feedback stays at that row.
+  const [pendingOption, setPendingOption] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const options = launchOptions(profiles, agents, acpAgents);
+  const options = launchOptions(profiles, agents, acpAgents).filter(
+    (option) =>
+      chatDriverKinds === undefined ||
+      option.kind === agent ||
+      chatDriverKinds.includes(option.kind),
+  );
   // A profile this build no longer lists still names the running chat's own agent.
   if (!options.some((option) => launchKey(option) === currentKey)) options.unshift(current);
   const driverSet = chatDriverKinds === undefined ? undefined : new Set(chatDriverKinds);
   const pickerInstances = launchPickerInstances(options);
-  const instances = pickerInstances.map((item) => {
-    if (item.key === currentKey) return item;
-    if (driverSet !== undefined && !driverSet.has(item.kind)) {
-      return {
-        ...item,
-        disabled: true,
-        hint: "This agent has no structured chat driver.",
-      };
-    }
-    return item;
-  });
+  // A PTY-only agent has no structured chat entry; its terminal flow is separate.
+  const instances = pickerInstances;
   // The picker opens on the staged target when there is one, else the running agent. Rail
   // activation only changes which catalog is shown; it never stages or clears a switch.
   const committedKey = effectiveStaged?.key ?? currentKey;
@@ -451,10 +450,11 @@ export function ChatChoiceDialog({
             ? state.reasoning
             : null));
   })();
-  const apply = async (action: () => Promise<void>) => {
+  const apply = async (action: () => Promise<void>, at: "model" | "level" = "model") => {
     if (busy) return;
     setBusy(true);
     setFailure(undefined);
+    setFailureAt(at);
     try {
       await action();
     } catch (error) {
@@ -491,26 +491,28 @@ export function ChatChoiceDialog({
     model: ChatModelRef | null,
     level: string | null,
     variant?: ChatVariantChoice,
+    at: "model" | "level" = "model",
   ) =>
-    void apply(async () => {
+    apply(async () => {
       connected();
       await onStageSwitch?.(stagedSwitchFor(model, level, variant));
       if (mounted.current) onClose();
-    });
+    }, at);
   const commitRunning = (
     model: ChatModelRef,
     level?: string,
     variant?: ChatVariantChoice,
     expectedMemory?: ChatRememberedChoice,
+    at: "model" | "level" = "model",
   ) =>
-    void apply(async () => {
+    apply(async () => {
       connected();
-      // An explicit model or option choice for the running agent supersedes a staged switch:
-      // without this the next message would still go to the other provider.
-      if (effectiveStaged !== null) await onStageSwitch?.(null);
       await onSetModel(model, level, variant, expectedMemory);
+      // The write is confirmed before the staged switch is retired: a refusal leaves the target
+      // exactly as it was so the next message cannot silently go to the running agent.
+      if (effectiveStaged !== null) await onStageSwitch?.(null);
       if (mounted.current) onClose();
-    });
+    }, at);
   const chosenMemory = (
     model: { provider: string | null; id: string },
     key: string,
@@ -543,7 +545,7 @@ export function ChatChoiceDialog({
   const chooseModel = (key: string) => {
     if (busy) return;
     if (key === NATIVE_CHOICE_KEY) {
-      if (!browsingRunning) commitStaged(null, null);
+      if (!browsingRunning) void commitStaged(null, null);
       else onClose();
       return;
     }
@@ -562,10 +564,10 @@ export function ChatChoiceDialog({
         ? preview.memory
         : undefined;
     if (browsingRunning) {
-      commitRunning(ref, undefined, undefined, expectedMemory);
+      void commitRunning(ref, undefined, undefined, expectedMemory);
       return;
     }
-    commitStaged(
+    void commitStaged(
       ref,
       browsingVariants ? null : (chosenLevel(model, key) ?? null),
       browsingVariants ? chosenVariant(model, key) : undefined,
@@ -573,32 +575,53 @@ export function ChatChoiceDialog({
   };
   const chooseLevel = (level: string) => {
     if (!browsingCommitted) return;
+    // Re-confirming the option already in effect is a close, not another write.
+    if (level === selectedLevel) {
+      onClose();
+      return;
+    }
     const model = effectiveStaged !== null ? stagedModel : (currentEntry ?? null);
     if (model === null) return;
     const ref = { provider: model.provider, id: model.id };
     const variant = browsingVariants ? variantChoiceOf(level) : undefined;
+    setPendingOption(level);
     if (effectiveStaged !== null || !browsingRunning) {
-      commitStaged(ref, browsingVariants ? null : level, variant);
+      void commitStaged(ref, browsingVariants ? null : level, variant, "level").finally(() =>
+        setPendingOption(undefined),
+      );
       return;
     }
     void apply(async () => {
       connected();
-      if (effectiveStaged !== null) await onStageSwitch?.(null);
       if (browsingVariants) await onSetModel(ref, undefined, variant);
       else await onSetReasoning(level);
+      if (effectiveStaged !== null) await onStageSwitch?.(null);
       if (mounted.current) onClose();
-    });
+    }, "level").finally(() => setPendingOption(undefined));
   };
   const chooseModelLevel = (key: string, level: string) => {
     const model = menu.all.find((candidate) => chatModelKey(candidate) === key);
     if (!model || model.stale === true) return;
-    const ref = { provider: model.provider, id: model.id };
-    const variant = browsingVariants ? variantChoiceOf(level) : undefined;
-    if (browsingRunning) {
-      commitRunning(ref, browsingVariants ? undefined : level, variant);
+    if (browsingCommitted && key === reported && level === selectedLevel) {
+      onClose();
       return;
     }
-    commitStaged(ref, browsingVariants ? null : level, variant);
+    const ref = { provider: model.provider, id: model.id };
+    const variant = browsingVariants ? variantChoiceOf(level) : undefined;
+    setPendingOption(level);
+    if (browsingRunning) {
+      void commitRunning(
+        ref,
+        browsingVariants ? undefined : level,
+        variant,
+        undefined,
+        "level",
+      ).finally(() => setPendingOption(undefined));
+      return;
+    }
+    void commitStaged(ref, browsingVariants ? null : level, variant, "level").finally(() =>
+      setPendingOption(undefined),
+    );
   };
   // An unanswered `chat.capabilities` is not a driver that declared "no": say which it is, and
   // offer the check again in the same list instead of calling the control unsupported.
@@ -634,13 +657,15 @@ export function ChatChoiceDialog({
       modelStatus={
         !browsingRunning
           ? menu.pickerStatus
-          : state.modelsStatus === "error"
-            ? "Could not load the model list."
-            : state.modelsStatus === "loading"
-              ? "Loading models…"
-              : unconfirmedModel
-                ? CHAT_MODEL_UNCONFIRMED
-                : capabilitiesStatus
+          : connection.status !== "connected"
+            ? "Disconnected. Reconnect to load models."
+            : state.modelsStatus === "error"
+              ? "Could not load the model list."
+              : state.modelsStatus === "loading"
+                ? "Loading models…"
+                : unconfirmedModel
+                  ? CHAT_MODEL_UNCONFIRMED
+                  : capabilitiesStatus
       }
       onRetryModels={
         browsingRunning &&
@@ -714,7 +739,9 @@ export function ChatChoiceDialog({
                 ? "Could not load reasoning levels."
                 : undefined)
       }
-      error={failureMessage}
+      error={failureAt === "model" ? failureMessage : undefined}
+      levelError={failureAt === "level" ? failureMessage : undefined}
+      pendingLevel={pendingOption}
       busy={busy || state.modelSelectionPending === true}
       onClose={onClose}
     />

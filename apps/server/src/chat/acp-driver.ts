@@ -305,10 +305,11 @@ export class AcpDriver implements ChatDriver {
    * a level the agent refuses is not offered for that model, which is how a per-model restriction
    * (for example Carbon rejecting `xhigh`) stays visible without a static table.
    */
-  async modelCatalog(): Promise<ChatModel[]> {
+  async modelCatalog(): Promise<{ models: ChatModel[]; partial: boolean }> {
     const sessionId = this.#session;
     const configId = this.#projection.modelConfigId();
-    if (sessionId === null || configId === undefined) return [...this.state.models];
+    if (sessionId === null || configId === undefined)
+      return { models: [...this.state.models], partial: false };
     const thoughtId = this.#projection.thoughtConfigId();
     const names = new Map(this.state.models.map((model) => [model.id, model.name]));
     const values = this.#projection.offeredModels();
@@ -316,6 +317,7 @@ export class AcpDriver implements ChatDriver {
     const originalLevel = this.state.reasoning;
     const models: ChatModel[] = [];
     const deadline = Date.now() + this.#request.readyTimeoutMs;
+    let partial = false;
     for (const value of values) {
       const model: ChatModel = { provider: null, id: value, name: names.get(value) ?? value };
       const selected = await this.#client
@@ -325,9 +327,13 @@ export class AcpDriver implements ChatDriver {
           Math.max(1, deadline - Date.now()),
         )
         .catch(() => undefined);
-      if (isRecord(selected)) this.#projection.loadModelState(selected["configOptions"]);
+      if (selected === undefined) partial = true;
+      else if (isRecord(selected)) this.#projection.loadModelState(selected["configOptions"]);
       const levels = thoughtId === undefined ? [] : await this.#acceptedLevels(thoughtId, deadline);
-      if (levels !== undefined && levels.length > 0) model.reasoningLevels = levels;
+      // `undefined` means the level read did not complete; leaving the field absent keeps it
+      // unknown rather than claiming this model offers no level.
+      if (levels === undefined) partial = true;
+      else if (levels.length > 0) model.reasoningLevels = levels;
       models.push(model);
     }
     if (originalModel !== undefined)
@@ -346,7 +352,7 @@ export class AcpDriver implements ChatDriver {
           Math.max(1, deadline - Date.now()),
         )
         .catch(() => undefined);
-    return models;
+    return { models, partial };
   }
 
   /** Levels this model accepts; `undefined` when the read was not a refusal and should not trim. */
@@ -445,6 +451,24 @@ export class AcpDriver implements ChatDriver {
         this.#session = sessionId;
         this.#request.onAgentSessionId?.(sessionId);
         this.#projection.loadModelState(result["configOptions"]);
+      }
+      // A model-only launch has no stored `selection`; the expected ref still has to be applied
+      // before the first prompt, including when a stop/restart resumes the ACP conversation.
+      const expected = this.#request.expectedModel;
+      if (expected !== undefined) {
+        const current = this.timeline.state.model;
+        if (
+          current === null ||
+          current.provider !== expected.provider ||
+          current.id !== expected.id
+        ) {
+          try {
+            await this.setModel(expected);
+          } catch (error) {
+            this.#fail(messageOf(error));
+            return;
+          }
+        }
       }
       if (this.#closed) return;
       this.#clearReadyTimer();

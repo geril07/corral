@@ -111,6 +111,10 @@ export interface ModelPickerProps {
   onRetryStatus?: (() => void) | undefined;
   /** Reloads a live model catalog whose status this picker reports instead. */
   onRetryModels?: (() => void) | undefined;
+  /** Why the level or variant the user just activated was refused, shown in that column. */
+  levelError?: string | undefined;
+  /** The option currently being applied, so its pending state stays at the option. */
+  pendingLevel?: string | undefined;
   /** Why reasoning cannot be selected in this context. */
   reasoningStatus?: string | undefined;
   error?: string | undefined;
@@ -207,6 +211,8 @@ function PickerContent({
   modelStatus,
   onRetryStatus,
   onRetryModels,
+  levelError,
+  pendingLevel,
   reasoningStatus,
   error,
   busy,
@@ -658,7 +664,7 @@ function PickerContent({
           className="model-picker-thinking"
           role="group"
           aria-label={levelTitle === "Thinking" ? "Thinking levels" : `${levelTitle} options`}
-          aria-busy={pendingLevels || undefined}
+          aria-busy={pendingLevels || pendingLevel !== undefined || undefined}
           onKeyDown={(event) => {
             if (event.key === "ArrowLeft") {
               event.preventDefault();
@@ -689,8 +695,10 @@ function PickerContent({
                       ref={value === level || (!level && index === 0) ? thinkingRef : undefined}
                       type="button"
                       data-level={value}
+                      data-pending={value === pendingLevel || undefined}
                       className="model-picker-level"
                       aria-pressed={canChangeLevel && value === level}
+                      aria-busy={value === pendingLevel || undefined}
                       disabled={busy || (canChangeLevel ? !onLevel : !canChooseCandidateLevel)}
                       onClick={(event) => {
                         wantedLevel.current = value;
@@ -719,10 +727,16 @@ function PickerContent({
                     {levelStatus}
                   </div>
                 )}
+                {levelError !== undefined && (
+                  <div className="model-picker-levels-empty" role="alert">
+                    {levelError}
+                  </div>
+                )}
               </>
             ) : (
-              <div className="model-picker-levels-empty">
-                {levelStatus ??
+              <div className="model-picker-levels-empty" role={levelError ? "alert" : undefined}>
+                {levelError ??
+                  levelStatus ??
                   (selected?.levels === undefined
                     ? "Reasoning levels are unavailable."
                     : "This model has no reasoning levels.")}

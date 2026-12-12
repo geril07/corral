@@ -218,11 +218,20 @@ test("a disabled agent disappears from the pickers and the task starts one still
   await vi.waitFor(() => expect(client.chatCapabilities.getSnapshot().loaded).toBe(true));
 
   await openDraft(project.name);
-  // The default falls to the first agent still offered; claude is not in the list at all.
-  await expect.element(picker(/^Agent /)).toHaveAccessibleName("Agent codex");
   await userEvent.click(picker(/^Agent /));
+  // The disabled agent is not in the rail at all.
   await expect.element(page.getByRole("radio", { name: /^claude/ })).not.toBeInTheDocument();
-  await userEvent.keyboard("{Escape}");
+  // A PTY-only default is refused in place; pick an enabled structured-chat agent explicitly.
+  await page
+    .getByRole("dialog", { name: "Agent and model" })
+    .getByRole("radio", {
+      name: "pi",
+      exact: true,
+    })
+    .click();
+  const model = page.getByRole("dialog", { name: "Agent and model" }).getByRole("option").first();
+  await expect.element(model).toBeVisible();
+  await model.click();
   await userEvent.click(promptField());
   await userEvent.keyboard("Enabled agent only{Enter}");
   await expect.element(card("Enabled agent only")).toHaveAttribute("aria-current", "true");
@@ -230,8 +239,8 @@ test("a disabled agent disappears from the pickers and the task starts one still
   await vi.waitFor(async () => {
     const fresh = (await agentLaunches())
       .slice(before)
-      .filter((launch) => !(launch.agent === "codex" && launch.argv.join(" ") === "app-server"));
-    expect(fresh.map((launch) => launch.agent)).toEqual(["codex"]);
+      .filter((launch) => launch.env["CORRAL_SESSION_ID"] !== undefined);
+    expect(fresh.map((launch) => launch.agent)).toEqual(["pi"]);
   });
 
   await writeConfig(null);
@@ -357,7 +366,24 @@ test("a candidate's thinking option commits its model and level in one action", 
   // No prior model click: the option is the whole choice.
   await high.click();
   await expect.element(dialog).not.toBeInTheDocument();
-  await expect.element(composer().getByRole("button", { name: "Agent pi · stub-2" })).toBeVisible();
+  await expect
+    .element(composer().getByRole("button", { name: "Agent pi · stub/stub-2" }))
+    .toBeVisible();
   await expect.element(composer().getByRole("button", { name: "Reasoning high" })).toBeVisible();
   expect(client.tasks.getSnapshot().tasks).toEqual([]);
+
+  // The draft must carry the model as its launch value, not only as a display label.
+  await promptField().fill("Candidate option launch");
+  await userEvent.keyboard("{Enter}");
+  const task = await vi.waitFor(() => {
+    const found = client.tasks
+      .getSnapshot()
+      .tasks.find((entry) => entry.prompt === "Candidate option launch");
+    if (found === undefined) throw new Error("the task is not in the store yet");
+    return found;
+  });
+  const session = client.sessions
+    .getSnapshot()
+    .sessions.find((candidate) => candidate.id === task.primarySessionId);
+  expect(session?.launch).toMatchObject({ model: "stub/stub-2" });
 });
