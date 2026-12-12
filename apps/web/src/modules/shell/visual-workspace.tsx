@@ -65,22 +65,9 @@ export function VisualWorkspace({
   // Labels tick every 30 s; a wake also lands exactly, so a snoozed row returns on time.
   const [passedWake, setPassedWake] = useState(0);
   const now = Math.max(useNow(30_000), passedWake);
-  const [importSupported, setImportSupported] = useState(false);
   // The New task trigger outlives its picker, so a dialog opened from that picker hands the
   // keyboard back here instead of to a control the picker unmounted.
   const newTaskOpener = useRef<HTMLElement | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    void client.connection.api.server
-      .info()
-      .then((info) => {
-        if (!cancelled) setImportSupported(info.features.includes("sessions.import.v1"));
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [client]);
   const projects = useSyncExternalStore(client.projects.subscribe, client.projects.getSnapshot);
   const tasks = useSyncExternalStore(client.tasks.subscribe, client.tasks.getSnapshot);
   const sessions = useSyncExternalStore(client.sessions.subscribe, client.sessions.getSnapshot);
@@ -105,6 +92,9 @@ export function VisualWorkspace({
     };
   }, [client, connection.status]);
   const attachmentsSupported = serverFeatures?.includes("tasks.attachments.v1") ?? false;
+  // Read from the connection-gated features: asking before the socket opens rejects, and a
+  // capability read once at mount would leave a supported host looking unsupported.
+  const importSupported = serverFeatures?.includes("sessions.import.v1") ?? false;
   const attachmentClient = useMemo(
     () => createChatAttachmentClient(client.server),
     [client.server],
