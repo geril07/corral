@@ -431,3 +431,43 @@ test("a pinned profile with no catalog row offers it without a Native defaults r
   expect(dialog.getByRole("option", { name: /Native defaults/ }).elements()).toHaveLength(0);
   await writeConfig(null);
 });
+
+test("a pinned profile with a ready-but-empty catalog offers no Native defaults row", async () => {
+  const real = newClient();
+  const catalog = real.connection.api.models.catalog.bind(real.connection.api.models);
+  const api = new Proxy(real.connection.api, {
+    get(target, property, receiver) {
+      if (property !== "models") return Reflect.get(target, property, receiver);
+      const models = Reflect.get(target, property, receiver) as object;
+      return new Proxy(models, {
+        get(modelTarget, modelProperty, modelReceiver) {
+          if (modelProperty !== "catalog") {
+            return Reflect.get(modelTarget, modelProperty, modelReceiver);
+          }
+          return async (input: Parameters<typeof catalog>[0]) =>
+            input.scope.profileId === "pi-work"
+              ? { models: [], status: "ready" as const, fetchedAt: null, message: null }
+              : catalog(input);
+        },
+      });
+    },
+  });
+  const client = { ...real, connection: { ...real.connection, api } };
+  await writeConfig({
+    profiles: { "pi-work": { name: "pi work", agent: "pi", model: "stub-1" } },
+  });
+  const { project } = await appWithProject(client);
+  await vi.waitFor(() =>
+    expect(real.config.getSnapshot().profiles.find((each) => each.id === "pi-work")).toBeDefined(),
+  );
+  await openDraft(project.name);
+  await picker(/^Agent /).click();
+  const dialog = page.getByRole("dialog", { name: "Agent and model" });
+  await dialog.getByRole("radio", { name: /pi work/ }).click();
+  await expect
+    .element(dialog.getByRole("option", { name: /^stub-1 · Configured default/ }))
+    .toBeVisible();
+  // A pinned profile can never reach the Native defaults row, which would launch its own model.
+  expect(dialog.getByRole("option", { name: /Native defaults/ }).elements()).toHaveLength(0);
+  await writeConfig(null);
+});
