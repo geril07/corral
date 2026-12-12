@@ -221,9 +221,6 @@ function handle(message) {
         respond(message.id, { sessions });
         return;
       }
-      case "session/close":
-        respond(message.id, {});
-        return;
       case "session/load": {
         const sessionId = message.params?.sessionId ?? "acp-session-new";
         if (process.env.FAKE_ACP_MISSING_ID === sessionId) {
