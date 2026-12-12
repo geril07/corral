@@ -2,6 +2,7 @@ import type { CorralClient } from "@corral/client/corral-client";
 import { describeSessionState } from "@corral/client/session-state";
 import type { ResolvedKeymap } from "@corral/client/resolve-keymap";
 import type { ChatUserMessage } from "@corral/protocol/chat";
+import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
 import type { AgentKind, Session, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
 import type { ComponentProps, Dispatch, Ref, SetStateAction } from "react";
 import { Alert, AlertDescription, Button } from "../../common/ui/index.ts";
@@ -42,6 +43,8 @@ export interface TaskSessionSurfaceProps {
   sessionLabel: string;
   canChooseAgent: boolean;
   stagedSwitch: StagedProviderSwitch | null;
+  stagedProfiles: readonly LaunchProfile[];
+  stagedAcpAgents: Readonly<Record<string, AcpAgentDefinition>>;
   onCancelStagedSwitch: () => void;
   /** Showing the TUI's own conversation instead of the terminal: a presentation choice. */
   terminalChat: boolean;
@@ -85,6 +88,8 @@ export function TaskSessionSurface({
   sessionLabel,
   canChooseAgent,
   stagedSwitch,
+  stagedProfiles,
+  stagedAcpAgents,
   onCancelStagedSwitch,
   terminalChat,
   submissionActions,
@@ -181,7 +186,10 @@ export function TaskSessionSurface({
         onChangeModel={onChangeModel}
         onChangeReasoning={onChangeReasoning}
         stagedSwitch={stagedSwitch}
+        stagedProfiles={stagedProfiles}
+        stagedAcpAgents={stagedAcpAgents}
         onCancelStagedSwitch={onCancelStagedSwitch}
+        onRetryQueuedSwitch={chat.retryQueuedSwitch}
         onSwitchProvider={chat.switchProvider}
         onRetrySwitch={chat.retrySwitch}
         subagentId={chat.subagentId}

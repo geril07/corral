@@ -15,6 +15,9 @@ import type { TaskTabGroup, TaskTabLayout } from "./task-tabs.ts";
 
 export type DialogOrigin = "menu" | "key";
 
+/** Latest stage call per session, so a slow earlier response cannot clear a newer optimistic target. */
+const stageRequests = new Map<string, number>();
+
 export type DialogState =
   | { kind: "chat-model"; session: Session }
   | { kind: "chat-reasoning"; session: Session }
@@ -142,9 +145,23 @@ export function TaskDialogs({
               stagedSwitch={stagedSwitches.get(liveSession.id) ?? null}
               onStageSwitch={(next) => {
                 setStagedSwitch(liveSession.id, next);
+                const sequence = (stageRequests.get(liveSession.id) ?? 0) + 1;
+                stageRequests.set(liveSession.id, sequence);
                 void client.connection.api.chat
                   .stageSwitch({ sessionId: liveSession.id, target: next?.target ?? null })
-                  .catch(report);
+                  .then(
+                    () => {
+                      // The server publishes the durable target; drop the optimistic copy so the
+                      // server value wins even when another client changed it meanwhile.
+                      if (stageRequests.get(liveSession.id) === sequence)
+                        setStagedSwitch(liveSession.id, null);
+                    },
+                    (error: unknown) => {
+                      if (stageRequests.get(liveSession.id) === sequence)
+                        setStagedSwitch(liveSession.id, null);
+                      report(error);
+                    },
+                  );
               }}
               levelsSupported={driver?.reasoningLevels ?? false}
               variantsSupported={driver?.variants ?? false}

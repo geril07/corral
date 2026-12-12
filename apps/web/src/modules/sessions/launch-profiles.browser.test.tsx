@@ -252,7 +252,7 @@ test("the live picker follows model-specific thinking and refuses another agent"
   await expect.element(models).not.toBeInTheDocument();
   await expect
     .element(page.getByRole("status", { name: "Staged provider switch" }))
-    .toHaveTextContent("Next turn: pi work / stub-1");
+    .toHaveTextContent("Next turn: pi work");
   await page.getByRole("button", { name: "Cancel provider switch" }).click();
   await expect
     .element(page.getByRole("status", { name: "Staged provider switch" }))

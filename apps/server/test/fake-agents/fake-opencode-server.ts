@@ -480,12 +480,14 @@ export function runFakeOpenCodeServer(options: {
         }
         const delayed = /^delayed:(\d+)$/.exec(mode);
         const delayedVariants = /^delayed-variants:(\d+)$/.exec(mode);
+        const omitsAfter = /^omits-after:(\d+)$/.exec(mode);
         const variantsOmitted =
           delayedVariants !== null && modelReads <= Number(delayedVariants[1]);
         const limited =
           mode === "partial-error" ||
           (mode === "growing" && modelReads === 1) ||
-          (delayed !== null && modelReads <= Number(delayed[1]));
+          (delayed !== null && modelReads <= Number(delayed[1])) ||
+          (omitsAfter !== null && modelReads > Number(omitsAfter[1]));
         json(response, 200, {
           location: { directory: process.cwd() },
           data:
