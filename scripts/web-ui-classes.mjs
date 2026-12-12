@@ -172,13 +172,8 @@ export function classViolations(source, filename, location = "module") {
 /** Control appearance belongs to the kit, including when an import is aliased or namespaced. */
 function controlOverrides(program, diagnostics, line) {
   const structural = new Set([
-    "AppShell",
     "ContentLane",
-    "MainPanel",
     "MeasuredBox",
-    "SidebarPanel",
-    "TreeIndent",
-    "TreeRow",
     "VisualResizeHandle",
     "VisualSidebar",
     "VisualWorkspaceGroups",

@@ -160,7 +160,7 @@ describe("kit control appearance", () => {
     for (const source of [
       'import { Button } from "../common/ui/index.ts"; const view = <Button className="rounded-none" />;',
       'import { Input as Editor } from "../common/ui/input.tsx"; const view = <Editor className={classes} />;',
-      'import * as UI from "@/common/ui"; const view = <UI.RadioGroup className="flex" />;',
+      'import * as UI from "@/common/ui"; const view = <UI.SegmentedControl className="flex" />;',
       'import { Button } from "../common/ui/index.ts"; const Action = Button; const view = <Action className="w-full" />;',
       'import * as UI from "@/common/ui"; const Action = UI.Button; const view = <Action className="w-full" />;',
       'import * as UI from "@/common/ui"; const { Button } = UI; const view = <Button className="h-7 px-1" />;',
@@ -199,9 +199,6 @@ describe("kit control appearance", () => {
     for (const name of [
       "IconButton",
       "FormField",
-      "FieldLegend",
-      "FieldSet",
-      "RadioChoice",
       "Badge",
       "Alert",
       "Item",
@@ -240,7 +237,7 @@ describe("kit control appearance", () => {
 
   it("allows stock variants, behavior props, structural layout and ordinary content typography", () => {
     const source =
-      'import { Button, AppShell, MeasuredBox } from "../common/ui/index.ts"; const view = <AppShell className="h-screen"><MeasuredBox className="overflow-y-auto" maxHeight={100}><div className="flex gap-4"><Button variant="secondary" layout="tree" size="sm" onClick={run} disabled={busy} aria-label="Run"><span className="truncate text-muted-foreground">Run</span></Button></div></MeasuredBox></AppShell>;';
+      'import { Button, ContentLane, MeasuredBox } from "../common/ui/index.ts"; const view = <ContentLane className="h-screen"><MeasuredBox className="overflow-y-auto" maxHeight={100}><div className="flex gap-4"><Button variant="secondary" layout="tree" size="sm" onClick={run} disabled={busy} aria-label="Run"><span className="truncate text-muted-foreground">Run</span></Button></div></MeasuredBox></ContentLane>;';
     expect(messages(source)).toEqual([]);
   });
 });

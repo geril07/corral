@@ -1,6 +1,6 @@
 import type { TerminalInfo } from "@corral/protocol/rpc";
 import type { ReactNode } from "react";
-import { VisualIconButton, VisualTabStrip, type VisualTabItem } from "../../common/ui/index.ts";
+import { IconButton, VisualTabStrip, type VisualTabItem } from "../../common/ui/index.ts";
 import type { TaskTabGroup } from "./task-tabs.ts";
 
 /** A loose terminal's tab label: its own name, else the program and the folder it runs in. */
@@ -52,14 +52,16 @@ export function TaskTabStrip({
         terminalChatOffered || canMaximize ? (
           <>
             {terminalChatOffered && (
-              <VisualIconButton
+              <IconButton
+                size="chrome"
                 label={terminalChatShown ? "Terminal" : "Show terminal as chat"}
                 icon={terminalChatShown ? "terminal" : "chat"}
                 onClick={onToggleTerminalChat}
               />
             )}
             {canMaximize && (
-              <VisualIconButton
+              <IconButton
+                size="chrome"
                 label={expanded ? "Restore panel size" : "Maximize panel"}
                 icon={expanded ? "minimize" : "maximize"}
                 onClick={onToggleGroup}

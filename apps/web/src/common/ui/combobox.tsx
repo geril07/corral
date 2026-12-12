@@ -164,7 +164,6 @@ function ComboboxContent({
   align = "start",
   alignOffset = 0,
   layout = "popup",
-  skin = "stock",
   anchor,
   ...props
 }: ComboboxPrimitive.Popup.Props & {
@@ -173,8 +172,6 @@ function ComboboxContent({
    * which a select row wants; the popup is portalled, so the width cannot be a descendant rule.
    */
   layout?: "popup" | "anchor";
-  /** `visual` is the shell's floating-surface skin; the default is the stock kit popup. */
-  skin?: "stock" | "visual";
 } & Pick<
     ComboboxPrimitive.Positioner.Props,
     "side" | "align" | "sideOffset" | "alignOffset" | "anchor"
@@ -183,7 +180,7 @@ function ComboboxContent({
     <ComboboxPrimitive.Portal>
       <ComboboxPrimitive.Positioner
         side={side}
-        sideOffset={sideOffset ?? (skin === "visual" ? 4 : 6)}
+        sideOffset={sideOffset ?? 4}
         align={align}
         alignOffset={alignOffset}
         anchor={anchor}
@@ -195,13 +192,8 @@ function ComboboxContent({
           data-layout={layout}
           className={cn(
             "group/combobox-content relative max-h-(--available-height) max-w-(--available-width) min-w-0 origin-(--transform-origin) overflow-hidden data-[chips=true]:w-(--anchor-width) data-[side=bottom]:motion-safe:slide-in-from-top-2 data-[side=inline-end]:motion-safe:slide-in-from-left-2 data-[side=inline-start]:motion-safe:slide-in-from-right-2 data-[side=left]:motion-safe:slide-in-from-right-2 data-[side=right]:motion-safe:slide-in-from-left-2 data-[side=top]:motion-safe:slide-in-from-bottom-2 *:data-[slot=input-group]:m-1 *:data-[slot=input-group]:mb-0 *:data-[slot=input-group]:h-8 *:data-[slot=input-group]:border-input/30 *:data-[slot=input-group]:bg-input/30 *:data-[slot=input-group]:shadow-none data-open:motion-safe:animate-in data-open:motion-safe:fade-in-0 data-open:motion-safe:zoom-in-95",
-            skin === "visual"
-              ? cn(VISUAL_SURFACE_CLASS, "visual-select")
-              : "rounded-lg border border-border bg-popover text-popover-foreground shadow-floating",
-            layout === "anchor" && skin === "stock"
-              ? "w-(--anchor-width) min-w-(--anchor-width)"
-              : undefined,
-            layout === "popup" && skin === "stock" ? "w-80" : undefined,
+            VISUAL_SURFACE_CLASS,
+            "visual-select",
             className,
           )}
           {...props}

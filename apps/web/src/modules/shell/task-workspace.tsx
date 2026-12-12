@@ -19,7 +19,7 @@ import {
 import { ADD_SESSION_SELECTOR, requestAreaFocus } from "../../common/focus/index.ts";
 import {
   DropdownMenuItem,
-  VisualIconButton,
+  IconButton,
   VisualTabPanel,
   VisualWorkspaceGroups,
   toast,
@@ -738,7 +738,8 @@ export function useTaskWorkspace({
   };
 
   const addSessionControl = (group: TaskTabGroup) => (
-    <VisualIconButton
+    <IconButton
+      size="chrome"
       label="Add session"
       icon="add"
       shortcut={

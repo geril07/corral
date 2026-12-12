@@ -672,7 +672,7 @@ function PairingCodeDialog({
                     ? "Choose an address"
                     : endpointLabel(selectedEndpoint)}
                 </ComboboxButton>
-                <ComboboxContent align="start" layout="anchor" skin="visual">
+                <ComboboxContent align="start" layout="anchor">
                   <ComboboxList>
                     {endpoints.map((endpoint) => (
                       <ComboboxItem key={endpoint.origin} value={endpoint.origin}>

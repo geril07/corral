@@ -2,7 +2,7 @@ import type { ChatItem, ChatSessionState } from "@corral/protocol/chat";
 import type { ChatStore } from "@corral/client/chat-store";
 import type { ChatStoreSnapshot } from "@corral/client/chat-state";
 import { useState } from "react";
-import { Button, VisualIconButton } from "../../common/ui/index.ts";
+import { Button, IconButton } from "../../common/ui/index.ts";
 import { ChatView } from "./chat-view.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 import type { ChatFiles } from "./local-links.tsx";
@@ -488,7 +488,8 @@ export function ChatReview() {
         />
       </div>
       <div className="visual-review-theme">
-        <VisualIconButton
+        <IconButton
+          size="chrome"
           label={dark ? "Use light theme" : "Use dark theme"}
           icon="palette"
           onClick={() => {

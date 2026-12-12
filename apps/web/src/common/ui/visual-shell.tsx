@@ -13,9 +13,8 @@ import { focusAreaProps } from "../focus/index.ts";
 import { RowMenuPopup } from "./row-menu.tsx";
 import {
   Tooltip,
-  TooltipCompact,
+  CompactTooltip,
   TooltipContent,
-  TooltipExplanation,
   TooltipMetadata,
   TooltipProvider,
   TooltipTrigger,
@@ -82,83 +81,6 @@ export interface VisualTaskRow {
   /** The same moment as a compact age, so the finder can date a row without a clock of its own. */
   activityAge?: string | undefined;
   metadata: VisualTaskMetadata;
-}
-
-/** One canonical tooltip: a label-only hint, or an explanation stacked under its action title. */
-function CompactTooltip({
-  label,
-  reason,
-  shortcut,
-  children,
-}: {
-  label: string;
-  reason?: string | undefined;
-  shortcut?: VisualShortcut | undefined;
-  children: ReactElement;
-}) {
-  return (
-    <Tooltip disableHoverablePopup>
-      <TooltipTrigger render={children} />
-      <TooltipContent
-        variant={reason === undefined ? "compact" : "explanation"}
-        side="bottom"
-        align="start"
-        sideOffset={4}
-        collisionPadding={8}
-      >
-        {reason === undefined ? (
-          <TooltipCompact label={label} shortcut={shortcut} />
-        ) : (
-          <TooltipExplanation label={label} reason={reason} shortcut={shortcut} />
-        )}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-export interface VisualIconButtonProps {
-  label: string;
-  icon: IconName;
-  onClick?: (() => void) | undefined;
-  /**
-   * When set, the control stays focusable and announces `aria-disabled`, and the tooltip says why.
-   * It performs no action: an unavailable feature is never a silent no-op.
-   */
-  disabledReason?: string | undefined;
-  shortcut?: VisualShortcut | undefined;
-  ariaExpanded?: boolean | undefined;
-  ariaControls?: string | undefined;
-  buttonRef?: Ref<HTMLButtonElement> | undefined;
-}
-
-/** A 28×28 ghost icon action. */
-export function VisualIconButton({
-  label,
-  icon,
-  onClick,
-  disabledReason,
-  shortcut,
-  ariaExpanded,
-  ariaControls,
-  buttonRef,
-}: VisualIconButtonProps) {
-  const disabled = disabledReason !== undefined;
-  return (
-    <CompactTooltip label={label} reason={disabledReason} shortcut={shortcut}>
-      <button
-        ref={buttonRef}
-        type="button"
-        className="visual-icon-button"
-        aria-label={label}
-        aria-disabled={disabled ? "true" : undefined}
-        aria-expanded={ariaExpanded}
-        aria-controls={ariaControls}
-        onClick={disabled ? undefined : onClick}
-      >
-        <Icon name={icon} />
-      </button>
-    </CompactTooltip>
-  );
 }
 
 /** The wide ghost Search action row: 28 high, inline padding 8, gap 8, radius 6. */
@@ -571,9 +493,7 @@ export function VisualDraftCard({
       ) : (
         <ContextMenu.Root>
           <ContextMenu.Trigger render={hit} />
-          <RowMenuPopup label={`Draft actions for ${row.project}`} skin="visual">
-            {menu}
-          </RowMenuPopup>
+          <RowMenuPopup label={`Draft actions for ${row.project}`}>{menu}</RowMenuPopup>
         </ContextMenu.Root>
       )}
       <TooltipProvider>
@@ -671,9 +591,7 @@ export function VisualTaskCard({
           >
             <ContextMenu.Trigger render={hit} />
           </TaskMetadataTooltip>
-          <RowMenuPopup label={`Task actions for ${row.title}`} skin="visual">
-            {menu}
-          </RowMenuPopup>
+          <RowMenuPopup label={`Task actions for ${row.title}`}>{menu}</RowMenuPopup>
         </ContextMenu.Root>
       )}
       {/* A row's controls are not peers of the row list: sharing its warm group makes a control

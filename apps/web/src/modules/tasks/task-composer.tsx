@@ -550,7 +550,7 @@ export function TaskComposer({
                   <Icon name={workspace.key === WORKTREE ? "add" : "project"} size="row" />
                   <span className="min-w-0 truncate">{workspace.label}</span>
                 </ComboboxButton>
-                <ComboboxContent align="start" skin="visual">
+                <ComboboxContent align="start">
                   <ComboboxList scrollbar="visible">
                     {(key: string) => {
                       const choice = COMPOSER_WORKSPACES.find((candidate) => candidate.key === key);

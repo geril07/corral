@@ -1,3 +1,4 @@
+import type { ReactElement } from "react";
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
 import { cn } from "../lib/cn.ts";
 import { Icon, type IconName } from "./icon.tsx";
@@ -195,3 +196,35 @@ export {
   TooltipProvider,
   TooltipTrigger,
 };
+
+/** One canonical tooltip: a label-only hint, or an explanation stacked under its action title. */
+export function CompactTooltip({
+  label,
+  reason,
+  shortcut,
+  children,
+}: {
+  label: string;
+  reason?: string | undefined;
+  shortcut?: TooltipShortcut | undefined;
+  children: ReactElement;
+}) {
+  return (
+    <Tooltip disableHoverablePopup>
+      <TooltipTrigger render={children} />
+      <TooltipContent
+        variant={reason === undefined ? "compact" : "explanation"}
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        collisionPadding={8}
+      >
+        {reason === undefined ? (
+          <TooltipCompact label={label} shortcut={shortcut} />
+        ) : (
+          <TooltipExplanation label={label} reason={reason} shortcut={shortcut} />
+        )}
+      </TooltipContent>
+    </Tooltip>
+  );
+}

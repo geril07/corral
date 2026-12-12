@@ -133,7 +133,7 @@ export function ModelManagement({
           <ComboboxButton layout="bounded" aria-label="Model tool/profile">
             {option?.name ?? scope.profileId ?? scope.kind}
           </ComboboxButton>
-          <ComboboxContent skin="visual">
+          <ComboboxContent>
             <ComboboxList>
               {options.map((o) => {
                 const key = modelScopeKey(o.scope);
@@ -161,7 +161,7 @@ export function ModelManagement({
           <ComboboxButton layout="bounded" aria-label="Catalog workspace">
             {projects.find((p) => p.id === context.projectId)?.name ?? "Server home"}
           </ComboboxButton>
-          <ComboboxContent skin="visual">
+          <ComboboxContent>
             <ComboboxSearch aria-label="Search workspaces" placeholder="Search workspaces…" />
             <ComboboxEmpty>No matching workspace.</ComboboxEmpty>
             <ComboboxList>
@@ -547,7 +547,7 @@ function ModelPolicyEditor({
           onValueChange={(value) => value && setView(value)}
         >
           <ComboboxButton aria-label="Model rows">{view}</ComboboxButton>
-          <ComboboxContent skin="visual">
+          <ComboboxContent>
             <ComboboxList>
               {["all", "visible", "hidden", "favorites"].map((v) => (
                 <ComboboxItem key={v} value={v}>

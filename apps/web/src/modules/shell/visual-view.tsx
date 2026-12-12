@@ -44,7 +44,7 @@ import {
   TooltipProvider,
   toast,
   VisualDraftCard,
-  VisualIconButton,
+  IconButton,
   VisualResizeHandle,
   VisualSearchAction,
   VisualShelfMore,
@@ -184,7 +184,7 @@ function TaskRowMenu({
           <Icon name="copy" />
           <span>Copy</span>
         </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent skin="visual">
+        <DropdownMenuSubContent>
           <DropdownMenuItem
             icon="folder"
             aria-label="Copy workspace path"
@@ -245,7 +245,7 @@ function TaskRowMenu({
               <Icon name="clock" />
               <span>Snooze</span>
             </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent skin="visual">
+            <DropdownMenuSubContent>
               {snoozeChoices.map((choice) => (
                 <DropdownMenuItem key={choice.id} onClick={() => onSnooze(row.id, choice.until)}>
                   {`${choice.label} (${choice.when})`}
@@ -1547,14 +1547,15 @@ export function VisualShellView({
       onKeyDownCapture={clearTransient}
     >
       <div className="visual-toggle-handoff" ref={toggleLayer}>
-        <VisualIconButton
+        <IconButton
+          size="chrome"
           label={pane.hidden ? "Show sidebar" : "Hide sidebar"}
           icon={pane.hidden ? "show-sidebar" : "hide-sidebar"}
           onClick={toggleSidebar}
           shortcut={shortcut}
-          buttonRef={toggleButton}
-          ariaExpanded={!pane.hidden}
-          ariaControls="visual-sidebar"
+          ref={toggleButton}
+          aria-expanded={!pane.hidden}
+          aria-controls="visual-sidebar"
         />
       </div>
       <VisualSidebar
@@ -1587,12 +1588,13 @@ export function VisualShellView({
               onClick={onFindTask}
             />
           )}
-          <VisualIconButton
+          <IconButton
+            size="chrome"
             label="New task"
             icon="add"
             onClick={onNewTask}
             shortcut={newTaskShortcut}
-            buttonRef={newTaskButton}
+            ref={newTaskButton}
             disabledReason={
               onNewTask === undefined ? "Creating tasks is unavailable here." : undefined
             }
@@ -1604,7 +1606,7 @@ export function VisualShellView({
               disabled={onImportSession === undefined}
               buttonRef={importTrigger}
             />
-            <DropdownMenuContent skin="visual" align="end">
+            <DropdownMenuContent align="end">
               <DropdownMenuItem
                 icon="chat"
                 disabled={onImportSession === undefined}
@@ -1629,7 +1631,8 @@ export function VisualShellView({
         </TooltipProvider>
         {status === undefined ? (
           <div className="visual-sidebar-footer">
-            <VisualIconButton
+            <IconButton
+              size="chrome"
               label="Settings"
               icon="settings"
               onClick={onOpenSettings}
@@ -1638,7 +1641,8 @@ export function VisualShellView({
                 onOpenSettings === undefined ? "Settings is unavailable here." : undefined
               }
             />
-            <VisualIconButton
+            <IconButton
+              size="chrome"
               label="Add project"
               icon="add-project"
               onClick={onAddProject}
@@ -1656,7 +1660,8 @@ export function VisualShellView({
             onOpenConfigProblems={status.onOpenConfigProblems}
             actions={
               <>
-                <VisualIconButton
+                <IconButton
+                  size="chrome"
                   label="Settings"
                   icon="settings"
                   onClick={onOpenSettings}
@@ -1665,7 +1670,8 @@ export function VisualShellView({
                     onOpenSettings === undefined ? "Settings is unavailable here." : undefined
                   }
                 />
-                <VisualIconButton
+                <IconButton
+                  size="chrome"
                   label="Add project"
                   icon="add-project"
                   onClick={onAddProject}

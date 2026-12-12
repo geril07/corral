@@ -30,8 +30,7 @@ export {
   useTaskDialogClose,
 } from "./task-dialog.tsx";
 export { firstFocusable, focusable } from "./focus-return.ts";
-export { FieldSet, FieldLegend } from "./field.tsx";
-export { FormField, RadioChoice } from "./form-field.tsx";
+export { FormField } from "./form-field.tsx";
 export { Hint } from "./hint.tsx";
 export { SegmentedControl, SegmentedOption } from "./segmented-control.tsx";
 export { SelectionAction } from "./selection-action.tsx";
@@ -57,14 +56,7 @@ export {
 export { Markdown, type MarkdownAnchorProps, type MarkdownLinks } from "./streamdown.tsx";
 export { DiffView } from "./diff-view.tsx";
 export { Kbd } from "./kbd.tsx";
-export {
-  AppShell,
-  ContentLane,
-  MainPanel,
-  MeasuredBox,
-  SidebarPanel,
-  TaskContent,
-} from "./layout.tsx";
+export { ContentLane, MeasuredBox } from "./layout.tsx";
 export { RowMenu } from "./row-menu.tsx";
 export { AgentIcon } from "./agent-icon.tsx";
 export {
@@ -85,13 +77,10 @@ export {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "./dropdown-menu.tsx";
-export { RadioGroup, RadioGroupItem } from "./radio-group.tsx";
 export { StatusGlyph, type StatusGlyphSize } from "./status-glyph.tsx";
 export { TextShimmer } from "./text-shimmer.tsx";
 export { useTruncatedText } from "./truncated-text.tsx";
-export { TreeIndent, TreeRow } from "./tree-row.tsx";
 export {
-  VisualIconButton,
   VisualResizeHandle,
   VisualSearchAction,
   VisualShelfMore,

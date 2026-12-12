@@ -271,7 +271,7 @@ export function TerminalTaskComposer({
                     {agent === undefined ? "No agent" : launchName(agent)}
                   </span>
                 </ComboboxButton>
-                <ComboboxContent align="start" skin="visual">
+                <ComboboxContent align="start">
                   <ComboboxList scrollbar="visible">
                     {(key: string) => {
                       const choice = agentByKey.get(key);
@@ -363,7 +363,7 @@ export function TerminalTaskComposer({
                   <Icon name={workspace.key === NEW_WORKTREE ? "add" : "project"} size="row" />
                   <span className="min-w-0 truncate">{workspace.label}</span>
                 </ComboboxButton>
-                <ComboboxContent align="start" skin="visual">
+                <ComboboxContent align="start">
                   <ComboboxList scrollbar="visible">
                     {(key: string) => {
                       const choice = choices.find((candidate) => candidate.key === key);

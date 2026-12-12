@@ -355,7 +355,7 @@ export function ImportSessionDialog({
                 <ComboboxButton layout="bounded" size="sm" aria-label="Import project">
                   {project?.name ?? "Choose project"}
                 </ComboboxButton>
-                <ComboboxContent align="end" layout="anchor" skin="visual">
+                <ComboboxContent align="end" layout="anchor">
                   <ComboboxList>
                     {projects.map((entry) => (
                       <ComboboxItem key={entry.id} value={entry.id}>

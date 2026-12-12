@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Button, VisualIconButton } from "../../common/ui/index.ts";
+import { Button, IconButton } from "../../common/ui/index.ts";
 import { DEVICE_GLOBAL_KEYS } from "../../common/storage-keys.ts";
 import { bindingOf, useConfig } from "../keymap/index.ts";
 import { mockSettledRows, VISUAL_REVIEW_ROWS, VISUAL_REVIEW_SELECTED } from "./visual-fixtures.ts";
@@ -113,7 +113,8 @@ export function VisualReview() {
         <Button size="xs" variant="ghost" onClick={toggleShelf}>
           {shelfOpen ? "Close shelf" : "Open shelf"}
         </Button>
-        <VisualIconButton
+        <IconButton
+          size="chrome"
           label={dark ? "Use light theme" : "Use dark theme"}
           icon="palette"
           onClick={() => {

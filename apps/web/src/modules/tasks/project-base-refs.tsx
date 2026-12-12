@@ -93,7 +93,7 @@ export function BranchControl({
         <Icon name="branch" size="row" />
         <span className="min-w-0 truncate">from {value}</span>
       </ComboboxButton>
-      <ComboboxContent align="start" skin="visual">
+      <ComboboxContent align="start">
         <ComboboxSearch
           variant="band"
           aria-label="Search branches"
