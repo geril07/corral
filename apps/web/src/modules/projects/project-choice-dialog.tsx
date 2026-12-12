@@ -5,6 +5,7 @@ import {
   Button,
   Hint,
   Icon,
+  IconButton,
   PickerAutocomplete,
   PickerToastProvider,
   TaskDialog,
@@ -22,6 +23,8 @@ export interface ProjectChoiceDialogProps {
   /** Pins or unpins a project; the `projects.watch` update carries the new state back. */
   onSetPinned: (id: string, pinned: boolean) => Promise<void>;
   onClose: () => void;
+  /** The New task frame's way into a past session; absent when the host cannot import one. */
+  onImportSession?: (() => void) | undefined;
   /** Lets a composer return the keyboard to its prompt instead of the trigger that opened this. */
   finalFocus?: ComponentProps<typeof TaskDialog>["finalFocus"];
 }
@@ -37,6 +40,7 @@ export function ProjectChoiceDialog({
   onChoose,
   onSetPinned,
   onClose,
+  onImportSession,
   finalFocus,
 }: ProjectChoiceDialogProps) {
   return (
@@ -55,6 +59,7 @@ export function ProjectChoiceDialog({
           onChoose={onChoose}
           onSetPinned={onSetPinned}
           onClose={onClose}
+          onImportSession={onImportSession}
         />
       </TaskDialog>
     </PickerToastProvider>
@@ -67,6 +72,7 @@ function ProjectChoiceList({
   onChoose,
   onSetPinned,
   onClose,
+  onImportSession,
 }: ProjectChoiceDialogProps) {
   const [query, setQuery] = useState("");
   const toast = usePickerToast();
@@ -121,6 +127,13 @@ function ProjectChoiceList({
       itemToStringValue={searchText}
       itemLabel={(item) => byId.get(item)?.name ?? NO_PROJECT_LABEL}
       itemLayout={(item) => (item === NO_PROJECT ? undefined : "two-line")}
+      renderAction={
+        onImportSession === undefined
+          ? undefined
+          : () => (
+              <IconButton label="Import agent session" icon="import" onClick={onImportSession} />
+            )
+      }
       renderItem={(item) => {
         if (item === NO_PROJECT) return <NoProjectRow />;
         const project = byId.get(item);

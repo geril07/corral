@@ -57,6 +57,8 @@ interface ShellDialogsProps {
   onSelectTask: (id: string) => void;
   selectChatHit: (hit: ChatSearchResult) => void;
   openDraft: (projectId: string | null) => void;
+  /** Opens the importer from the New task frame; absent when the host cannot import. */
+  onImportSession?: (() => void) | undefined;
 }
 
 export function ShellDialogs({
@@ -75,6 +77,7 @@ export function ShellDialogs({
   onSelectTask,
   selectChatHit,
   openDraft,
+  onImportSession,
 }: ShellDialogsProps) {
   const client = useCorralClient();
   const { config, profiles, agents: agentAvailability } = useConfig();
@@ -219,6 +222,7 @@ export function ShellDialogs({
             onClose();
           }}
           onSetPinned={setProjectPinned}
+          onImportSession={onImportSession}
           // A chosen project hands the keyboard to the prompt, which the composer focuses on mount;
           // `false` tells the dialog not to restore its opener on top of it. A cancelled picker
           // keeps the dialog's default (`null`), which returns to the New task button.

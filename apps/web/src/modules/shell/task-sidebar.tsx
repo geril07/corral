@@ -10,9 +10,6 @@ import {
 } from "react";
 import { copyText } from "../../common/lib/clipboard.ts";
 import {
-  DropdownIconButton,
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   TooltipProvider,
   toast,
@@ -220,7 +217,6 @@ export function TaskSidebar({
     onAddProject,
     onNewTask,
     onFindTask,
-    onImportSession,
     onOpenSettings,
     newTaskShortcut,
     findTaskShortcut,
@@ -265,7 +261,6 @@ export function TaskSidebar({
     },
   } = navigation;
   const { hidden } = pane;
-  const importTrigger = useRef<HTMLButtonElement | null>(null);
   const settle = taskActions?.onToggleSettle;
   const snooze = taskActions?.onSnooze;
   const unsnooze = taskActions?.onUnsnooze;
@@ -478,23 +473,6 @@ export function TaskSidebar({
             onNewTask === undefined ? "Creating tasks is unavailable here." : undefined
           }
         />
-        <DropdownMenu>
-          <DropdownIconButton
-            label="More task actions"
-            icon="more"
-            disabled={onImportSession === undefined}
-            buttonRef={importTrigger}
-          />
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              icon="chat"
-              disabled={onImportSession === undefined}
-              onClick={() => onImportSession?.(importTrigger.current)}
-            >
-              Import session
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
       </div>
       <TooltipProvider>
         <SidebarList
