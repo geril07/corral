@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, symlink, writeFile } from "node:fs/promises";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
@@ -557,7 +557,12 @@ test("a profile's differing CLAUDE_CONFIG_DIR is used for history replay", async
   });
   expect(imported.session.launch?.profile?.id).toBe("work");
   const history = await api.chat.history({ sessionId: imported.session.id });
+  const answers = history.items.flatMap((entry) =>
+    entry.item.kind === "assistant-message" ? [entry.item.text] : [],
+  );
   expect(history.items.length).toBeGreaterThan(0);
+  expect(answers.join(" ")).toContain("earlier answer");
+  expect(sdk.historyCalls.some((call) => call.sessionId === id)).toBe(false);
 });
 
 test("equal native ids in two stores produce independent tasks", async () => {
@@ -632,4 +637,30 @@ test("a disabled agent source is refused as unsupported", async () => {
   await expect(
     api.sessions.importCandidates({ projectId: project.id, source: { kind: "claude" } }),
   ).rejects.toMatchObject({ code: "IMPORT_UNSUPPORTED" });
+});
+
+test("a conversation launched through a symlink resumes after import", async () => {
+  const { project, repo } = await addProject(server, "symlink-import");
+  const link = join(server.scratchDir, "linked-code");
+  await symlink(repo, link, "dir");
+  const id = randomUUID();
+  sdk.sessions = [claudeSession(id, link, "Symlinked checkout")];
+  writeClaudeTranscript(agents.claudeConfigDir, link, id);
+  const api = await server.rpc();
+  const listed = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "claude" },
+  });
+  const candidate = listed.candidates.find((row) => row.agentSessionId === id);
+  expect(candidate?.launchCwd).toBe(link);
+  expect(candidate?.workspacePath).toBe(repo);
+  const imported = await api.tasks.importSession({
+    projectId: project.id,
+    source: { kind: "claude" },
+    candidateKey: candidate!.candidateKey,
+  });
+  expect(imported.session.launchCwd).toBe(repo);
+  await expect(
+    api.chat.send({ sessionId: imported.session.id, text: "continue", mode: "prompt" }),
+  ).resolves.toBeDefined();
 });

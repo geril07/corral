@@ -123,10 +123,8 @@ test("an antigravity chat task launches agy acp, persists its session id and str
   expect((await agents.launches()).filter((entry) => entry.agent === "antigravity")).toHaveLength(
     launches.length,
   );
-  // The discovery session is deleted when the agent advertises `session/delete`.
-  expect((await acpRequests()).filter((entry) => entry.method === "session/delete")).toHaveLength(
-    1,
-  );
+  // Antigravity advertises `session/close`, not `session/delete`; the discovery session is closed.
+  expect((await acpRequests()).filter((entry) => entry.method === "session/close")).toHaveLength(1);
 });
 
 test("discovery closes a metadata session and trims levels the model refuses", async () => {

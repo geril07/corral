@@ -28,6 +28,7 @@ test("the first line of a real rollout gives its id, directory and start time", 
     id: "01a179d1-aaaa",
     cwd: "/home/me/app",
     startedAt: Date.parse("2026-10-26T20:05:34.589Z"),
+    originator: "codex-tui",
   });
 });
 

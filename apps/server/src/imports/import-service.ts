@@ -40,6 +40,7 @@ import {
   ImportHistoryUnreadableError,
   ImportSessionUnresumableError,
   ImportSourceBusyError,
+  ImportSourceReadError,
   ImportUnsupportedError,
   ImportWorktreeInUseError,
 } from "./errors.ts";
@@ -304,7 +305,12 @@ export class ImportService {
           error instanceof Error ? error.message : String(error),
         );
       }
-      return this.#publish(attempt, checkout.main);
+      try {
+        return await this.#publish(attempt, checkout.main);
+      } catch (error) {
+        await this.#cleanup(attempt);
+        throw error;
+      }
     });
   }
 
@@ -385,6 +391,11 @@ export class ImportService {
     };
     const binding = this.#bindings.find(identity);
     if (binding !== undefined) {
+      const pending = this.#db
+        .prepare("SELECT pending_import FROM tasks WHERE id = ?")
+        .get(binding.taskId);
+      if (pending === undefined || Number(pending["pending_import"]) !== 0)
+        return { status: "busy" };
       const title = this.#tasks.get(binding.taskId)?.title ?? "Imported task";
       return { status: "existing", taskId: binding.taskId, taskTitle: title };
     }
@@ -496,8 +507,19 @@ export class ImportService {
     };
     if (context.storeKey !== binding.storeKey)
       throw new NativeSessionNotFoundError(binding.kind as AgentKind);
-    const raw = await revalidateSource(context, binding.agentSessionId).catch(() => undefined);
-    if (raw === undefined || raw.cwd !== binding.launchCwd)
+    let raw;
+    try {
+      raw = await revalidateSource(context, binding.agentSessionId);
+    } catch (error) {
+      if (error instanceof ImportSourceReadError) throw error;
+      throw new ImportSourceReadError(
+        context.kind,
+        `the ${context.kind} store could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (raw === undefined) throw new NativeSessionNotFoundError(binding.kind as AgentKind);
+    const actualCwd = await realpath(raw.cwd).catch(() => raw.cwd);
+    if (actualCwd !== binding.launchCwd)
       throw new NativeSessionNotFoundError(binding.kind as AgentKind);
   }
 
