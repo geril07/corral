@@ -32,6 +32,17 @@ const session = (launchError: string | null): Session => ({
   createdAt: 0,
 });
 
+test("a stopped conversation draws no notice: its next message starts it", async () => {
+  const { container } = await render(
+    <StoppedChatNotice
+      session={{ ...session(null), launchError: null, pendingFirstTurn: null }}
+      onRestart={() => undefined}
+      onRetryFirstTurn={() => undefined}
+    />,
+  );
+  expect(container.innerHTML).toBe("");
+});
+
 test("a kept first turn shows its persisted reason after the in-memory error is gone", async () => {
   const onRetry = vi.fn<() => void>();
   await render(
