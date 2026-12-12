@@ -1,4 +1,5 @@
 import type { CorralClient } from "@corral/client/corral-client";
+import type { CreateSocket } from "@corral/client/reconnecting-socket";
 import type { CreateTaskInput, Project, Task } from "@corral/protocol/rpc";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -9,6 +10,7 @@ import { createGitRepo, createGitRepoWithRemote } from "../../../test/git-repo.t
 import { runGitIn } from "../../../test/git-client.ts";
 import { prefixThen, realServerClients } from "../../../test/real-client.ts";
 import { renderApp } from "../../../test/render-app.tsx";
+import { serverTarget } from "../../../test/server-url.ts";
 import {
   chooseTaskProject,
   taskProjectPicker as projectChoice,
@@ -630,6 +632,26 @@ test("Import session leaves an unsent New task draft intact", async () => {
     .not.toBeInTheDocument();
   await expect.element(composer()).toBeVisible();
   await expect.element(promptField()).toHaveValue("Keep this draft");
+  await screen.unmount();
+});
+
+test("Import agent session appears once the host connects, not from a read at mount", async () => {
+  // Every socket fails until the app has mounted, so the shell's first render cannot see a host.
+  // A capability read taken once at mount would reject here and leave import off for good.
+  let hostUp = false;
+  const createSocket: CreateSocket = (url, protocols) =>
+    hostUp ? new WebSocket(url, protocols) : new WebSocket("ws://127.0.0.1:1");
+  const client = newClient(serverTarget(), createSocket, {
+    backoff: { initialMs: 20, maxMs: 20 },
+  });
+  const screen = await renderApp(client);
+  hostUp = true;
+  await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
+
+  await newTaskButton().click();
+  await expect
+    .element(projectChoice().getByRole("button", { name: "Import agent session" }))
+    .toBeVisible();
   await screen.unmount();
 });
 
