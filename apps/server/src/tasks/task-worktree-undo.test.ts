@@ -27,7 +27,7 @@ afterEach(async () => {
 
 const sessions: TaskSessions = {
   hasRunningIn: () => false,
-  blockedIn: () => false,
+  snoozeBlockerIn: () => null,
   removeAllIn: () => Promise.resolve(),
   closeTerminalsIn: () => Promise.resolve(),
   startPrimary: () => {

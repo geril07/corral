@@ -72,7 +72,7 @@ export interface VisualTaskRow {
   snoozeWake?: string | undefined;
   /** The wake as a clock time, for the row's tooltip. */
   snoozeAt?: string | undefined;
-  /** False while the agent waits on the user: the server refuses a snooze then. */
+  /** False while the agent waits on a permission or sign-in: a question is deferrable. */
   canSnooze?: boolean | undefined;
   /** A snooze ended after the user last looked: the row says `Woke` until it is dismissed or visited. */
   woke?: boolean | undefined;
