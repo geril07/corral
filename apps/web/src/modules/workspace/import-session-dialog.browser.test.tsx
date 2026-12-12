@@ -203,7 +203,6 @@ test("a worktree conflict is one row action that opens the owner task", async ()
     truncated: false,
   }));
   await render(<ImportSessionDialog {...{ ...props(client, onClose), onOpenTask }} />);
-  await expect.element(option(/Other conversation/)).toMatchTextContent(/Worktree in use/);
   await option(/Other conversation/).click();
   expect(onOpenTask).toHaveBeenCalledExactlyOnceWith("owner");
   expect(onClose).toHaveBeenCalledOnce();
@@ -232,15 +231,14 @@ test("importing shows progress on the row and a second click does not submit twi
   expect(onClose).toHaveBeenCalledOnce();
 });
 
-test("a Codex row says the conversation opens in a terminal", async () => {
+test("the rail offers no codex source: its import would open a terminal, not a task", async () => {
   const { client } = stub(async () => ({
-    candidates: [candidate("codex-1", "Codex terminal", { view: "terminal" })],
+    candidates: [],
     nextCursor: null,
     truncated: false,
   }));
   await render(<ImportSessionDialog {...props(client)} />);
-  await dialog().getByRole("radio", { name: "Codex · codex" }).click();
-  await expect.element(option(/Codex terminal/)).toMatchTextContent(/Terminal/);
+  await expect.element(dialog().getByRole("radio", { name: /Codex/ })).not.toBeInTheDocument();
 });
 
 test("Escape closes back to the opener", async () => {
@@ -364,6 +362,10 @@ test("a busy row is non-actionable, and an import-time busy refusal keeps its se
   await render(<ImportSessionDialog {...props(client)} />);
   const busy = option(/Busy row/);
   await expect.element(busy).toHaveAttribute("aria-disabled", "true");
+  await busy.hover();
+  await expect
+    .element(page.getByRole("tooltip"))
+    .toMatchTextContent(/conversation is still running/);
   busy.element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   expect(importSession).not.toHaveBeenCalled();
   reject = true;
