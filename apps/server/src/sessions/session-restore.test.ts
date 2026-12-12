@@ -18,7 +18,6 @@ afterEach(() => vi.restoreAllMocks());
 test(
   "after a server restart, running sessions start again — agents resumed by id, a shell fresh — and stopped ones stay stopped",
   async () => {
-    vi.stubEnv("SHELL", "/bin/sh");
     const { api, project, task } = await addTask(server, "Survivors");
     const newTask = (title: string) =>
       api.tasks.create({ projectId: project.id, title, workspace: { type: "main-worktree" } });

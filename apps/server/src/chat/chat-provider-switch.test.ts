@@ -2,7 +2,7 @@ import type { ChatItem, ChatProviderSwitch, ChatSessionState } from "@corral/pro
 import { ConfigState } from "@corral/protocol/config";
 import { ACCESS_TOKEN_HEADER } from "@corral/protocol/handshake";
 import { CHAT_ATTACHMENTS_PATH } from "@corral/protocol/rpc";
-import { expect, test, vi } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -271,7 +271,6 @@ async function writeConfig(
 }
 
 test("single main agent invariant refuses a second agent on the same task while allowing shells", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Single agent");
   const primary = await api.sessions.start({
     taskId: task.id,
