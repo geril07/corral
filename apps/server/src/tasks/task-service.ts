@@ -40,6 +40,7 @@ import {
   BlankTaskTitleError,
   SettledTaskSnoozeError,
   SnoozeTimeError,
+  type SnoozeBlocker,
   TaskNeedsUserError,
   TaskNotFoundError,
   WorktreeDirtyError,
@@ -98,8 +99,8 @@ const gitWorktrees: WorktreeOperations = {
 /** What tasks need from the sessions that run in them. */
 export interface TaskSessions {
   hasRunningIn(taskIds: ReadonlySet<string>): boolean;
-  /** Whether any session of the tasks is running and waiting on a permission or a question. */
-  blockedIn(taskIds: ReadonlySet<string>): boolean;
+  /** Which wait still refuses a snooze for any session of the tasks; a question does not. */
+  snoozeBlockerIn(taskIds: ReadonlySet<string>): SnoozeBlocker | null;
   /** Stops and forgets every session of the tasks; resolves once the processes are gone. */
   removeAllIn(taskIds: ReadonlySet<string>): Promise<void>;
   /**
@@ -178,8 +179,9 @@ export class TaskService implements ProjectTasks {
 
   /**
    * Leaves the active list until `snoozedUntil` without touching the state: the sessions keep
-   * running. A blocked agent is refused because the wake rule returns a waiting task at once, and
-   * a past time because it would leave the row in the active list while claiming a snooze.
+   * running. A permission or sign-in wait is refused because the wake rule returns it at once; a
+   * question is deferred, and only a newer one wakes the task. A past time is refused because it
+   * would leave the row in the active list while claiming a snooze.
    */
   snooze(id: string, snoozedUntil: number): Promise<Task> {
     return this.#mutations.run(async () => {
@@ -187,8 +189,8 @@ export class TaskService implements ProjectTasks {
       if (task.state === "settled") throw new SettledTaskSnoozeError();
       if (!Number.isSafeInteger(snoozedUntil) || snoozedUntil <= Date.now())
         throw new SnoozeTimeError(snoozedUntil);
-      // The refusal is the wake rule's own test, so the two can never disagree about "waiting".
-      if (this.#sessions.blockedIn(new Set([id]))) throw new TaskNeedsUserError();
+      const blocker = this.#sessions.snoozeBlockerIn(new Set([id]));
+      if (blocker !== null) throw new TaskNeedsUserError(blocker);
       this.#store.setSnooze(id, snoozedUntil, Date.now());
       this.#changes.notify();
       return this.get(id);
@@ -357,11 +359,11 @@ export class TaskService implements ProjectTasks {
   }
 
   /**
-   * A start, restart or prompt in a settled task makes it active. This is deliberately not
-   * `setState`: it runs inside a session-queue job, and a one-field write whose ordering against
-   * the other task mutations is not at stake should not wait on that queue while the session
-   * transition is open. A settle racing this write is last-write-wins, and a start that fails
-   * after it leaves the task active.
+   * A start, restart, prompt or a resolved blocked hand makes the task active and ends a snooze.
+   * This is deliberately not `setState`: it runs inside a session-queue job, and a one-field write
+   * whose ordering against the other task mutations is not at stake should not wait on that queue
+   * while the session transition is open. A settle racing this write is last-write-wins, and a
+   * start that fails after it leaves the task active.
    */
   taskActivated(taskId: string): void {
     this.#store.setState(taskId, "active");

@@ -21,6 +21,7 @@ import {
   retryChatProviderSwitch,
   switchChatProvider,
 } from "./chat-switch-coordinator.ts";
+import type { SnoozeBlocker } from "../tasks/errors.ts";
 import { SessionNotFoundError } from "./errors.ts";
 import {
   relaunchSession,
@@ -135,6 +136,11 @@ export class SessionService {
     this.#runtime.store.setLabel(id, normalizeLabel(label));
     this.#runtime.changes.notify();
     return this.#runtime.withTerminal(this.#runtime.stored(id));
+  }
+
+  /** The task a session belongs to, for an RPC whose user action also changes the task. */
+  taskId(id: string): string | undefined {
+    return this.#runtime.store.get(id)?.taskId;
   }
 
   /** What the chat procedures need to know about a session, or undefined for an unknown id. */
@@ -261,15 +267,14 @@ export class SessionService {
     this.#runtime.changes.notify();
   }
 
-  blockedIn(taskIds: ReadonlySet<string>): boolean {
-    return this.#runtime.store
-      .list()
-      .some(
-        (stored) =>
-          taskIds.has(stored.taskId) &&
-          stored.state === "running" &&
-          this.#runtime.effectiveStatus(stored.id)?.state === "blocked",
-      );
+  snoozeBlockerIn(taskIds: ReadonlySet<string>): SnoozeBlocker | null {
+    for (const stored of this.#runtime.store.list()) {
+      if (!taskIds.has(stored.taskId) || stored.state !== "running") continue;
+      const status = this.#runtime.effectiveStatus(stored.id);
+      if (status?.state !== "blocked" || status.kind === "question") continue;
+      return status.kind === "auth" ? "auth" : "permission";
+    }
+    return null;
   }
 
   removeAllIn(taskIds: ReadonlySet<string>): Promise<void> {

@@ -51,15 +51,20 @@ function seedConfirmedMemory(
   }
 }
 
-/** The task's state in the watched feed, which is what the sidebar, board and header read. */
-async function taskStateOf(api: Api, taskId: string): Promise<Task["state"] | undefined> {
+/** The task in the watched feed, which is what the sidebar, board and header read. */
+async function taskOf(api: Api, taskId: string): Promise<Task | undefined> {
   const updates = await api.tasks.watch();
   const first = await updates.next();
   await updates.return?.();
   return z
     .array(Task)
     .parse(first.value)
-    .find((task) => task.id === taskId)?.state;
+    .find((task) => task.id === taskId);
+}
+
+/** The task's state in the watched feed, which is what the sidebar, board and header read. */
+async function taskStateOf(api: Api, taskId: string): Promise<Task["state"] | undefined> {
+  return (await taskOf(api, taskId))?.state;
 }
 
 /** A project and a task whose primary session is a chat session with `prompt`. */
@@ -318,6 +323,18 @@ async function waitForStatus(
     )
     .toBe(state);
 }
+
+test("a user prompt ends a snooze", async () => {
+  vi.stubEnv("FAKE_PI_RPC_DIALOG", "none");
+  const { api, task, session } = await chatTask("first prompt");
+  await waitForStatus(api, session.id, "done");
+  await api.tasks.snooze({ id: task.id, snoozedUntil: Date.now() + 60_000 });
+  expect((await taskOf(api, task.id))?.snoozedUntil).not.toBeNull();
+
+  await api.chat.send({ sessionId: session.id, text: "back to it", mode: "prompt" });
+
+  expect((await taskOf(api, task.id))?.snoozedUntil).toBeNull();
+});
 
 test("a task created in chat view starts pi in RPC mode with its prompt, and the whole turn streams", async () => {
   // Slow enough that the watch below is attached before the answer streams.

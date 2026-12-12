@@ -19,8 +19,10 @@ it to the active list starts nothing.
 
 Snooze is an overlay on the active state, not a third state: the server stores the wake instant,
 and every client derives whether it still applies from that instant, its own clock and the task's
-agent statuses. Nothing sweeps an expired snooze, so a stale field is inert rather than a leftover
-timer to reconcile.
+agent statuses. A question that predates the snooze is deferred; a newer question, a permission or
+sign-in wait, or a failure wakes the task. A user message or answer ends the snooze, while the
+agent's own background work does not. Nothing sweeps an expired snooze, so a stale field is inert
+rather than a leftover timer to reconcile.
 
 A generated task title must not overwrite a title the user chose or accepted from an issue.
 

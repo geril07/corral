@@ -20,10 +20,20 @@ export class SnoozeTimeError extends Error {
   }
 }
 
-/** A task whose agent waits on the user cannot be hidden: the wake rule would return it at once. */
+/** What still refuses a snooze: a permission or sign-in request, but not a question. */
+export type SnoozeBlocker = "permission" | "auth";
+
+/** A task whose agent waits on a permission or sign-in cannot be hidden. */
 export class TaskNeedsUserError extends Error {
-  constructor() {
-    super("this task's agent is waiting on a permission or a question, so it cannot be snoozed");
+  readonly blocker: SnoozeBlocker;
+
+  constructor(blocker: SnoozeBlocker) {
+    super(
+      blocker === "auth"
+        ? "this task's agent is waiting to sign in, so it cannot be snoozed"
+        : "this task's agent is waiting on a permission, so it cannot be snoozed",
+    );
+    this.blocker = blocker;
   }
 }
 
