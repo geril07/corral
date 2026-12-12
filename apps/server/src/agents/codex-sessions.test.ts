@@ -6,6 +6,7 @@ import { writeRollout } from "../../test/rollouts.ts";
 import {
   chooseNewConversation,
   parseRolloutHead,
+  readRolloutFirstUserText,
   watchForCodexSession,
   type CodexSessionWatch,
 } from "./codex-sessions.ts";
@@ -42,6 +43,49 @@ test("lines that are not a session record, or not JSON, give nothing", () => {
   ).toBeUndefined();
   expect(parseRolloutHead('{"type":"session_meta","pay')).toBeUndefined();
   expect(parseRolloutHead("")).toBeUndefined();
+});
+
+function userItem(text: string): string {
+  return JSON.stringify({
+    type: "response_item",
+    payload: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+  });
+}
+
+test("the first user message skips Codex's context and instruction wrappers", async () => {
+  const path = writeRollout(home, { id: "thread", cwd: "/work" });
+  writeFileSync(
+    path,
+    [
+      readFileSync(path, "utf8").trimEnd(),
+      userItem("<environment_context>\n  <cwd>/work</cwd>\n</environment_context>"),
+      userItem(
+        "<user_instructions>\nDo not commit without asking.\n</user_instructions>\n<environment_context><cwd>/work</cwd></environment_context>",
+      ),
+      userItem("Fix the focus return"),
+    ].join("\n"),
+  );
+  expect(await readRolloutFirstUserText(path)).toBe("Fix the focus return");
+});
+
+test("a user message outside the bounded prefix is not found", async () => {
+  const path = writeRollout(home, { id: "thread", cwd: "/work" });
+  writeFileSync(
+    path,
+    [
+      readFileSync(path, "utf8").trimEnd(),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "x".repeat(200 * 1024) }],
+        },
+      }),
+      userItem("Beyond the bound"),
+    ].join("\n"),
+  );
+  expect(await readRolloutFirstUserText(path)).toBeUndefined();
 });
 
 test("a conversation is chosen only when exactly one new one started in the workspace", () => {
