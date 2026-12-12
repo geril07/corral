@@ -919,7 +919,10 @@ test("a stale profile selection keeps the draft and needs an explicit reselect b
     .click();
   await expect.element(agentPicker()).toBeVisible();
   await agentPicker().getByRole("radio", { name: "Claude gateway" }).click();
-  await userEvent.keyboard("{Enter}");
+  // The rail browses; the profile's own configured model commits it in the center column.
+  const profileModel = agentPicker().getByRole("option", { name: /claude-sonnet-4-5/ });
+  await expect.element(profileModel).toBeVisible();
+  await profileModel.click();
   await expect.element(agentPicker()).not.toBeInTheDocument();
   await expect.element(createButton()).toBeEnabled();
   const agentButton = () => composer().getByRole("button", { name: /^Agent Claude gateway/ });
@@ -953,7 +956,10 @@ test("a stale profile selection keeps the draft and needs an explicit reselect b
   await agentButton().click();
   await expect.element(agentPicker()).toBeVisible();
   await agentPicker().getByRole("radio", { name: "Claude gateway" }).click();
-  await userEvent.keyboard("{Enter}");
+  // The rail browses; the profile's changed configured model commits it explicitly.
+  const reselectedModel = agentPicker().getByRole("option", { name: /claude-haiku-4/ });
+  await expect.element(reselectedModel).toBeVisible();
+  await reselectedModel.click();
   await expect.element(agentPicker()).not.toBeInTheDocument();
   await expect
     .element(composer().getByRole("button", { name: "Agent Claude gateway · claude-haiku-4" }))

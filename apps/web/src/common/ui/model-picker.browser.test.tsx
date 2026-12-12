@@ -188,7 +188,7 @@ function arrowIn(name: RegExp) {
   return page.getByRole("option", { name }).element().querySelector(".model-picker-arrow");
 }
 
-test("duplicate and clipped model names stay distinguishable without native titles or jumping", async () => {
+test("duplicate model names show one label each while their ids stay searchable", async () => {
   const name = "A very long model name ".repeat(8).trim();
   await render(
     <ModelPicker
@@ -197,8 +197,8 @@ test("duplicate and clipped model names stay distinguishable without native titl
       instance="pi"
       onInstance={() => {}}
       models={[
-        { key: "a", name, detail: "model-one", current: true },
-        { key: "b", name, detail: "model-two", levels: ["high"] },
+        { key: "a", name, detail: "model-one", searchText: "model-one", current: true },
+        { key: "b", name, detail: "model-two", searchText: "model-two", levels: ["high"] },
       ]}
       levels={["medium"]}
       level="medium"
@@ -211,8 +211,11 @@ test("duplicate and clipped model names stay distinguishable without native titl
   await settledGeometry();
   const rows = page.getByRole("option").elements();
   expect(rows).toHaveLength(2);
-  expect(rows[0]!.textContent).toContain("model-one");
-  expect(rows[1]!.textContent).toContain("model-two");
+  // The ID is identity, not a second visible label, even when two display names are equal.
+  expect(rows[0]!.textContent).not.toContain("model-one");
+  expect(rows[1]!.textContent).not.toContain("model-two");
+  expect(rows[0]!.getAttribute("aria-label")).toContain("model-one");
+  expect(rows[1]!.getAttribute("aria-label")).toContain("model-two");
   const labels = rows.map((row) => row.querySelector<HTMLElement>(".model-picker-option-name")!);
   expect(
     Math.abs(labels[0]!.getBoundingClientRect().left - labels[1]!.getBoundingClientRect().left),
@@ -224,6 +227,10 @@ test("duplicate and clipped model names stay distinguishable without native titl
   expect(labels[0]!.getAttribute("title")).toBeNull();
   await page.getByText(name, { exact: true }).first().hover();
   await expect.element(page.getByRole("tooltip")).toHaveTextContent(name);
+  const search = page.getByRole("combobox", { name: "Search models" });
+  await search.fill("model-two");
+  await expect.element(page.getByRole("option", { name: /model-two/ })).toBeVisible();
+  expect(page.getByRole("option").elements()).toHaveLength(1);
 });
 
 test("the configured default is a marked row in the model column", async () => {

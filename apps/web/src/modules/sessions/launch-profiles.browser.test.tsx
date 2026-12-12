@@ -238,9 +238,7 @@ test("the live picker follows model-specific thinking and refuses another agent"
     .element(levels.getByRole("button", { name: "low", exact: true }))
     .not.toBeInTheDocument();
   await levels.getByRole("button", { name: "max", exact: true }).click();
-  await expect.element(levels).toBeVisible();
-  await expect.element(levels.getByRole("button", { name: "max", exact: true })).toHaveFocus();
-  await userEvent.keyboard("{Escape}");
+  // The exact option commits with its model and closes, returning focus to the composer.
   await expect.element(levels).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Reasoning max" })).toBeVisible();
   await expect.element(message).toHaveValue("Keep the original chat draft");
@@ -249,6 +247,9 @@ test("the live picker follows model-specific thinking and refuses another agent"
   const profile = models.getByRole("radio", { name: /pi work/ });
   await expect.element(profile).not.toHaveAttribute("aria-disabled", "true");
   await profile.click();
+  // Browsing the profile only filters the catalog; its model row commits the switch.
+  await expect.element(models.getByRole("option", { name: /Stub One/ })).toBeVisible();
+  await models.getByRole("option", { name: /Stub One/ }).click();
   await expect.element(models).not.toBeInTheDocument();
   await expect
     .element(page.getByRole("status", { name: "Staged provider switch" }))
@@ -289,6 +290,10 @@ test("a configured local ACP agent stages a provider switch by its label", async
   await expect.element(acp).toBeVisible();
   await expect.element(acp).not.toHaveAttribute("aria-disabled", "true");
   await acp.click();
+  // The ACP catalog may not enumerate models; its explicit native launch is a center row.
+  const nativeChoice = models.getByRole("option", { name: /^Configured default/ });
+  await expect.element(nativeChoice).toBeVisible();
+  await nativeChoice.click();
   await expect.element(models).not.toBeInTheDocument();
   await expect
     .element(page.getByRole("status", { name: "Staged provider switch" }))
@@ -298,4 +303,54 @@ test("a configured local ACP agent stages a provider switch by its label", async
   await vi.waitFor(() =>
     expect(client.config.getSnapshot().config.acpAgents["my-acp"]).toBeUndefined(),
   );
+});
+
+test("browsing the rail stages nothing; a model row commits the switch", async () => {
+  const { client, project } = await appWithProject(newClient());
+  await applyConfig(
+    client,
+    { profiles: { "pi-work": { name: "pi work", agent: "pi", model: "stub-1" } } },
+    1,
+  );
+  const task = await client.connection.api.tasks.create({
+    projectId: project.id,
+    title: "Browse only",
+    workspace: { type: "main-worktree" },
+  });
+  await page.getByRole("button", { name: /Browse only/ }).click();
+  await client.connection.api.sessions.start({
+    taskId: task.id,
+    kind: "pi",
+    view: "chat",
+    size: { cols: 80, rows: 24 },
+  });
+  await expect.element(page.getByRole("button", { name: "Model Stub One" })).toBeVisible();
+  const message = page.getByRole("textbox", { name: "Message" });
+  await message.fill("Keep the unsent draft");
+  const staged = page.getByRole("status", { name: "Staged provider switch" });
+
+  await page.getByRole("button", { name: "Model Stub One" }).click();
+  const models = page.getByRole("dialog", { name: "Chat model" });
+  await models.getByRole("radio", { name: /pi work/ }).click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(models).not.toBeInTheDocument();
+  // Exploring the profile changes neither the next target nor the draft.
+  await expect.element(staged).not.toBeInTheDocument();
+  await expect.element(message).toHaveValue("Keep the unsent draft");
+
+  await page.getByRole("button", { name: "Model Stub One" }).click();
+  const reopened = page.getByRole("dialog", { name: "Chat model" });
+  // Reopening still starts on the running agent, not the merely browsed one.
+  await expect.element(reopened.getByRole("radio", { name: "pi", exact: true })).toBeChecked();
+  await reopened.getByRole("radio", { name: /pi work/ }).click();
+  await expect.element(reopened.getByRole("option", { name: /Stub One/ })).toBeVisible();
+  await reopened.getByRole("option", { name: /Stub One/ }).click();
+  await expect.element(reopened).not.toBeInTheDocument();
+  await expect.element(staged).toHaveTextContent("Next turn: pi work / stub-1");
+  await expect.element(message).toHaveValue("Keep the unsent draft");
+
+  await page.getByRole("button", { name: "Cancel provider switch" }).click();
+  await page.getByRole("button", { name: "Model Stub One" }).click();
+  const afterCancel = page.getByRole("dialog", { name: "Chat model" });
+  await expect.element(afterCancel.getByRole("radio", { name: "pi", exact: true })).toBeChecked();
 });

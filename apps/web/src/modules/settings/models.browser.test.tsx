@@ -343,12 +343,13 @@ test("the configured default row is marked in the real launch picker", async () 
     .click();
   const agentPicker = page.getByRole("dialog", { name: "Agent and model", exact: true });
   const row = agentPicker.getByRole("option", {
-    name: /^Stub One · stub · stub-1 · Default$/,
+    name: /^Stub One · stub · Default$/,
   });
   await expect.element(row).toBeVisible();
   const element = row.element();
   expect(element.querySelector(".model-picker-option-name")).not.toBeNull();
   expect(element.querySelector(".model-picker-option-detail")).toBeNull();
+  expect(element.textContent).not.toContain("stub-1");
   expect(agentPicker.getByText("Configured default").elements()).toHaveLength(0);
 });
 
@@ -374,7 +375,7 @@ test("a refused preferences watch does not leave the launch picker loading forev
   ).toBeNull();
 });
 
-test("the chat picker refuses another agent and keeps its columns stable", async () => {
+test("the chat picker browses another agent without staging a switch", async () => {
   const client = newClient();
   await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
   const repo = await createGitRepo("picker-instance");
@@ -410,7 +411,18 @@ test("the chat picker refuses another agent and keeps its columns stable", async
       .element(dialog.getByRole("radio", { name: /^pi$/ }))
       .toHaveAttribute("aria-checked", "true");
     await other.click();
-    await expect.element(dialog).not.toBeInTheDocument();
+    // Browsing filters the center column; it never stages the opencode target or closes.
+    await expect.element(dialog).toBeVisible();
+    await expect.element(other).toHaveAttribute("aria-checked", "true");
+    await expect
+      .element(dialog.getByRole("radio", { name: /^pi$/ }))
+      .not.toHaveAttribute("aria-checked", "true");
+    expectSamePickerGeometry(before, await settledPickerGeometry());
+    await dialog.getByRole("radio", { name: /^pi$/ }).click();
+    await expect.element(dialog).toBeVisible();
+    await expect
+      .element(dialog.getByRole("radio", { name: /^pi$/ }))
+      .toHaveAttribute("aria-checked", "true");
   } finally {
     await screen.unmount();
   }

@@ -144,15 +144,17 @@ export function TaskDialogs({
               acpAgents={config.acpAgents}
               chatDriverKinds={capabilitiesReady ? drivers.map((entry) => entry.kind) : undefined}
               stagedSwitch={stagedSwitches.get(liveSession.id) ?? null}
-              onStageSwitch={(next) => {
-                void stageSwitchWithSettle({
+              onStageSwitch={async (next) => {
+                // The picker awaits this so a refused stage stays at the attempted row; the
+                // helper still drops the optimistic copy once the server value is authoritative.
+                await stageSwitchWithSettle({
                   sessionId: liveSession.id,
                   next,
                   pending: stageRequests,
                   set: setStagedSwitch,
                   request: (target) =>
                     client.connection.api.chat.stageSwitch({ sessionId: liveSession.id, target }),
-                }).catch(report);
+                });
               }}
               levelsSupported={driver?.reasoningLevels ?? false}
               variantsSupported={driver?.variants ?? false}
