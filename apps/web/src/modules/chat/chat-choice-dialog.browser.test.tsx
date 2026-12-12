@@ -88,9 +88,11 @@ function Harness({
   onStageSwitch,
   onClose,
   staged,
+  chatDriverKinds,
 }: {
   client: CorralClient;
   staged: ChatSwitchTarget | null;
+  chatDriverKinds?: readonly string[] | undefined;
   onSetModel: () => Promise<void>;
   onSetReasoning: () => Promise<void>;
   onStageSwitch: (next: StagedProviderSwitch | null) => Promise<void>;
@@ -136,6 +138,7 @@ function Harness({
         stagedSwitch={
           staged === null ? null : { key: "native:opencode", label: "OpenCode", target: staged }
         }
+        chatDriverKinds={chatDriverKinds as never}
         onStageSwitch={onStageSwitch}
         levelsSupported
         anchor={anchor}
@@ -261,4 +264,97 @@ test("a late catalog reply never replaces the list of the instance now browsed",
     .element(dialog.getByRole("option", { name: /Antigravity One/ }))
     .not.toBeInTheDocument();
   await expect.element(dialog.getByRole("option", { name: /OpenCode One/ })).toBeVisible();
+});
+
+test("an offline running-agent picker explains the disconnect in its strip", async () => {
+  const client = fakeClient();
+  await render(
+    <Harness
+      client={client}
+      onSetModel={async () => undefined}
+      onSetReasoning={async () => undefined}
+      onStageSwitch={async () => undefined}
+      onClose={() => undefined}
+      staged={null}
+    />,
+  );
+  const dialog = page.getByRole("dialog", { name: "Chat model" });
+  await expect.element(dialog).toBeVisible();
+  (client.connection.state as Store<ConnectionState>).set({
+    status: "connecting",
+    attempt: 1,
+    startedAt: Date.now(),
+  });
+  await expect.element(dialog.getByText("Disconnected. Reconnect to load models.")).toBeVisible();
+});
+
+test("the existing-chat rail omits agents without a structured chat driver", async () => {
+  const client = fakeClient();
+  await render(
+    <Harness
+      client={client}
+      onSetModel={async () => undefined}
+      onSetReasoning={async () => undefined}
+      onStageSwitch={async () => undefined}
+      onClose={() => undefined}
+      staged={null}
+      chatDriverKinds={["pi", "opencode"]}
+    />,
+  );
+  const dialog = page.getByRole("dialog", { name: "Chat model" });
+  await expect.element(dialog).toBeVisible();
+  await expect.element(dialog.getByRole("radio", { name: "pi", exact: true })).toBeVisible();
+  expect(dialog.getByRole("radio", { name: "codex", exact: true }).elements()).toHaveLength(0);
+  expect(dialog.getByRole("radio", { name: "claude", exact: true }).elements()).toHaveLength(0);
+});
+
+test("confirming the identical model row closes without a write", async () => {
+  const client = fakeClient();
+  const onSetModel = vi.fn<() => Promise<void>>(async () => undefined);
+  const onClose = vi.fn<() => void>();
+  await render(
+    <Harness
+      client={client}
+      onSetModel={onSetModel}
+      onSetReasoning={async () => undefined}
+      onStageSwitch={async () => undefined}
+      onClose={onClose}
+      staged={null}
+    />,
+  );
+  const dialog = page.getByRole("dialog", { name: "Chat model" });
+  await expect.element(dialog).toBeVisible();
+  await dialog.getByRole("radio", { name: "pi", exact: true }).click();
+  await dialog.getByRole("option", { name: /Stub One/ }).click();
+  expect(onSetModel).not.toHaveBeenCalled();
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("a candidate's option commits its model and level in one action", async () => {
+  const client = fakeClient();
+  const onSetModel = vi.fn<
+    (
+      model: { provider: string | null; id: string },
+      level?: string,
+      variant?: unknown,
+    ) => Promise<void>
+  >(async () => undefined);
+  await render(
+    <Harness
+      client={client}
+      onSetModel={onSetModel as never}
+      onSetReasoning={async () => undefined}
+      onStageSwitch={async () => undefined}
+      onClose={() => undefined}
+      staged={null}
+    />,
+  );
+  const dialog = page.getByRole("dialog", { name: "Chat model" });
+  await expect.element(dialog).toBeVisible();
+  await dialog.getByRole("radio", { name: "pi", exact: true }).click();
+  await dialog.getByRole("option", { name: /Stub Two/ }).hover();
+  await dialog.getByRole("button", { name: "high", exact: true }).click();
+  expect(onSetModel).toHaveBeenCalledTimes(1);
+  expect(onSetModel.mock.calls[0]?.[0]).toEqual({ provider: "stub", id: "stub-2" });
+  expect(onSetModel.mock.calls[0]?.[1]).toBe("high");
 });

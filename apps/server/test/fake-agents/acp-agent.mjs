@@ -12,6 +12,7 @@ const chunkWrites = process.env.FAKE_ACP_CHUNK_WRITES === "1";
 const closeOnly = process.env.FAKE_ACP_CLOSE_ONLY === "1";
 const perModelLevels = process.env.FAKE_ACP_PER_MODEL_LEVELS === "1";
 const noConfig = process.env.FAKE_ACP_NO_CONFIG === "1";
+const levelExit = process.env.FAKE_ACP_LEVEL_EXIT === "1";
 
 // The launch journal every fake agent writes, so a server test can see the executable's argv.
 if (launchLogPath !== undefined) {
@@ -234,6 +235,7 @@ function handle(message) {
           }
           model = params.value;
         } else if (params.configId === "thought_level") {
+          if (levelExit && params.value === "high") process.exit(0);
           if (perModelLevels && model === "gemini-test-low" && params.value === "high") {
             fail(message.id, -32602, "Carbon does not offer xhigh for this model");
             return;
