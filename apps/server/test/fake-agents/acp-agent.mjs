@@ -9,6 +9,8 @@ const launchLogPath = process.env.FAKE_AGENT_LOG;
 const replay = process.env.FAKE_ACP_LOAD_REPLAY === "1";
 const hangForCancel = process.env.FAKE_ACP_HANG_PROMPT === "1";
 const chunkWrites = process.env.FAKE_ACP_CHUNK_WRITES === "1";
+const closeOnly = process.env.FAKE_ACP_CLOSE_ONLY === "1";
+const perModelLevels = process.env.FAKE_ACP_PER_MODEL_LEVELS === "1";
 
 // The launch journal every fake agent writes, so a server test can see the executable's argv.
 if (launchLogPath !== undefined) {
@@ -193,7 +195,7 @@ function handle(message) {
           agentCapabilities: {
             loadSession: true,
             promptCapabilities: {},
-            sessionCapabilities: { resume: {}, delete: {} },
+            sessionCapabilities: closeOnly ? { resume: {}, close: {} } : { resume: {}, delete: {} },
           },
           authMethods: [],
           agentInfo: { name: "fake-antigravity", version: "1.5.0" },
@@ -228,11 +230,18 @@ function handle(message) {
           }
           model = params.value;
         } else if (params.configId === "thought_level") {
+          if (perModelLevels && model === "gemini-test-low" && params.value === "high") {
+            fail(message.id, -32602, "Carbon does not offer xhigh for this model");
+            return;
+          }
           level = params.value;
         }
         respond(message.id, { configOptions: configOptions() });
         return;
       }
+      case "session/close":
+        respond(message.id, {});
+        return;
       case "session/delete":
         respond(message.id, {});
         return;
