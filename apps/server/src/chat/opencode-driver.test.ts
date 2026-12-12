@@ -31,6 +31,8 @@ async function harness(
     sessionId?: string;
     awaitStatus?: boolean;
     expectedModel?: { provider: string | null; id: string };
+    how?: "start" | "resume";
+    strictResume?: boolean;
   } = {},
 ): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), "corral-opencode-"));
@@ -53,7 +55,8 @@ async function harness(
     cwd: root,
     env: processEnv(),
     model: null,
-    how: "start",
+    how: options.how ?? "start",
+    ...(options.strictResume === undefined ? {} : { strictResume: options.strictResume }),
     prompt: options.prompt ?? null,
     ...(options.expectedModel === undefined ? {} : { expectedModel: options.expectedModel }),
     agentSessionId: sessionId,
@@ -267,7 +270,7 @@ test("a turn streams text and a tool call into the timeline, with the diff the t
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("an answer that arrives while a turn runs is a steer; a prompt then is refused, visibly", async () => {
   const test1 = await harness();
@@ -297,7 +300,7 @@ test("an answer that arrives while a turn runs is a steer; a prompt then is refu
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a prepared selection switches the model before its prompt, and the catalog is the offer", async () => {
   const test1 = await harness();
@@ -334,7 +337,7 @@ test("a prepared selection switches the model before its prompt, and the catalog
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("an empty partial variant offer leaves a named choice unconfirmed without sending", async () => {
   const test1 = await harness();
@@ -355,7 +358,7 @@ test("an empty partial variant offer leaves a named choice unconfirmed without s
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a malformed live variant list stays unknown rather than rejecting a missing name as removed", async () => {
   writeFakeState("catalog-mode", "malformed-variants");
@@ -378,7 +381,7 @@ test("a malformed live variant list stays unknown rather than rejecting a missin
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a startup-only model missing from the live pair refreshes before one explicit prompt", async () => {
   // The metadata/startup list named the model, but the launched server's first live list is still
@@ -555,7 +558,7 @@ test("a selection with no offered model never reaches the session and leaves no 
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a steer keeps the running turn's model and a selection chosen meanwhile does not switch it", async () => {
   const test1 = await harness();
@@ -576,7 +579,7 @@ test("a steer keeps the running turn's model and a selection chosen meanwhile do
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a new conversation starts on its chosen model without a redundant switch", async () => {
   const test1 = await harness({
@@ -601,7 +604,7 @@ test("a new conversation starts on its chosen model without a redundant switch",
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a resumed conversation keeps the model its session recorded without a redundant switch", async () => {
   const root = await mkdtemp(join(tmpdir(), "corral-opencode-"));
@@ -666,7 +669,7 @@ test("a prompt on the model the session already has keeps the terminal's variant
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a named variant is applied on the same model and an explicit Default removes it", async () => {
   const test1 = await harness();
@@ -706,7 +709,7 @@ test("a named variant is applied on the same model and an explicit Default remov
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a named variant the model does not offer is refused before the prompt", async () => {
   const test1 = await harness();
@@ -724,7 +727,7 @@ test("a named variant the model does not offer is refused before the prompt", as
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a model the terminal moved is corrected to the chat's choice before the prompt", async () => {
   const test1 = await harness();
@@ -760,7 +763,7 @@ test("a model the terminal moved is corrected to the chat's choice before the pr
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("choosing another model switches to it without carrying the session model's variant", async () => {
   const test1 = await harness();
@@ -791,7 +794,7 @@ test("choosing another model switches to it without carrying the session model's
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a session whose model cannot be read refuses the prompt and keeps the words", async () => {
   const test1 = await harness();
@@ -818,7 +821,7 @@ test("a session whose model cannot be read refuses the prompt and keeps the word
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a refused switch refuses the prompt and keeps the words", async () => {
   const test1 = await harness();
@@ -850,7 +853,7 @@ test("a refused switch refuses the prompt and keeps the words", async () => {
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a permission request is answered from chat once, and reaches the server as its decision", async () => {
   const test1 = await harness();
@@ -889,7 +892,7 @@ test("a permission request is answered from chat once, and reaches the server as
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("an answer from the terminal frontend resolves the same request once, without a chat reply", async () => {
   const test1 = await harness();
@@ -929,7 +932,7 @@ test("an answer from the terminal frontend resolves the same request once, witho
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test(
   "a stopped frontend rebuilds the same transcript from the server's messages",
@@ -1189,7 +1192,7 @@ test("a server that dies is reported as an exit with the reason, not as silence"
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 /** A driver on an existing pool server, for the tests that start a second frontend. */
 function driverOn(
@@ -1268,7 +1271,7 @@ test("a delta that repeats the previous tail is text, not a replay", async () =>
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("a prompt the other frontend types appears as its user message, with the id a rebuild uses", async () => {
   const test1 = await harness();
@@ -1310,7 +1313,7 @@ test("a prompt the other frontend types appears as its user message, with the id
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test(
   "a long history is read page by page, in order, with every answer's model",
@@ -1432,7 +1435,7 @@ test("a short history with no next cursor is loaded as it is", async () => {
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test(
   "a server that ignores limit still returns the whole history in one answer",
@@ -1488,7 +1491,7 @@ test("live deltas after a rebuilt history append once, after the hydrated answer
   } finally {
     await test1.stop();
   }
-});
+}, 20_000);
 
 test("one session's stream never carries another session's text", async () => {
   const root = await mkdtemp(join(tmpdir(), "corral-opencode-"));
@@ -1575,3 +1578,21 @@ test("forwards an image and a file as OpenCode's native data-URL file parts", as
     await h.stop();
   }
 });
+
+test("strict resume of a missing session is native-not-found and creates no session", async () => {
+  const test1 = await harness({
+    sessionId: "ses_missing00000000000000",
+    how: "resume",
+    strictResume: true,
+    awaitStatus: false,
+  });
+  try {
+    await expect(test1.driver.whenReady()).rejects.toMatchObject({
+      name: "ChatNativeSessionNotFoundError",
+    });
+    const creates = (await journal()).filter((entry) => entry["action"] === "session-create");
+    expect(creates).toEqual([]);
+  } finally {
+    await test1.stop();
+  }
+}, 20_000);

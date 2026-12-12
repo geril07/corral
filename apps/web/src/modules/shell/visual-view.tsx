@@ -356,7 +356,7 @@ export interface VisualShellViewProps {
   composerOpen?: boolean | undefined;
   onNewTask?: (() => void) | undefined;
   /** Opens the native-conversation importer; absent in a host that cannot show the dialog. */
-  onImportSession?: (() => void) | undefined;
+  onImportSession?: ((opener?: HTMLElement | null) => void) | undefined;
   /** Opens the one task and message search; absent in a host that cannot show the dialog. */
   onFindTask?: (() => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
@@ -707,6 +707,7 @@ export function VisualShellView({
   const shelf = useSettledShelf();
   const snoozedShelf = useSnoozedShelf();
   const paletteOpener = useRef<HTMLElement | null>(null);
+  const importTrigger = useRef<HTMLButtonElement | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // The selection may name a snoozed or settled task: both shelves are part of the one list, so a
   // hidden row is found before the fallback to the first active one.
@@ -1601,12 +1602,13 @@ export function VisualShellView({
               label="More task actions"
               icon="more"
               disabled={onImportSession === undefined}
+              buttonRef={importTrigger}
             />
             <DropdownMenuContent skin="visual" align="end">
               <DropdownMenuItem
                 icon="chat"
                 disabled={onImportSession === undefined}
-                onClick={onImportSession}
+                onClick={() => onImportSession?.(importTrigger.current)}
               >
                 Import session
               </DropdownMenuItem>
