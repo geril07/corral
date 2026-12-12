@@ -173,9 +173,11 @@ test("an agent that ends by itself shows its last screen and is stopped until pr
   await expect.element(sessionButton("opencode", "stopped")).toBeVisible();
   await expect.element(exitedNotice()).toMatchTextContent("alt+a r");
   // The fake TUI paints in the alternate buffer, which keeps no scrollback; this pane's grid is
-  // two rows, so the ready banner has scrolled out and the composer border is what is left of the
-  // last screen. A terminal that was reset instead would be blank.
-  await expect.poll(wrappedScreen).toContain("╹▀");
+  // two rows, so the ready banner has scrolled out and only the last painted rows remain. The
+  // exact composer border row is layout-dependent; the preserved exit row and status text prove
+  // the grid still holds the agent's last screen. A terminal that was reset instead would be blank.
+  await expect.poll(wrappedScreen).toContain("exit");
+  await expect.poll(wrappedScreen).toContain("Build · fake");
 
   await prefixThen("r");
   await expect.element(sessionButton("opencode", "idle")).toHaveAttribute("aria-selected", "true");
