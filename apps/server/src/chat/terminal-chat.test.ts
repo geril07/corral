@@ -271,11 +271,12 @@ test("a chat send reaches the same TUI process and its answer, and the TUI conti
     await sendTerminal(api, store, session.id, "hello from chat");
     await untilStore(
       store,
-      () => texts(store, "assistant-message").some((text) => text === "echo: hello from chat"),
-      "the answer through the running TUI",
+      () =>
+        texts(store, "assistant-message").some((text) => text === "echo: hello from chat") &&
+        store.getSnapshot().state.turn === "settled",
+      "the settled answer through the running TUI",
     );
     expect(texts(store, "user-message")).toContain("hello from chat");
-    expect(store.getSnapshot().state.turn).toBe("settled");
     // One TUI submission, not a hidden retry: the PTY write has no delivery acknowledgement.
     expect((await promptTexts()).filter((text) => text === "hello from chat")).toHaveLength(1);
     const sent = (await readFile(agents.openCodeLog, "utf8"))

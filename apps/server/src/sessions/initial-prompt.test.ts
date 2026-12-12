@@ -169,7 +169,6 @@ test("a Claude session that never wrote its transcript starts a new conversation
 });
 
 test("a shell session rejects a prompt instead of dropping it", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   await expect(sessions.start(TASK_ID, "shell", SIZE, { prompt: PROMPT })).rejects.toThrow(
     "a shell session takes no prompt",
   );

@@ -1,5 +1,5 @@
 import type { ChatItem, ChatProviderSwitch, ChatSessionState } from "@corral/protocol/chat";
-import { expect, test, vi } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DATABASE_FILE } from "../storage/database.ts";
@@ -217,7 +217,6 @@ function readRuns(dataDir: string, sessionId: string) {
 }
 
 test("single main agent invariant refuses a second agent on the same task while allowing shells", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Single agent");
   const primary = await api.sessions.start({
     taskId: task.id,
