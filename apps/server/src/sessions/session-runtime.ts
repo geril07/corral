@@ -67,11 +67,11 @@ export interface SessionTasks {
    */
   taskForked(task: Task): void;
   /**
-   * Makes a settled task active in the same queued transition as the start that asked for it. This
-   * must be the plain task-row write plus a feed notification, never `TaskService.setState`: this
-   * call runs inside the session queue and must not wait on another queue to write one field. A
-   * settle racing this write is last-write-wins; a start that fails after this write leaves the
-   * task active.
+   * Makes a settled task active or wakes an active snoozed one in the same queued transition as
+   * the event that asked for it. This must be the plain task-row write plus a feed notification,
+   * never `TaskService.setState`: this call runs inside the session queue and must not wait on
+   * another queue to write one field. A settle racing this write is last-write-wins; a start that
+   * fails after this write leaves the task active.
    */
   taskActivated(taskId: string): void;
 }
@@ -249,13 +249,19 @@ export class SessionRuntime {
     const base = this.statuses.get(id) ?? null;
     const activity = this.delegation?.sessionActivity(id);
     if (activity === undefined) return base;
-    if (activity.pendingRequestCount > 0 && base?.state !== "blocked") {
-      return {
-        state: "blocked",
-        kind: "question",
-        message: "Subagent awaiting input",
-        updatedAt: base?.updatedAt ?? Date.now(),
-      };
+    if (activity.pendingRequestCount > 0) {
+      const askedAt = Math.max(base?.updatedAt ?? 0, activity.pendingRequestAt ?? 0) || Date.now();
+      if (base?.state !== "blocked") {
+        return {
+          state: "blocked",
+          kind: "question",
+          message: "Subagent awaiting input",
+          updatedAt: askedAt,
+        };
+      }
+      // An existing question may be snoozed; a newer subagent ask has to move the timestamp so
+      // the wake rule can tell that it is new.
+      if (askedAt > base.updatedAt) return { ...base, updatedAt: askedAt };
     }
     if (activity.runningCount > 0 && base?.state !== "working" && base?.state !== "blocked") {
       return {
@@ -459,18 +465,32 @@ export class SessionRuntime {
   }
 
   /**
-   * Makes a settled task active in the same queued transition as the start that asked for it. A
-   * settled task runs what it was already running, so nothing is resumed here: the start body
-   * launches its own session, and no sibling was ever stopped.
+   * Makes a settled task active, or wakes an active snoozed one, in the same queued transition as
+   * the work that asked for it. A settled task runs what it was already running, so nothing is
+   * resumed here: the start body launches its own session, and no sibling was ever stopped.
    */
   activate(taskId: string): void {
-    if (this.tasks.get(taskId)?.state === "settled") this.taskEvents.taskActivated(taskId);
+    const task = this.tasks.get(taskId);
+    if (task === undefined) return;
+    if (task.state === "settled" || task.snoozedUntil !== null)
+      this.taskEvents.taskActivated(taskId);
   }
 
   setStatus(id: string, status: AgentStatus | null): void {
-    if (sameStatus(this.statuses.get(id) ?? null, status)) return;
+    const previous = this.statuses.get(id) ?? null;
+    if (sameStatus(previous, status)) return;
     if (status) this.statuses.set(id, status);
     else this.statuses.delete(id);
+    const stored = this.store.get(id);
+    // A blocked agent that moves on was answered, declined or gave up. That hand is spent, so the
+    // snooze must not hide the task again; ordinary working and done transitions never clear it.
+    if (
+      stored !== undefined &&
+      previous?.state === "blocked" &&
+      status?.state !== "blocked" &&
+      this.tasks.get(stored.taskId)?.snoozedUntil != null
+    )
+      this.taskEvents.taskActivated(stored.taskId);
     this.changes.notify();
   }
 

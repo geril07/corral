@@ -3,10 +3,11 @@ import type { ConnectionState } from "@corral/client/connection-state";
 import { describeError, terminalChatRefusal } from "@corral/client/rpc-errors";
 import { Store } from "@corral/client/store";
 import type { ChatItem } from "@corral/protocol/chat";
-import type { Session } from "@corral/protocol/rpc";
+import { Task, type Session } from "@corral/protocol/rpc";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
+import { z } from "zod";
 import { useFakeAgents } from "../../test/fake-agents.ts";
 import { addTask } from "../../test/project-fixture.ts";
 import { useServer } from "../../test/server-fixture.ts";
@@ -30,6 +31,16 @@ function terminalChat(api: Api, sessionId: string): ChatStore {
     { state: connected(), watch: (input) => api.terminalChat.watch(input) },
     sessionId,
   );
+}
+
+async function taskOf(api: Api, taskId: string): Promise<Task | undefined> {
+  const updates = await api.tasks.watch();
+  const first = await updates.next();
+  await updates.return?.();
+  return z
+    .array(Task)
+    .parse(first.value)
+    .find((task) => task.id === taskId);
 }
 
 function items(store: ChatStore): readonly ChatItem[] {
@@ -300,6 +311,27 @@ test("a chat send reaches the same TUI process and its answer, and the TUI conti
     expect(current.find((candidate) => candidate.id === session.id)?.terminalId).toBe(
       session.terminalId,
     );
+  } finally {
+    store.close();
+  }
+});
+
+test("a terminal composer send ends a snooze", async () => {
+  const { api, taskId, session } = await openCodeSession();
+  const store = terminalChat(api, session.id);
+  try {
+    await identified(store);
+    await api.tasks.snooze({ id: taskId, snoozedUntil: Date.now() + 60_000 });
+    expect((await taskOf(api, taskId))?.snoozedUntil).not.toBeNull();
+
+    await sendTerminal(api, store, session.id, "wake up");
+    await untilStore(
+      store,
+      () => texts(store, "assistant-message").some((text) => text === "echo: wake up"),
+      "the answer through the running TUI",
+    );
+
+    expect((await taskOf(api, taskId))?.snoozedUntil).toBeNull();
   } finally {
     store.close();
   }
@@ -630,11 +662,14 @@ test("a failed history page leaves the terminal chat with a fallback, not a part
 });
 
 test("a pending terminal request disables sending and the reader surfaces it after a reattach", async () => {
-  const { api, session } = await openCodeSession();
+  const { api, taskId, session } = await openCodeSession();
   const store = terminalChat(api, session.id);
   const terminal = await server.attach(session.terminalId!);
   try {
     await identified(store);
+    // Snoozing before the request checks that answering it ends the snooze, not only that the
+    // permission wakes the task.
+    await api.tasks.snooze({ id: taskId, snoozedUntil: Date.now() + 60_000 });
     terminal.type("prompt ask\n");
     await terminal.waitForScreen("fake opencode accepted prompt ask: 200");
     // The fake's command echo may leave the screen outside the composer; redraw an empty one so
@@ -664,6 +699,7 @@ test("a pending terminal request disables sending and the reader surfaces it aft
         () => reopened.getSnapshot().state.externalInputRequired === false,
         "the answered permission",
       );
+      expect((await taskOf(api, taskId))?.snoozedUntil).toBeNull();
     } finally {
       reopened.close();
     }

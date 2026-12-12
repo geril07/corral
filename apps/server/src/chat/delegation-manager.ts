@@ -141,6 +141,8 @@ interface LiveSubagent {
   cascadeStopped: boolean;
   promptDispatched: boolean;
   pendingRequestCount: number;
+  /** When the latest ask joined a still-open wait, so a snooze can tell an existing ask from a new one. */
+  pendingRequestAt: number | null;
   finalizedForTurn: boolean;
 }
 
@@ -577,15 +579,25 @@ export class DelegationManager {
   }
 
   /** Aggregated live state of Corral-managed subagents for a parent session's status/sidebar. */
-  sessionActivity(sessionId: string): { runningCount: number; pendingRequestCount: number } {
+  sessionActivity(sessionId: string): {
+    runningCount: number;
+    pendingRequestCount: number;
+    pendingRequestAt: number | null;
+  } {
     let runningCount = 0;
     let pendingRequestCount = 0;
+    let pendingRequestAt: number | null = null;
     for (const child of this.#live.values()) {
       if (child.sessionId !== sessionId || child.driver.closed) continue;
       if (child.activeTurn) runningCount += 1;
       pendingRequestCount += child.pendingRequestCount;
+      if (
+        child.pendingRequestAt !== null &&
+        (pendingRequestAt === null || child.pendingRequestAt > pendingRequestAt)
+      )
+        pendingRequestAt = child.pendingRequestAt;
     }
-    return { runningCount, pendingRequestCount };
+    return { runningCount, pendingRequestCount, pendingRequestAt };
   }
 
   /** Stops all running subagents and clears all timers during server shutdown. */
@@ -966,6 +978,7 @@ export class DelegationManager {
         if (entry === undefined) return;
         if (entry.pendingRequestCount > 0) {
           entry.pendingRequestCount = 0;
+          entry.pendingRequestAt = null;
           this.#updateDescriptor(run.sessionId, run.subagentId, { pendingRequestCount: 0 });
         }
         if (!entry.finalizedForTurn && entry.activeTurn) {
@@ -1007,6 +1020,7 @@ export class DelegationManager {
       cascadeStopped: false,
       promptDispatched: false,
       pendingRequestCount: 0,
+      pendingRequestAt: null,
       finalizedForTurn: false,
     };
     this.#live.set(run.subagentId, liveEntry);
@@ -1112,6 +1126,8 @@ export class DelegationManager {
       (entryItem) => entryItem.item.kind === "user-request" && entryItem.item.status === "pending",
     ).length;
     if (count === entry.pendingRequestCount) return;
+    if (count > entry.pendingRequestCount) entry.pendingRequestAt = this.#now();
+    if (count === 0) entry.pendingRequestAt = null;
     entry.pendingRequestCount = count;
     this.#updateDescriptor(entry.sessionId, entry.subagentId, { pendingRequestCount: count });
     this.#onSessionActivity?.(entry.sessionId);
@@ -1148,6 +1164,8 @@ export class DelegationManager {
     const live = this.#live.get(subagentId);
     if (live !== undefined) {
       live.activeTurn = false;
+      live.pendingRequestCount = 0;
+      live.pendingRequestAt = null;
       live.finalizedForTurn = true;
       if (!live.driver.closed) live.driver.timeline.flush();
     }

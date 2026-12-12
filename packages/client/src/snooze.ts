@@ -1,6 +1,6 @@
 import type { SnoozePreset, SnoozePresetDay } from "@corral/protocol/config";
 import { MAX_SNOOZE_MINUTES } from "@corral/protocol/config";
-import type { Session, Task } from "@corral/protocol/rpc";
+import type { AgentStatus, Session, Task } from "@corral/protocol/rpc";
 import { sessionStatus } from "./agent-status.ts";
 
 const MINUTE_MS = 60_000;
@@ -9,20 +9,30 @@ const DAY_MS = 24 * HOUR_MS;
 const MAX_SNOOZE_MS = MAX_SNOOZE_MINUTES * MINUTE_MS;
 
 /**
- * A hand raised while snoozed: a session waits on the user now (permission, question or auth), or
- * reported a failure after the snooze was set. A completion is not a raised hand: a long-running
- * task would otherwise wake itself on every turn and the snooze would do nothing.
+ * When a status raised a hand that ends a snooze, or `null` when it did not. A question that
+ * predates the snooze is the request the user deferred; only a newer one interrupts. A permission
+ * or sign-in wait is always current, because the server refuses to snooze those in the first place.
+ * A completion is not a raised hand: a long-running task would otherwise wake itself on every turn.
  */
+function raisedHandAt(task: Pick<Task, "snoozedAt">, status: AgentStatus): number | null {
+  if (status.state === "blocked") {
+    if (status.kind === "question" && task.snoozedAt !== null && status.updatedAt <= task.snoozedAt)
+      return null;
+    return status.updatedAt;
+  }
+  if (status.state === "error" && (task.snoozedAt === null || status.updatedAt > task.snoozedAt))
+    return status.updatedAt;
+  return null;
+}
+
+/** Whether any session raised a hand, so the snooze no longer keeps the task off the active list. */
 export function snoozeRaisedHand(
   task: Pick<Task, "snoozedAt">,
   sessions: readonly Session[],
 ): boolean {
   for (const session of sessions) {
     const status = sessionStatus(session);
-    if (status === undefined) continue;
-    if (status.state === "blocked") return true;
-    if (status.state === "error" && (task.snoozedAt === null || status.updatedAt > task.snoozedAt))
-      return true;
+    if (status !== undefined && raisedHandAt(task, status) !== null) return true;
   }
   return false;
 }
@@ -40,9 +50,15 @@ export function isTaskSnoozed(
   return !snoozeRaisedHand(task, sessions);
 }
 
-/** Whether the row menu may offer a snooze: the server refuses the same case, a waiting agent. */
+/**
+ * Whether the row menu may offer a snooze. A pending question is deferrable; a permission or
+ * sign-in wait is not.
+ */
 export function canSnoozeTask(sessions: readonly Session[]): boolean {
-  return !sessions.some((session) => sessionStatus(session)?.state === "blocked");
+  return !sessions.some((session) => {
+    const status = sessionStatus(session);
+    return status?.state === "blocked" && status.kind !== "question";
+  });
 }
 
 /** Whether the next wake instant is in the future, for a clock that re-reads the list exactly then. */
@@ -75,10 +91,8 @@ export function snoozeWokeAt(
   for (const session of sessions) {
     const status = sessionStatus(session);
     if (status === undefined) continue;
-    const failed =
-      status.state === "error" && (task.snoozedAt === null || status.updatedAt > task.snoozedAt);
-    if (status.state !== "blocked" && !failed) continue;
-    if (raisedAt === null || status.updatedAt < raisedAt) raisedAt = status.updatedAt;
+    const at = raisedHandAt(task, status);
+    if (at !== null && (raisedAt === null || at < raisedAt)) raisedAt = at;
   }
   return raisedAt;
 }

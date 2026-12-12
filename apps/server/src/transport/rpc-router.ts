@@ -540,6 +540,12 @@ export function createRpcRouter({
       if (!admission.hasScope(principal, required)) throw errors.FORBIDDEN();
       return next({ context: { ...context, principal } });
     });
+  // An answer or a terminal-composer message is the user coming back to the task, so it ends a
+  // snooze. Agent activity does not call this: a snoozed task keeps working in the background.
+  const wakeTaskForSession = async (sessionId: string): Promise<void> => {
+    const taskId = sessions.taskId(sessionId);
+    if (taskId !== undefined) await tasks.unsnooze(taskId);
+  };
   return os.router({
     server: {
       info: os.server.info.handler(({ context }) => ({
@@ -1080,7 +1086,7 @@ export function createRpcRouter({
       ),
       respond: os.chat.respond.handler(({ input, errors }) =>
         translating(
-          () => {
+          async () => {
             const subject = sessions.chatSubject(input.sessionId);
             if (!subject) throw new SessionNotFoundError(input.sessionId);
             if (input.subagentId !== undefined) {
@@ -1088,9 +1094,10 @@ export function createRpcRouter({
                 throw new ChatUnavailableError("subagent delegation is unavailable", "no-driver");
               }
               delegation.respond(input.sessionId, input.subagentId, input.requestId, input.value);
-              return;
+            } else {
+              chat.respond(subject, input.requestId, input.value);
             }
-            chat.respond(subject, input.requestId, input.value);
+            await wakeTaskForSession(input.sessionId);
           },
           (error) =>
             error instanceof SessionNotFoundError
@@ -1221,10 +1228,11 @@ export function createRpcRouter({
       }),
       send: os.terminalChat.send.handler(({ input, errors }) =>
         translating(
-          () => {
+          async () => {
             if (sessions.chatSubject(input.sessionId) === undefined)
               throw new SessionNotFoundError(input.sessionId);
-            return terminalChat.send(input.sessionId, input.text, input.binding);
+            await terminalChat.send(input.sessionId, input.text, input.binding);
+            await wakeTaskForSession(input.sessionId);
           },
           (error) => {
             if (error instanceof SessionNotFoundError)

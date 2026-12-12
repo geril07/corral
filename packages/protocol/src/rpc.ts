@@ -209,7 +209,7 @@ export const Task = z.object({
   snoozedUntil: z.number().nullable(),
   /**
    * Epoch milliseconds the user set the snooze, `null` when there is none. A wake reads it: a
-   * failure or a request for the user newer than this ends the snooze early.
+   * failure, a permission or sign-in request, or a question newer than this ends the snooze early.
    */
   snoozedAt: z.number().nullable(),
   /** Epoch milliseconds. */
@@ -1253,8 +1253,9 @@ export const contract = {
     /**
      * Leaves the active list until `snoozedUntil`, an epoch millisecond time in the future. The
      * state stays active: the sessions keep running, and the task returns on its own. A task whose
-     * agent is blocked on a permission or a question is refused, as is a time in the past, because
-     * the wake rule would return it at once. Snoozing again replaces the time.
+     * agent waits on a permission or sign-in is refused because the wake rule would return it at
+     * once; a question can be deferred, and only a newer one wakes it. A past time is refused for
+     * the same reason. Snoozing again replaces the time.
      */
     snooze: authenticated
       .errors({ ...taskNotFound, ...badRequest })
