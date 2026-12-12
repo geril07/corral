@@ -21,6 +21,11 @@ function part(slot: string): HTMLElement {
   return element;
 }
 
+/** The sweep's running animations: the one effect that says work is in progress. */
+function sweepAnimations(): number {
+  return part("text-shimmer-sweep").getAnimations().length;
+}
+
 function Harness() {
   const [active, setActive] = useState(true);
   return (
@@ -41,18 +46,17 @@ test("the base layer carries the text and the moving copy is hidden from assisti
   expect(part("text-shimmer-base").textContent).toBe("Working");
   expect(part("text-shimmer-base").getAttribute("aria-hidden")).toBeNull();
   expect(part("text-shimmer-shimmer").getAttribute("aria-hidden")).toBe("true");
-  expect(getComputedStyle(part("text-shimmer-sweep")).animationName).toBe("text-shimmer-window");
 });
 
 test("the copy fades out and its sweep stops when the work stops", async () => {
   await render(<Harness />);
   const root = document.querySelector('[data-component="text-shimmer"]');
   expect(root?.getAttribute("data-active")).toBe("true");
-  expect(getComputedStyle(part("text-shimmer-sweep")).animationName).toBe("text-shimmer-window");
+  expect(sweepAnimations()).toBeGreaterThan(0);
 
   await userEvent.click(page.getByRole("button", { name: "Stop" }));
   await vi.waitFor(() => expect(root?.getAttribute("data-active")).toBe("false"));
-  expect(getComputedStyle(part("text-shimmer-sweep")).animationName).toBe("none");
+  expect(sweepAnimations()).toBe(0);
   await vi.waitFor(() => expect(getComputedStyle(part("text-shimmer-shimmer")).opacity).toBe("0"));
   await vi.waitFor(() => expect(getComputedStyle(part("text-shimmer-base")).opacity).toBe("1"));
 });
@@ -63,8 +67,7 @@ test("reduced motion keeps the active colour but runs no sweep", async () => {
 
   expect(getComputedStyle(part("text-shimmer-base")).opacity).toBe("0");
   expect(getComputedStyle(part("text-shimmer-shimmer")).opacity).toBe("1");
-  expect(getComputedStyle(part("text-shimmer-sweep")).display).toBe("none");
-  expect(getComputedStyle(part("text-shimmer-sweep")).animationName).toBe("none");
+  expect(sweepAnimations()).toBe(0);
 });
 
 test("a long label truncates instead of widening its row", async () => {

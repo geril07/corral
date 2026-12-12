@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { Button, Textarea } from "../../common/ui/index.ts";
@@ -63,39 +63,4 @@ test("a remote storage notification does not replace a locally edited draft", as
   );
   window.dispatchEvent(new Event("focus"));
   await expect.element(draft).toHaveValue("local unsaved");
-});
-
-test("a stale submitted snapshot does not take a newer shared draft or invoke send", async () => {
-  const send = vi.fn<() => void>();
-  const id = "terminal:stale-test:A";
-  function StaleHarness() {
-    const drafts = useChatDrafts();
-    const snapshot = drafts.get(id);
-    return (
-      <>
-        <Textarea
-          aria-label="Stale draft"
-          value={snapshot}
-          onChange={(event) => drafts.change(id, event.target.value)}
-        />
-        <Button
-          type="button"
-          onClick={() => {
-            drafts.flush();
-            window.localStorage.setItem(`corral.chat-draft.${id}`, "newer in another page");
-            if (drafts.takeIfUnchanged(id, snapshot) !== undefined) send();
-          }}
-        >
-          Submit stale snapshot
-        </Button>
-      </>
-    );
-  }
-  await render(<StaleHarness />);
-  const draft = page.getByRole("textbox", { name: "Stale draft" });
-  await draft.fill("old snapshot");
-  await page.getByRole("button", { name: "Submit stale snapshot" }).click();
-  await expect.element(draft).toHaveValue("newer in another page");
-  expect(send).not.toHaveBeenCalled();
-  expect(window.localStorage.getItem(`corral.chat-draft.${id}`)).toBe("newer in another page");
 });

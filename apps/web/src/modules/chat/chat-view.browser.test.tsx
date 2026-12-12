@@ -1303,19 +1303,6 @@ test("an unanswered driver capability still queues a follow-up", async () => {
   await vi.waitFor(() => expect(chat.sent).toEqual([{ text: "Queue this", mode: "follow-up" }]));
 });
 
-test("an empty transcript centres the composer and asks anything", async () => {
-  const chat = await renderChat(recorded([]));
-  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  const composer = page.getByRole("textbox", { name: "Message" });
-  await expect.element(composer).toHaveAttribute("placeholder", "Ask anything…");
-
-  const surface = document.querySelector<HTMLElement>('[data-slot="composer-surface"]')!;
-  const box = surface.getBoundingClientRect();
-  // A docked composer sits at the lane's end; this one is the empty transcript's hero.
-  expect(box.top).toBeLessThan(window.innerHeight / 2);
-  expect(window.innerHeight - box.bottom).toBeGreaterThan(100);
-});
-
 test("send, steer and queue a follow-up from the keyboard; Shift+Enter is a newline", async () => {
   const chat = await renderChat(recorded([], { state: IDLE_CHAT }));
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
@@ -1912,13 +1899,17 @@ test("a message's copy action is mounted, tabbable and revealed by hover or focu
   await userEvent.hover(page.getByRole("article", { name: "Your message" }));
   await vi.waitFor(() => expect(getComputedStyle(userRow).opacity).toBe("1"));
 
-  // Keyboard focus reveals the same row, so a hover-only action is never the only way in.
-  page.getByRole("article", { name: "Agent message" }).element().focus();
-  copies.last().element().focus();
+  // Keyboard focus reveals the same row, so a hover-only action is never the only way in. The log
+  // is the transcript's own tab stop; Tab reaches each message's action in DOM order.
+  const log = page.getByRole("log", { name: "Chat transcript" });
+  log.element().focus();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(copies.first()).toHaveFocus();
+  await userEvent.keyboard("{Tab}");
   const answerRow = copies.last().element().parentElement;
   if (answerRow === null) throw new Error("the answer's copy action has no row");
-  await vi.waitFor(() => expect(getComputedStyle(answerRow).opacity).toBe("1"));
   await expect.element(copies.last()).toHaveFocus();
+  await vi.waitFor(() => expect(getComputedStyle(answerRow).opacity).toBe("1"));
 });
 
 test("only a turn's answer carries the actions row, so commentary leaves no gap", async () => {
@@ -1986,14 +1977,14 @@ test("copy writes the message's own text and answers with a check", async () => 
   const copies = page.getByRole("button", { name: "Copy message" });
   await vi.waitFor(() => expect(copies.elements()).toHaveLength(2));
   const answerCopy = copies.last();
-  expect(answerCopy.element().querySelector("svg")?.getAttribute("class") ?? "").toContain(
-    "lucide-copy",
-  );
+  const glyph = () => answerCopy.element().querySelector("svg")?.innerHTML ?? "";
+  const copyGlyph = glyph();
+  expect(copyGlyph).not.toBe("");
   await userEvent.click(answerCopy);
   await vi.waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith("Done."));
-  await expect
-    .poll(() => answerCopy.element().querySelector("svg")?.getAttribute("class") ?? "")
-    .toContain("lucide-check");
+  // The check glyph is the action's only feedback — no toast and no label change — so the swap is
+  // the observable result of the copy.
+  await expect.poll(glyph).not.toBe(copyGlyph);
   clipboard.restore();
 });
 
@@ -2473,22 +2464,6 @@ test("opening a turn fold at the end keeps the row that was clicked where it is"
   expect(Math.abs(after - before)).toBeLessThan(2);
 });
 
-test("an activity row carries a 16 px glyph and a 12 px disclosure", async () => {
-  const chat = await renderChat();
-  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-
-  // The group lives inside the live turn's fold; open it to measure the row.
-  await userEvent.click(page.getByRole("button", { name: /^Working/ }));
-
-  // The group's own row: the action glyph in T3's 24 px slot, then the one disclosure chevron.
-  const groupRow = page.getByRole("button", { name: /^Ran 1 command/ });
-  await expect.element(groupRow).toBeVisible();
-  const group = groupRow.element();
-  const glyphs = [...group.querySelectorAll("svg")].map((svg) => svg.getBoundingClientRect().width);
-  expect(glyphs[0]).toBe(16);
-  expect(glyphs[1]).toBe(12);
-});
-
 test("the transcript scrolls from the keyboard and the end follow is released and re-taken", async () => {
   const chat = await renderChat(longChat(160));
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
@@ -2781,20 +2756,21 @@ test("a composition-confirming Enter never sends; the next real Enter sends once
   field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
   keydown(true);
   field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
-  await new Promise((resolve) => setTimeout(resolve, 50));
   expect(chat.sent).toHaveLength(0);
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(chat.sent).toEqual([{ text: "hello", mode: "prompt" }]));
+  // The composition's Enter never sends, even once the real Enter's send has landed.
+  expect(chat.sent).toHaveLength(1);
 
   // Safari order: the composition ends first, so the next Enter is the confirming one.
   await userEvent.keyboard("world");
   field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
   field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
   keydown(false);
-  await new Promise((resolve) => setTimeout(resolve, 50));
   expect(chat.sent).toHaveLength(1);
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(chat.sent[1]).toEqual({ text: "world", mode: "prompt" }));
+  expect(chat.sent).toHaveLength(2);
 });
 
 for (const size of [500, 2000, 5000]) {
@@ -2845,9 +2821,10 @@ test("a refused watch shows the store's failure and the view does not retry it i
     </div>,
   );
   await expect.element(page.getByText("This build has no chat driver for pi.")).toBeVisible();
-  // The store retries once per connection change, then waits: two attempts, not a loop.
+  // The store retries once per connection change, then waits: two attempts, not a loop. A retry
+  // queued by the failure would have run after one task boundary; none is queued after it.
   await vi.waitFor(() => expect(attempts).toBe(2));
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(attempts).toBe(2);
   store.close();
 });

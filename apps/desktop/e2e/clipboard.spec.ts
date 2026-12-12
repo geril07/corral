@@ -39,7 +39,12 @@ test("Control+V pastes into the shell and Control+C copies the selection", async
   await window.keyboard.press("Enter");
   await expect.poll(() => screenText(window)).toContain("pasted-into-the-terminal");
 
-  // Copy: a drag over the screen selects both lines, and Control+C answers with them.
+  // Copy: a drag over the screen selects both lines, and Control+C answers with them. Put a marker
+  // in the clipboard first, so the text the paste left there cannot make a broken copy pass.
+  await app.evaluate(({ clipboard }) => clipboard.writeText("not-the-terminal-selection"));
+  await expect
+    .poll(() => app.evaluate(({ clipboard }) => clipboard.readText()))
+    .toBe("not-the-terminal-selection");
   const screen = window.locator(".terminal-host .xterm-screen");
   const box = await screen.boundingBox();
   if (!box) throw new Error("the terminal has no screen");

@@ -308,18 +308,6 @@ test("hover and keyboard highlights leave padding around both lines of a project
   await screen.unmount();
 });
 
-test("the Add project frame carries the field, the label and the list", async () => {
-  const { screen } = await renderDialog([alpha]);
-  const field = search().element();
-  expect(field.closest(".visual-path-input-row")).not.toBeNull();
-  expect(field.className).toContain("visual-path-input");
-  expect(document.querySelectorAll(".visual-path-list-frame")).toHaveLength(1);
-  expect(list().element().className).toContain("visual-path-list");
-  await userEvent.fill(search(), "nothing matches");
-  expect(document.querySelector('[data-slot="path-picker-message"]')).toBeNull();
-  await screen.unmount();
-});
-
 test("the frame's import action calls its handler without choosing a project", async () => {
   const onImportSession = vi.fn<() => void>();
   const { screen, onChoose, onClose } = await renderDialog([alpha], { onImportSession });

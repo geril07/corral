@@ -125,9 +125,28 @@ async function sendPrompt(seeded: Seeded, text: string): Promise<void> {
 test("the one sidebar search jumps to a matching transcript row and highlights it", async () => {
   const seeded = await seedChat("Alpha");
   await sendPrompt(seeded, "zebrasearch first prompt");
-  await sendPrompt(seeded, "zebrasearch second prompt");
+  // A tall second turn pushes the first prompt above the transcript's viewport.
+  await sendPrompt(
+    seeded,
+    `zebrasearch second prompt\n${Array.from(
+      { length: 60 },
+      (_, index) => `filler line ${index}`,
+    ).join("\n")}`,
+  );
   await renderApp(newClient(), [seeded.href]);
-  await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
+  const transcript = page.getByRole("log", { name: "Chat transcript" });
+  await expect.element(transcript).toBeVisible();
+
+  // The hit is genuinely off screen before the jump: a pass without navigation would not show it.
+  const target = page.getByText("zebrasearch first prompt");
+  const inTranscript = () => {
+    const box = transcript.element().getBoundingClientRect();
+    return target.elements().some((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.bottom > box.top && rect.top < box.bottom;
+    });
+  };
+  expect(inTranscript()).toBe(false);
 
   await page.getByRole("button", { name: "Search tasks and messages" }).click();
   const search = page.getByRole("combobox", { name: "Search tasks and messages" });
@@ -135,10 +154,21 @@ test("the one sidebar search jumps to a matching transcript row and highlights i
   await search.fill("zebrasearch first");
   await page.getByRole("option", { name: /zebrasearch first prompt/ }).click();
 
+  // The jump reaches the row and leaves it highlighted and inside the viewport.
   await expect
-    .poll(() => document.querySelector('[data-highlight="true"]')?.textContent ?? "")
-    .toContain("zebrasearch first prompt");
-  await expect.element(page.getByText("zebrasearch first prompt")).toBeVisible();
+    .poll(() => {
+      const row = document.querySelector('[data-highlight="true"]');
+      if (!(row instanceof HTMLElement)) return false;
+      const box = transcript.element().getBoundingClientRect();
+      const rect = row.getBoundingClientRect();
+      return (
+        (row.textContent?.includes("zebrasearch first prompt") ?? false) &&
+        rect.bottom > box.top &&
+        rect.top < box.bottom
+      );
+    })
+    .toBe(true);
+  expect(inTranscript()).toBe(true);
 });
 
 test("Fork from here creates a new task with the copied conversation and leaves the source", async () => {

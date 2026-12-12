@@ -409,7 +409,6 @@ test("the discard notice's Undo is a keyboard-reachable button", async () => {
   await expect.element(composer()).not.toBeInTheDocument();
 
   const undo = undoButton().element();
-  expect(undo.tabIndex).toBe(0);
   undo.focus();
   await expect.element(undoButton()).toHaveFocus();
   await userEvent.keyboard("{Enter}");
@@ -588,32 +587,27 @@ test("closing the composer returns focus to the selected task tab", async () => 
   await screen.unmount();
 });
 
-test("typing is written after the debounce, not on the keystroke", async () => {
+test("a burst of typing is stored as one write", async () => {
   const { projects, screen } = await appWithProjects(["drafts-debounce"]);
   const original = window.localStorage.setItem.bind(window.localStorage);
-  const writes: number[] = [];
+  const writes: string[] = [];
   const setItem = vi
     .spyOn(Storage.prototype, "setItem")
     .mockImplementation((key: string, value: string) => {
-      if (key === SERVER_SCOPED_KEYS.taskDrafts) writes.push(performance.now());
+      if (key === SERVER_SCOPED_KEYS.taskDrafts) writes.push(value);
       original(key, value);
     });
   try {
     await startNewTaskIn(projects[0]!);
-    const started = performance.now();
-    await promptField().fill("Wait for the debounce");
-    const written = await vi.waitFor(() => {
-      const at = writes.find((time) => time >= started);
-      if (at === undefined) throw new Error("the draft is not written yet");
-      return at;
-    });
-    // A literal floor, not the imported delay: shrinking the debounce to zero cannot keep this
-    // green. The write happens before the unmount the other tests end with.
-    expect(written - started).toBeGreaterThanOrEqual(250);
-    expect(writes.filter((time) => time >= started)).toHaveLength(1);
+    await userEvent.keyboard("typed in a burst");
+    // Let the debounce settle; a write per keystroke would have recorded one entry for each key.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(writes).toHaveLength(1);
   } finally {
     setItem.mockRestore();
   }
+  expect(storedDrafts()).toHaveLength(1);
+  expect(recordOf(recordOf(storedDrafts()[0])?.["composer"])?.["prompt"]).toBe("typed in a burst");
   await screen.unmount();
 });
 

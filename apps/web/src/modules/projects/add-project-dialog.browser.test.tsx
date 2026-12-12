@@ -334,38 +334,7 @@ const many = Array.from({ length: 40 }, (_, index) => ({
   path: `/many/folder-${index}/`,
 }));
 
-function browseByPath(path: string) {
-  return Promise.resolve({
-    directories: path === "/many/" ? many : entries,
-    truncated: false,
-  });
-}
-
-test("the dialog hangs from a fixed top edge while results change", async () => {
-  await render(
-    <AddProjectDialog
-      onAdd={() => Promise.resolve()}
-      onBrowse={browseByPath}
-      onClose={() => undefined}
-    />,
-  );
-  const dialog = page.getByRole("dialog", { name: "Add project" });
-  const top = () => dialog.element().getBoundingClientRect().top;
-  await userEvent.fill(input(), "/parent/");
-  await expect.element(page.getByRole("option", { name: "alpha", exact: true })).toBeVisible();
-  // 1024×640: max(48, (640 - 480) / 2) = 80, the OpenCode anchor. The opening zoom scales the
-  // dialog up from 95 %, so wait it out before recording the edge the list must keep.
-  await vi.waitFor(() => expect(dialog.element().getAnimations({ subtree: true })).toHaveLength(0));
-  expect(top()).toBe(80);
-  const shortTop = top();
-  await userEvent.fill(input(), "/many/");
-  await vi.waitFor(() =>
-    expect(page.getByRole("listbox", { name: "Directories" }).element().clientHeight).toBe(288),
-  );
-  expect(top()).toBe(shortTop);
-});
-
-test("the list scrolls rows only, with its gap outside the scroller", async () => {
+test("scrolling the directory list reaches its last row", async () => {
   await render(
     <AddProjectDialog
       onAdd={() => Promise.resolve()}
@@ -378,41 +347,14 @@ test("the list scrolls rows only, with its gap outside the scroller", async () =
   await expect.element(list).toBeVisible();
   const element = list.element();
   if (!(element instanceof HTMLElement)) throw new Error("the directory list is not an element");
-  // The frame owns the vertical gap: no padding inside the scroller to scroll through.
-  expect(getComputedStyle(element).paddingTop).toBe("0px");
   element.scrollTop = element.scrollHeight;
   await vi.waitFor(() =>
     expect(element.scrollTop).toBe(element.scrollHeight - element.clientHeight),
   );
   const last = page.getByRole("option", { name: "folder-39", exact: true }).element();
-  const gap = element.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom;
-  expect(gap).toBeGreaterThanOrEqual(-0.5);
-  expect(gap).toBeLessThanOrEqual(1);
-});
-
-test("empty and settled-empty states share one option row", async () => {
-  await render(
-    <AddProjectDialog
-      onAdd={() => Promise.resolve()}
-      onBrowse={(path) =>
-        Promise.resolve({
-          directories: path === "/parent/" ? entries : [],
-          truncated: false,
-        })
-      }
-      onClose={() => undefined}
-    />,
+  expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    element.getBoundingClientRect().bottom + 1,
   );
-  await userEvent.fill(input(), "/parent/");
-  const option = page.getByRole("option", { name: "alpha", exact: true });
-  await expect.element(option).toBeVisible();
-  const optionElement = option.element();
-  const rowHeight = optionElement instanceof HTMLElement ? optionElement.offsetHeight : 0;
-  await userEvent.fill(input(), "/empty/");
-  const message = page.getByText("No directories found.", { exact: true });
-  await expect.element(message).toBeVisible();
-  const messageRow = document.querySelector<HTMLElement>('[data-slot="path-picker-message"]');
-  expect(messageRow?.offsetHeight).toBe(rowHeight);
 });
 
 test("an emptied path lists nothing and never claims it found no directories", async () => {

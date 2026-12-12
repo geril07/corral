@@ -79,25 +79,29 @@ async function roundTrip(search: { project: string; task: string; entry: string 
   return { href, parsed };
 }
 
-test("navigate-generated URLs keep numeric and scientific-looking ids unquoted", async () => {
-  const search = { project: "123456789012", task: "123e4567", entry: "abc?x=1" };
-  const { href, parsed } = await roundTrip(search);
+for (const { label, search } of [
+  {
+    label: "numeric and scientific-looking",
+    search: { project: "123456789012", task: "123e4567", entry: "abc?x=1" },
+  },
+  {
+    label: "ordinary string",
+    search: { project: "abcdef123456", task: "0123456789ab", entry: "plain-id" },
+  },
+]) {
+  test(`navigate-generated URLs keep ${label} ids unquoted`, async () => {
+    const { href, parsed } = await roundTrip(search);
 
-  expect(href).toContain("project=123456789012");
-  expect(href).toContain("task=123e4567");
-  expect(href).toContain("entry=abc%3Fx%3D1");
-  expect(parsed).toEqual(search);
-});
-
-test("navigate-generated URLs keep normal string ids unquoted", async () => {
-  const search = { project: "abcdef123456", task: "0123456789ab", entry: "plain-id" };
-  const { href, parsed } = await roundTrip(search);
-
-  expect(href).toContain("project=abcdef123456");
-  expect(href).toContain("task=0123456789ab");
-  expect(href).toContain("entry=plain-id");
-  expect(parsed).toEqual(search);
-});
+    for (const part of [
+      `project=${search.project}`,
+      `task=${search.task}`,
+      `entry=${encodeURIComponent(search.entry)}`,
+    ]) {
+      expect(href).toContain(part);
+    }
+    expect(parsed).toEqual(search);
+  });
+}
 
 test("a browser-created hash entry is FORWARD, not BACK, once it has an index", async () => {
   const original = window.location.href;

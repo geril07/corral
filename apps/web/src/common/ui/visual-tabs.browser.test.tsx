@@ -24,14 +24,24 @@ function items(count: number, selected: string): VisualTabItem[] {
   });
 }
 
-function Harness({ count = 4, width = 400 }: { count?: number; width?: number }) {
-  const [selected, setSelected] = useState("tab-1");
+function Harness({
+  count = 4,
+  width = 400,
+  selected: selectedProp,
+}: {
+  count?: number;
+  width?: number;
+  /** Selects a tab from outside the strip, so a click cannot scroll it into view first. */
+  selected?: string;
+}) {
+  const [chosen, setChosen] = useState("tab-1");
+  const selected = selectedProp ?? chosen;
   return (
     <div style={{ width }}>
       <VisualTabStrip
         label="Sessions"
         items={items(count, selected)}
-        onSelect={setSelected}
+        onSelect={setChosen}
         onClose={() => undefined}
         add={
           <button type="button" aria-label="Add session">
@@ -43,75 +53,56 @@ function Harness({ count = 4, width = 400 }: { count?: number; width?: number })
   );
 }
 
-/** The rendered boxes of a tab's close control and the end of the label's content area. */
-function closeBoxes(tab: HTMLElement) {
-  const main = tab.querySelector<HTMLElement>(".visual-tab-main")!;
-  const close = tab.querySelector<HTMLElement>(".visual-tab-close")!;
-  const mainBox = main.getBoundingClientRect();
-  return {
-    tab: tab.getBoundingClientRect(),
-    close: close.getBoundingClientRect(),
-    glyph: close.querySelector<SVGSVGElement>("svg")!.getBoundingClientRect(),
-    contentRight: mainBox.right - Number.parseFloat(getComputedStyle(main).paddingRight),
-  };
-}
-
-/** A 28 px tab, a 20 px control around a 14 px glyph with 3 px of inset, and a 4 px label gap. */
-function expectCloseGeometry(tab: HTMLElement) {
-  const box = closeBoxes(tab);
-  expect(Math.round(box.tab.height)).toBe(28);
-  expect(Math.round(box.close.width)).toBe(20);
-  expect(Math.round(box.close.height)).toBe(20);
-  expect(Math.round(box.glyph.width)).toBe(14);
-  expect(Math.round(box.glyph.height)).toBe(14);
-  expect(box.glyph.left - box.close.left).toBeGreaterThanOrEqual(3);
-  expect(box.close.right - box.glyph.right).toBeGreaterThanOrEqual(3);
-  expect(box.glyph.top - box.close.top).toBeGreaterThanOrEqual(3);
-  expect(box.close.bottom - box.glyph.bottom).toBeGreaterThanOrEqual(3);
-  expect(box.close.left - box.contentRight).toBeGreaterThanOrEqual(4);
-}
-
-test("the strip is a 40 px band with 28 px tabs and a 20 px close control on hover", async () => {
+test("the close control appears on hover and its glyph stays inside the control at enlarged text", async () => {
   const previousScale = document.documentElement.style.fontSize;
   const { container, unmount } = await render(<Harness />);
-  const band = container.querySelector<HTMLElement>(".visual-tab-band")!;
   const tab = container.querySelectorAll<HTMLElement>(".visual-tab")[1]!;
-  const main = tab.querySelector<HTMLElement>(".visual-tab-main")!;
-  const close = tab.querySelector<HTMLElement>(".visual-tab-close")!;
-
-  expect(band.getBoundingClientRect().height).toBe(40);
-  expect(main.getBoundingClientRect().height).toBe(28);
-  expect(getComputedStyle(main).borderRadius).toBe("6px");
-  expect(close.getBoundingClientRect().width).toBe(20);
-  expect(close.getBoundingClientRect().height).toBe(20);
-  expect(Math.round(close.getBoundingClientRect().top - tab.getBoundingClientRect().top)).toBe(4);
-  expect(getComputedStyle(close).opacity).toBe("0");
+  const close = page.getByRole("button", { name: "Close session 2 tab" });
+  expect(getComputedStyle(close.element()).opacity).toBe("0");
 
   await userEvent.hover(tab);
-  await expect.poll(() => getComputedStyle(close).opacity).toBe("1");
-  expectCloseGeometry(tab);
+  await expect.poll(() => getComputedStyle(close.element()).opacity).toBe("1");
+  await expect.element(close).toBeVisible();
+
+  const expectGlyphInside = () => {
+    const control = close.element().getBoundingClientRect();
+    const glyph = close.element().querySelector("svg")!.getBoundingClientRect();
+    expect(glyph.left).toBeGreaterThanOrEqual(control.left);
+    expect(glyph.right).toBeLessThanOrEqual(control.right);
+    expect(glyph.top).toBeGreaterThanOrEqual(control.top);
+    expect(glyph.bottom).toBeLessThanOrEqual(control.bottom);
+  };
+  expectGlyphInside();
 
   try {
     document.documentElement.style.fontSize = "140%";
-    expectCloseGeometry(tab);
+    expectGlyphInside();
   } finally {
     document.documentElement.style.fontSize = previousScale;
     await unmount();
   }
 });
 
-test("the strip scrolls with edge fades and keeps the selected tab in view", async () => {
-  const { container, unmount } = await render(<Harness count={12} />);
-  const scroll = container.querySelector<HTMLElement>(".visual-tab-scroll")!;
+test("the strip scrolls the selected tab into view", async () => {
+  const screen = await render(<Harness count={12} selected="tab-1" />);
+  const scroll = screen.container.querySelector<HTMLElement>(".visual-tab-scroll")!;
   expect(scroll.scrollWidth).toBeGreaterThan(scroll.clientWidth);
-  const endFade = container.querySelector<HTMLElement>('.visual-tab-fade[data-edge="end"]')!;
-  await expect.poll(() => endFade.getAttribute("data-visible")).toBe("true");
 
-  await userEvent.click(page.getByRole("tab", { name: /session 12/ }));
-  await expect.poll(() => scroll.scrollLeft).toBeGreaterThan(0);
-  const startFade = container.querySelector<HTMLElement>('.visual-tab-fade[data-edge="start"]')!;
-  await expect.poll(() => startFade.getAttribute("data-visible")).toBe("true");
-  await unmount();
+  const target = page.getByRole("tab", { name: /session 12/ }).element();
+  const view = scroll.getBoundingClientRect();
+  const before = target.getBoundingClientRect();
+  expect(before.left >= view.right || before.right <= view.left).toBe(true);
+
+  // Selecting from outside the strip changes the selection without giving the browser a click to
+  // scroll the tab into view, so the strip's own scroll-into-view is what has to show it.
+  await screen.rerender(<Harness count={12} selected="tab-12" />);
+  await expect
+    .poll(() => {
+      const box = target.getBoundingClientRect();
+      const viewport = scroll.getBoundingClientRect();
+      return box.left >= viewport.left && box.right <= viewport.right + 1;
+    })
+    .toBe(true);
 });
 
 test.for([1, 8, 20])(

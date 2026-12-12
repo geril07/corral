@@ -15,7 +15,7 @@ import { readLaunches, test } from "./fixtures.ts";
 // A safe placeholder, not a credential: the profile only needs the server to have the name.
 const ENV_SENTINEL = "e2e-profile-sentinel";
 
-test("a profile's model starts in Electron, and settings shows the profile read-only", async ({
+test("a profile's model starts in Electron and settings returns the keyboard to the terminal", async ({
   launchApp,
   stateDir,
 }) => {
@@ -64,25 +64,12 @@ test("a profile's model starts in Electron, and settings shows the profile read-
     )
     .toEqual(["--model", "claude-sonnet-4-5"]);
 
+  // The profile surface itself is covered by the browser suite; the packaged app has to open
+  // settings over the live terminal and give the keyboard back to it.
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyO");
   const settings = window.getByRole("heading", { name: "Settings", level: 1 });
   await expect(settings).toBeVisible();
-  await window
-    .getByRole("navigation", { name: "Settings categories" })
-    .getByRole("button", { name: "Profiles", exact: true })
-    .click();
-  const profiles = window.getByRole("region", { name: "Profiles" });
-  await expect(profiles).toContainText("Claude sonnet");
-  await expect(profiles).toContainText("claude-sonnet-4-5");
-  await profiles.getByRole("button", { name: "environment references for Claude sonnet" }).click();
-  await expect(profiles).toContainText("from server variable");
-  await expect(profiles).toContainText("ANTHROPIC_AUTH_TOKEN");
-  await expect(profiles).toContainText("E2E_PROFILE_TOKEN");
-  await profiles.getByRole("button", { name: "environment references for Claude secret" }).click();
-  await expect(profiles).toContainText("from stored secret");
-  await expect(profiles).toContainText("e2e-token");
-  await expect(profiles.getByRole("button", { name: /save|create/i })).toHaveCount(0);
 
   await window.keyboard.press("Escape");
   await expect(settings).toBeHidden();

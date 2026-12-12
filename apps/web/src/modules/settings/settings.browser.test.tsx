@@ -959,18 +959,6 @@ test("the settings action is a configurable key, never a hardcoded chord", async
   await expect.element(settingsHeading()).not.toBeInTheDocument();
 });
 
-test("Settings has no visible header row and the section title carries the page", async () => {
-  const client = newClient();
-  await renderSettings(client);
-  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  const heading = dialog.getByRole("heading", { name: "Settings", level: 1 });
-  const header = heading.element().closest<HTMLElement>('[data-slot="dialog-header"]');
-  expect(header?.className).toContain("sr-only");
-  expect(header?.getBoundingClientRect().height).toBeLessThanOrEqual(1);
-  await expect.element(dialog.getByRole("heading", { name: "Appearance", level: 2 })).toBeVisible();
-  await expect.element(dialog.getByRole("button", { name: "Close settings" })).toBeVisible();
-});
-
 test("the search field is a borderless Search field with a caret-only focus", async () => {
   const client = newClient();
   await renderSettings(client);
@@ -1146,7 +1134,7 @@ test("a select row's popup opens at the trigger's width", async () => {
   await vi.waitFor(() => expect(popup.getBoundingClientRect().width).toBeCloseTo(width, 0));
 });
 
-test("copy feedback clears, re-announces on a second copy, and does not survive a category change", async () => {
+test("copy feedback clears and re-announces on a second copy", async () => {
   const client = newClient();
   await writeConfig(null);
   const clipboard = stubClipboard(async () => undefined);
@@ -1155,20 +1143,26 @@ test("copy feedback clears, re-announces on a second copy, and does not survive 
     await vi.waitFor(() => expect(client.config.getSnapshot().exists).toBe(false));
     const config = await section("Diagnostics");
     const copy = config.getByRole("button", { name: "Copy config path" });
-    await copy.click();
-    await expect.element(config.getByText("Path copied", { exact: true })).toBeVisible();
-    await vi.waitFor(
-      () => expect(config.getByText("Path copied", { exact: true }).elements()).toHaveLength(0),
-      { timeout: 2500 },
-    );
+    const feedback = config.getByText("Path copied", { exact: true });
 
-    await copy.click();
-    await expect.element(config.getByText("Path copied", { exact: true })).toBeVisible();
-    await copy.click();
-    await expect.element(config.getByText("Path copied", { exact: true })).toHaveLength(1);
-    await settingsRailButton("Appearance").click();
-    await settingsRailButton("Diagnostics").click();
-    await expect.element(config.getByText("Path copied", { exact: true })).not.toBeInTheDocument();
+    vi.useFakeTimers();
+    try {
+      await copy.click();
+      await vi.waitFor(() => expect(feedback.elements()).toHaveLength(1));
+
+      // The confirmation owns a 1500 ms timer; the fake clock runs it without a real sleep.
+      await vi.waitFor(() => expect(feedback.elements()).toHaveLength(0), { timeout: 2000 });
+
+      await copy.click();
+      await vi.waitFor(() => expect(feedback.elements()).toHaveLength(1));
+      const firstAnnouncement = feedback.element();
+      await copy.click();
+      // A new node carries the same sentence, so assistive technology announces it again.
+      await vi.waitFor(() => expect(feedback.element()).not.toBe(firstAnnouncement));
+      expect(feedback.elements()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   } finally {
     clipboard.restore();
   }
@@ -1182,19 +1176,27 @@ test("a refused config copy keeps the message and leaves the path keyboard-selec
     await renderSettings(client);
     await vi.waitFor(() => expect(client.config.getSnapshot().exists).toBe(false));
     const config = await section("Diagnostics");
-    await config.getByRole("button", { name: "Copy config path" }).click();
-    await expect
-      .element(config.getByRole("alert"))
-      .toMatchTextContent("Copy is unavailable; select the path above");
+    const copy = config.getByRole("button", { name: "Copy config path" });
+    const alert = config.getByRole("alert");
     const path = config.getByText(client.config.getSnapshot().path, { exact: true });
-    await expect.element(path).toBeVisible();
-    expect(path.element().tabIndex).toBe(0);
-    expect(path.element().getAttribute("aria-label")).toBe("Config file path");
-    path.element().focus();
-    await expect.element(path).toHaveFocus();
-    await new Promise((resolve) => setTimeout(resolve, 1700));
-    await expect.element(config.getByRole("alert")).toBeVisible();
-    expect(path.element().tabIndex).toBe(0);
+
+    vi.useFakeTimers();
+    try {
+      await copy.click();
+      await vi.waitFor(() => expect(alert.elements()).toHaveLength(1));
+      expect(alert.element().textContent).toContain("Copy is unavailable; select the path above");
+      expect(path.element().tabIndex).toBe(0);
+      expect(path.element().getAttribute("aria-label")).toBe("Config file path");
+      path.element().focus();
+      expect(document.activeElement).toBe(path.element());
+
+      // Only the success confirmation expires; a refusal is a fact that stays on screen.
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(alert.elements()).toHaveLength(1);
+      expect(path.element().tabIndex).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   } finally {
     clipboard.restore();
   }

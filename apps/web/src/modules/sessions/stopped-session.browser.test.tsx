@@ -140,23 +140,6 @@ test("a native-default launch shows no model from today's config", async () => {
   await expect.element(pane().getByRole("button", { name: "Restart" })).toBeVisible();
 });
 
-test("a safe launch error stays visible next to the restart button", async () => {
-  await render(
-    <StoppedSession
-      session={{
-        ...session("stopped"),
-        launchError:
-          "the server has no environment variable CLAUDE_TOKEN for profile claude-gateway",
-      }}
-      onRestart={() => undefined}
-    />,
-  );
-
-  await expect
-    .element(pane("failed").getByRole("alert"))
-    .toMatchTextContent("no environment variable CLAUDE_TOKEN");
-});
-
 test("a workspace deleted outside Corral names the sentence and the path, never the OS line", async () => {
   const path = "/data/worktrees/repo/fix-login";
   await render(

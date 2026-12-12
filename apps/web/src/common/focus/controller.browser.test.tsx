@@ -159,7 +159,7 @@ test("a request whose pane is replaced before the commit lands on the replacemen
   await vi.waitFor(() => expect(document.activeElement).toBe(newInput));
 });
 
-test("a pane replaced after the request settled still recovers", async () => {
+test("a pane replaced after its focus request ended still recovers", async () => {
   const root = area("main");
   const pane = document.createElement("div");
   const oldInput = document.createElement("textarea");
@@ -172,8 +172,11 @@ test("a pane replaced after the request settled still recovers", async () => {
 
   controller.request({ area: "main", prefer: "pane" });
   await vi.waitFor(() => expect(document.activeElement).toBe(oldInput));
-  // The request has given up by now; the pane is replaced later, as a reconnect can do.
-  await new Promise((resolve) => setTimeout(resolve, 700));
+  // User input ends the request deterministically instead of waiting out its settle window; the
+  // pane is replaced later, as a reconnect can do, and focus must recover without a pending request.
+  document.body.dispatchEvent(
+    new KeyboardEvent("keydown", { code: "KeyA", key: "a", bubbles: true }),
+  );
   pane.remove();
   const nextPane = document.createElement("div");
   const nextInput = document.createElement("textarea");

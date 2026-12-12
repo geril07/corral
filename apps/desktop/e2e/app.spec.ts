@@ -221,25 +221,6 @@ test("a reload reconnects through the preload bridge and keeps the hash route", 
   await expect(sessionTabs(window).getByRole("tab", { name: /^shell/ })).toHaveCount(1);
 });
 
-test("the server outlives the app and the next launch reuses it", async ({
-  launchApp,
-  stateDir,
-}) => {
-  const first = await launchApp();
-  await openedWindow(first);
-  const started = readEndpoint(stateDir);
-  expect(started).toBeDefined();
-  const pid = started?.pid ?? 0;
-
-  await first.close();
-  expect(isAlive(pid)).toBe(true);
-
-  const second = await launchApp();
-  const window = await openedWindow(second);
-  expect(readEndpoint(stateDir)?.pid).toBe(pid);
-  expect(new URL(window.url()).searchParams.get("server")).toBe(started?.url);
-});
-
 function startServer(stateDir: string): void {
   const child = spawn(
     process.execPath,

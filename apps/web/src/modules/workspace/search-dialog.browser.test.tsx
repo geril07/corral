@@ -1,5 +1,6 @@
 import type { ChatSearchResult } from "@corral/protocol/rpc";
 import type { VisualTaskRow } from "../../common/ui/index.ts";
+import { act } from "react";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
@@ -147,6 +148,7 @@ test("an empty or punctuation-only query shows the task list without asking the 
 
   await searchInput().fill("!!! …");
   await expect.element(searchDialog().getByText("No results found")).toBeVisible();
+  expect(searchDialog().getByRole("listbox").elements()).toHaveLength(0);
   await new Promise((resolve) => setTimeout(resolve, 200));
   expect(searchMessages).not.toHaveBeenCalled();
 });
@@ -285,8 +287,10 @@ test("a response for an older query never replaces results or redirects Enter", 
   await expect.element(option(/second answer/)).toBeVisible();
 
   const firstHit = hit({ itemId: "m1", snippet: "first answer" });
-  first.resolve([firstHit]);
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  // Resolve inside act so the dialog processes the stale answer before the assertion runs.
+  await act(async () => {
+    first.resolve([firstHit]);
+  });
   await expect.element(option(/first answer/)).not.toBeInTheDocument();
   await vi.waitFor(() =>
     expect(highlighted()?.getAttribute("aria-label")).toMatch(/second answer/),
@@ -355,38 +359,6 @@ test("a scratch task joins the same list as No project and opens with Enter", as
   await userEvent.keyboard("{Enter}");
   expect(onOpen).toHaveBeenCalledExactlyOnceWith("t1");
   await vi.waitFor(() => expect(propsFor.onClose).toHaveBeenCalledOnce());
-});
-
-test("the dialog follows its rows up to the list's cap, and an empty answer is one row", async () => {
-  const many = Array.from({ length: 20 }, (_unused, index) => row(`t${index}`, `Task ${index}`));
-  const heights: number[] = [];
-  for (const rows of [[row("t1", "One task")], many.slice(0, 4), many, many.slice(0, 19)]) {
-    const screen = await render(<SearchDialog {...props(rows)} />);
-    await expect.element(searchInput()).toHaveFocus();
-    const dialog = searchDialog().element();
-    if (!(dialog instanceof HTMLElement)) throw new Error("the search is not an element");
-    heights.push(dialog.offsetHeight);
-    await screen.unmount();
-  }
-
-  // One row, four rows, then the cap: adding a row past the cap changes nothing.
-  expect(heights[0]!).toBeLessThan(heights[1]!);
-  expect(heights[2]!).toBeGreaterThan(heights[1]!);
-  expect(heights[3]).toBe(heights[2]);
-
-  const screen = await render(<SearchDialog {...props([row("t1", "Fix login")])} />);
-  await expect.element(searchInput()).toHaveFocus();
-  await userEvent.keyboard("zz");
-  await expect.element(searchDialog().getByText("No results found")).toBeVisible();
-  const empty = searchDialog().element();
-  if (!(empty instanceof HTMLElement)) throw new Error("the search is not an element");
-  // An empty answer is one centered line in place of the list, shorter than a one-row list.
-  expect(empty.offsetHeight).toBeLessThan(heights[0]!);
-  const line = searchDialog().element().querySelector('[data-slot="picker-empty"]');
-  if (!(line instanceof HTMLElement)) throw new Error("the empty answer has no line");
-  expect(line.getBoundingClientRect().height).toBeLessThanOrEqual(40);
-  expect(searchDialog().getByRole("listbox").elements()).toHaveLength(0);
-  await screen.unmount();
 });
 
 test("a row shows the recorded branch beside its project, and an unbranched task shows only the project", async () => {

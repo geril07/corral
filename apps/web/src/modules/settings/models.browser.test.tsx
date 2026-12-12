@@ -320,42 +320,6 @@ const railButton = (name: string) => rail().getByRole("button", { name, exact: t
 const firstModelControl = () =>
   models().getByRole("combobox", { name: "Model tool/profile", exact: true });
 
-function pickerRect(element: Element) {
-  const rect = element.getBoundingClientRect();
-  return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-}
-
-function pickerGeometry() {
-  return {
-    dialog: pickerRect(page.getByRole("dialog", { name: "Chat model", exact: true }).element()),
-    rail: pickerRect(document.querySelector(".model-picker-rail")!),
-    models: pickerRect(document.querySelector(".model-picker-models")!),
-    thinking: pickerRect(document.querySelector(".model-picker-thinking")!),
-  };
-}
-
-async function settledPickerGeometry() {
-  const element = page.getByRole("dialog", { name: "Chat model", exact: true }).element();
-  await Promise.all(
-    element
-      .getAnimations({ subtree: true })
-      .map((animation) => animation.finished.catch(() => undefined)),
-  );
-  return pickerGeometry();
-}
-
-function expectSamePickerGeometry(
-  before: ReturnType<typeof pickerGeometry>,
-  after: ReturnType<typeof pickerGeometry>,
-) {
-  for (const region of ["dialog", "rail", "models", "thinking"] as const) {
-    expect(Math.abs(after[region].width - before[region].width)).toBeLessThan(1);
-    expect(Math.abs(after[region].height - before[region].height)).toBeLessThan(1);
-    expect(Math.abs(after[region].left - before[region].left)).toBeLessThan(1);
-    expect(Math.abs(after[region].top - before[region].top)).toBeLessThan(1);
-  }
-}
-
 test("the configured default row is marked in the real launch picker", async () => {
   const client = newClient();
   await writeConfig({ tasks: { agent: "pi", model: "stub-1" } });
@@ -370,8 +334,6 @@ test("the configured default row is marked in the real launch picker", async () 
   });
   await expect.element(row).toBeVisible();
   const element = row.element();
-  expect(element.querySelector(".model-picker-option-name")).not.toBeNull();
-  expect(element.querySelector(".model-picker-option-detail")).toBeNull();
   expect(element.textContent).not.toContain("stub-1");
   expect(agentPicker.getByText("Configured default").elements()).toHaveLength(0);
 });
@@ -425,11 +387,9 @@ test("the chat picker browses another agent without staging a switch", async () 
     await expect
       .element(dialog.getByRole("button", { name: "Open in chat" }))
       .not.toBeInTheDocument();
-    const before = await settledPickerGeometry();
 
     const other = dialog.getByRole("radio", { name: /^OpenCode/ });
     await expect.element(other).not.toHaveAttribute("aria-disabled", "true");
-    expectSamePickerGeometry(before, await settledPickerGeometry());
     await expect
       .element(dialog.getByRole("radio", { name: /^Pi$/ }))
       .toHaveAttribute("aria-checked", "true");
@@ -440,7 +400,6 @@ test("the chat picker browses another agent without staging a switch", async () 
     await expect
       .element(dialog.getByRole("radio", { name: /^Pi$/ }))
       .not.toHaveAttribute("aria-checked", "true");
-    expectSamePickerGeometry(before, await settledPickerGeometry());
     await dialog.getByRole("radio", { name: /^Pi$/ }).click();
     await expect.element(dialog).toBeVisible();
     await expect

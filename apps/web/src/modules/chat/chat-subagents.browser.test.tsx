@@ -177,11 +177,23 @@ test("a running subagent shows a card and pill; its drill-in streams, pages back
   });
   await expect.element(page.getByText("Live child answer")).toBeInTheDocument();
 
-  // Scrolling the child transcript to its top asks the store for the next older page.
+  // Scrolling the child transcript to its top asks the store for the next older page, and the
+  // prepended row is in the rendered transcript, not only in the store.
   const timeline = page.getByTestId("chat-timeline");
   timeline.element().scrollTop = 0;
   timeline.element().dispatchEvent(new Event("scroll", { bubbles: true }));
   await vi.waitFor(() => expect(child.loadOlder).toHaveBeenCalled());
+  // Once the prepended row has rendered, scroll back to the top of the child transcript to see it.
+  await expect.element(page.getByText("Older child row")).toBeInTheDocument();
+  timeline.element().scrollTop = 0;
+  timeline.element().dispatchEvent(new Event("scroll", { bubbles: true }));
+  const older = page.getByText("Older child row");
+  await expect.element(older).toBeVisible();
+  // At the top of the child transcript: the page was prepended above the rows already read.
+  const box = timeline.element().getBoundingClientRect();
+  const rect = older.element().getBoundingClientRect();
+  expect(rect.top).toBeGreaterThanOrEqual(box.top - 1);
+  expect(rect.bottom).toBeLessThanOrEqual(box.bottom + 1);
 
   await userEvent.keyboard("{Escape}");
   await expect.element(page.getByText("Explore the repo")).toBeInTheDocument();

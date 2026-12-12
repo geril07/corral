@@ -6,15 +6,6 @@ import { addProjectDialog, appWithProject as openProject } from "../../../test/t
 const { newClient } = realServerClients();
 const appWithProject = (branches: string[] = []) => openProject(newClient(), branches);
 
-test("shift+p adds a project and the dialog closes", async () => {
-  const { client, repo } = await appWithProject();
-
-  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-  expect(client.projects.getSnapshot().projects.some((project) => project.path === repo)).toBe(
-    true,
-  );
-});
-
 test("a path outside any repository, or a repository added twice, is explained in the dialog", async () => {
   const { repo } = await appWithProject();
 

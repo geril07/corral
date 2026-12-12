@@ -66,8 +66,8 @@ test("renaming the current tab from its row menu returns focus to that tab", asy
   await expect.element(dialog()).not.toBeInTheDocument();
   const renamed = sessionTab("build");
   await expect.element(renamed).toHaveAttribute("aria-selected", "true");
-  // The routed dialog restores the workspace input; the tab is selected but is not the focus target.
-  expect(document.activeElement).not.toBe(document.body);
+  // A menu dialog names its tab as the return target, so the keyboard comes back to it.
+  await expect.element(renamed).toHaveFocus();
 });
 
 test("a task is renamed from its key, and its branch and worktree stay as they were", async () => {
@@ -118,7 +118,6 @@ for (const [width, height] of [
       expect(held.rename).toHaveBeenCalledWith({ id: task.id, title: "WT audit gamma reviewed" });
       await expect.element(dialog()).not.toBeInTheDocument();
       await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
-      expect(document.activeElement).not.toBe(document.body);
 
       // The save is held: the old title stays, and the keyboard already belongs to the terminal.
       expect(client.tasks.getSnapshot().tasks[0]?.title).toBe("WT audit gamma");

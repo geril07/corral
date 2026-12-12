@@ -62,37 +62,28 @@ test("number keys select the n-th session of the current task in the focused gro
   await expect.element(shellTabs().nth(0)).toHaveAttribute("aria-selected", "true");
 });
 
-test("a binding for the removed reopen action is reported as an unknown action", async () => {
-  const client = newClient();
-  await render(<App client={client} />);
-  await applyConfig(client, { keys: { bindings: { "reopen-closed-tab": "shift+q" } } }, () =>
-    expect(client.config.getSnapshot().problems).toHaveLength(1),
-  );
-  expect(client.config.getSnapshot().problems[0]).toMatchObject({
-    severity: "error",
-    path: "keys.bindings.reopen-closed-tab",
+for (const { binding, key } of [
+  { binding: "reopen-closed-tab", key: "shift+q" },
+  { binding: "changes", key: "shift+c" },
+]) {
+  test(`a binding for the removed ${binding} action is reported as an unknown action`, async () => {
+    const client = newClient();
+    const screen = await render(<App client={client} />);
+    await applyConfig(client, { keys: { bindings: { [binding]: key } } }, () =>
+      expect(client.config.getSnapshot().problems).toHaveLength(1),
+    );
+    expect(client.config.getSnapshot().problems[0]).toMatchObject({
+      severity: "error",
+      path: `keys.bindings.${binding}`,
+    });
+    expect(client.config.getSnapshot().problems[0]?.message).toContain(
+      `unknown action "${binding}"`,
+    );
+    // The removed action is not part of the bindings the client reads, and nothing ran from it.
+    expect(client.config.getSnapshot().keymap.bindings).not.toHaveProperty(binding);
+    await screen.unmount();
   });
-  expect(client.config.getSnapshot().problems[0]?.message).toContain(
-    'unknown action "reopen-closed-tab"',
-  );
-  // The removed action is not part of the bindings the client reads, and nothing ran from it.
-  expect(client.config.getSnapshot().keymap.bindings).not.toHaveProperty("reopen-closed-tab");
-});
-
-test("a binding for the removed changes action is reported as an unknown action", async () => {
-  const client = newClient();
-  await render(<App client={client} />);
-  await applyConfig(client, { keys: { bindings: { changes: "shift+c" } } }, () =>
-    expect(client.config.getSnapshot().problems).toHaveLength(1),
-  );
-  expect(client.config.getSnapshot().problems[0]).toMatchObject({
-    severity: "error",
-    path: "keys.bindings.changes",
-  });
-  expect(client.config.getSnapshot().problems[0]?.message).toContain('unknown action "changes"');
-  // The key is not in the bindings the client reads, so nothing is dispatched from it.
-  expect(client.config.getSnapshot().keymap.bindings).not.toHaveProperty("changes");
-});
+}
 
 test("a config file rebinds an action and the chord follows it", async () => {
   const { client, project } = await appWithProject(newClient());

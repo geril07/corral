@@ -1286,7 +1286,6 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     });
     await expect.element(dialog.getByRole("button", { name: "medium", exact: true })).toBeVisible();
     expect(thinking.element().getAttribute("aria-busy")).toBeNull();
-    expect(thinking.element().querySelectorAll(".model-picker-level-skeleton")).toHaveLength(0);
 
     chatState.set({
       ...chatState.getSnapshot(),

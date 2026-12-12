@@ -1,6 +1,4 @@
 import { expect, type Page } from "@playwright/test";
-import { mkdirSync } from "node:fs";
-import path from "node:path";
 import {
   addProject,
   chooseTaskProject,
@@ -14,9 +12,6 @@ import {
   writeConfig,
 } from "./app-helpers.ts";
 import { isAlive, readEndpoint, readLaunches, test } from "./fixtures.ts";
-
-/** Built evidence stays out of the commit; `.e2e/` is scratch. */
-const EVIDENCE = path.join(import.meta.dirname, "../../../.e2e/session-labels");
 
 /** A session tab of the current task. */
 const tab = (window: Page, name: string) => sessionTab(window, name);
@@ -60,9 +55,6 @@ test("a renamed task session keeps its name, its process and its conversation ac
   await expect(tab(window, "shell")).toBeVisible();
   expect(readLaunches(stateDir).filter((launch) => launch.agent === "claude")).toHaveLength(1);
   await expect.poll(() => unwrappedScreenText(window)).toContain("fake claude got: first-prompt");
-
-  mkdirSync(EVIDENCE, { recursive: true });
-  await window.screenshot({ path: path.join(EVIDENCE, "task-session-rename.png") });
 
   // Quit the app and kill the server: the session is resumed by id under the same name.
   const serverPid = readEndpoint(stateDir)?.pid ?? 0;

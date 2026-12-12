@@ -40,8 +40,11 @@ function buildPagedHistory(total: number): ChatSequencedItem[] {
   return items;
 }
 
-function pageFrom(all: readonly ChatSequencedItem[], input: ChatHistoryInput): ChatHistoryOutput {
-  const limit = input.limit ?? 50;
+function pageFrom(
+  all: readonly ChatSequencedItem[],
+  input: ChatHistoryInput,
+  limit = input.limit ?? 50,
+): ChatHistoryOutput {
   const filtered =
     input.beforeSeq === undefined ? all : all.filter((entry) => entry.seq < input.beforeSeq!);
   const hasOlder = filtered.length > limit;
@@ -200,16 +203,23 @@ test("cold open renders persisted history without calling chat.watch, and sendin
   endLive?.();
 });
 
-test("scrolling to the top of a multi-page transcript loads older pages via chat.history without losing scroll position", async () => {
+test("scrolling to the top of a multi-page transcript loads older pages without moving the row being read", async () => {
   const all = buildPagedHistory(120);
   const connection = new Store<ConnectionState>({ status: "connected" });
   const historyCalls: ChatHistoryInput[] = [];
+  let releaseOlder: (() => void) | undefined;
 
   const store = createChatStore(
     {
       state: connection,
       history: async (input) => {
         historyCalls.push(input);
+        if (input.beforeSeq === 71) {
+          // Hold the older page so the anchor can be read while only the first page is laid out.
+          return new Promise<ChatHistoryOutput>((resolve) => {
+            releaseOlder = () => resolve(pageFrom(all, input, 20));
+          });
+        }
         return pageFrom(all, input);
       },
       watch: async () => {
@@ -246,17 +256,37 @@ test("scrolling to the top of a multi-page transcript loads older pages via chat
   // Scroll to the top of the transcript to trigger backward pagination.
   const scroller = scrollNode();
   await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight));
+  // Move through the page first, the way a reader scrolls: rows above the viewport get measured
+  // instead of staying at the list's estimate.
+  for (let top = scroller.scrollTop; top > 200; top -= 400) {
+    scroller.scrollTop = top;
+    scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    // oxlint-disable-next-line no-await-in-loop -- each step has to render and measure before the next
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
   scroller.scrollTop = 0;
   scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+  await vi.waitFor(() => expect(releaseOlder).toBeDefined());
 
-  // Second page (seq 21..70) is fetched and prepended without losing scroll position.
-  await vi.waitFor(() => expect(store.getSnapshot().items).toHaveLength(100));
+  // The row at the top edge is the reader's place; record where it sits in the viewport.
+  const anchor = page.getByText("Turn 71: persisted user prompt");
+  await expect.element(anchor).toBeVisible();
+  const anchorOffset = () =>
+    anchor.element().getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  const before = anchorOffset();
+
+  releaseOlder!();
+
+  // Second page (seq 51..70) is fetched and prepended without losing scroll position.
+  await vi.waitFor(() => expect(store.getSnapshot().items).toHaveLength(70));
   expect(historyCalls).toEqual([
     { sessionId: "sess-paged" },
     { sessionId: "sess-paged", beforeSeq: 71 },
   ]);
-  expect(store.getSnapshot().oldestSeq).toBe(21);
+  expect(store.getSnapshot().oldestSeq).toBe(51);
   expect(store.getSnapshot().hasOlder).toBe(true);
-  // Scroll position was shifted down to preserve the visual anchor (not stuck at 0).
-  await vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(0));
+  // The same row stays at the same viewport position; measured rows land within a few pixels and
+  // any jump to another line moves it by a whole row.
+  const offset = anchorOffset();
+  expect(Math.abs(offset - before)).toBeLessThanOrEqual(4);
 });

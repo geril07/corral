@@ -35,7 +35,7 @@ function Status({
   );
 }
 
-test("the armed prefix floats without a row or a layout shift", async () => {
+test("the armed prefix is a status that leaves the content where it was", async () => {
   const snapshot = await configSnapshot();
   const screen = await render(
     <div>
@@ -45,7 +45,6 @@ test("the armed prefix floats without a row or a layout shift", async () => {
   );
   const content = page.getByTestId("content").element();
   const top = content.getBoundingClientRect().top;
-  expect(document.querySelector('[data-slot="shell-status"]')).toBeNull();
   await expect.element(page.getByRole("status", { name: "prefix mode" })).not.toBeInTheDocument();
 
   await screen.rerender(
@@ -55,29 +54,31 @@ test("the armed prefix floats without a row or a layout shift", async () => {
     </div>,
   );
   await expect.element(page.getByRole("status", { name: "prefix mode" })).toBeVisible();
-  const surface = document.querySelector<HTMLElement>('[data-slot="shell-status"]')!;
-  expect(getComputedStyle(surface).position).toBe("absolute");
+  // The floating badge must not take a row from the terminal underneath.
   expect(content.getBoundingClientRect().top).toBe(top);
 });
 
-test("the footer keeps one row: the badge replaces the disarmed chord", async () => {
+const chord = () => page.getByText("alt+a");
+
+test("the footer reports the armed prefix as a status that carries the chord", async () => {
   const snapshot = await configSnapshot();
   const screen = await render(<Status snapshot={snapshot} placement="footer" />);
-  const surface = document.querySelector<HTMLElement>('[data-slot="shell-status"]')!;
-  const height = surface.getBoundingClientRect().height;
-  await expect.element(page.getByText("alt+a")).toBeVisible();
+  await expect.element(chord()).toBeVisible();
+  expect(chord().element().closest('[role="status"]')).toBeNull();
 
   await screen.rerender(<Status snapshot={snapshot} placement="footer" armed />);
-  await expect.element(page.getByRole("status", { name: "prefix mode" })).toBeVisible();
-  expect(document.querySelector('[data-slot="shell-status"] kbd')).toBeNull();
-  expect(surface.getBoundingClientRect().height).toBe(height);
+  const status = page.getByRole("status", { name: "prefix mode" });
+  await expect.element(status).toBeVisible();
+  await expect.element(status).toHaveTextContent("alt+a");
+  // The chord is part of the status badge now, not a separate hint.
+  expect(chord().element().closest('[role="status"]')).toBe(status.element());
 });
 
 test("the footer carries no dismiss or failure row of its own", async () => {
   const snapshot = await configSnapshot();
   await render(<Status snapshot={snapshot} placement="footer" />);
 
-  expect(document.querySelector('[data-slot="shell-status"] [role="alert"]')).toBeNull();
+  expect(page.getByRole("alert").elements()).toHaveLength(0);
   await expect
     .element(page.getByRole("button", { name: "Dismiss status" }))
     .not.toBeInTheDocument();

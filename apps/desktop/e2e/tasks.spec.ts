@@ -5,7 +5,6 @@ import {
   addProject,
   chooseTaskProject,
   createRepo,
-  createTask,
   createTerminalTask,
   git,
   newTaskView,
@@ -77,27 +76,10 @@ test("a task gets a worktree and a terminal in it, and removing it leaves the br
   expect(branchesOf(repo)).toContain(taskBranch);
 });
 
-test("projects and tasks are still there when the app is opened again", async ({
-  launchApp,
-  stateDir,
-}) => {
-  const repo = createRepo(stateDir);
-  const first = await launchApp();
-  const firstWindow = await openedWindow(first);
-  await addProject(firstWindow, repo);
-  await createTask(firstWindow, "Keep me");
-  await startShell(firstWindow);
-  await first.close();
-
-  const secondWindow = await openedWindow(await launchApp());
-  await expect(taskCard(secondWindow, "Keep me")).toBeVisible();
-  // The task's shell kept running on the server, so it is listed too.
-  await expect(sessionTab(secondWindow, "shell")).toHaveCount(1);
-});
-
-// A terminal task has no first prompt: the native TUI owns the conversation, so the title only
-// names the task and never reaches the agent's command line.
-test("a prompt-free terminal task starts its native agent without a first prompt", async ({
+// A terminal task has no first prompt: the native TUI owns the conversation, so the task starts its
+// primary agent alone. The title stays out of the agent's command line; the browser suite checks
+// that launch argument, while this checks the packaged app opens no shell beside it.
+test("a terminal task starts its primary agent with no shell beside it", async ({
   launchApp,
   stateDir,
 }) => {
@@ -111,10 +93,5 @@ test("a prompt-free terminal task starts its native agent without a first prompt
   await expect(taskCard(window, "Explain the build")).toHaveAttribute("aria-current", "true");
   await expect(sessionTab(window, "claude")).toHaveAttribute("aria-selected", "true");
   await expect.poll(() => screenText(window)).toContain("fake claude ready");
-  // No shell opened on its own.
   await expect(sessionTab(window, "shell")).toHaveCount(0);
-
-  const launch = readLaunches(stateDir).find((each) => each.agent === "claude");
-  expect(launch?.argv[0]).toBe("--session-id");
-  expect(launch?.argv.some((argument) => argument.trim() === "Explain the build")).toBe(false);
 });

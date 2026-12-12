@@ -165,25 +165,27 @@ test("the thinking column keeps its place while the highlighted model changes", 
     />,
   );
   await settledGeometry();
-  const column = rectOf(document.querySelector(".model-picker-thinking")!);
-  const head = rectOf(document.querySelector(".model-picker-thinking-head")!);
-  const levels = rectOf(document.querySelector(".model-picker-levels")!);
-  const expectSameFrame = (before: ReturnType<typeof rectOf>, after: ReturnType<typeof rectOf>) => {
-    for (const key of ["left", "top", "width", "height"] as const)
-      expect(Math.abs(after[key] - before[key])).toBeLessThan(0.5);
+  const anchored = [
+    document.querySelector(".model-picker-thinking")!,
+    document.querySelector(".model-picker-levels")!,
+  ];
+  const before = anchored.map((element) => rectOf(element));
+  // The preview changes in the column; its controls must not move under the pointer.
+  const expectAnchored = () => {
+    for (const [index, element] of anchored.entries()) {
+      const after = rectOf(element);
+      expect(Math.abs(after.left - before[index]!.left)).toBeLessThan(0.5);
+      expect(Math.abs(after.top - before[index]!.top)).toBeLessThan(0.5);
+    }
   };
 
   await page.getByRole("option", { name: /Beta/ }).hover();
   await expect.element(page.getByRole("button", { name: "high" })).toBeVisible();
-  expectSameFrame(column, rectOf(document.querySelector(".model-picker-thinking")!));
-  expectSameFrame(head, rectOf(document.querySelector(".model-picker-thinking-head")!));
-  expectSameFrame(levels, rectOf(document.querySelector(".model-picker-levels")!));
+  expectAnchored();
 
   await page.getByRole("option", { name: /Gamma/ }).hover();
   await expect.element(page.getByRole("button", { name: "low" })).toBeVisible();
-  expectSameFrame(column, rectOf(document.querySelector(".model-picker-thinking")!));
-  expectSameFrame(head, rectOf(document.querySelector(".model-picker-thinking-head")!));
-  expectSameFrame(levels, rectOf(document.querySelector(".model-picker-levels")!));
+  expectAnchored();
   expect(onModel).not.toHaveBeenCalled();
 });
 
@@ -1003,36 +1005,39 @@ test("a favorite row keeps its star and instance identity in the scoped list", a
   await expect.element(page.getByText("stub", { exact: true })).toHaveLength(1);
 });
 
-test("favorites from two providers head their own runs without sharing a row key", async () => {
-  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-  try {
-    await render(
-      <ModelPicker
-        title="Models"
-        instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
-        instance="pi"
-        onInstance={() => {}}
-        // Favorites are ordered ahead of the provider groups, so each provider heads two runs.
-        models={[
-          { key: "alpha-favorite", name: "Alpha favorite", provider: "Alpha", favorite: true },
-          { key: "bravo-favorite", name: "Bravo favorite", provider: "Bravo", favorite: true },
-          { key: "alpha", name: "Alpha one", provider: "Alpha" },
-          { key: "bravo", name: "Bravo one", provider: "Bravo" },
-        ]}
-        onModel={() => {}}
-        onClose={() => {}}
-      />,
-    );
-    await expect.element(page.getByRole("option", { name: /Alpha one/ })).toBeVisible();
-    expect(page.getByText("Alpha", { exact: true }).elements()).toHaveLength(2);
-    expect(page.getByText("Bravo", { exact: true }).elements()).toHaveLength(2);
-    // The virtual list refuses a repeated key: it would make rows go missing or jump.
-    expect(
-      errors.mock.calls.filter(([message]) => String(message).includes("overlapping key")),
-    ).toHaveLength(0);
-  } finally {
-    errors.mockRestore();
-  }
+test("favorites from two providers keep every row in their own runs", async () => {
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      // Favorites are ordered ahead of the provider groups, so each provider heads two runs.
+      models={[
+        { key: "alpha-favorite", name: "Alpha favorite", provider: "Alpha", favorite: true },
+        { key: "bravo-favorite", name: "Bravo favorite", provider: "Bravo", favorite: true },
+        { key: "alpha", name: "Alpha one", provider: "Alpha" },
+        { key: "bravo", name: "Bravo one", provider: "Bravo" },
+      ]}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  // Favorites come first; a repeated row key would make the virtual list drop or jump rows.
+  await expect.poll(() => page.getByRole("option").elements().length).toBe(4);
+  expect(
+    page
+      .getByRole("option")
+      .elements()
+      .map((option) => option.getAttribute("aria-label")),
+  ).toEqual([
+    "Alpha favorite · Alpha · Favorite",
+    "Bravo favorite · Bravo · Favorite",
+    "Alpha one · Alpha",
+    "Bravo one · Bravo",
+  ]);
+  expect(page.getByText("Alpha", { exact: true }).elements()).toHaveLength(2);
+  expect(page.getByText("Bravo", { exact: true }).elements()).toHaveLength(2);
 });
 
 test("the bottom status strip spans the model column at compact width and larger text", async () => {

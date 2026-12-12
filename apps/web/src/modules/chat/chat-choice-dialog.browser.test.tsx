@@ -325,14 +325,15 @@ test("the current option closes when identical and reports a refusal in its own 
   expect(onSetReasoning).not.toHaveBeenCalled();
 
   await page.getByRole("button", { name: /^high/ }).click();
-  await expect.element(page.getByRole("alert")).toHaveTextContent("the server refused this level");
   expect(onSetReasoning).toHaveBeenCalledTimes(1);
-  expect(
-    page
-      .getByRole("dialog", { name: "Chat model" })
-      .getByRole("group", { name: "Thinking levels" })
-      .getByRole("alert"),
-  ).toHaveTextContent("the server refused this level");
+  await expect
+    .element(
+      page
+        .getByRole("dialog", { name: "Chat model" })
+        .getByRole("group", { name: "Thinking levels" })
+        .getByRole("alert"),
+    )
+    .toHaveTextContent("the server refused this level");
 });
 
 test("a late catalog reply never replaces the list of the instance now browsed", async () => {

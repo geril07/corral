@@ -91,7 +91,6 @@ test("a task opens with its primary agent first and a shell beside it, in one st
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
   // The working area names its task above the strip.
   await expect.element(page.getByRole("heading", { name: "Alpha" })).toBeVisible();
-  expect(screen.container.querySelector(".visual-main-project")?.textContent).toContain("repo");
   const names = sessionTabs()
     .getByRole("tab")
     .elements()
@@ -101,19 +100,11 @@ test("a task opens with its primary agent first and a shell beside it, in one st
   // The primary session is a role: its tab has no close control.
   const primaryTab = sessionTab(/^pi/).element().closest(".visual-tab");
   expect(primaryTab?.querySelector('[aria-label="Close pi tab"]')).toBeNull();
-  // The strip starts at the main surface's edge: the toggle anchor is collapsed while the
-  // sidebar owns the visible toggle.
-  const band = screen.container.querySelector<HTMLElement>(".visual-tab-band")!;
-  const surface = screen.container.querySelector<HTMLElement>(".visual-shell-main")!;
-  expect(
-    Math.abs(band.getBoundingClientRect().left - surface.getBoundingClientRect().left),
-  ).toBeLessThan(1);
   // The add control follows the last tab inside the scroller.
   const scroller = screen.container.querySelector<HTMLElement>(".visual-tab-scroll")!;
   const add = page.getByRole("button", { name: "Add session" }).element();
   const lastTab = sessionTabs().getByRole("tab").elements().at(-1)!;
   expect(scroller.contains(add)).toBe(true);
-  expect(add.closest(".visual-tab-add")).not.toBeNull();
   expect(lastTab.getBoundingClientRect().right).toBeLessThanOrEqual(
     add.getBoundingClientRect().left,
   );
@@ -762,16 +753,14 @@ test("a bottom strip replaces the chrome row instead of leaving an empty band", 
   const seeded = await seed();
   const screen = await open(seeded);
   await expect.element(sessionTabs()).toBeVisible();
+  // The strip replaces the chrome row instead of leaving an empty band at the top.
   expect(screen.container.querySelector(".visual-main-chrome")).toBeNull();
-  expect(
-    screen.container.querySelector<HTMLElement>(".visual-tab-band")?.getAttribute("data-position"),
-  ).toBe("bottom");
   await userEvent.click(sessionTab(/^shell/));
   await prefixShifted("o");
   await expect.element(companionTabs()).toBeVisible();
   const bands = [...screen.container.querySelectorAll<HTMLElement>(".visual-tab-band")];
   expect(bands).toHaveLength(2);
-  expect(bands.every((band) => band.getAttribute("data-position") === "bottom")).toBe(true);
+  // Both groups put their strip under their content.
   expect(
     bands.every((band) => {
       const group = band.closest<HTMLElement>(".visual-workspace-group")!;

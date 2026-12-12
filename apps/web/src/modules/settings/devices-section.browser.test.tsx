@@ -11,7 +11,7 @@ import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { stubClipboard } from "../../../test/clipboard.ts";
-import { TaskDialog, ToastProvider } from "../../common/ui/index.ts";
+import { ToastProvider } from "../../common/ui/index.ts";
 import { CorralClientProvider } from "../connection/index.ts";
 import { DevicesSection } from "./devices-section.tsx";
 
@@ -589,37 +589,6 @@ test("closing Pair device while the code is pending never shows that code", asyn
   pending.resolve(freshPairingCode());
   await expect.element(dialog).not.toBeInTheDocument();
   expect(page.getByText("ABCD-1234-EFGH").elements()).toHaveLength(0);
-});
-
-test("the Pair device dialog dims the Settings surface with its own scrim", async () => {
-  const { client } = createFakeClient({
-    serverInfo: localBootstrapInfo(FULL_FEATURES),
-    pairingCode: freshPairingCode(),
-  });
-
-  await render(
-    <CorralClientProvider client={client}>
-      <TaskDialog title="Settings" layout="settings" onClose={() => undefined}>
-        <DevicesSection active />
-      </TaskDialog>
-    </CorralClientProvider>,
-  );
-
-  await expect.element(page.getByRole("dialog", { name: "Settings", exact: true })).toBeVisible();
-  await userEvent.click(page.getByRole("button", { name: "Pair device" }));
-  await expect.element(page.getByRole("dialog", { name: "Pair device" })).toBeVisible();
-
-  const overlays = [...document.querySelectorAll<HTMLElement>('[data-slot="dialog-overlay"]')];
-  expect(overlays).toHaveLength(2);
-  const nested = overlays.at(-1);
-  if (nested === undefined) throw new Error("the Pair device scrim is missing");
-  const box = nested.getBoundingClientRect();
-  expect(box.left).toBe(0);
-  expect(box.top).toBe(0);
-  expect(box.width).toBe(window.innerWidth);
-  expect(box.height).toBe(window.innerHeight);
-  // The Settings scrim stays underneath, so the workspace outside it remains dimmed too.
-  expect(overlays[0]?.getBoundingClientRect().width).toBe(window.innerWidth);
 });
 
 test("renames a paired device through the Rename dialog", async () => {

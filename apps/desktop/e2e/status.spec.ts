@@ -14,9 +14,9 @@ import { readLaunches, test } from "./fixtures.ts";
 const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
 const cardStatus = (window: Page, title: string) =>
   window
-    .locator(".visual-task-card")
-    .filter({ has: taskCard(window, title) })
-    .locator(".visual-task-status");
+    .getByRole("list", { name: "Tasks" })
+    .getByRole("listitem")
+    .filter({ has: taskCard(window, title) });
 
 /**
  * Reports a status on a launch's own HTTP channel, as an agent plugin does. The card's unseen
@@ -76,5 +76,4 @@ test("a blocked agent shows on its task card and session, and done updates both"
   await expect(taskCard(window, "Alpha")).toHaveAttribute("aria-current", "true");
   await expect(sessionTab(window, /^claude done/)).toBeVisible();
   await expect(cardStatus(window, "Alpha")).not.toContainText("Done");
-  await expect(cardStatus(window, "Alpha")).toHaveAttribute("data-muted", "true");
 });

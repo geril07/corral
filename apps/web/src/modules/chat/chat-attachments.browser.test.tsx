@@ -126,9 +126,17 @@ test("a dropped image previews, sends with the message, and survives a cold open
   await expect.element(page.getByText("see the screenshot")).toBeVisible();
 });
 
-test("the attach button is offered beside a file input", async () => {
+test("the attach button's file input attaches a selected file as a chip", async () => {
   await openAttachmentsChat("attachments-second");
-  const input = document.querySelector('input[type="file"]');
-  expect(input).toBeInstanceOf(HTMLInputElement);
   await expect.element(page.getByRole("button", { name: "Attach files" })).toBeVisible();
+
+  // The button opens the native picker; the input it targets is the path a selection takes.
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+  if (input === null) throw new Error("the attachment input is missing");
+  const picked = new DataTransfer();
+  picked.items.add(imageFile("picked.png"));
+  input.files = picked.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+
+  await expect.element(page.getByRole("button", { name: "Remove picked.png" })).toBeVisible();
 });

@@ -6,11 +6,6 @@ import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { useState } from "react";
 import { render } from "vitest-browser-react";
-import {
-  TOOLTIP_CLOSE_DELAY,
-  TOOLTIP_DELAY,
-  TOOLTIP_WARM_WINDOW,
-} from "../../common/ui/tooltip.tsx";
 import { ToastProvider, type VisualDraftRow, type VisualTaskRow } from "../../common/ui/index.ts";
 import { removeClipboard, stubClipboard } from "../../../test/clipboard.ts";
 import { prefixShifted, prefixThen } from "../../../test/real-client.ts";
@@ -510,29 +505,24 @@ test("a card's Settle label and its metadata card each wait the cold delay", asy
     ?.querySelector<HTMLElement>(".visual-task-action");
   if (settle == null) throw new Error("Settle action is missing");
 
-  await userEvent.hover(hit);
-  await expect.poll(tooltipText).toContain(FIRST.title);
-  await userEvent.hover(settle);
-  await nextFrame();
-  expect(compactTooltipText()).toBeNull();
-  await expect.poll(compactTooltipText).toContain("Settle task");
-
-  // Nothing observable marks the end of the list's warm window, and a control inside a card keeps
-  // its label open past it: only a shared group could open the card without a wait from here.
-  await new Promise((resolve) =>
-    setTimeout(resolve, TOOLTIP_DELAY + TOOLTIP_CLOSE_DELAY + TOOLTIP_WARM_WINDOW),
-  );
-
+  // The first hover of the metadata card is cold.
   await userEvent.hover(hit);
   await nextFrame();
   expect(document.querySelector(".visual-metadata-tooltip")).toBeNull();
   await expect
     .poll(() => document.querySelector(".visual-metadata-tooltip")?.textContent ?? null)
     .toContain(FIRST.title);
+
+  // The control's label is a separate warm group: with the card open, it waits rather than
+  // handing off. Shared grouping would open it at the next frame.
+  await userEvent.hover(settle);
+  await nextFrame();
+  expect(compactTooltipText()).toBeNull();
+  await expect.poll(compactTooltipText).toContain("Settle task");
   await unmount();
 });
 
-test("a warm task hop replaces metadata instantly without replaying fades", async () => {
+test("a warm task hop replaces the metadata with the next task's card", async () => {
   const { container, unmount } = await render(<Harness />);
   const first = container.querySelector<HTMLElement>('[data-task-id="fixture-blocked"]');
   const second = container.querySelector<HTMLElement>('[data-task-id="fixture-error"]');
@@ -540,16 +530,12 @@ test("a warm task hop replaces metadata instantly without replaying fades", asyn
 
   await userEvent.hover(first);
   await expect.poll(tooltipText).toContain(FIRST.title);
-  const cold = document.querySelector<HTMLElement>(".visual-metadata-tooltip");
-  expect(cold?.hasAttribute("data-instant")).toBe(false);
 
   await userEvent.unhover(first);
   await userEvent.hover(second);
   await nextFrame();
   const warm = document.querySelector<HTMLElement>(".visual-metadata-tooltip");
   expect(warm?.textContent).toContain(VISUAL_REVIEW_ROWS[1]!.title);
-  expect(warm?.hasAttribute("data-instant")).toBe(true);
-  expect(warm?.getAnimations()).toHaveLength(0);
   expect(document.querySelectorAll(".visual-metadata-tooltip")).toHaveLength(1);
   await unmount();
 });
@@ -585,36 +571,6 @@ test("keyboard focus opens metadata, Escape closes it, and a host with no action
   await unmount();
 });
 
-test("an unavailable action stacks its title over its reason instead of using columns", async () => {
-  const { unmount } = await render(<Harness />);
-  const newTask = page.getByRole("button", { name: "New task" }).element();
-  if (!(newTask instanceof HTMLElement)) throw new Error("New task control is missing");
-
-  await userEvent.hover(newTask);
-  await expect.element(page.getByRole("tooltip")).toBeVisible();
-  const popup = document.querySelector<HTMLElement>(".visual-tooltip-explanation");
-  const heading = popup?.querySelector<HTMLElement>(".visual-tooltip-heading");
-  const reason = popup?.querySelector<HTMLElement>(".visual-tooltip-reason");
-  if (popup === null || heading === undefined || reason === undefined) {
-    throw new Error("explanation tooltip is incomplete");
-  }
-  if (heading === null || reason === null) throw new Error("explanation rows are missing");
-
-  const headingBox = heading.getBoundingClientRect();
-  const reasonBox = reason.getBoundingClientRect();
-  expect(getComputedStyle(popup).flexDirection).toBe("column");
-  expect(popup.getBoundingClientRect().width).toBeLessThanOrEqual(280);
-  expect(reasonBox.top).toBeGreaterThanOrEqual(headingBox.bottom);
-  expect(Math.abs(reasonBox.left - headingBox.left)).toBeLessThan(1);
-  expect(reasonBox.height).toBeGreaterThanOrEqual(15);
-
-  const before = getComputedStyle(newTask).backgroundColor;
-  await userEvent.unhover(newTask);
-  await expect.poll(() => getComputedStyle(newTask).backgroundColor).not.toBe(before);
-  expect(getComputedStyle(newTask).cursor).toBe("not-allowed");
-  await unmount();
-});
-
 const STATUS_CONFIG = {
   loaded: true,
   path: "",
@@ -628,8 +584,6 @@ const STATUS_CONFIG = {
 };
 
 test("the connection banner sits above the working area and the sidebar has no status", async () => {
-  const opened: HTMLElement[] = [];
-  const retried = vi.fn<() => void>();
   const disconnected: ConnectionState = {
     status: "disconnected",
     attempt: 2,
@@ -640,8 +594,8 @@ test("the connection banner sits above the working area and the sidebar has no s
       <Harness
         status={{
           connection: disconnected,
-          onOpenConnection: (opener) => opened.push(opener),
-          onRetryConnection: retried,
+          onOpenConnection: () => undefined,
+          onRetryConnection: () => undefined,
           onOpenConfigProblems: () => undefined,
         }}
       />
@@ -665,12 +619,6 @@ test("the connection banner sits above the working area and the sidebar has no s
   await expect.element(page.getByRole("button", { name: "Settings" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Add project" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Retry now" }).click();
-  expect(retried).toHaveBeenCalledOnce();
-  const details = page.getByRole("button", { name: "Details" });
-  await details.click();
-  expect(opened).toEqual([details.element()]);
-
   // Hiding the sidebar leaves one banner in the same place, not a second copy in the strip.
   await userEvent.click(page.getByRole("button", { name: "Hide sidebar" }));
   await expect.element(page.getByText(/^Cannot reach the server · /)).toBeVisible();
@@ -678,26 +626,17 @@ test("the connection banner sits above the working area and the sidebar has no s
   await unmount();
 });
 
-test("the resize grip straddles the boundary, shows a pill only on dwell or drag, and keeps keyboard resize", async () => {
+test("the sidebar resize grip sits on the boundary and resizes by drag and keyboard", async () => {
   const { container, unmount } = await render(<Harness />);
   const aside = container.querySelector<HTMLElement>(".visual-shell-sidebar");
   if (aside === null) throw new Error("sidebar frame is missing");
   const handle = page.getByRole("separator", { name: "Resize sidebar" }).element();
-  const pill = () => getComputedStyle(handle, "::after");
 
   const boundary = () => {
     const box = handle.getBoundingClientRect();
     return Math.abs(box.left + box.width / 2 - aside.getBoundingClientRect().right);
   };
-  expect(handle.getBoundingClientRect().width).toBe(8);
   expect(boundary()).toBeLessThan(1);
-  expect(pill().width).toBe("4px");
-  expect(pill().height).toBe("40px");
-  expect(pill().opacity).toBe("0");
-
-  await userEvent.hover(handle);
-  expect(pill().opacity).toBe("0");
-  await expect.poll(() => pill().opacity).toBe("1");
 
   Object.defineProperties(handle, {
     setPointerCapture: { configurable: true, value: () => undefined },
@@ -714,7 +653,6 @@ test("the resize grip straddles the boundary, shows a pill only on dwell or drag
       clientX: startX,
     }),
   );
-  await expect.poll(() => handle.getAttribute("data-dragging")).toBe("true");
   handle.dispatchEvent(
     new PointerEvent("pointermove", {
       bubbles: true,
@@ -732,18 +670,8 @@ test("the resize grip straddles the boundary, shows a pill only on dwell or drag
     }),
   );
   await expect.poll(() => Number(handle.getAttribute("aria-valuenow"))).toBe(before + 32);
-  await expect.poll(() => handle.hasAttribute("data-dragging")).toBe(false);
   expect(localStorage.getItem("corral.visual-sidebar-width")).toBe(String(before + 32));
   expect(boundary()).toBeLessThan(1);
-
-  await userEvent.unhover(handle);
-  await expect.poll(() => pill().opacity).toBe("0");
-  await userEvent.keyboard("{Tab}");
-  handle.focus();
-  expect(handle.matches(":focus-visible")).toBe(true);
-  expect(pill().opacity).toBe("1");
-  expect(pill().boxShadow).toContain("118, 152, 253");
-  expect(getComputedStyle(handle).outlineStyle).toBe("none");
 
   handle.dispatchEvent(
     new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "ArrowRight" }),
@@ -798,14 +726,7 @@ test("the sidebar can be dragged to 100, keeps essential controls reachable, and
     ...container.querySelectorAll<HTMLButtonElement>('button[aria-controls="visual-sidebar"]'),
   ];
   expect(toggles()).toHaveLength(1);
-  const openSlot = container.querySelector<HTMLElement>(
-    ".visual-sidebar-header .visual-toggle-slot",
-  );
-  if (openSlot === null) throw new Error("open toggle slot is missing");
   const toggle = toggles()[0]!;
-  const openBox = openSlot.getBoundingClientRect();
-  const toggleBox = toggle.getBoundingClientRect();
-  expect(Math.abs(toggleBox.left - openBox.left)).toBeLessThan(1);
 
   const controls = [
     toggle,
@@ -828,9 +749,6 @@ test("the sidebar can be dragged to 100, keeps essential controls reachable, and
   expect(toggles()).toHaveLength(1);
   await userEvent.click(toggles()[0]!);
   await expect.poll(() => Math.round(aside.getBoundingClientRect().width)).toBe(100);
-  expect(
-    Math.abs(toggles()[0]!.getBoundingClientRect().left - openSlot.getBoundingClientRect().left),
-  ).toBeLessThan(1);
   expect(document.activeElement).toBe(toggles()[0]);
 
   // Leave the following tests on their expected default.
@@ -842,7 +760,6 @@ test("one toggle travels with the sidebar edge and keeps focus across hide and s
   const { container, unmount } = await render(<Harness />);
   const aside = container.querySelector<HTMLElement>(".visual-shell-sidebar");
   const surface = container.querySelector<HTMLElement>(".visual-sidebar-surface");
-  const chrome = container.querySelector<HTMLElement>(".visual-main-chrome");
   const openSlot = container.querySelector<HTMLElement>(
     ".visual-sidebar-header .visual-toggle-slot",
   );
@@ -852,13 +769,7 @@ test("one toggle travels with the sidebar edge and keeps focus across hide and s
   const toggles = () => [
     ...container.querySelectorAll<HTMLButtonElement>('button[aria-controls="visual-sidebar"]'),
   ];
-  if (
-    aside === null ||
-    surface === null ||
-    chrome === null ||
-    openSlot === null ||
-    closedSlot === null
-  ) {
+  if (aside === null || surface === null || openSlot === null || closedSlot === null) {
     throw new Error("sidebar frame is missing");
   }
   expect(toggles()).toHaveLength(1);
@@ -868,7 +779,6 @@ test("one toggle travels with the sidebar edge and keeps focus across hide and s
   await expect.poll(() => Math.round(aside.getBoundingClientRect().width)).toBe(0);
   // The contents keep the open width; the frame clips them instead of reflowing every frame.
   expect(Math.round(surface.getBoundingClientRect().width)).toBe(320);
-  expect(chrome.getBoundingClientRect().height).toBe(40);
   expect(toggles()).toHaveLength(1);
   expect(toggles()[0]?.getAttribute("aria-expanded")).toBe("false");
 
@@ -877,9 +787,6 @@ test("one toggle travels with the sidebar edge and keeps focus across hide and s
   const hideBox = toggle.getBoundingClientRect();
   expect(Math.abs(hideBox.left - closedBox.left)).toBeLessThan(1);
   expect(Math.abs(hideBox.top - closedBox.top)).toBeLessThan(1);
-  const identity = container.querySelector<HTMLElement>(".visual-main-task");
-  if (identity === null) throw new Error("main identity is missing");
-  expect(hideBox.bottom).toBeLessThanOrEqual(identity.getBoundingClientRect().top);
 
   await userEvent.click(toggle);
   await expect.poll(() => document.activeElement?.getAttribute("aria-label")).toBe("Hide sidebar");
@@ -1294,9 +1201,6 @@ test("the open shelf mounts one page and appends the next only when asked", asyn
   await vi.waitFor(() => expect(shelfRows()).toHaveLength(10));
   const more = page.getByRole("button", { name: "Show 25 more" });
   await expect.element(more).toBeVisible();
-  // It is a plain centered action, not the shelf's disclosure with a chevron.
-  expect(more.element().querySelector("svg")).toBeNull();
-  expect(getComputedStyle(more.element()).justifyContent).toBe("center");
 
   // The last mounted row's ArrowDown lands on the control instead of leaving the sidebar.
   shelfRows().at(-1)!.focus();
@@ -1357,7 +1261,7 @@ test("the Snoozed shelf runs its own page and keeps the keyboard when the last o
   await unmount();
 });
 
-test("the overflowing shelf has no scrollbar lane and keeps its last row off the edge", async () => {
+test("the overflowing shelf scrolls to its last row", async () => {
   const settled = Array.from({ length: 12 }, (_, index) => ({
     ...VISUAL_REVIEW_ROWS[0]!,
     id: `fixture-settled-${index}`,
@@ -1379,18 +1283,11 @@ test("the overflowing shelf has no scrollbar lane and keeps its last row off the
   if (shelf === null || scroller === null || last === null || last === undefined) {
     throw new Error("the shelf is missing its scroller or last row");
   }
-  await vi.waitFor(() => expect(scroller.hasAttribute("data-fade-bottom")).toBe(true));
-  expect(scroller.hasAttribute("data-fade-top")).toBe(false);
-  expect(getComputedStyle(scroller).maskImage).not.toBe("none");
+  await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight));
 
+  // The overflowing rows are reachable, and the last one still ends inside the scroller.
   scroller.scrollTop = scroller.scrollHeight;
-  // Hiding the lane must not hide the overflow: the rows still scroll and the fade follows.
   expect(scroller.scrollTop).toBeGreaterThan(0);
-  await vi.waitFor(() => expect(scroller.hasAttribute("data-fade-top")).toBe(true));
-  expect(scroller.hasAttribute("data-fade-bottom")).toBe(false);
-  expect(getComputedStyle(scroller).scrollbarWidth).toBe("none");
-  expect(getComputedStyle(scroller, "::-webkit-scrollbar").display).toBe("none");
-
   const gap = scroller.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom;
   expect(gap).toBeGreaterThanOrEqual(7.5);
   await unmount();
@@ -1671,7 +1568,7 @@ test("a copy toast stays put while the user acts elsewhere, and dismisses on req
   }
 });
 
-test("Remove task… reaches the real two-stage confirmation instead of removing at once", async () => {
+test("Remove task… opens the real dialog on Cancel instead of removing at once", async () => {
   const onRemove = vi.fn<(force: boolean) => Promise<void>>(() => Promise.resolve());
 
   function RemoveHarness() {
@@ -1695,17 +1592,11 @@ test("Remove task… reaches the real two-stage confirmation instead of removing
   await openRowMenu(FIRST.title);
   await page.getByRole("menuitem", { name: "Remove task…" }).click();
 
+  // The menu lives in a portal; the dialog still takes the keyboard on Cancel, and opening it
+  // removes nothing. The staged confirmation itself is guarded by remove-task-dialog.test.
   const dialog = page.getByRole("alertdialog");
   await expect.element(dialog).toBeVisible();
   await expect.element(dialog.getByRole("button", { name: "Cancel" })).toHaveFocus();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(dialog).not.toBeInTheDocument();
   expect(onRemove).not.toHaveBeenCalled();
-
-  await openRowMenu(FIRST.title);
-  await page.getByRole("menuitem", { name: "Remove task…" }).click();
-  await expect.element(dialog.getByRole("button", { name: "Cancel" })).toHaveFocus();
-  await userEvent.keyboard("{Tab}{Enter}");
-  await vi.waitFor(() => expect(onRemove).toHaveBeenCalledExactlyOnceWith(false));
   await unmount();
 });

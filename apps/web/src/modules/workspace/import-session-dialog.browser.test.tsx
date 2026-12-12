@@ -10,7 +10,7 @@ import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { Button } from "../../common/ui/index.ts";
-import { useState } from "react";
+import { act, useState } from "react";
 import { ImportSessionDialog } from "./import-session-dialog.tsx";
 
 const project: Project = {
@@ -160,12 +160,14 @@ test("a late response from the previous source cannot replace the selected sourc
   await expect.element(search()).toHaveFocus();
   await dialog().getByRole("radio", { name: "Pi · Pi" }).click();
   await expect.element(option(/Pi chat/)).toBeVisible();
-  late.resolve({
-    candidates: [candidate("claude-1", "Late Claude chat")],
-    nextCursor: null,
-    truncated: false,
+  // Resolve inside act so the dialog processes the late answer before the assertion runs.
+  await act(async () => {
+    late.resolve({
+      candidates: [candidate("claude-1", "Late Claude chat")],
+      nextCursor: null,
+      truncated: false,
+    });
   });
-  await new Promise((resolve) => setTimeout(resolve, 50));
   await expect.element(option(/Late Claude chat/)).not.toBeInTheDocument();
   expect(importCandidates).toHaveBeenCalled();
 });
@@ -281,8 +283,8 @@ test("the rail is one roving tab stop and arrows move within it", async () => {
   expect(radios.filter((radio) => radio.tabIndex === 0)).toHaveLength(1);
   radios[0]!.focus();
   await userEvent.keyboard("{ArrowDown}");
-  await expect.element(dialog().getByRole("radio", { name: "Claude · Claude" })).not.toHaveFocus();
-  expect(document.activeElement?.getAttribute("role")).toBe("radio");
+  // Down moves the roving stop to the next source, not merely away from the first.
+  await expect.element(dialog().getByRole("radio", { name: "Pi · Pi" })).toHaveFocus();
 });
 
 test("result rows are one roving tab stop and arrows move focus inside the list", async () => {

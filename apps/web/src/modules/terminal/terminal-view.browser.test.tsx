@@ -2,6 +2,7 @@ import type { CorralClient } from "@corral/client/corral-client";
 import type { CreateSocket } from "@corral/client/reconnecting-socket";
 import type { TerminalSurface } from "@corral/client/terminal-stream";
 import type { TerminalSize } from "@corral/protocol/rpc";
+import { Terminal } from "@xterm/xterm";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { cdp, userEvent } from "vite-plus/test/browser";
@@ -499,9 +500,9 @@ test("a reconnect re-fits at the same host size", async () => {
   await vi.waitFor(async () => expect(await serverSize(client, terminal.id)).toEqual(awayFit));
   await vi.waitFor(() => expect(widthOf(canvas("reconnect"))).toBeGreaterThan(widthOf(host)));
 
-  // Let any fitting already in flight land before taking the baseline.
+  // Two frames flush any fit scheduled by the pin or the shared resize before the baseline.
   await new Promise<void>((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 100)));
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   });
 
   try {
@@ -677,10 +678,12 @@ test("the cursor is a steady block whether or not motion is allowed", async () =
   }
 });
 
-test("unmounting the terminal disposes xterm", async () => {
+test("unmounting the terminal removes it, closes its stream, and disposes xterm", async () => {
   const restoreGetContext = withoutWebgl2();
+  const dispose = vi.spyOn(Terminal.prototype, "dispose");
+  const { sockets, createSocket } = trackTerminalSockets();
   try {
-    const client = newClient();
+    const client = newClient(serverTarget(), createSocket);
     await connected(client);
     const terminal = await client.connection.api.terminals.create({
       command: "/bin/cat",
@@ -693,10 +696,24 @@ test("unmounting the terminal disposes xterm", async () => {
     );
 
     await vi.waitFor(() => terminalCursor("unmount"));
+    await vi.waitFor(() => {
+      if (!sockets.some((socket) => socket.readyState === WebSocket.OPEN))
+        throw new Error("the terminal has no open stream");
+    });
+
     await rendered.unmount();
-    expect(document.querySelector(".xterm-cursor")).toBeNull();
+
+    // React removes the pane, so xterm's DOM goes with it.
     expect(document.querySelector(".xterm")).toBeNull();
+    // The stream closes its socket instead of reconnecting.
+    await vi.waitFor(() => {
+      if (sockets.some((socket) => socket.readyState !== WebSocket.CLOSED))
+        throw new Error("the terminal stream is still open");
+    });
+    // xterm itself is disposed, releasing its renderer and input listeners.
+    expect(dispose).toHaveBeenCalledOnce();
   } finally {
+    dispose.mockRestore();
     restoreGetContext();
   }
 });

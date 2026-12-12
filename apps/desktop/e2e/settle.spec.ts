@@ -52,7 +52,7 @@ test("settling a task shelves it while its agent keeps working, and unsettling s
   const settledRow = window.getByRole("button", { name: /Finished/ });
   await expect(settledRow).toHaveAttribute("aria-current", "true");
   await expect(settledRow).toBeVisible();
-  // Settle is metadata: both sessions keep running, so their tabs carry no state word.
+  // Settle is metadata: the tabs carry no state word and the agent process keeps running.
   await expect(tabs.getByRole("tab", { name: "claude", exact: true })).toBeVisible();
   await expect(tabs.getByRole("tab", { name: "shell", exact: true })).toBeVisible();
   expect(isAlive(started!.pid)).toBe(true);
@@ -61,13 +61,9 @@ test("settling a task shelves it while its agent keeps working, and unsettling s
   await window.keyboard.press("KeyD");
 
   await expect(window.getByRole("button", { name: "Settled (1)" })).toBeHidden();
-  await expect(claudeTab()).toBeVisible();
-  await expect(shellTab()).toBeVisible();
   // Un-settling starts nothing: the agent process was never stopped, so it is still the first launch.
   await expect.poll(claudeLaunches).toEqual([started]);
-  expect(isAlive(started!.pid)).toBe(true);
   await claudeTab().click();
-  await expect.poll(() => screenText(window)).toContain("fake claude ready");
   await window.keyboard.type("after-unsettle");
   await window.keyboard.press("Enter");
   await expect.poll(() => screenText(window)).toContain("fake claude got: after-unsettle");

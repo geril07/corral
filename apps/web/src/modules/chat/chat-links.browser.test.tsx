@@ -428,7 +428,10 @@ test("a streaming lane asks about each path once, and never retries a refused lo
   append(" now");
   append(" please");
   append(", see src/app.ts again");
-  await new Promise((done) => setTimeout(done, 200));
+  // The appended text is on screen, so every delta's render ran; a re-ask would already be counted.
+  await expect
+    .element(page.getByRole("article", { name: "Agent message" }))
+    .toMatchTextContent(/see src\/app\.ts again/);
   expect(resolve.mock.calls.length).toBe(1);
 });
 
@@ -519,7 +522,9 @@ test("a server without files.* says so once and leaves the paths as text", async
   // A streaming delta with another path does not ask the old server again, and adds no line.
   const asked = resolve.mock.calls.length;
   append(" and src/c.ts too");
-  await new Promise((done) => setTimeout(done, 200));
+  await expect
+    .element(page.getByRole("article", { name: "Agent message" }))
+    .toMatchTextContent(/and src\/c\.ts too/);
   expect(resolve.mock.calls.length).toBe(asked);
   expect(document.querySelectorAll('p[role="note"]')).toHaveLength(1);
 });

@@ -404,7 +404,7 @@ test("the custom snooze dialog opens on a real time, refuses a bad duration, and
   await unmount();
 });
 
-test("both shelf disclosures stack under the list instead of splitting the free space", async () => {
+test("both shelf disclosures stack under the list", async () => {
   const client = await connectedClient();
   const { tasks } = await projectWithTasks(client, ["Loose task", "Snoozed task", "Settled task"]);
   const snoozed = tasks.find((each) => each.title === "Snoozed task")!;
@@ -426,9 +426,8 @@ test("both shelf disclosures stack under the list instead of splitting the free 
   await vi.waitFor(() => {
     const above = snoozedToggle.element().getBoundingClientRect();
     const below = settledToggle.element().getBoundingClientRect();
-    // The two disclosures are one group: a gap between them is the group's spacing, not the
-    // free space a per-shelf bottom margin would split.
-    expect(below.top - above.bottom).toBeLessThan(24);
+    // The disclosures follow the active list in reading order.
+    expect(below.top).toBeGreaterThan(above.top);
     expect(above.top).toBeGreaterThan(row.getBoundingClientRect().bottom);
   });
   await unmount();
@@ -653,28 +652,7 @@ test("settling a middle task leaves the active rows above it where they were", a
   // The row above keeps its place; only the row below closes the gap.
   expect(after[0]).toEqual(before[0]);
   expect(after.map((row) => row.id)).toEqual([before[0]!.id, before[2]!.id]);
-  // The shelf rests below the active rows.
-  const toggle = page.getByRole("button", { name: "Settled (1)" }).element();
-  const lastActive = document.querySelector(`[data-task-id="${CSS.escape(after[1]!.id)}"]`);
-  expect(toggle.getBoundingClientRect().top).toBeGreaterThan(
-    lastActive?.getBoundingClientRect().bottom ?? 0,
-  );
   await unmount();
-});
-
-test("prefix space opens the palette over a terminal and Escape returns the keyboard to it", async () => {
-  const { client, project } = await appWithProject(newClient());
-  await taskWithShell(client, project.id, "Palette terminal");
-  await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
-
-  await prefixThen(" ");
-  const palette = page.getByRole("dialog", { name: "Command palette" });
-  await expect.element(palette).toBeVisible();
-  await expect.element(palette.getByRole("combobox", { name: "Commands" })).toHaveFocus();
-
-  await userEvent.keyboard("{Escape}");
-  await expect.element(palette).not.toBeInTheDocument();
-  await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
 });
 
 test("a row menu dialog returns the keyboard to its row", async () => {

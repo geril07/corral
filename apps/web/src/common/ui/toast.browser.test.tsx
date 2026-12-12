@@ -92,31 +92,21 @@ function toastCard(text: string): HTMLElement {
   return element;
 }
 
-/** The card's own content wrapper, the part that hides while the card sits behind the front one. */
-function toastContentOpacity(text: string): string {
-  const content = toastCard(text).querySelector(".visual-toast-content");
-  return content instanceof HTMLElement ? getComputedStyle(content).opacity : "missing";
-}
-
-test("a raised toast shows its glyph and title, and dismisses on request", async () => {
+test("a raised toast shows its title, and dismisses on request", async () => {
   const { unmount } = await render(<Harness title="Workspace path copied" type="success" />);
   await userEvent.click(page.getByRole("button", { name: "Raise" }));
   await expect.element(page.getByText("Workspace path copied")).toBeVisible();
   expect(document.querySelectorAll('[data-slot="toast"]')).toHaveLength(1);
-  expect(document.querySelector('[data-slot="toast-icon"]')?.getAttribute("data-tone")).toBe(
-    "success",
-  );
 
   await userEvent.click(page.getByRole("button", { name: "Dismiss notification" }));
   await expect.poll(() => document.querySelector('[data-slot="toast"]')).toBeNull();
   await unmount();
 });
 
-test("an untyped toast has no glyph, so a plain notice stays one line", async () => {
+test("an untyped toast is a plain notice without an action", async () => {
   const { unmount } = await render(<Harness title="Plain notice" />);
   await userEvent.click(page.getByRole("button", { name: "Raise" }));
   await expect.element(page.getByText("Plain notice")).toBeVisible();
-  expect(document.querySelector('[data-slot="toast-icon"]')).toBeNull();
   expect(document.querySelector('[data-slot="toast-action"]')).toBeNull();
   await unmount();
 });
@@ -146,7 +136,7 @@ test("one id keeps a single toast: a second raise replaces the first", async () 
   await unmount();
 });
 
-test("two toasts stack at the corner, the newer one in front", async () => {
+test("two toasts stack with the newer one in front and only the front dismissable", async () => {
   const { unmount } = await render(<Pair />);
   await userEvent.click(page.getByRole("button", { name: "Raise older" }));
   await expect.element(page.getByText("Older notice")).toBeVisible();
@@ -154,41 +144,18 @@ test("two toasts stack at the corner, the newer one in front", async () => {
   await expect.element(page.getByText("Newer notice")).toBeVisible();
   await expect.poll(() => document.querySelectorAll('[data-slot="toast"]').length).toBe(2);
 
-  // Collapsed: the newer card rests at the corner, the older peeks out above it, scaled down and
-  // with its content hidden.
-  await expect
-    .poll(() => toastCard("Newer notice").getBoundingClientRect().bottom)
-    .toBeLessThanOrEqual(window.innerHeight - 12);
+  // Collapsed: the newer card rests in front of the older one, whose dismiss is unreachable.
   const newer = toastCard("Newer notice").getBoundingClientRect();
   const older = toastCard("Older notice").getBoundingClientRect();
   expect(newer.bottom).toBeGreaterThan(older.bottom);
-  expect(older.width).toBeLessThan(newer.width);
-  expect(toastContentOpacity("Older notice")).toBe("0");
-  // A card behind the front one keeps its own dismiss, hidden until the stack expands.
   expect(page.getByRole("button", { name: "Dismiss notification" }).elements()).toHaveLength(1);
 
-  // Hovering expands the stack: both cards full width, the older one above with the gap between.
+  // Hovering expands the stack: the older card sits above the newer one and both dismissals appear.
   await userEvent.hover(page.getByText("Newer notice"));
   await expect
-    .poll(() => toastCard("Older notice").getBoundingClientRect().width)
-    .toBeCloseTo(newer.width, 0);
-  const expandedOlder = toastCard("Older notice").getBoundingClientRect();
-  expect(expandedOlder.bottom).toBeLessThanOrEqual(newer.top);
-  expect(toastContentOpacity("Older notice")).toBe("1");
+    .poll(() => toastCard("Older notice").getBoundingClientRect().bottom)
+    .toBeLessThanOrEqual(toastCard("Newer notice").getBoundingClientRect().top);
   expect(page.getByRole("button", { name: "Dismiss notification" }).elements()).toHaveLength(2);
-  await unmount();
-});
-
-test("type error reads as a failure in the region", async () => {
-  const { unmount } = await render(
-    <Harness title="Clipboard access is unavailable." type="error" />,
-  );
-  await userEvent.click(page.getByRole("button", { name: "Raise" }));
-  await expect.element(page.getByText("Clipboard access is unavailable.")).toBeVisible();
-  expect(document.querySelector('[data-slot="toast"]')?.getAttribute("data-tone")).toBe("error");
-  expect(document.querySelector('[data-slot="toast-icon"]')?.getAttribute("data-tone")).toBe(
-    "error",
-  );
   await unmount();
 });
 

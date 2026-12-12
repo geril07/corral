@@ -1,39 +1,33 @@
 import { expect, test } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { Input } from "./input.tsx";
 
-test("a field is the shell's input: 28 px, the control radius, the kit's 13 px type", async () => {
-  const screen = await render(<Input aria-label="Name" defaultValue="orbital" />);
-
-  const field = page.getByRole("textbox", { name: "Name" }).element();
-  const style = getComputedStyle(field);
-  expect(field.getBoundingClientRect().height).toBe(28);
-  expect(style.borderRadius).toBe("6px");
-  expect(style.fontSize).toBe("13px");
-  await screen.unmount();
-});
-
-test("a field marks focus, an invalid one paints its placeholder, and a disabled one fades", async () => {
+test("a field takes keyboard focus and text, and exposes its invalid and disabled state", async () => {
   const screen = await render(
     <div>
-      <Input aria-label="Plain" placeholder="Plain" />
-      <Input aria-label="Invalid" aria-invalid placeholder="Paste" />
+      <Input aria-label="Plain" />
+      <Input aria-label="Invalid" aria-invalid />
       <Input aria-label="Off" disabled />
     </div>,
   );
 
-  const plain = page.getByRole("textbox", { name: "Plain" }).element();
-  expect(getComputedStyle(plain).outlineColor).toBe("rgba(0, 0, 0, 0)");
-  plain.focus();
-  expect(getComputedStyle(plain).outlineStyle).toBe("solid");
-  expect(getComputedStyle(plain).outlineColor).not.toBe("rgba(0, 0, 0, 0)");
+  await userEvent.keyboard("{Tab}");
+  const plain = page.getByRole("textbox", { name: "Plain" });
+  await expect.element(plain).toHaveFocus();
+  const focused = getComputedStyle(plain.element());
+  expect(focused.outlineStyle).not.toBe("none");
+  expect(Number.parseFloat(focused.outlineWidth)).toBeGreaterThan(0);
 
-  // The invalid frame paints the text it explains, placeholder included.
-  const invalid = page.getByRole("textbox", { name: "Invalid" }).element();
-  expect(getComputedStyle(invalid, "::placeholder").color).toBe(getComputedStyle(invalid).color);
+  await userEvent.keyboard("orbital");
+  await expect.element(plain).toHaveValue("orbital");
 
-  const off = page.getByRole("textbox", { name: "Off" }).element();
-  expect(getComputedStyle(off).opacity).toBe("0.5");
+  const invalid = page.getByRole("textbox", { name: "Invalid" });
+  await expect.element(invalid).toHaveAttribute("aria-invalid", "true");
+  await userEvent.click(invalid);
+  await userEvent.keyboard("paste");
+  await expect.element(invalid).toHaveValue("paste");
+
+  await expect.element(page.getByRole("textbox", { name: "Off" })).toBeDisabled();
   await screen.unmount();
 });
