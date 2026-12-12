@@ -284,12 +284,15 @@ export class TurnQueue {
     const restored: ChatQueuedMessage = { ...entry, status: "undelivered" };
     const control = this.#turns.get(sessionId);
     if (control === undefined) {
-      this.#choices.enqueue(sessionId, restored);
+      if (!this.#choices.queue(sessionId).some((candidate) => candidate.id === entry.id))
+        this.#choices.enqueueFirst(sessionId, restored);
       return;
     }
     if (control.queue.some((candidate) => candidate.id === entry.id)) return;
-    this.#choices.enqueue(sessionId, restored);
-    control.queue = [...control.queue, restored];
+    // It was the head switch when the cutover took it; putting it back at the head is what lets a
+    // barrier hide the rows behind it and makes an explicit retry run the switch first.
+    this.#choices.enqueueFirst(sessionId, restored);
+    control.queue = [restored, ...control.queue];
     this.#publish(control);
   }
 
@@ -785,7 +788,10 @@ export class TurnQueue {
       // The new run, or its failed-run recovery record, now owns the payload. Removing the row is
       // the single handoff; the message is never dispatched a second time from here.
       this.#removeQueued(control, entry.id);
-      control.driver.timeline.remove(`chat:queue:${entry.id}`);
+      // A queued switch replaced the frontend, so the refusal item lives in the old timeline while
+      // clients now watch the replacement. Retire it through whichever control is current.
+      const current = this.#turns.get(control.sessionId) ?? control;
+      current.driver.timeline.remove(`chat:queue:${entry.id}`);
       return;
     }
     const driver = control.driver;
