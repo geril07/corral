@@ -354,9 +354,15 @@ test("a switch row a failed cutover could not start is restorable with its paylo
   expect(driver.timeline.state.queue).toContainEqual({ ...entry, status: "undelivered" });
 });
 
-test("a restored provider cutover keeps the row instead of handing it to transfer", async () => {
+test("a restored provider cutover keeps the row at the head and blocks later rows", async () => {
   const { choices, queue, makeDriver } = createHarness();
-  const driver = makeDriver();
+  const sent: string[] = [];
+  const driver = makeDriver({
+    send: (text) => {
+      sent.push(text);
+      return { id: `m-${sent.length}`, outcome: Promise.resolve(null) };
+    },
+  });
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
     orderedTurnBoundaries: true,
@@ -365,22 +371,42 @@ test("a restored provider cutover keeps the row instead of handing it to transfe
     turn: "working",
     model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
   });
-  queue.setProviderSwitchHandler((_sessionId, entry) => {
-    queue.transferQueued("s1", entry.id);
-    queue.restoreQueuedSwitch("s1", entry);
-    return { outcome: "restored" };
-  });
-  const id = queue.enqueueSwitch("s1", driver, "restore me", {
-    kind: "claude",
-    profileId: null,
-    profileRevision: null,
-    model: null,
+  let outcome: "restored" | "transferred" = "restored";
+  const handled: string[] = [];
+  const target = {
+    kind: "claude" as const,
+    profileId: "profile-1",
+    profileRevision: "rev-1",
+    model: { provider: null, id: "claude-model" },
     level: null,
+  };
+  queue.setProviderSwitchHandler((_sessionId, entry) => {
+    handled.push(entry.text);
+    queue.transferQueued("s1", entry.id);
+    if (outcome === "restored") queue.restoreQueuedSwitch("s1", entry);
+    return { outcome };
   });
+  const id = queue.enqueueSwitch("s1", driver, "restore me", target, ["file-1"]);
+  const laterId = queue.enqueue("s1", driver, "later row");
   driver.timeline.setState({ turn: "settled" });
   await expect
     .poll(() => choices.queue("s1").map((entry) => [entry.id, entry.status]))
-    .toEqual([[id, "undelivered"]]);
+    .toEqual([
+      [id, "undelivered"],
+      [laterId, "undelivered"],
+    ]);
+  expect(choices.queue("s1")[0]).toMatchObject({
+    text: "restore me",
+    attachmentIds: ["file-1"],
+    switchTarget: target,
+  });
+  expect(sent).toEqual([]);
+
+  outcome = "transferred";
+  queue.retryQueuedSwitch("s1", driver, id);
+  await expect.poll(() => handled).toEqual(["restore me", "restore me"]);
+  await expect.poll(() => choices.queue("s1").map((entry) => entry.id)).toEqual([laterId]);
+  expect(sent).toEqual([]);
 });
 
 test("a restored provider cutover with a detached control leaves the durable row", async () => {
@@ -400,17 +426,23 @@ test("a restored provider cutover with a detached control leaves the durable row
     queue.restoreQueuedSwitch("s1", entry);
     return { outcome: "restored" };
   });
-  const id = queue.enqueueSwitch("s1", driver, "detached restore", {
-    kind: "claude",
+  const target = {
+    kind: "claude" as const,
     profileId: null,
     profileRevision: null,
     model: null,
     level: null,
-  });
+  };
+  const id = queue.enqueueSwitch("s1", driver, "detached restore", target, ["file-2"]);
   driver.timeline.setState({ turn: "settled" });
   await expect
     .poll(() => choices.queue("s1").map((entry) => [entry.id, entry.status]))
     .toEqual([[id, "undelivered"]]);
+  expect(choices.queue("s1")[0]).toMatchObject({
+    text: "detached restore",
+    attachmentIds: ["file-2"],
+    switchTarget: target,
+  });
 });
 
 test("a refused switch and its halted later row have no stranded state after recovery", async () => {

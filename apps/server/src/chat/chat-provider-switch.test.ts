@@ -637,6 +637,14 @@ test("an explicit retry of a refused queued switch sends its captured payload on
   await expect.poll(() => readQueue(server.dataDir, session.id)).toEqual([]);
   const claude = harness.launches.find((l) => l.kind === "claude")!;
   expect(claude.sent.filter((text) => text.includes("Retry this switch"))).toHaveLength(1);
+  const history = await api.chat.history({ sessionId: session.id });
+  expect(history.items.some((entry) => entry.item.id === `chat:queue:${queuedId}`)).toBe(false);
+  expect(
+    history.items.some(
+      (entry) =>
+        entry.item.kind === "error" && entry.item.text.includes("This queued message was not sent"),
+    ),
+  ).toBe(false);
 });
 
 test("a queued profile switch refuses at the boundary when its revision changed", async () => {
