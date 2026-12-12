@@ -256,11 +256,17 @@ export function AgentLaunchPicker({
       ? launchCurrentModelRow(selection, menu.all, menu.models.map(modelKey), blocked)
       : undefined;
   const nativeChoice =
-    browsing && !blocked && menu.models.length === 0 && menu.catalog !== undefined;
-  // A profile's configured model is a real center-column choice even when the catalog reports no
-  // row for it; committing it keeps the profile's own pinned model instead of inventing one.
+    browsing &&
+    !blocked &&
+    browseSelection.profile?.model == null &&
+    menu.models.length === 0 &&
+    menu.catalog !== undefined;
+  // A profile's configured model is a center-column choice when the visible catalog has no row
+  // for it; when the row exists it is that catalog row, marked Default, rather than a second raw-ID
+  // entry. A pinned profile can never use the "Native defaults" row, which would launch its model.
+  const browseConfiguredRow = browsing ? launchCatalogRow(browseSelection, menu.models) : undefined;
   const browseDefault =
-    browsing && browseSelection.profile?.model != null
+    browsing && browseSelection.profile?.model != null && browseConfiguredRow === undefined
       ? {
           key: CURRENT_ROW_KEY,
           name: browseSelection.profile.model,
@@ -283,7 +289,9 @@ export function AgentLaunchPicker({
         (blocked && !browsing) || !modelSelectable(model) || menu.catalog?.status === "stale",
       favorite: menu.favorite(model),
       current: currentRow === undefined ? false : modelKey(currentRow) === modelKey(model),
-      default: configuredRow !== undefined && modelKey(configuredRow) === modelKey(model),
+      default:
+        (configuredRow !== undefined && modelKey(configuredRow) === modelKey(model)) ||
+        (browseConfiguredRow !== undefined && modelKey(browseConfiguredRow) === modelKey(model)),
       levels: thinkingEnabled ? choiceValues(model) : undefined,
     })),
     ...(nativeChoice

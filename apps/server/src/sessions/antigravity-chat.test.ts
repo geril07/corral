@@ -320,3 +320,22 @@ test("an ACP catalog with no configuration options is empty, not a failure", asy
   });
   expect(catalog).toMatchObject({ status: "ready", models: [] });
 });
+
+test("an interrupted level read is partial, not a model with no levels", async () => {
+  vi.stubEnv("FAKE_ACP_LEVEL_EXIT", "1");
+  const { project } = await addProject(server);
+  const api = await server.rpc();
+  const task = await api.tasks.create({
+    projectId: project.id,
+    title: "Partial discovery",
+    agent: { kind: "antigravity", view: "chat" },
+    workspace: { type: "main-worktree" },
+  });
+  const catalog = await api.models.catalog({
+    scope: { kind: "antigravity", profileId: null },
+    context: { taskId: task.id },
+  });
+  expect(catalog.status).toBe("partial");
+  expect(catalog.models.map((model) => model.id)).toEqual(["gemini-test-low", "gemini-test-high"]);
+  expect(catalog.models.every((model) => model.reasoningLevels === undefined)).toBe(true);
+});
