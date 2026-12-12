@@ -688,7 +688,6 @@ test("setState settles and reactivates a task; an unknown task fails with TASK_N
 });
 
 test("renaming a task changes its trimmed title and its source, and leaves branch, worktree and sessions alone", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { project } = await addProject(server);
   const api = await server.rpc();
   const task = await api.tasks.create({

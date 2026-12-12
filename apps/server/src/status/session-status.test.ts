@@ -1,5 +1,5 @@
 import type { Session } from "@corral/protocol/rpc";
-import { expect, test, vi } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
 import { useFakeAgents, type Launch } from "../../test/fake-agents.ts";
 import { reportBody } from "../../test/osc7501.ts";
 import { useServer } from "../../test/server-fixture.ts";
@@ -143,7 +143,6 @@ test("a status is not persisted: after a server restart the resumed agent has no
 });
 
 test("a shell session takes OSC 7501 from whatever runs in it, and a new prompt ends that program", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { client, watcher } = await startAgent("shell");
 
   client.type(`printf '\\033]7501;%s\\033\\\\' 'state=working'\n`);

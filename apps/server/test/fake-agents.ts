@@ -54,6 +54,9 @@ export function useFakeAgents() {
     // OpenCode reads its log path from the whole XDG/home footprint, not one variable, and its
     // provider credentials from the environment: a test must never inherit the developer's.
     vi.stubEnv("HOME", join(root, "home"));
+    // Terminal sessions spawn `$SHELL`. Keep it inside the temporary home too: an ambient shell
+    // installed under the developer's real home is not reachable from a session that starts here.
+    vi.stubEnv("SHELL", "/bin/sh");
     vi.stubEnv("XDG_CONFIG_HOME", join(root, "xdg", "config"));
     vi.stubEnv("XDG_DATA_HOME", join(root, "xdg", "data"));
     vi.stubEnv("XDG_STATE_HOME", join(root, "xdg", "state"));
