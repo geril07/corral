@@ -6,6 +6,8 @@ import { writeRollout } from "../../test/rollouts.ts";
 import {
   chooseNewConversation,
   parseRolloutHead,
+  readCodexThreadNames,
+  readRolloutFirstUserText,
   watchForCodexSession,
   type CodexSessionWatch,
 } from "./codex-sessions.ts";
@@ -42,6 +44,76 @@ test("lines that are not a session record, or not JSON, give nothing", () => {
   ).toBeUndefined();
   expect(parseRolloutHead('{"type":"session_meta","pay')).toBeUndefined();
   expect(parseRolloutHead("")).toBeUndefined();
+});
+
+function userItem(text: string): string {
+  return JSON.stringify({
+    type: "response_item",
+    payload: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+  });
+}
+
+test("the first user message skips every leading Codex context block", async () => {
+  const path = writeRollout(home, { id: "thread", cwd: "/work" });
+  writeFileSync(
+    path,
+    [
+      readFileSync(path, "utf8").trimEnd(),
+      userItem("<environment_context>\n  <cwd>/work</cwd>\n</environment_context>"),
+      userItem("<recommended_plugins>\n<plugin>skip</plugin>\n</recommended_plugins>"),
+      userItem(
+        "<in-app-browser-context>\n<page>https://example.test</page>\n</in-app-browser-context>",
+      ),
+      userItem(
+        "<external_codex_apps_open_page>\n<app>review</app>\n</external_codex_apps_open_page>",
+      ),
+      userItem("# AGENTS.md instructions for /work"),
+      userItem("<user_instructions>\nDo not commit without asking.\n</user_instructions>"),
+      userItem("## My request for Codex:\nFix the focus return"),
+    ].join("\n"),
+  );
+  expect(await readRolloutFirstUserText(path)).toBe("Fix the focus return");
+});
+
+test("the session index's latest thread name is the native title", async () => {
+  writeFileSync(
+    join(home, "session_index.jsonl"),
+    [
+      JSON.stringify({ id: "thread-a", thread_name: "First name" }),
+      JSON.stringify({ id: "thread-b", thread_name: "Other thread" }),
+      JSON.stringify({ id: "thread-a", thread_name: "  Renamed thread  " }),
+      "",
+    ].join("\n"),
+  );
+  const names = await readCodexThreadNames(home);
+  expect(names.get("thread-a")).toBe("Renamed thread");
+  expect(names.get("thread-b")).toBe("Other thread");
+  expect(names.get("thread-c")).toBeUndefined();
+});
+
+test("a missing rollout and a missing session index give nothing", async () => {
+  expect(await readRolloutFirstUserText(join(home, "absent.jsonl"))).toBeUndefined();
+  expect((await readCodexThreadNames(home)).size).toBe(0);
+});
+
+test("a user message outside the bounded prefix is not found", async () => {
+  const path = writeRollout(home, { id: "thread", cwd: "/work" });
+  writeFileSync(
+    path,
+    [
+      readFileSync(path, "utf8").trimEnd(),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "x".repeat(200 * 1024) }],
+        },
+      }),
+      userItem("Beyond the bound"),
+    ].join("\n"),
+  );
+  expect(await readRolloutFirstUserText(path)).toBeUndefined();
 });
 
 test("a conversation is chosen only when exactly one new one started in the workspace", () => {

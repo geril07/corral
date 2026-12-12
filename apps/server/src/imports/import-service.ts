@@ -46,6 +46,7 @@ import {
 } from "./errors.ts";
 import {
   discoverSource,
+  resolveSessionTitle,
   revalidateSource,
   storeIdentity,
   type RawSession,
@@ -86,6 +87,15 @@ function sanitizedTitle(value: string, fallback: string): string {
 async function branchOf(checkoutRoot: string): Promise<string | null> {
   const branch = (await gitRead(checkoutRoot, ["branch", "--show-current"])).trim();
   return branch === "" ? null : branch;
+}
+
+/** A candidate before its title is read, so a page pays for titles only after slicing. */
+interface RankedRow {
+  raw: RawSession;
+  workspacePath: string;
+  branch: string | null;
+  availability: ImportCandidate["availability"];
+  title?: string;
 }
 
 interface HistoricalOwner {
@@ -167,7 +177,7 @@ export class ImportService {
     }
     const limit = Math.min(MAX_PAGE, Math.max(1, input.limit ?? DEFAULT_PAGE));
     const offset = cursor?.offset ?? 0;
-    const rows: ImportCandidate[] = [];
+    const rows: RankedRow[] = [];
     const branchCache = new Map<string, Promise<string | null>>();
     for (const raw of discovery.sessions) {
       // oxlint-disable-next-line no-await-in-loop -- membership needs the canonical cwd
@@ -180,50 +190,62 @@ export class ImportService {
       }
       // oxlint-disable-next-line no-await-in-loop -- one row needs the branch of its checkout
       const availability = await this.#availability(context, raw, root, checkout.main);
-      rows.push({
-        candidateKey: this.#keys.candidate({
-          projectId: project.id,
-          kind: context.kind,
-          acpAgentId: context.acpAgentId ?? "",
-          profileId: context.profileId,
-          storeKey: context.storeKey,
-          agentSessionId: raw.agentSessionId,
-          launchCwd: raw.cwd,
-          view: raw.view,
-        }),
-        agentSessionId: raw.agentSessionId,
-        title: sanitizedTitle(raw.title, `${context.kind} · ${raw.agentSessionId.slice(0, 8)}`),
-        launchCwd: raw.cwd,
-        workspacePath: root,
-        branch: await branch,
-        updatedAt: raw.updatedAt,
-        view: raw.view,
-        availability,
-      });
+      // oxlint-disable-next-line no-await-in-loop -- the branch belongs to the checkout that accepted the row
+      rows.push({ raw, workspacePath: root, branch: await branch, availability });
     }
     const query = (input.query ?? "").toLocaleLowerCase();
-    const filtered =
-      query === ""
-        ? rows
-        : rows.filter((row) =>
-            [
-              row.title,
-              row.branch ?? "",
-              row.launchCwd,
-              row.workspacePath,
-              row.agentSessionId,
-            ].some((value) => value.toLocaleLowerCase().includes(query)),
-          );
+    let filtered: RankedRow[];
+    if (query === "") {
+      filtered = rows;
+    } else {
+      filtered = [];
+      for (const row of rows) {
+        // A title search has to read every candidate, so its cost follows the query, not the page.
+        // oxlint-disable-next-line no-await-in-loop -- matching needs one native title per row
+        const title = await this.#sessionTitle(context, row.raw);
+        const values = [
+          title,
+          row.branch ?? "",
+          row.raw.cwd,
+          row.workspacePath,
+          row.raw.agentSessionId,
+        ];
+        if (values.some((value) => value.toLocaleLowerCase().includes(query)))
+          filtered.push({ ...row, title });
+      }
+    }
     filtered.sort((left, right) => {
-      const a = left.updatedAt ?? -1;
-      const b = right.updatedAt ?? -1;
+      const a = left.raw.updatedAt ?? -1;
+      const b = right.raw.updatedAt ?? -1;
       if (a !== b) return b - a;
-      return left.agentSessionId.localeCompare(right.agentSessionId);
+      return left.raw.agentSessionId.localeCompare(right.raw.agentSessionId);
     });
     const page = filtered.slice(offset, offset + limit);
     const more = offset + limit < filtered.length;
     return {
-      candidates: page,
+      candidates: await Promise.all(
+        page.map(async (row) => ({
+          candidateKey: this.#keys.candidate({
+            projectId: project.id,
+            kind: context.kind,
+            acpAgentId: context.acpAgentId ?? "",
+            profileId: context.profileId,
+            storeKey: context.storeKey,
+            agentSessionId: row.raw.agentSessionId,
+            launchCwd: row.raw.cwd,
+            view: row.raw.view,
+          }),
+          agentSessionId: row.raw.agentSessionId,
+          // Only the returned page pays for title reads; browsing a huge store stays bounded.
+          title: row.title ?? (await this.#sessionTitle(context, row.raw)),
+          launchCwd: row.raw.cwd,
+          workspacePath: row.workspacePath,
+          branch: row.branch,
+          updatedAt: row.raw.updatedAt,
+          view: row.raw.view,
+          availability: row.availability,
+        })),
+      ),
       nextCursor: more
         ? this.#keys.cursor({
             projectId: project.id,
@@ -281,6 +303,7 @@ export class ImportService {
 
     return this.#workspaces.run(async () => {
       await this.#assertAvailable(context.kind, validated.checkoutRoot, checkout.main);
+      const title = await this.#sessionTitle(context, raw);
       const attempt = this.#reserve(
         project.id,
         context,
@@ -288,6 +311,7 @@ export class ImportService {
         validated.checkoutRoot,
         validated.launchCwd,
         validated.branch,
+        title,
       );
       if (attempt.existing !== undefined) return attempt.existing;
       try {
@@ -318,6 +342,13 @@ export class ImportService {
     const project = this.#projects.get(projectId);
     if (project === undefined) throw new ProjectNotFoundError(projectId);
     return project;
+  }
+
+  async #sessionTitle(context: SourceContext, raw: RawSession): Promise<string> {
+    return sanitizedTitle(
+      await resolveSessionTitle(context, raw),
+      `${context.kind} · ${raw.agentSessionId.slice(0, 8)}`,
+    );
   }
 
   #context(projectPath: string, source: ImportSource): SourceContext {
@@ -555,10 +586,10 @@ export class ImportService {
     checkoutRoot: string,
     launchCwd: string,
     branch: string | null,
+    title: string,
   ): { existing?: ImportSessionOutput; task: Task; session: Session; runId: string | null } {
     const taskId = newId();
     const sessionId = newId();
-    const title = sanitizedTitle(raw.title, `${context.kind} · ${raw.agentSessionId.slice(0, 8)}`);
     const task: Task = {
       id: taskId,
       projectId,

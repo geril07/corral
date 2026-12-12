@@ -5,9 +5,19 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { listCodexSessions, type ListedCodexSession } from "../agents/codex-sessions.ts";
+import {
+  listCodexSessions,
+  readCodexThreadNames,
+  readRolloutFirstUserText,
+  type ListedCodexSession,
+} from "../agents/codex-sessions.ts";
 import { codexHome } from "../agents/codex-sessions.ts";
-import { piSessionsRoot, listPiSessions, type PiSessionHead } from "../agents/pi-sessions.ts";
+import {
+  piSessionsRoot,
+  listPiSessions,
+  readPiSessionTitle,
+  type PiSessionHead,
+} from "../agents/pi-sessions.ts";
 import { AcpClient } from "../chat/acp-client.ts";
 import { CLAUDE_SDK, type ClaudeSdk } from "../chat/claude-driver.ts";
 import { openCodeAuthHeaders, type OpenCodeServers } from "../chat/opencode-server.ts";
@@ -25,7 +35,10 @@ const MAX_SESSIONS = 1000;
 export interface RawSession {
   agentSessionId: string;
   cwd: string;
-  title: string;
+  /** A title the listing already returned (Claude, OpenCode, ACP). */
+  title?: string;
+  /** pi/Codex: the store file whose bounded prefix supplies title and first user line. */
+  titleFile?: string;
   updatedAt: number | null;
   view: "chat" | "terminal";
   model: { id: string; provider: string | null } | null;
@@ -112,13 +125,57 @@ export function storeIdentity(
   return hash.digest("hex");
 }
 
-function titleOf(value: string | undefined, fallback: string): string {
-  const text = value?.replace(/\s+/gu, " ").trim() ?? "";
-  return text === "" ? fallback : text.slice(0, 200);
+function titleOf(value: string | undefined, fallback: string, max = 200): string {
+  const text =
+    value
+      // oxlint-disable-next-line no-control-regex -- titles and first lines come from native stores
+      ?.replace(/[\u0000-\u001f\u007f]/gu, " ")
+      .replace(/\s+/gu, " ")
+      .trim() ?? "";
+  return text === "" ? fallback : text.slice(0, max);
+}
+
+/** A native title wins; a first user line is the fallback; the agent and short id are last. */
+function sessionTitle(
+  native: string | undefined,
+  firstUser: string | undefined,
+  fallback: string,
+): string {
+  const title = titleOf(native, "");
+  if (title !== "") return title;
+  return titleOf(firstUser, fallback, 100);
 }
 
 function shortId(id: string): string {
   return id.length <= 8 ? id : id.slice(0, 8);
+}
+
+function nativeName(kind: AgentKind): string {
+  return kind === "claude"
+    ? "Claude"
+    : kind === "codex"
+      ? "Codex"
+      : kind === "opencode"
+        ? "OpenCode"
+        : kind;
+}
+
+/**
+ * The display title for one conversation, read on demand so a page pays only for its own rows.
+ * Native title wins; for pi and Codex a bounded prefix supplies it and the first user line.
+ */
+export async function resolveSessionTitle(
+  context: Pick<SourceContext, "kind">,
+  raw: RawSession,
+): Promise<string> {
+  const fallback = `${nativeName(context.kind)} · ${shortId(raw.agentSessionId)}`;
+  if (raw.titleFile === undefined) return sessionTitle(raw.title, undefined, fallback);
+  if (context.kind === "pi") {
+    const { title, firstUserText } = await readPiSessionTitle(raw.titleFile);
+    return sessionTitle(title ?? raw.title, firstUserText, fallback);
+  }
+  const firstUserText = await readRolloutFirstUserText(raw.titleFile);
+  return sessionTitle(raw.title, firstUserText, fallback);
 }
 
 function claudeRoot(env: Record<string, string>): string {
@@ -215,7 +272,7 @@ async function discoverPi(context: SourceContext): Promise<SourceDiscovery> {
     sessions: sessions.map((session: PiSessionHead) => ({
       agentSessionId: session.id,
       cwd: session.cwd,
-      title: `pi · ${shortId(session.id)}`,
+      titleFile: session.file,
       updatedAt: Math.floor(session.updatedAt),
       view: "chat",
       model: null,
@@ -224,19 +281,26 @@ async function discoverPi(context: SourceContext): Promise<SourceDiscovery> {
 }
 
 async function discoverCodex(context: SourceContext): Promise<SourceDiscovery> {
-  const { sessions, truncated } = await listCodexSessions(codexHome(context.env), {
-    maxFiles: MAX_SESSIONS,
-  });
+  const home = codexHome(context.env);
+  const [{ sessions, truncated }, names] = await Promise.all([
+    listCodexSessions(home, { maxFiles: MAX_SESSIONS }),
+    // One tail read names every renamed thread; a rollout itself carries no title.
+    readCodexThreadNames(home),
+  ]);
   return {
     truncated,
-    sessions: sessions.map((session: ListedCodexSession) => ({
-      agentSessionId: session.id,
-      cwd: session.cwd,
-      title: `Codex · ${shortId(session.id)}`,
-      updatedAt: Math.floor(session.updatedAt),
-      view: "terminal",
-      model: null,
-    })),
+    sessions: sessions.map((session: ListedCodexSession) => {
+      const title = names.get(session.id);
+      return {
+        agentSessionId: session.id,
+        cwd: session.cwd,
+        ...(title === undefined ? {} : { title }),
+        titleFile: session.file,
+        updatedAt: Math.floor(session.updatedAt),
+        view: "terminal",
+        model: null,
+      };
+    }),
   };
 }
 

@@ -22,6 +22,18 @@ export interface PiSessionHead {
   file: string;
 }
 
+/**
+ * What a pi session file says about its own title within a bounded prefix. `title` is the latest
+ * `session_info` name, which a user rename writes; `firstUserText` is the first user message.
+ */
+export interface PiSessionTitle {
+  title?: string;
+  firstUserText?: string;
+}
+
+/** Titles are resolved per returned row; a long prefix read per file is not worth it. */
+const MAX_TITLE_BYTES = 128 * 1024;
+
 /** The header of a pi session JSONL file; `undefined` for anything else. */
 export function parsePiSessionHead(
   line: string,
@@ -53,6 +65,85 @@ async function firstLine(path: string, maxBytes = 64 * 1024): Promise<string | u
     return text === "" ? undefined : text;
   } catch {
     return undefined;
+  } finally {
+    stream.destroy();
+  }
+}
+
+function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const item of content) {
+    if (item === null || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    if (record["type"] === "text" && typeof record["text"] === "string") parts.push(record["text"]);
+  }
+  return parts.join("\n");
+}
+
+function recordOf(line: string): Record<string, unknown> | undefined {
+  let json: unknown;
+  try {
+    json = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (json === null || typeof json !== "object" || Array.isArray(json)) return undefined;
+  return json as Record<string, unknown>;
+}
+
+function sessionInfoName(record: Record<string, unknown>): string | undefined {
+  if (record["type"] !== "session_info") return undefined;
+  const name = record["name"];
+  return typeof name === "string" && name.trim() !== "" ? name.trim() : undefined;
+}
+
+function userText(record: Record<string, unknown>): string | undefined {
+  if (record["type"] !== "message") return undefined;
+  const message = record["message"];
+  if (message === null || typeof message !== "object" || Array.isArray(message)) return undefined;
+  const entry = message as Record<string, unknown>;
+  if (entry["role"] !== "user") return undefined;
+  const text = contentText(entry["content"]).trim();
+  return text === "" ? undefined : text;
+}
+
+/**
+ * A pi session's native title and first user message, read from a bounded prefix only. The last
+ * `session_info` name within the prefix wins, as a rename appends a new record.
+ */
+export async function readPiSessionTitle(
+  path: string,
+  maxBytes = MAX_TITLE_BYTES,
+): Promise<PiSessionTitle> {
+  const stream = createReadStream(path, { encoding: "utf8", start: 0, end: maxBytes - 1 });
+  try {
+    let pending = "";
+    let title: string | undefined;
+    let firstUserText: string | undefined;
+    const scan = (line: string) => {
+      const record = recordOf(line);
+      if (record === undefined) return;
+      title = sessionInfoName(record) ?? title;
+      firstUserText ??= userText(record);
+    };
+    for await (const chunk of stream) {
+      pending += chunk;
+      let newline = pending.indexOf("\n");
+      while (newline >= 0) {
+        scan(pending.slice(0, newline));
+        pending = pending.slice(newline + 1);
+        newline = pending.indexOf("\n");
+      }
+    }
+    scan(pending);
+    return {
+      ...(title === undefined ? {} : { title }),
+      ...(firstUserText === undefined ? {} : { firstUserText }),
+    };
+  } catch {
+    return {};
   } finally {
     stream.destroy();
   }

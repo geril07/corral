@@ -126,11 +126,15 @@ export function ImportSessionDialog({
           options[0]),
     [project, options, profiles, agents, config],
   );
-  const [sourceKey, setSourceKey] = useState(() =>
-    preferred === undefined ? "" : launchKey(preferred),
-  );
-  const source =
-    options.find((option) => launchKey(option) === sourceKey) ?? preferred ?? options[0];
+  // Until the user picks a source, the current project's configured default follows every project
+  // change; an explicit pick survives later project changes.
+  const [explicitSourceKey, setExplicitSourceKey] = useState<string | null>(null);
+  const explicit =
+    explicitSourceKey === null
+      ? undefined
+      : options.find((option) => launchKey(option) === explicitSourceKey);
+  const source = explicit ?? preferred ?? options[0];
+  const sourceKey = source === undefined ? "" : launchKey(source);
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<ImportCandidate[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -382,7 +386,7 @@ export function ImportSessionDialog({
                 const nextIndex = (index + step + options.length) % options.length;
                 const next = options[nextIndex];
                 if (next === undefined) return;
-                setSourceKey(launchKey(next));
+                setExplicitSourceKey(launchKey(next));
                 requestAnimationFrame(() =>
                   document.getElementById(`${id}-source-${nextIndex}`)?.focus(),
                 );
@@ -412,7 +416,7 @@ export function ImportSessionDialog({
                     aria-checked={key === sourceKey}
                     aria-label={`${agentLabel(option.kind)} · ${label}`}
                     tabIndex={key === sourceKey ? 0 : -1}
-                    onClick={() => setSourceKey(key)}
+                    onClick={() => setExplicitSourceKey(key)}
                   >
                     <AgentIcon kind={option.kind} size="chrome" />
                     {badge !== undefined && badge !== "" && (

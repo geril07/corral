@@ -3,6 +3,7 @@ import {
   defaultClientConfig,
   type AgentAvailability,
   type ClientConfig,
+  type LaunchProfile,
 } from "@corral/protocol/config";
 import type { ImportCandidate, ImportCandidatesOutput, Project } from "@corral/protocol/rpc";
 import { expect, test, vi } from "vite-plus/test";
@@ -99,6 +100,50 @@ function props(client: CorralClient, onClose: () => void = vi.fn<() => void>()) 
     opener: null as HTMLElement | null,
   };
 }
+
+test("the configured project default follows a project switch until a source is picked", async () => {
+  const projectA: Project = { ...project, id: "pa", name: "Project A", path: "/work/a" };
+  const projectB: Project = { ...project, id: "pb", name: "Project B", path: "/work/b" };
+  const base = defaultClientConfig("/tmp/corral");
+  const configured: ClientConfig = {
+    ...base,
+    projects: {
+      [projectA.path]: { ...base.tasks, agent: { value: "claude", source: "global" } },
+      [projectB.path]: { ...base.tasks, agent: { value: "pi", source: "global" } },
+    },
+  };
+  const work: LaunchProfile = {
+    id: "work",
+    name: "work",
+    agent: "claude",
+    model: null,
+    provider: null,
+    env: [],
+    revision: "1",
+  };
+  const { client } = stub(async () => ({ candidates: [], nextCursor: null, truncated: false }));
+  await render(
+    <ImportSessionDialog
+      {...props(client)}
+      projects={[projectA, projectB]}
+      projectId={projectA.id}
+      config={configured}
+      profiles={[work]}
+      agents={configured.agents}
+    />,
+  );
+  const sourceRadio = (name: string) => dialog().getByRole("radio", { name });
+  await expect.element(sourceRadio("Claude · claude")).toHaveAttribute("aria-checked", "true");
+
+  await page.getByRole("combobox", { name: "Import project" }).click();
+  await page.getByRole("option", { name: "Project B" }).click();
+  await expect.element(sourceRadio("Pi · pi")).toHaveAttribute("aria-checked", "true");
+
+  await sourceRadio("Claude · work").click();
+  await page.getByRole("combobox", { name: "Import project" }).click();
+  await page.getByRole("option", { name: "Project A" }).click();
+  await expect.element(sourceRadio("Claude · work")).toHaveAttribute("aria-checked", "true");
+});
 
 test("a late response from the previous source cannot replace the selected source", async () => {
   const late = deferred<ImportCandidatesOutput>();
