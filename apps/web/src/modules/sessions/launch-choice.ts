@@ -184,7 +184,12 @@ export function launchCurrentModelRow(
     name: model,
     current: true,
     disabled: blocked,
-    detail: row === undefined ? CONFIGURED_DEFAULT : "Current · hidden by filter",
+    detail:
+      row !== undefined
+        ? "Current · hidden by filter"
+        : selection.expectedModel
+          ? "Current · not confirmed"
+          : CONFIGURED_DEFAULT,
   };
 }
 

@@ -173,24 +173,26 @@
   }
 
   .model-picker-list-status {
-    position: absolute;
-    inset: 2.5rem 0.75rem auto;
+    flex: none;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    padding-top: 0.75rem;
+    padding: 0.5rem;
     color: var(--muted-foreground);
     font-size: 0.8125rem;
   }
 
-  .model-picker-list-status[data-error] {
-    top: auto;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    padding: 0.5rem;
-    background: var(--canvas);
+  @media (prefers-reduced-motion: no-preference) {
+    .model-picker-refreshing {
+      animation: model-picker-refresh 1s linear 25;
+    }
+  }
+
+  @keyframes model-picker-refresh {
+    to {
+      transform: rotate(1turn);
+    }
   }
 
   /* A group heading follows the list inset; only its own label below the previous row needs the

@@ -263,6 +263,30 @@ function holdNextCatalog(client: ReturnType<typeof newClient>) {
   return { release };
 }
 
+test("refreshing the same inventory preserves unsaved visibility, favorites and order", async () => {
+  const { client } = await openManager();
+  const favorite = models().getByRole("button", { name: "Favorite Stub Two · stub" });
+  const up = models().getByRole("button", { name: "Move model Stub Two · stub up" });
+  const hidden = checkbox("Show Stub One · stub");
+  await up.click();
+  await favorite.click();
+  await hidden.click();
+  const gate = holdNextCatalog(client);
+  const refresh = models().getByRole("button", { name: "Refresh", exact: true });
+  const rows = models().element().textContent;
+  await refresh.click();
+  await expect.element(refresh).toBeDisabled();
+  // A background check over known rows adds no status line and rearranges nothing.
+  expect(models().getByText("Loading native models…").elements()).toHaveLength(0);
+  expect(models().element().textContent).toBe(rows);
+  gate.release();
+  await expect.element(refresh).toBeEnabled();
+  await expect.element(up).toBeDisabled();
+  await expect.element(favorite).toHaveAttribute("aria-pressed", "true");
+  await expect.element(hidden).not.toBeChecked();
+  await expect.element(unsavedStatus()).toBeVisible();
+});
+
 /** Holds the next models.save until the test releases it, then saves. */
 function holdNextSave(client: ReturnType<typeof newClient>) {
   const api = client.connection.api;

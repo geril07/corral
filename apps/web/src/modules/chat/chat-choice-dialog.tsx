@@ -212,7 +212,13 @@ export function ChatChoiceDialog({
   const browsingRunning = browsedKey === currentKey;
   const browserHasDriver = driverSet === undefined || driverSet.has(browseSelection.kind);
   const menu = useModelMenu(
-    { scope: browseScope, context },
+    {
+      scope: browseScope,
+      context,
+      expectedProfileRevision: browsingRunning
+        ? current.profile?.revision
+        : browseSelection.profile?.revision,
+    },
     browsingRunning
       ? {
           scope: launchScope(current),
@@ -295,7 +301,10 @@ export function ChatChoiceDialog({
     const name = model.name.trim();
     return name === "" ? model.id : name;
   };
-  const catalogReady = menu.catalog !== undefined && menu.catalog.status !== "error";
+  const catalogReady =
+    menu.catalog !== undefined &&
+    menu.catalog.status !== "error" &&
+    menu.catalog.status !== "stale";
   const writeBlocked = !browserHasDriver || connection.status !== "connected";
   const models: PickerModel[] = menu.models.map((model) => ({
     key: chatModelKey(model),
@@ -334,11 +343,12 @@ export function ChatChoiceDialog({
       name: displayName({ name: chosenName ?? reported, id: reported }),
       provider: committedModel.provider ?? undefined,
       searchText: committedModel.id,
-      detail: unconfirmedModel
-        ? "Current · not confirmed"
-        : committedEntry === undefined
-          ? "Current"
-          : "Current · hidden by filter",
+      detail:
+        unconfirmedModel || (!browsingRunning && committedEntry === undefined)
+          ? "Current · not confirmed"
+          : committedEntry === undefined
+            ? "Current"
+            : "Current · hidden by filter",
       current: true,
       disabled: true,
       favorite: menu.favorite(committedModel),
@@ -350,7 +360,7 @@ export function ChatChoiceDialog({
     !browsingRunning &&
     browseOption !== undefined &&
     browserHasDriver &&
-    menu.models.length === 0 &&
+    (menu.models.length === 0 || menu.catalog?.status === "stale") &&
     !menu.pickerLoading
   )
     models.push({
@@ -651,8 +661,12 @@ export function ChatChoiceDialog({
         setFailure(undefined);
         setBrowsedKey(key);
       }}
-      models={models}
+      models={!browsingRunning && menu.pickerLoading ? [] : models}
       onModel={chooseModel}
+      checking={!browsingRunning && menu.refreshing}
+      onRefresh={menu.refreshInventory}
+      refreshHint={menu.refreshHint}
+      partial={!browsingRunning && menu.partial}
       loading={!browsingRunning && menu.pickerLoading}
       modelStatus={
         !browsingRunning
@@ -691,7 +705,7 @@ export function ChatChoiceDialog({
         browsingCommitted &&
         browserHasDriver &&
         !writeBlocked &&
-        menu.catalog?.status !== "error" &&
+        catalogReady &&
         (browsingVariants ? modelSwitchSupported : browsingLevels) &&
         levels.length > 0
           ? chooseLevel
@@ -700,7 +714,7 @@ export function ChatChoiceDialog({
       onModelLevel={
         browserHasDriver &&
         !writeBlocked &&
-        menu.catalog?.status !== "error" &&
+        catalogReady &&
         (browsingLevels || browsingVariants) &&
         (browsingRunning ? modelSwitchSupported : true)
           ? chooseModelLevel

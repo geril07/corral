@@ -30,7 +30,6 @@ import {
 import { ChangeFeed } from "../changes/change-feed.ts";
 import type { ConfigWatcher } from "../config/config-watcher.ts";
 import type { AgentToolSessions } from "../mcp/session-tools.ts";
-import type { ModelCatalogService } from "../models/model-catalog.ts";
 import type { SecretReader } from "../secrets/secret-store.ts";
 import { sameStatus, statusAfterExit, statusFromReport } from "../status/agent-status.ts";
 import type { OpenCodeIntegration } from "../status/opencode-integration.ts";
@@ -162,7 +161,6 @@ export interface SessionRuntimeOptions {
   secrets: SecretReader;
   /** The home a native root's leading `~` names; defaults to the server user's home. */
   home?: string;
-  modelCatalog?: Pick<ModelCatalogService, "catalog">;
   /** Told when a removal took a task's primary session away, so the task feed republishes it. */
   taskEvents: SessionTasks;
   /** The launch-scoped agent tool registry; absent in a build without the tool. */
@@ -195,7 +193,6 @@ export class SessionRuntime {
   readonly secrets: SecretReader;
   /** The home a native root's leading `~` names; production uses the user's home. */
   readonly home: string;
-  readonly modelCatalog: Pick<ModelCatalogService, "catalog"> | undefined;
   readonly taskEvents: SessionTasks;
   readonly pendingFirstTurns: PendingFirstTurnStore;
   readonly live = new Map<string, Live>();
@@ -239,7 +236,6 @@ export class SessionRuntime {
     this.home = options.home ?? homedir();
     this.tools = options.tools;
     this.delegation = options.delegation;
-    this.modelCatalog = options.modelCatalog;
     this.pendingFirstTurns = options.pendingFirstTurns ?? new MemoryPendingFirstTurnStore();
   }
 

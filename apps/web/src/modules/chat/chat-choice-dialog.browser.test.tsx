@@ -49,8 +49,10 @@ const AGENTS = Object.fromEntries(
   ]),
 ) as unknown as AgentSettings;
 
-function fakeClient(catalogImpl?: (kind: string) => Promise<unknown>): CorralClient {
-  const connection = new Store<ConnectionState>({ status: "connected" });
+function fakeClient(
+  catalogImpl?: (kind: string) => Promise<unknown>,
+  connection = new Store<ConnectionState>({ status: "connected" }),
+): CorralClient {
   const preferences = new Store<{ loaded: boolean; items: [] }>({ loaded: true, items: [] });
   const failure = new Store<undefined>(undefined);
   const catalog = vi.fn<(input: { scope: { kind: string } }) => Promise<unknown>>(
@@ -67,9 +69,19 @@ function fakeClient(catalogImpl?: (kind: string) => Promise<unknown>): CorralCli
     variant: null,
   }));
   return {
+    config: new Store({ config: { agents: AGENTS }, profiles: [] }),
+    tasks: new Store({ tasks: [] }),
+    projects: new Store({ projects: [] }),
     connection: {
       state: connection,
-      api: { models: { catalog, thinking } },
+      api: {
+        server: {
+          info: vi.fn<() => Promise<{ features: string[] }>>(async () => ({
+            features: ["models.progress.v1"],
+          })),
+        },
+        models: { catalog, thinking },
+      },
     },
     modelPreferences: {
       subscribe: preferences.subscribe,
@@ -83,6 +95,7 @@ function fakeClient(catalogImpl?: (kind: string) => Promise<unknown>): CorralCli
 
 function Harness({
   client,
+  named = false,
   onSetModel,
   onSetReasoning,
   onStageSwitch,
@@ -92,6 +105,7 @@ function Harness({
   chatDriverKinds,
 }: {
   client: CorralClient;
+  named?: boolean;
   staged: ChatSwitchTarget | null;
   localStaged?: ChatSwitchTarget | null | undefined;
   chatDriverKinds?: readonly string[] | undefined;
@@ -135,7 +149,13 @@ function Harness({
         store={store}
         kind="model"
         agent="pi"
-        launch={{ kind: "pi", model: "stub-1", provider: "stub", profile: null, env: [] }}
+        launch={{
+          kind: "pi",
+          model: "stub-1",
+          provider: "stub",
+          profile: named ? { id: "work", name: "Work", revision: "r1" } : null,
+          env: [],
+        }}
         profiles={[]}
         agents={AGENTS}
         stagedSwitch={
@@ -154,6 +174,89 @@ function Harness({
     </CorralClientProvider>
   );
 }
+
+test("reconnection drops warm inventory and negotiates catalog progress again", async () => {
+  const connection = new Store<ConnectionState>({ status: "connected" });
+  const gate = Promise.withResolvers<void>();
+  let blocked = false;
+  const client = fakeClient(async (kind) => {
+    if (blocked) await gate.promise;
+    return {
+      models: [{ provider: "stub", id: kind, name: `${kind} inventory`, variants: ["custom"] }],
+      status: "ready",
+      message: null,
+      fetchedAt: 1,
+    };
+  }, connection);
+  await render(
+    <Harness
+      client={client}
+      staged={null}
+      onSetModel={async () => undefined}
+      onSetReasoning={async () => undefined}
+      onStageSwitch={async () => undefined}
+      onClose={() => undefined}
+    />,
+  );
+  const dialog = page.getByRole("dialog", { name: "Chat model" });
+  for (const kind of ["claude", "opencode"]) {
+    await dialog.getByRole("radio", { name: kind, exact: true }).click();
+    await expect
+      .element(dialog.getByRole("option", { name: new RegExp(`${kind} inventory`) }))
+      .toBeVisible();
+  }
+  expect(client.connection.api.server.info).toHaveBeenCalledTimes(1);
+  blocked = true;
+  connection.set({ status: "disconnected", attempt: 1, startedAt: 1 });
+  await expect.element(dialog).toMatchTextContent("Disconnected.");
+  connection.set({ status: "connected" });
+  await expect.element(dialog.getByText("Loading models…")).toBeVisible();
+  expect(dialog.element().textContent).not.toMatch(/inventory|custom|not confirmed|unavailable/);
+  expect(client.connection.api.server.info).toHaveBeenCalledTimes(2);
+  gate.resolve();
+  await expect.element(dialog.getByRole("option", { name: /opencode inventory/ })).toBeVisible();
+});
+
+test("returning to a named running profile restores the driver while another check is pending", async () => {
+  const final = Promise.withResolvers<unknown>();
+  const read = vi.fn<(kind: string) => Promise<unknown>>(async (kind: string) => {
+    if (kind !== "opencode") throw new Error("unexpected pre-launch read");
+    if (read.mock.calls.length > 1) return final.promise;
+    return {
+      models: [{ provider: "open", id: "saved", name: "Saved model" }],
+      status: "partial",
+      checking: true,
+      fetchedAt: 1,
+      message: "Incomplete startup snapshot.",
+    };
+  });
+  const stage = vi.fn<() => Promise<void>>(async () => undefined);
+  await render(
+    <Harness
+      client={fakeClient(read)}
+      named
+      staged={null}
+      onSetModel={async () => undefined}
+      onSetReasoning={async () => undefined}
+      onStageSwitch={stage}
+      onClose={() => undefined}
+    />,
+  );
+  const dialog = page.getByRole("dialog", { name: "Chat model" });
+  const live = dialog.getByRole("option", { name: /Stub Two/ });
+  await expect.element(live).toBeVisible();
+  await dialog.getByRole("radio", { name: "opencode", exact: true }).click();
+  await expect.element(dialog.getByRole("option", { name: /Saved model/ })).toBeVisible();
+  await expect
+    .element(dialog.getByRole("button", { name: "Refresh" }))
+    .toHaveAttribute("aria-busy", "true");
+  expect(dialog.element()).not.toHaveTextContent("Incomplete startup snapshot.");
+  await dialog.getByRole("radio", { name: /Work/ }).click();
+  final.resolve({ models: [], status: "ready", message: null, fetchedAt: 2 });
+  await expect.element(live).toBeVisible();
+  expect(read.mock.calls).toEqual([["opencode"], ["opencode"]]);
+  expect(stage).not.toHaveBeenCalled();
+});
 
 test("a refused running-model write keeps the staged switch", async () => {
   const client = fakeClient();

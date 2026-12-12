@@ -93,7 +93,19 @@ export function ModelManagement({
         key={modelScopeKey(scope)}
         scope={scope}
         catalog={inventory.catalog?.models ?? []}
-        status={inventory.catalog?.message ?? (inventory.loading ? "Loading native models…" : "")}
+        status={[
+          inventory.disconnected
+            ? "Disconnected. Reconnect to load models."
+            : inventory.catalog === undefined
+              ? "Loading native models…"
+              : null,
+          inventory.catalog?.message,
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        catalogFailed={
+          inventory.catalog?.status === "error" || inventory.catalog?.status === "stale"
+        }
         loaded={inventory.catalog !== undefined}
         configuredDefault={configuredDefault}
         refreshing={inventory.refreshing || inventory.loading}
@@ -230,6 +242,7 @@ function ModelPolicyEditor({
   loaded,
   status,
   configuredDefault,
+  catalogFailed,
   refreshing,
   refresh,
   onDirty,
@@ -240,6 +253,7 @@ function ModelPolicyEditor({
   loaded: boolean;
   status: string;
   configuredDefault?: ChatModel | undefined;
+  catalogFailed: boolean;
   refreshing: boolean;
   refresh: () => void;
   onDirty: (dirty: boolean) => void;
@@ -385,6 +399,7 @@ function ModelPolicyEditor({
         loaded={loaded}
         status={status}
         configuredDefault={configuredDefault}
+        failed={catalogFailed}
         refreshing={refreshing}
         refresh={refresh}
         policy={policy}

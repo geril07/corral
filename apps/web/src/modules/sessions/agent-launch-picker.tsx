@@ -234,7 +234,8 @@ export function AgentLaunchPicker({
     );
   // The catalog is filtered by the user's visibility policy; a restored choice that the policy
   // hides is still known and selectable, not unconfirmed.
-  const unconfirmedCurrent = chatCarriesModel && expectedRef !== undefined && !expectedKnown;
+  const unconfirmedCurrent =
+    !menu.pickerLoading && chatCarriesModel && expectedRef !== undefined && !expectedKnown;
   const current = chatCarriesModel
     ? !browsing &&
       expectedRef !== undefined &&
@@ -256,12 +257,13 @@ export function AgentLaunchPicker({
     browsing &&
     !blocked &&
     browseSelection.profile?.model == null &&
-    menu.models.length === 0 &&
+    (menu.models.length === 0 || menu.catalog?.status === "stale") &&
     menu.catalog !== undefined;
   // A profile's configured model is a center-column choice when the visible catalog has no row
   // for it; when the row exists it is that catalog row, marked Default, rather than a second raw-ID
   // entry. A pinned profile can never use the "Native defaults" row, which would launch its model.
-  const browseConfiguredRow = browsing ? launchCatalogRow(browseSelection, menu.models) : undefined;
+  const browseConfiguredRow =
+    browsing && catalogUsable ? launchCatalogRow(browseSelection, menu.models) : undefined;
   const browseDefault =
     browsing && browseSelection.profile?.model != null && browseConfiguredRow === undefined
       ? {
@@ -327,7 +329,6 @@ export function AgentLaunchPicker({
         ? {
             model: { provider: model.provider, id: model.id },
             level,
-            remembered: true,
           }
         : undefined;
     return {
@@ -351,7 +352,7 @@ export function AgentLaunchPicker({
         const option = options.find((candidate) => launchKey(candidate) === next);
         if (option) browse(option);
       }}
-      models={models}
+      models={menu.pickerLoading ? [] : models}
       onModel={(model) => {
         if (model === NATIVE_ROW_KEY) {
           commit({ ...browseSelection, model: "", expectedModel: undefined, thinking: undefined });
@@ -423,7 +424,7 @@ export function AgentLaunchPicker({
           ...browseSelection,
           model: value,
           expectedModel:
-            browseSelection.kind === "pi" || browseSelection.kind === "claude"
+            thinkingEnabled && (browseSelection.kind === "pi" || browseSelection.kind === "claude")
               ? { provider: reported.provider, id: reported.id }
               : undefined,
           thinking:
@@ -488,9 +489,15 @@ export function AgentLaunchPicker({
       }
       error={error}
       busy={busy}
+      checking={menu.refreshing}
+      onRefresh={menu.refreshInventory}
+      refreshHint={menu.refreshHint}
+      partial={menu.partial}
       loading={menu.pickerLoading}
-      modelStatus={unconfirmedCurrent ? CHAT_MODEL_UNCONFIRMED : menu.pickerStatus}
-      onRetryStatus={unconfirmedCurrent ? (menu.pickerRetry ?? menu.refresh) : menu.pickerRetry}
+      modelStatus={menu.pickerStatus ?? (unconfirmedCurrent ? CHAT_MODEL_UNCONFIRMED : undefined)}
+      onRetryStatus={
+        menu.pickerRetry ?? (unconfirmedCurrent && !menu.pickerStatus ? menu.refresh : undefined)
+      }
       reasoningStatus={
         !thinkingEnabled
           ? "Thinking or a variant cannot be selected before launch for this agent."

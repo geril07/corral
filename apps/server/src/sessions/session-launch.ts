@@ -271,30 +271,6 @@ async function start(
         throw new LaunchSpawnError(kind, "This agent cannot select a level before launch.");
       }
     }
-    if (
-      (kind === "claude" || kind === "antigravity" || kind === "acp") &&
-      thinking?.level !== undefined &&
-      thinking.remembered !== true
-    ) {
-      // A ready catalog is the pre-spawn refusal. A failed discovery is not evidence that the
-      // level is gone, so it must not block an otherwise valid configured launch; the live
-      // driver revalidates before the first prompt.
-      const catalog = await runtime.modelCatalog?.catalog({
-        scope: { kind, profileId: profile?.id ?? null },
-        context: { taskId },
-        refresh: true,
-        ...(choice.expectedProfileRevision === undefined
-          ? {}
-          : { expectedProfileRevision: choice.expectedProfileRevision }),
-      });
-      if (catalog?.status === "ready") {
-        const selected = catalog.models.find(
-          (model) => model.provider === thinking.model.provider && model.id === thinking.model.id,
-        );
-        if (!selected?.reasoningLevels?.includes(thinking.level))
-          throw new LaunchSpawnError(kind, "The selected thinking level was not confirmed.");
-      }
-    }
     // A launch that names a model but no level is the picker's remembered row: what it showed
     // selected is what the first prompt must run. OpenCode's variant is the remembered value;
     // whether the live agent still offers it is decided by its fresh report before dispatch,

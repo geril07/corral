@@ -6,8 +6,8 @@ import {
   type ModelCatalogInput,
   type ModelScope,
 } from "@corral/protocol/models";
-import { useRef, useSyncExternalStore } from "react";
-import { useRpcQuery } from "../../common/hooks/use-rpc-query.ts";
+import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import { catalogView } from "./model-catalog-cache.ts";
 import { useConnection, useCorralClient } from "../connection/index.ts";
 
 const DEFAULT_POLICY = defaultModelPolicy();
@@ -47,8 +47,36 @@ export function useModelCatalog(
 ) {
   const client = useCorralClient();
   const connection = useConnection();
-  const key = JSON.stringify(input);
-  const refresh = useRef(false);
+  // A task can move to another worktree without changing its id. Only the server resolves
+  // the launch; these local facts invalidate a displayed result before the next RPC returns.
+  const { taskId, projectId } = input.context;
+  const { kind, profileId } = input.scope;
+  const { expectedProfileRevision } = input;
+  const workspace = useSyncExternalStore(client.tasks.subscribe, () => {
+    const task = taskId
+      ? client.tasks.getSnapshot().tasks.find((item) => item.id === taskId)
+      : undefined;
+    return JSON.stringify([task?.workspacePath, task?.workspaceRevision]);
+  });
+  const projectPath = useSyncExternalStore(client.projects.subscribe, () =>
+    projectId
+      ? client.projects.getSnapshot().projects.find((project) => project.id === projectId)?.path
+      : undefined,
+  );
+  const configKey = useSyncExternalStore(client.config.subscribe, () => {
+    const state = client.config.getSnapshot();
+    const profile = state.profiles.find((item) => item.id === input.scope.profileId);
+    return JSON.stringify([
+      state.config.agents[input.scope.kind],
+      profile?.revision,
+      profile?.enabled,
+    ]);
+  });
+  const request = useMemo(
+    () => ({ scope: { kind, profileId }, context: { taskId, projectId }, expectedProfileRevision }),
+    [kind, profileId, taskId, projectId, expectedProfileRevision],
+  );
+  const key = JSON.stringify([request, workspace, projectPath, configKey]);
   const currentKnown =
     known &&
     modelScopeKey(known.scope) === modelScopeKey(input.scope) &&
@@ -57,20 +85,10 @@ export function useModelCatalog(
     known.profileRevision === input.expectedProfileRevision
       ? known
       : undefined;
-  const query = useRpcQuery(
-    (signal) =>
-      client.connection.api.models.catalog({ ...input, refresh: refresh.current }, { signal }),
-    key,
-    { enabled: active && !currentKnown },
-  );
-  const previous = query.data;
-  const fallback: ModelCatalog = previous?.models.length
-    ? {
-        ...previous,
-        status: "stale",
-        message: "Could not load models. Showing the previous catalog.",
-      }
-    : { models: [], status: "error", fetchedAt: null, message: "Could not load models." };
+  const enabled = active && !currentKnown && connection.status === "connected";
+  const view = useMemo(() => catalogView(client, connection, key), [client, connection, key]);
+  const snapshot = useSyncExternalStore(view.subscribe, view.getSnapshot);
+  useLayoutEffect(() => (enabled ? view.open(request) : undefined), [enabled, view, request]);
   const reported: ModelCatalog | undefined = currentKnown
     ? {
         models: [...currentKnown.models],
@@ -78,17 +96,12 @@ export function useModelCatalog(
         fetchedAt: null,
         message: "Reported by the running chat.",
       }
-    : query.status === "error"
-      ? fallback
-      : previous;
+    : snapshot.catalog;
   return {
     catalog: reported,
     loading: active && !reported,
     disconnected: connection.status !== "connected",
-    refreshing: query.reloading,
-    refresh: () => {
-      refresh.current = true;
-      query.reload();
-    },
+    refreshing: enabled && snapshot.checking,
+    refresh: () => view.refresh(request),
   };
 }

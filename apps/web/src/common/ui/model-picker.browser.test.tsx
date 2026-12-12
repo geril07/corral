@@ -4,6 +4,36 @@ import { render } from "vitest-browser-react";
 import { useRef, useState, type ComponentProps } from "react";
 import { ModelPicker } from "./model-picker.tsx";
 
+test("a refresh preserves the search and highlight; removing the match cannot redirect Enter", async () => {
+  const onModel = vi.fn<(key: string) => void>();
+  const picker = (ids: string[], checking = false) => (
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      onClose={() => {}}
+      onModel={onModel}
+      checking={checking}
+      models={ids.map((key) => ({ key, name: `Stub ${key}` }))}
+    />
+  );
+  const screen = await render(picker(["a", "b"], true));
+  const search = page.getByPlaceholder("Search models…");
+  await search.fill("Stub");
+  await screen.rerender(picker(["b", "a"]));
+  await expect.element(search).toHaveFocus();
+  await expect.element(search).toHaveValue("Stub");
+  await expect
+    .element(page.getByRole("option", { name: "Stub a" }))
+    .toHaveAttribute("aria-selected", "true");
+  await screen.rerender(picker(["b"]));
+  await userEvent.keyboard("{Enter}");
+  expect(onModel).not.toHaveBeenCalled();
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  expect(onModel).toHaveBeenCalledExactlyOnceWith("b");
+});
+
 test("number shortcuts do not select models; search and Enter still do", async () => {
   const onModel = vi.fn<(key: string) => void>();
   await render(

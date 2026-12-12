@@ -276,8 +276,14 @@ disabled, and reads `supportedModels()`. It sends no prompt and resumes no conve
 settings, credentials and plugin loading can still have effects. An ACP agent's model source is a
 bounded metadata session: Corral re-reads each offered model's dependent thought levels, keeps only
 levels that model accepts, and closes the probe with `session/close` (or `session/delete` when that
-is what the agent advertises). The last successful list is cached
-on disk per launch context and shown as stale after a failed refresh; there is no bundled fallback.
+is what the agent advertises). The last successful list is cached on disk per launch context.
+An expired or disk-only list is selectable during a request-driven check, but a failed check
+leaves a read-only fallback until success. A launch never waits on discovery: the live driver
+confirms the requested choice before dispatch. Partial observations extend the last inventory;
+only a complete result can remove entries. There is no bundled fallback. A client may keep the
+last successful read in memory per connection and launch context so a reopened picker renders at
+once; it still revalidates through the server and keeps visibility, favorites and the current
+choice out of that copy.
 A failed discovery does not block an otherwise valid configured launch. Profile arguments are argv,
 not a shell command. Launch and discovery apply the same agent-specific policy so extra arguments
 cannot take over Corral's session, mode, resume or prompt controls. Unsupported arguments are

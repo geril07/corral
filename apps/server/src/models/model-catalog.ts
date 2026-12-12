@@ -25,6 +25,7 @@ const DEFAULT_TIMEOUT_MS: Readonly<Record<string, number>> = {
   opencode: 8_000,
   antigravity: 15_000,
 };
+const PARTIAL_MESSAGE = "Incomplete startup snapshot. Refresh to look for more models.";
 const EMPTY: ModelCatalog = { models: [], status: "error", fetchedAt: null, message: null };
 
 type CachedCatalog = { catalog: ModelCatalog; checkedAt: number };
@@ -71,7 +72,7 @@ export class ModelCatalogService {
     );
     void this.#recovery.catch(() => undefined);
   }
-  async catalog(input: ModelCatalogInput): Promise<ModelCatalog> {
+  #resolve(input: ModelCatalogInput): ModelCatalog | { key: string; launch: CatalogLaunch } {
     if (this.#closed) return { ...EMPTY, message: "The server is shutting down." };
     const state = this.#config.state();
     const profile =
@@ -108,9 +109,14 @@ export class ModelCatalogService {
     const project = input.context.projectId
       ? this.#projects.get(input.context.projectId)
       : undefined;
-    if ((input.context.taskId && !task) || (input.context.projectId && !project))
-      return { ...EMPTY, message: "The catalog's workspace no longer exists." };
     const cwd = task?.workspacePath ?? project?.path ?? homedir();
+    if (
+      (input.context.taskId && !task) ||
+      (input.context.projectId && !project) ||
+      (task && project && task.projectId !== project.id) ||
+      ((task || project) && !existsSync(cwd))
+    )
+      return { ...EMPTY, message: "The catalog's workspace no longer exists." };
     let env: Record<string, string>;
     let command: string;
     let args: string[];
@@ -154,17 +160,6 @@ export class ModelCatalogService {
         ]),
       )
       .digest("hex");
-    const cached = this.#cache.get(key);
-    // A failure is not a result to serve for five minutes: the next open may try again.
-    if (
-      !input.refresh &&
-      cached &&
-      cached.catalog.status !== "error" &&
-      Date.now() - cached.checkedAt < TTL_MS
-    )
-      return cached.catalog;
-    const pending = this.#inflight.get(key);
-    if (pending) return pending;
     const launch: CatalogLaunch = {
       kind: input.scope.kind,
       command,
@@ -177,77 +172,48 @@ export class ModelCatalogService {
       timeoutMs: this.#timeoutMs ?? DEFAULT_TIMEOUT_MS[input.scope.kind] ?? 8_000,
       sensitiveValues,
     };
-    const previous = cached?.catalog.fetchedAt != null ? cached.catalog : undefined;
-    const request = this.#read(key, launch, previous);
-    this.#inflight.set(key, request);
-    try {
-      return await request;
-    } finally {
-      this.#inflight.delete(key);
-    }
+    return { key, launch };
   }
 
-  /**
-   * Returns the in-memory or disk-cached catalog for `input` without spawning a discovery probe.
-   * Used by `corral_list_agents` so listing available targets never blocks on native CLIs.
-   */
-  cached(input: ModelCatalogInput): ModelCatalog | undefined {
-    if (this.#closed) return undefined;
-    const state = this.#config.state();
-    const profile =
-      input.scope.profileId === null
-        ? undefined
-        : state.profiles.find(
-            (p) => p.id === input.scope.profileId && p.agent === input.scope.kind,
-          );
-    if (input.scope.profileId !== null && !profile) return undefined;
-    if (!state.config.agents[input.scope.kind].enabled.value) return undefined;
-    if (profile?.enabled === false) return undefined;
-    const task = input.context.taskId ? this.#tasks.get(input.context.taskId) : undefined;
-    const project = input.context.projectId
-      ? this.#projects.get(input.context.projectId)
-      : undefined;
-    if ((input.context.taskId && !task) || (input.context.projectId && !project)) return undefined;
-    const cwd = task?.workspacePath ?? project?.path ?? homedir();
-    let env: Record<string, string>;
-    let command: string;
-    let args: string[];
-    try {
-      const instance = profile === undefined ? undefined : this.#config.resolveInstance(profile.id);
-      if (
-        profile !== undefined &&
-        (instance === undefined || instance.agent !== profile.agent || !instance.enabled)
-      )
-        return undefined;
-      args = instance?.args ?? [];
-      command = instance?.command ?? agentCommand(state.config, input.scope.kind);
-      env = Object.fromEntries(
-        Object.entries(instance?.env ?? process.env).filter(
-          (pair): pair is [string, string] =>
-            pair[1] !== undefined && !pair[0].startsWith("CORRAL_"),
-        ),
-      );
-    } catch {
-      return undefined;
+  async catalog(input: ModelCatalogInput): Promise<ModelCatalog> {
+    const resolved = this.#resolve(input);
+    if (!("key" in resolved)) return resolved;
+    const { key, launch } = resolved;
+    const cached = this.#cache.get(key);
+    let pending = this.#inflight.get(key);
+    // Even a fresh entry may have a manual check in flight. Its ordinary readers join it.
+    if (
+      !pending &&
+      !input.refresh &&
+      cached &&
+      cached.catalog.status !== "error" &&
+      Date.now() - cached.checkedAt < TTL_MS
+    )
+      return cached.catalog;
+    const previous = cached?.catalog.fetchedAt != null ? cached.catalog : this.#readDisk(key);
+    if (!pending) {
+      pending = this.#read(key, launch, previous).finally(() => {
+        this.#inflight.delete(key);
+      });
+      this.#inflight.set(key, pending);
     }
-    const key = createHash("sha256")
-      .update(
-        JSON.stringify([
-          modelScopeKey(input.scope),
-          profile?.revision,
-          command,
-          args,
-          cwd,
-          Object.entries(env).toSorted(([a], [b]) => a.localeCompare(b)),
-        ]),
-      )
-      .digest("hex");
-    return this.#cache.get(key)?.catalog ?? this.#readDisk(key);
+    if (input.interim && previous) return { ...previous, checking: true };
+    return pending;
+  }
+
+  /** Listing delegation targets must never start a native process. */
+  cached(input: ModelCatalogInput): ModelCatalog | undefined {
+    const resolved = this.#resolve(input);
+    if (!("key" in resolved)) return undefined;
+    const memory = this.#cache.get(resolved.key);
+    if (memory) return memory.catalog;
+    const disk = this.#readDisk(resolved.key);
+    return disk && { ...disk, status: "stale" };
   }
   async #read(
     key: string,
     launch: CatalogLaunch,
-    cached: ModelCatalog | undefined,
+    previous: ModelCatalog | undefined,
   ): Promise<ModelCatalog> {
     let acquired = false;
     let catalog: ModelCatalog;
@@ -290,23 +256,17 @@ export class ModelCatalogService {
             safe.variants = model.variants;
           return safe;
         });
-      const models = [...new Map(safeModels.map((m) => [modelKey(m), m])).values()];
       // A partial, smaller snapshot must not replace a previously useful inventory.
-      const retained =
-        result.partial && cached
-          ? [...new Map([...cached.models, ...models].map((m) => [modelKey(m), m])).values()]
-          : models;
+      const observed =
+        result.partial && previous ? [...previous.models, ...safeModels] : safeModels;
       catalog = {
-        models: retained,
+        models: [...new Map(observed.map((m) => [modelKey(m), m])).values()],
         status: result.partial ? "partial" : "ready",
         fetchedAt: Date.now(),
-        message: result.partial
-          ? "Incomplete startup snapshot. Refresh to look for more models."
-          : null,
+        message: result.partial ? PARTIAL_MESSAGE : null,
       };
       this.#writeDisk(key, catalog);
     } catch {
-      const previous = cached ?? this.#readDisk(key);
       catalog = previous
         ? {
             ...previous,
@@ -340,7 +300,9 @@ export class ModelCatalogService {
       const text = readFileSync(this.#diskPath(key), "utf8");
       const parsed = CatalogSchema.safeParse(JSON.parse(text));
       if (!parsed.success) return undefined;
-      return { ...parsed.data, status: "stale" };
+      const { models, status, fetchedAt } = parsed.data;
+      if (fetchedAt === null || (status !== "ready" && status !== "partial")) return undefined;
+      return { models, status, fetchedAt, message: status === "partial" ? PARTIAL_MESSAGE : null };
     } catch {
       return undefined;
     }
@@ -349,11 +311,9 @@ export class ModelCatalogService {
   #writeDisk(key: string, catalog: ModelCatalog): void {
     try {
       // Only model ids, names and capability lists: the same sanitized catalog RPC returns.
-      writeFileSync(
-        this.#diskPath(key),
-        JSON.stringify({ ...catalog, status: "ready", message: null }),
-        { mode: 0o600 },
-      );
+      writeFileSync(this.#diskPath(key), JSON.stringify({ ...catalog, message: null }), {
+        mode: 0o600,
+      });
     } catch {
       // A cache that cannot be written must not turn a successful discovery into a failure.
     }

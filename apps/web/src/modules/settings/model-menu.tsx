@@ -21,9 +21,13 @@ export function useModelMenu(input: ModelCatalogInput, known?: KnownModelCatalog
       ? "Disconnected. Reconnect to load models."
       : undefined;
   const catalogStatus = inventory.catalog?.status;
+  const partial = catalogStatus === "partial";
+  const hasInventory = all.length > 0;
+  const refreshable =
+    !known && !unavailable && hasInventory && (catalogStatus === "ready" || partial);
   const catalogRetry =
     !inventory.disconnected &&
-    (catalogStatus === "error" || catalogStatus === "stale" || catalogStatus === "partial")
+    (catalogStatus === "error" || catalogStatus === "stale" || (partial && !hasInventory))
       ? inventory.refresh
       : undefined;
   return {
@@ -32,15 +36,17 @@ export function useModelMenu(input: ModelCatalogInput, known?: KnownModelCatalog
     models,
     preferences,
     favorite,
-    pickerLoading:
-      !unavailable && (!preferences.loaded || inventory.loading || inventory.refreshing),
+    pickerLoading: !unavailable && (!preferences.loaded || inventory.loading),
+    partial: !unavailable && partial && !hasInventory,
+    refreshInventory: refreshable ? inventory.refresh : undefined,
+    refreshHint: partial ? (inventory.catalog?.message ?? undefined) : undefined,
     pickerStatus:
       unavailable ??
       (inventory.catalog?.status === "error" ||
       inventory.catalog?.status === "unsupported" ||
       inventory.catalog?.status === "stale" ||
-      inventory.catalog?.status === "partial"
-        ? (inventory.catalog.message ?? undefined)
+      (partial && !hasInventory)
+        ? (inventory.catalog?.message ?? undefined)
         : undefined),
     pickerRetry: preferences.failure ? preferences.retry : catalogRetry,
   };

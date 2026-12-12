@@ -1,6 +1,7 @@
 /* oxlint-disable no-await-in-loop -- native startup snapshots must be read serially until stable or timed out */
 import type { ChatModel } from "@corral/protocol/chat";
 import type { AgentKind } from "@corral/protocol/config";
+import { modelKey } from "@corral/protocol/models";
 import { z } from "zod";
 import { join } from "node:path";
 import { AcpDriver } from "../chat/acp-driver.ts";
@@ -147,7 +148,8 @@ export async function readNativeCatalog(
   try {
     const address = await pool.acquire("metadata", launch);
     let previous: string | undefined;
-    let latest: ChatModel[] = [];
+    const observed = new Map<string, ChatModel>();
+    const partial = () => ({ models: [...observed.values()], partial: true });
     for (;;) {
       try {
         const url = new URL("/api/model", address.url);
@@ -173,17 +175,17 @@ export async function readNativeCatalog(
             return model;
           });
         const fingerprint = JSON.stringify(models);
-        latest = models.length > 0 ? models : latest;
+        for (const model of models) observed.set(modelKey(model), model);
         // Two equal snapshots are not proof that asynchronous plugins have finished: nothing in
         // the API reports plugin settlement, so the list stays partial. A model or level missing
         // from it is therefore not evidence of removal.
-        if (models.length > 0 && fingerprint === previous) return { models, partial: true };
+        if (models.length > 0 && fingerprint === previous) return partial();
         previous = fingerprint;
       } catch (error) {
-        if (latest.length === 0) throw error;
-        return { models: latest, partial: true };
+        if (observed.size === 0) throw error;
+        return partial();
       }
-      if (Date.now() + 250 >= deadline) return { models: latest, partial: true };
+      if (Date.now() + 250 >= deadline) return partial();
       // Poll a changing startup snapshot to a bounded deadline; equality is the observable signal.
       await delay(250);
     }

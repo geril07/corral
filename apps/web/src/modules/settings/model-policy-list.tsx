@@ -106,6 +106,7 @@ export function ModelPolicyList({
   loaded,
   status,
   configuredDefault,
+  failed,
   refreshing,
   refresh,
   policy,
@@ -118,6 +119,7 @@ export function ModelPolicyList({
   loaded: boolean;
   status: string;
   configuredDefault?: ChatModel | undefined;
+  failed: boolean;
   refreshing: boolean;
   refresh: () => void;
 }) {
@@ -184,7 +186,7 @@ export function ModelPolicyList({
           </ComboboxContent>
         </Combobox>
         <Button size="sm" variant="ghost" disabled={refreshing} onClick={refresh}>
-          Refresh
+          {failed ? "Retry" : "Refresh"}
         </Button>
       </div>
       {status && (
@@ -214,7 +216,7 @@ export function ModelPolicyList({
         >
           {!loaded ? (
             <p className="p-3 text-xs text-muted-foreground">Loading is not an empty catalog.</p>
-          ) : rows.length === 0 ? (
+          ) : failed && catalog.length === 0 ? null : rows.length === 0 ? (
             <div className="p-3 text-xs text-muted-foreground">
               {query ? (
                 <>

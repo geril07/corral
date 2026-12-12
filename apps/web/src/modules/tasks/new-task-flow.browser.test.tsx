@@ -362,14 +362,183 @@ test("the rail, arrows and 1-9 only browse the catalog; the draft changes on a m
   expect(label().element().textContent).toContain("Claude");
 });
 
-test("a candidate's thinking option commits its model and level in one action", async () => {
-  const { client, project } = await appWithProject(newClient());
+type Catalog = ReturnType<typeof newClient>["connection"]["api"]["models"]["catalog"];
+function withCatalog(
+  intercept: (input: Parameters<Catalog>[0], catalog: Catalog) => ReturnType<Catalog>,
+) {
+  const real = newClient();
+  const catalog = real.connection.api.models.catalog.bind(real.connection.api.models);
+  const api = new Proxy(real.connection.api, {
+    get(target, property, receiver) {
+      if (property !== "models") return Reflect.get(target, property, receiver);
+      const models = Reflect.get(target, property, receiver) as object;
+      return new Proxy(models, {
+        get(modelTarget, modelProperty, modelReceiver) {
+          if (modelProperty !== "catalog") {
+            return Reflect.get(modelTarget, modelProperty, modelReceiver);
+          }
+          return (input: Parameters<typeof catalog>[0]) => intercept(input, catalog);
+        },
+      });
+    },
+  });
+  return { ...real, connection: { ...real.connection, api } };
+}
+
+test("warm rail visits and reopening keep the inventory and options while RPCs are blocked", async () => {
+  const gate = Promise.withResolvers<void>();
+  const manual = Promise.withResolvers<void>();
+  const reads: string[] = [];
+  const client = withCatalog(async (input, catalog) => {
+    const kind = input.scope.kind;
+    if (kind !== "pi" && kind !== "opencode") return catalog(input);
+    const warm = reads.includes(kind);
+    reads.push(input.refresh ? `${kind}:refresh` : kind);
+    if (input.refresh) await manual.promise;
+    else if (warm) await gate.promise;
+    const partial = kind === "opencode";
+    return {
+      status: partial ? "partial" : "ready",
+      fetchedAt: 1,
+      message: partial ? "Incomplete startup snapshot." : null,
+      models: Array.from({ length: 40 }, (_, index) => ({
+        id: `${kind}-${index}`,
+        provider: "stub",
+        name: `${kind} model ${index}`,
+        ...(partial ? { variants: [`variant-${index}`] } : { reasoningLevels: [`level-${index}`] }),
+      })),
+    };
+  });
+  await writeConfig({ tasks: { agent: "pi", view: "chat" } });
+  const { project } = await appWithProject(client);
+  await openDraft(project.name);
+  await picker(/^Agent /).click();
+  const dialog = page.getByRole("dialog", { name: "Agent and model" });
+  const rail = (name: string) => dialog.getByRole("radio", { name, exact: true });
+  const option = (name: string) => dialog.getByRole("button", { name, exact: true });
+  const list = () => dialog.getByRole("listbox", { name: "Models" }).element();
+  const search = dialog.getByRole("combobox", { name: "Search models" });
+  const refresh = option("Refresh");
+  await expect.element(option("level-0")).toBeVisible();
+  await rail("opencode").click();
+  await expect.element(option("variant-0")).toBeVisible();
+  const flashes: string[] = [];
+  const observer = new MutationObserver(() => {
+    const body = document.querySelector(".model-picker-body");
+    if (!body) return;
+    const text = body.textContent ?? "";
+    if (
+      /Loading models|not confirmed|not been confirmed|unavailable|Incomplete startup|Refresh/.test(
+        text,
+      ) ||
+      !body.querySelector(".model-picker-level") ||
+      !body.querySelector('[role="option"]')
+    )
+      flashes.push(text);
+  });
+  // Tooltips render in a body portal; only the dialog's own columns are under test.
+  observer.observe(dialog.element(), { subtree: true, childList: true, characterData: true });
+  try {
+    await search.fill("model");
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(option("variant-1")).toBeVisible();
+    list().scrollTop = 140;
+    list().dispatchEvent(new Event("scroll"));
+    await userEvent.keyboard("{Tab}");
+    await expect.element(refresh).toHaveFocus();
+    const height = list().clientHeight;
+    const top = list().scrollTop;
+    expect(top).toBeGreaterThan(0);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(refresh).toHaveAttribute("aria-busy", "true");
+    await userEvent.keyboard("{Enter}");
+    expect(list().clientHeight).toBe(height);
+    expect(list().scrollTop).toBe(top);
+    expect(search.element()).toHaveValue("model");
+    expect(option("variant-1").element()).toBeVisible();
+    expect(refresh.element()).toHaveFocus();
+    manual.resolve();
+    await expect.element(refresh).not.toHaveAttribute("aria-busy");
+    expect(list().clientHeight).toBe(height);
+    expect(list().scrollTop).toBe(top);
+    expect(option("variant-1").element()).toBeVisible();
+    await rail("pi").click();
+    expect(option("level-0").element()).toBeVisible();
+    await rail("opencode").click();
+    expect(option("variant-0").element()).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await picker(/^Agent /).click();
+    expect(option("level-0").element()).toBeVisible();
+    expect(list().textContent).toContain("pi model");
+    expect(reads).toEqual(["pi", "opencode", "opencode:refresh", "pi", "opencode"]);
+    expect(flashes).toEqual([]);
+  } finally {
+    observer.disconnect();
+    manual.resolve();
+    gate.resolve();
+  }
+});
+
+test("a failed check locks the saved rows through Retry and releases them on success", async () => {
+  const failed = Promise.withResolvers<void>();
+  const recovered = Promise.withResolvers<void>();
+  const calls: boolean[] = [];
+  const gated = withCatalog(async (input, catalog) => {
+    if (input.scope.kind !== "pi") return catalog(input);
+    calls.push(!!input.refresh);
+    const saved = await catalog({ ...input, refresh: false, interim: false });
+    if (calls.length === 1) return { ...saved, checking: true };
+    if (calls.length === 2) await failed.promise;
+    if (calls.length <= 3)
+      return { ...saved, status: "stale", message: "Refresh failed.", checking: !!input.interim };
+    await recovered.promise;
+    return saved;
+  });
+  const { project } = await appWithProject(gated);
+  await openDraft(project.name);
+  await picker(/^Agent /).click();
+  const dialog = page.getByRole("dialog", { name: "Agent and model" });
+  await dialog.getByRole("radio", { name: "pi", exact: true }).click();
+  const search = dialog.getByRole("combobox", { name: "Search models" });
+  await search.fill("Stub Two");
+  const row = dialog.getByRole("option", { name: /Stub Two/ });
+  await expect.element(row).toBeVisible();
+  failed.resolve();
+  const retry = dialog.getByRole("button", { name: "Retry" });
+  await expect.element(retry).toBeEnabled();
+  await expect.element(row).toHaveAttribute("aria-disabled", "true");
+  await retry.click();
+  await expect.element(retry).toBeDisabled();
+  await expect.element(search).toHaveValue("Stub Two");
+  await expect.element(search).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(row).toHaveAttribute("aria-disabled", "true");
+  recovered.resolve();
+  await expect.element(retry).not.toBeInTheDocument();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(calls).toEqual([false, false, true, false]);
+});
+
+test("a candidate's thinking option launches its model and level while the saved list updates", async () => {
+  const final = Promise.withResolvers<Awaited<ReturnType<Catalog>>>();
+  const gated = withCatalog(async (input, catalog) => {
+    if (input.scope.kind !== "pi") return catalog(input);
+    if (!input.interim) return final.promise;
+    return { ...(await catalog(input)), checking: true };
+  });
+  const { client, project } = await appWithProject(gated);
   await openDraft(project.name);
   await picker(/^Agent /).click();
   const dialog = page.getByRole("dialog", { name: "Agent and model" });
   await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
   const candidate = dialog.getByRole("option", { name: /Stub Two/ });
   await expect.element(candidate).toBeVisible();
+  await expect
+    .element(dialog.getByRole("button", { name: "Refresh" }))
+    .toHaveAttribute("aria-busy", "true");
+  expect(dialog.element()).not.toHaveTextContent("Loading models…");
   await candidate.hover();
   const high = dialog.getByRole("button", { name: /^high/ });
   await expect.element(high).toBeVisible();
@@ -396,6 +565,7 @@ test("a candidate's thinking option commits its model and level in one action", 
     .getSnapshot()
     .sessions.find((candidate) => candidate.id === task.primarySessionId);
   expect(session?.launch).toMatchObject({ model: "stub/stub-2" });
+  final.resolve({ models: [], status: "ready", fetchedAt: 2, message: null });
 });
 
 test("a pinned profile's catalog row is shown once and marked Default", async () => {
@@ -443,32 +613,19 @@ test("a pinned profile with no catalog row offers it without a Native defaults r
 });
 
 test("a pinned profile with a ready-but-empty catalog offers no Native defaults row", async () => {
-  const real = newClient();
-  const catalog = real.connection.api.models.catalog.bind(real.connection.api.models);
-  const api = new Proxy(real.connection.api, {
-    get(target, property, receiver) {
-      if (property !== "models") return Reflect.get(target, property, receiver);
-      const models = Reflect.get(target, property, receiver) as object;
-      return new Proxy(models, {
-        get(modelTarget, modelProperty, modelReceiver) {
-          if (modelProperty !== "catalog") {
-            return Reflect.get(modelTarget, modelProperty, modelReceiver);
-          }
-          return async (input: Parameters<typeof catalog>[0]) =>
-            input.scope.profileId === "pi-work"
-              ? { models: [], status: "ready" as const, fetchedAt: null, message: null }
-              : catalog(input);
-        },
-      });
-    },
-  });
-  const client = { ...real, connection: { ...real.connection, api } };
+  const client = withCatalog((input, catalog) =>
+    input.scope.profileId === "pi-work"
+      ? Promise.resolve({ models: [], status: "ready", fetchedAt: null, message: null })
+      : catalog(input),
+  );
   await writeConfig({
     profiles: { "pi-work": { name: "pi work", agent: "pi", model: "stub-1" } },
   });
   const { project } = await appWithProject(client);
   await vi.waitFor(() =>
-    expect(real.config.getSnapshot().profiles.find((each) => each.id === "pi-work")).toBeDefined(),
+    expect(
+      client.config.getSnapshot().profiles.find((each) => each.id === "pi-work"),
+    ).toBeDefined(),
   );
   await openDraft(project.name);
   await picker(/^Agent /).click();

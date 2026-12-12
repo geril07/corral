@@ -363,7 +363,6 @@ export function startServer(options: {
     config,
     secrets,
     home,
-    modelCatalog,
     pendingFirstTurns: new SqlitePendingFirstTurnStore(database),
     // Defined below, once there is a TaskService to notify; called only after startup.
     taskEvents: {

@@ -251,14 +251,23 @@ test("partial OpenCode refreshes retain useful models and saved rules, while gro
     scope: { kind: "opencode" as const, profileId: null },
     context: { projectId: project.id },
   };
-  const full = await api.models.catalog(input);
   await mkdir(agents.openCodeState, { recursive: true });
+  await writeFile(join(agents.openCodeState, "catalog-mode"), "omits-after:1");
+  const full = await api.models.catalog(input);
+  expect(full.models.map((model) => model.id)).toContain("other-model");
   await writeFile(join(agents.openCodeState, "catalog-mode"), "partial-error");
-  const partial = await api.models.catalog({ ...input, refresh: true });
+  await server.restart();
+  const resumed = await server.rpc();
+  expect(await resumed.models.catalog({ ...input, interim: true })).toMatchObject({
+    checking: true,
+    status: "partial",
+    models: full.models,
+  });
+  const partial = await resumed.models.catalog(input);
   expect(partial.status).toBe("partial");
   expect(partial.models).toEqual(full.models);
   await writeFile(join(agents.openCodeState, "catalog-mode"), "growing");
-  const growing = await api.models.catalog({ ...input, refresh: true });
+  const growing = await resumed.models.catalog({ ...input, refresh: true });
   expect(growing.status).toBe("partial");
   expect(growing.models).toEqual(full.models);
 });

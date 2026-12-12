@@ -1,6 +1,6 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { Toolbar } from "@base-ui/react/toolbar";
-import { CheckIcon, ChevronRightIcon, SearchIcon } from "lucide-react";
+import { CheckIcon, ChevronRightIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { useEnterGuard } from "../hooks/use-enter-guard.ts";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import type { AgentKind } from "@corral/protocol/rpc";
@@ -48,6 +48,19 @@ type PickerRow =
 
 const NO_LEVELS: readonly string[] = [];
 const SKELETON_ROWS = [0, 1, 2];
+
+function ColdCatalogStatus() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 180);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return visible ? (
+    <div className="model-picker-list-status" role="status">
+      Loading models…
+    </div>
+  ) : null;
+}
 
 function Name({ name, className }: { name: string; className?: string | undefined }) {
   const { observe, clipped } = useTruncatedText(name);
@@ -104,6 +117,10 @@ export interface ModelPickerProps {
   levelsPending?: boolean | undefined;
   /** The catalog or shared preferences are still loading; the body is busy. */
   loading?: boolean | undefined;
+  checking?: boolean;
+  onRefresh?: (() => void) | undefined;
+  refreshHint?: string | undefined;
+  partial?: boolean;
   /** A catalog failure or unsupported discovery, shown in the model list. */
   modelStatus?: string | undefined;
   /** Reloads the thing `modelStatus` reports, in place; the list, choice and dialog stay. */
@@ -207,6 +224,10 @@ function PickerContent({
   onHighlightModel,
   levelsPending,
   loading,
+  checking,
+  onRefresh,
+  refreshHint,
+  partial,
   modelStatus,
   onRetryStatus,
   onRetryModels,
@@ -296,9 +317,12 @@ function PickerContent({
   });
   const active = visible.findIndex((model) => model.key === highlight);
   const selected =
-    visible[active] ??
-    visible.find((model) => model.current) ??
-    visible.find((model) => !model.disabled);
+    highlight !== null
+      ? visible[active]
+      : (visible.find((model) => model.current) ?? visible.find((model) => !model.disabled));
+  // Pin the first search match across reorders, but let the live driver's current model
+  // follow a confirmed switch until the user moves the highlight.
+  if (!loading && selected && !selected.current && highlight === null) setHighlight(selected.key);
   const selectedLevels = selected?.current ? levels : (selected?.levels ?? NO_LEVELS);
   const pendingLevels = !!levelsPending && !!selected?.current;
   const canChangeLevel = !!selected?.current;
@@ -324,10 +348,7 @@ function PickerContent({
   // next to its own sentence instead of looking like "no models" or waiting forever.
   const noModels = query.trim() === "" ? "No models found." : "No models match your search.";
   const listStatus =
-    error ??
-    (loading && visible.length === 0
-      ? "Loading models…"
-      : (modelStatus ?? (!loading && visible.length === 0 ? noModels : undefined)));
+    error ?? (loading ? undefined : (modelStatus ?? (visible.length === 0 ? noModels : undefined)));
   // The same sentence in the list status and the reasons column reads as two problems; the list
   // status already carries it when both name the same failure.
   const levelStatus = reasoningStatus === modelStatus ? undefined : reasoningStatus;
@@ -499,7 +520,7 @@ function PickerContent({
                   }
                 }
                 if (event.key === "Enter") {
-                  const model = visible[active] ?? visible.find((item) => !item.disabled);
+                  const model = selected;
                   if (model && !model.disabled && !busy) {
                     event.preventDefault();
                     onModel(model.key);
@@ -507,7 +528,28 @@ function PickerContent({
                 }
               }}
             />
+            <div className="size-6 shrink-0">
+              {onRefresh && (
+                <Hint content={refreshHint ?? "Refresh"}>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label="Refresh"
+                    aria-busy={checking || undefined}
+                    focusableWhenDisabled
+                    disabled={checking || busy}
+                    onClick={onRefresh}
+                  >
+                    <RefreshCwIcon
+                      aria-hidden="true"
+                      className={checking ? "model-picker-refreshing" : undefined}
+                    />
+                  </Button>
+                </Hint>
+              )}
+            </div>
           </div>
+          {loading && !models.length && !error && <ColdCatalogStatus key={instance} />}
           <LegendList
             ref={modelList}
             data={rows}
@@ -627,10 +669,15 @@ function PickerContent({
               )
             }
           />
+          {modelStatus && query.trim() && !visible.length && models.length > 0 && (
+            <div role="status" className="model-picker-list-status">
+              {noModels}
+            </div>
+          )}
           {listStatus !== undefined && (
             <div
               className="model-picker-list-status"
-              data-error={!!error || (!!modelStatus && visible.length > 0) || undefined}
+              data-error={!!error || (!!modelStatus && !partial && visible.length > 0) || undefined}
               role={error ? "alert" : "status"}
             >
               <span className="min-w-0">{listStatus}</span>
@@ -641,6 +688,7 @@ function PickerContent({
                   <Button
                     size="sm"
                     variant="outline"
+                    disabled={checking}
                     onClick={(event) => {
                       // The Retry row may disappear while loading; keep the keyboard in this picker.
                       if (document.activeElement === event.currentTarget)
@@ -650,7 +698,7 @@ function PickerContent({
                       (onRetryModels ?? onRetryStatus)?.();
                     }}
                   >
-                    Retry
+                    {partial ? "Refresh" : "Retry"}
                   </Button>
                 )}
             </div>
@@ -673,7 +721,7 @@ function PickerContent({
             <div className="model-picker-thinking-head">
               <span className="model-picker-thinking-title">{levelTitle}</span>
             </div>
-            {pendingLevels ? (
+            {loading ? null : pendingLevels ? (
               <div className="model-picker-level-skeletons" aria-hidden="true">
                 {SKELETON_ROWS.map((row) => (
                   <div key={row} className="model-picker-level-skeleton" />

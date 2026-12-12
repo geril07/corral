@@ -142,14 +142,19 @@ export const ModelContext = z.object({
   taskId: z.string().min(1).optional(),
 });
 export type ModelContext = z.infer<typeof ModelContext>;
+export const CATALOG_PROGRESS = "models.progress.v1";
 export const ModelCatalogInput = z.object({
   scope: ModelScope,
   context: ModelContext,
   expectedProfileRevision: z.string().optional(),
   refresh: z.boolean().optional(),
+  /** Opt into a saved snapshot followed by an ordinary catalog read for the outcome. */
+  interim: z.boolean().optional(),
 });
 export type ModelCatalogInput = z.infer<typeof ModelCatalogInput>;
 export const ModelCatalog = z.object({
+  /** A check is under way. Only ready and partial rows can be chosen, even while retrying. */
+  checking: z.boolean().optional(),
   models: z.array(ChatModel),
   status: z.enum(["ready", "partial", "stale", "error", "unsupported"]),
   fetchedAt: z.number().nullable(),
