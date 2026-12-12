@@ -93,9 +93,9 @@ export async function readNativeCatalog(
     try {
       driver.start();
       await driver.whenReady();
-      const models = await driver.modelCatalog();
+      const catalog = await driver.modelCatalog();
       await driver.discardSession();
-      return { models, partial: false };
+      return catalog;
     } finally {
       await stop();
       active.delete(stop);

@@ -327,7 +327,9 @@ export function AgentLaunchPicker({
         : undefined;
     return {
       ...browseSelection,
-      model: "",
+      // pi and Claude name the model on their launch flag, so the draft must carry it as well as
+      // the expected ref; session-config agents keep the raw field empty and apply the ref live.
+      model: catalogLaunchModel(browseSelection, model) ?? "",
       expectedModel: { provider: model.provider, id: model.id },
       thinking: rememberedVariant ?? rememberedLevel,
     };

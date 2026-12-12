@@ -485,18 +485,21 @@ export class TurnQueue {
     void this.#serialize(control.sessionId, control.driver, async () => {
       await this.#recoverIdle(control);
       if (
-        !control.resumed &&
         control.expectedModel !== undefined &&
         control.selection === null &&
         !sameModelRef(control.driver.state.model, control.expectedModel)
       ) {
         // An ACP session applies its model through `session/set_config_option`, so a launch that
         // named one is a real selection to apply before the first prompt rather than a mismatch
-        // to refuse. Other agents name the model on their launch flag.
+        // to refuse. A resume re-applies it too, so a stop before the first prompt cannot fall
+        // back to the native default. Other agents name the model on their launch flag.
         if (control.scope.kind === "antigravity" || control.scope.kind === "acp") {
           control.selection = { model: control.expectedModel, level: null };
           this.#choices.setSelection(sessionId, control.selection);
           this.#publish(control);
+        } else if (control.resumed) {
+          // A resumed native launch keeps its own conversation; only the ACP session-config
+          // path has a live model write to apply here.
         } else {
           control.initialPending = false;
           control.selection = { model: control.expectedModel, level: null };
