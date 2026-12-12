@@ -545,6 +545,7 @@ test("a first launch that fails before dispatch keeps the file and offers Retry 
       .element()
       .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
     const menu = page.getByRole("menu", { name: /Session actions for pi/ });
+    await expect.element(menu.getByRole("menuitem", { name: /^Rename/ })).toBeVisible();
     await expect
       .element(menu.getByRole("menuitem", { name: /Restart pi/ }))
       .not.toBeInTheDocument();
@@ -561,9 +562,7 @@ test("a first launch that fails before dispatch keeps the file and offers Retry 
     await expect
       .element(page.getByRole("log", { name: "Chat transcript" }))
       .toMatchTextContent("notes.txt");
-    await vi.waitFor(() =>
-      expect(document.activeElement?.closest("#task-main-pane")).not.toBeNull(),
-    );
+    await expect.element(page.getByRole("textbox", { name: "Message", exact: true })).toHaveFocus();
     await expect
       .element(page.getByRole("button", { name: "Retry first message" }))
       .not.toBeInTheDocument();
@@ -629,9 +628,7 @@ test("a kept first turn can retry on a switched target", async () => {
       },
       { timeout: 10_000 },
     );
-    await vi.waitFor(() =>
-      expect(document.activeElement?.closest("#task-main-pane")).not.toBeNull(),
-    );
+    await expect.element(page.getByRole("textbox", { name: "Message", exact: true })).toHaveFocus();
   } finally {
     await writeConfig(null);
   }

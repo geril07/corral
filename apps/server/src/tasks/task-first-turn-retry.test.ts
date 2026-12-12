@@ -341,6 +341,19 @@ test("restart, reload and composer send cannot bypass a kept first turn", async 
   await expect(
     api.chat.send({ sessionId: failed!.id, text: "Send instead", mode: "prompt" }),
   ).rejects.toMatchObject({ code: "CHAT_UNAVAILABLE" });
+  await expect(
+    api.chat.switchProvider({
+      sessionId: failed!.id,
+      target: {
+        kind: "claude",
+        profileId: null,
+        profileRevision: null,
+        model: null,
+        level: null,
+      },
+      text: "Switch instead",
+    }),
+  ).rejects.toMatchObject({ code: "CHAT_UNAVAILABLE" });
   const [stillPending] = await sessionsOfTask(api, task.id);
   expect(stillPending?.pendingFirstTurn).toMatchObject({ attachmentIds: [ref] });
   expect(
