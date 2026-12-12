@@ -9,7 +9,8 @@ export { visibleUserText } from "./chat-items.tsx";
 export { ComposerAttachmentChip } from "./chat-attachments.tsx";
 export { TerminalChatView } from "./terminal-chat-view.tsx";
 export { terminalRecovery } from "./terminal-chat-recovery.ts";
-export { ChatView, type ChatSend, type ChatViewProps } from "./chat-view.tsx";
+export type { ChatSend } from "./chat-composer.tsx";
+export { ChatView, type ChatViewProps } from "./chat-view.tsx";
 export {
   chatTranscriptStore,
   reconcileTranscriptMemory,

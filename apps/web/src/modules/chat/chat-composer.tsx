@@ -1,0 +1,673 @@
+import { ConfirmedModel } from "./confirmed-model.tsx";
+import type { ChatStoreSnapshot } from "@corral/client/chat-state";
+import { describeError } from "@corral/client/rpc-errors";
+import { type ChatAttachmentRef, type ChatSwitchTarget } from "@corral/protocol/chat";
+import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
+import type { AgentKind, ChatSendMode } from "@corral/protocol/rpc";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type MouseEvent,
+  type SetStateAction,
+  type ReactNode,
+  type Ref,
+} from "react";
+import {
+  AgentIcon,
+  Button,
+  ComposerSurface,
+  ComposerToolbar,
+  Icon,
+  IconButton,
+  Input,
+  ModelPickerButton,
+  useTruncatedText,
+} from "../../common/ui/index.ts";
+import { draftLeftAfterSend } from "./chat-draft.ts";
+import { ComposerAttachmentChip, type ChatAttachmentApi } from "./chat-attachments.tsx";
+import { variantChoiceKey, variantChoiceLabel } from "../../common/chat-variants.ts";
+import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
+import { stagedSwitchOf } from "./chat-choice-dialog.tsx";
+import { ChatContextMeter } from "./chat-context.tsx";
+import { ChatNotices, useChatSubmission } from "./chat-notices.tsx";
+import { ChatPrompt } from "./chat-prompt.tsx";
+import { ChatQueueHints, chatQueueEntries } from "./chat-queue-hints.tsx";
+/** How the composer turns its text into a `chat.send` while a turn runs. */
+export type ChatSend = (
+  text: string,
+  mode: ChatSendMode,
+  submitted: string,
+  attachmentIds?: string[],
+) => Promise<void>;
+
+/** A file upload in flight: the local preview is usable before its server ref exists. */
+interface PendingAttachment {
+  readonly ref: ChatAttachmentRef;
+  readonly previewUrl: string | undefined;
+}
+
+function describeTurn(...parts: Array<string | undefined>): string {
+  return parts.filter((part): part is string => part !== undefined && part !== "").join(" · ");
+}
+
+export interface ChatComposerProps {
+  stopped?: { notice?: ReactNode } | undefined;
+  /** Workspace-owned per-session text survives replacing the chat with another view. */
+  draft: string;
+  onDraftChange: Dispatch<SetStateAction<string>>;
+  /** The session's kind; the model picker and transcript rows use it. */
+  agent: AgentKind;
+  /**
+   * The matched driver's `followUp` declaration. `undefined` until the capabilities answer, or
+   * when this build has no record for the agent, keeps today's offer instead of stripping it.
+   */
+  followUp: boolean | undefined;
+  /** This agent's model control is a named variant instead of a thinking level. */
+  variants?: boolean | undefined;
+  canChooseAgent: boolean;
+  modelPickerAnchor?: Ref<HTMLButtonElement> | undefined;
+  reasoningPickerAnchor?: Ref<HTMLButtonElement> | undefined;
+  onSend: ChatSend;
+  /**
+   * Removes one queued message that has not started, returning its text for the composer, or
+   * `null` when it had already left the queue. Absent only in harnesses that do not exercise it.
+   */
+  onCancelQueued?: ((id: string) => Promise<string | null>) | undefined;
+  /** Shared by the button, prefix and palette; true while the abort RPC is pending. */
+  aborting: boolean;
+  onAbort: () => Promise<void>;
+  /** Opens the model chooser; the workspace owns the dialog so the palette can open it too. */
+  onChangeModel: () => void;
+  /** Opens the reasoning-level chooser, likewise. */
+  onChangeReasoning: () => void;
+  /** Provider switch staged for the next message in this composer, if any. */
+  stagedSwitch?: StagedProviderSwitch | null | undefined;
+  /** Configured names for a server-restored staged target. */
+  stagedProfiles?: readonly LaunchProfile[] | undefined;
+  stagedAcpAgents?: Readonly<Record<string, AcpAgentDefinition>> | undefined;
+  /** Cancels the staged provider switch and reverts to the current provider. */
+  onCancelStagedSwitch?: (() => void) | undefined;
+  /** Explicitly retries an undelivered provider-switch row with its captured payload. */
+  onRetryQueuedSwitch?: ((id: string) => Promise<void>) | undefined;
+  /** Executes a staged provider switch when the user submits their next message. */
+  onSwitchProvider?:
+    | ((
+        target: ChatSwitchTarget,
+        text: string,
+        mode?: ChatSendMode,
+        attachmentIds?: string[],
+      ) => Promise<void>)
+    | undefined;
+  attachments?: ChatAttachmentApi | undefined;
+}
+
+export function useComposerState(attachmentApi: ChatAttachmentApi | undefined) {
+  const { submission, failure, setFailure } = useChatSubmission();
+  // The bar's labels come from the live state, so a selection change cannot leave a stale promise.
+  // It records the selection it was opened for; a different one hides it during render rather than
+  // synchronising state from an effect.
+  const [steerChoice, setSteerChoice] = useState<string | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [uploading, setUploading] = useState(0);
+  /** Every live composer preview URL, so an unmount revokes the ones never sent or removed. */
+  const previewUrls = useRef(new Set<string>());
+  useEffect(
+    () => () => {
+      for (const url of previewUrls.current) URL.revokeObjectURL(url);
+      previewUrls.current.clear();
+    },
+    [],
+  );
+  const addFiles = useCallback(
+    async (files: Iterable<File>) => {
+      if (attachmentApi === undefined) return;
+      const list = [...files].filter((file) => file.size > 0);
+      if (list.length === 0) return;
+      setFailure(undefined);
+      setUploading((count) => count + list.length);
+      await Promise.all(
+        list.map(async (file) => {
+          const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+          try {
+            const ref = await attachmentApi.upload(file);
+            if (previewUrl !== undefined) previewUrls.current.add(previewUrl);
+            setPendingAttachments((current) => [...current, { ref, previewUrl }]);
+          } catch (error) {
+            if (previewUrl !== undefined) URL.revokeObjectURL(previewUrl);
+            setFailure(describeError(error));
+          } finally {
+            setUploading((count) => Math.max(0, count - 1));
+          }
+        }),
+      );
+    },
+    [attachmentApi, setFailure],
+  );
+
+  const removePendingAttachment = useCallback((index: number) => {
+    setPendingAttachments((current) => {
+      const removed = current[index];
+      if (removed?.previewUrl !== undefined) {
+        URL.revokeObjectURL(removed.previewUrl);
+        previewUrls.current.delete(removed.previewUrl);
+      }
+      return current.filter((_, candidate) => candidate !== index);
+    });
+  }, []);
+
+  const clearPendingAttachments = useCallback(() => {
+    setPendingAttachments((current) => {
+      for (const entry of current) {
+        if (entry.previewUrl === undefined) continue;
+        URL.revokeObjectURL(entry.previewUrl);
+        previewUrls.current.delete(entry.previewUrl);
+      }
+      return [];
+    });
+  }, []);
+  return {
+    submission,
+    failure,
+    setFailure,
+    steerChoice,
+    setSteerChoice,
+    pendingAttachments,
+    uploading,
+    addFiles,
+    removePendingAttachment,
+    clearPendingAttachments,
+  };
+}
+
+export function ChatComposer({
+  state,
+  snapshot,
+  composerRef,
+  focusComposer,
+  draft,
+  onDraftChange: setDraft,
+  agent,
+  followUp,
+  stopped,
+  variants = false,
+  canChooseAgent,
+  modelPickerAnchor,
+  reasoningPickerAnchor,
+  onSend,
+  onCancelQueued,
+  aborting,
+  onAbort,
+  onChangeModel,
+  onChangeReasoning,
+  stagedSwitch = null,
+  stagedProfiles,
+  stagedAcpAgents,
+  onCancelStagedSwitch,
+  onRetryQueuedSwitch,
+  onSwitchProvider,
+  attachments: attachmentApi,
+}: ChatComposerProps & {
+  state: ReturnType<typeof useComposerState>;
+  snapshot: ChatStoreSnapshot;
+  composerRef: Ref<HTMLTextAreaElement>;
+  focusComposer: () => void;
+}) {
+  const {
+    submission,
+    failure,
+    setFailure,
+    steerChoice,
+    setSteerChoice,
+    pendingAttachments,
+    uploading,
+    addFiles,
+    removePendingAttachment,
+    clearPendingAttachments,
+  } = state;
+  const sending = submission.pending;
+  // The prop is this client's optimistic copy and outranks a durable target that an earlier stage
+  // call left behind. The workspace clears it when its own stage call settles, so the server value
+  // becomes authoritative then; the per-session guard keeps an older response from clearing it.
+  const serverStaged =
+    snapshot.state.stagedSwitch == null
+      ? null
+      : stagedSwitchOf(snapshot.state.stagedSwitch, {
+          profiles: stagedProfiles,
+          acpAgents: stagedAcpAgents,
+          models: snapshot.state.models,
+        });
+  const effectiveStaged = stagedSwitch ?? serverStaged;
+  // The composer is the next turn's choice; an answer and the running turn keep the model they
+  // actually ran on, so the two are never shown as one fact.
+  const nextChoice = snapshot.state.selection ?? null;
+  const chosen = nextChoice?.model ?? snapshot.state.model;
+  const applied = snapshot.state.model;
+  const sameModel =
+    chosen !== null &&
+    applied !== null &&
+    applied.id === chosen.id &&
+    applied.provider === chosen.provider;
+  const chosenName =
+    chosen === null
+      ? undefined
+      : sameModel
+        ? applied.name
+        : (snapshot.state.models.find(
+            (model) => model.id === chosen.id && model.provider === chosen.provider,
+          )?.name ?? chosen.id);
+  // A selected level the live driver has not confirmed is not what a send would use, so it is not
+  // shown as the composer's level either; only a report for the chosen model can stand in for it.
+  const selectionIssue = snapshot.state.selectionIssue ?? null;
+  const variant = (() => {
+    if (nextChoice?.variant !== undefined) return variantChoiceKey(nextChoice.variant);
+    // An untouched selection leaves the native variant alone; the confirmed native value is what
+    // the next turn still runs with.
+    if (nextChoice === null || sameModel) return variantChoiceKey(snapshot.state.variant);
+    return undefined;
+  })();
+  const reasoning =
+    (variants
+      ? variant === undefined
+        ? undefined
+        : variantChoiceLabel(variant)
+      : selectionIssue === null
+        ? nextChoice === null
+          ? snapshot.state.reasoning
+          : (nextChoice.level ?? (sameModel ? snapshot.state.reasoning : null))
+        : sameModel
+          ? snapshot.state.reasoning
+          : null) ?? (variants ? "Variant" : "Thinking");
+  const { observe: observeReasoning, clipped: clippedReasoning } = useTruncatedText(reasoning);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const working = snapshot.state.turn === "working";
+  // OpenCode's submit control: a running turn with nothing typed (and nothing attached) offers
+  // Stop instead of Send.
+  const stopping = working && draft.trim() === "" && pendingAttachments.length === 0;
+  // A driver that does not declare follow-ups gets steer from both Enter and the chord; the chord
+  // reaches follow-up only for the drivers that do (`chat.capabilities`, protocol 10).
+  const followUpOffered = followUp !== false;
+  // A keyboard activation has the button focused; move the keyboard back before the action
+  // disables it, because Chromium drops a disabled button's focus to <body>. A pointer press
+  // never focuses the button (`onMouseDown` below), so focus stays where the user left it.
+  const keepKeyboardInComposer = (event: MouseEvent<HTMLButtonElement>) => {
+    if (document.activeElement === event.currentTarget) focusComposer();
+  };
+
+  /**
+   * A steer writes into the turn that is running, so a different pending model or level cannot be
+   * applied by it. Offer the explicit safe actions instead of silently steering on the old choice.
+   */
+  const modelDiffers =
+    working &&
+    nextChoice !== null &&
+    (nextChoice.model.id !== applied?.id || nextChoice.model.provider !== applied?.provider);
+  const levelDiffers =
+    working &&
+    nextChoice !== null &&
+    !variants &&
+    nextChoice.level !== null &&
+    nextChoice.level !== snapshot.state.reasoning;
+  const variantDiffers =
+    working &&
+    nextChoice !== null &&
+    variants &&
+    nextChoice.variant !== undefined &&
+    variantChoiceKey(nextChoice.variant) !== variantChoiceKey(snapshot.state.variant);
+  const steerDiffers = modelDiffers || levelDiffers || variantDiffers;
+  const nextLevelKey = variants
+    ? nextChoice?.variant === undefined
+      ? undefined
+      : variantChoiceKey(nextChoice.variant)
+    : (nextChoice?.level ?? undefined);
+  const runningLevelKey = variants
+    ? variantChoiceKey(snapshot.state.variant)
+    : (snapshot.state.reasoning ?? undefined);
+  const levelText = (key: string | undefined) =>
+    key === undefined ? undefined : variants ? variantChoiceLabel(key) : key;
+  const nextLevel = levelText(nextLevelKey);
+  const runningLevel = levelText(runningLevelKey);
+  const nextModel = chosenName ?? nextChoice?.model.id ?? "the selected model";
+  const runningModel = applied?.name ?? applied?.id ?? "the running model";
+  const nextTurnDescription = describeTurn(nextModel, nextLevel);
+  const runningTurnDescription = describeTurn(runningModel, runningLevel);
+  // A choice made through the picker replaces the action the bar promised; a bar that outlived the
+  // running turn has nothing left to steer either. Typing and sending clear it above.
+  const selectionSignature =
+    nextChoice === null
+      ? ""
+      : `${nextChoice.model.provider ?? ""}/${nextChoice.model.id}/${nextChoice.level ?? ""}/${variantChoiceKey(nextChoice.variant) ?? ""}`;
+  const steerChoiceOpen = working && steerChoice === selectionSignature;
+
+  /**
+   * A cancelled row's text returns only to an empty composer; writing over a draft would lose the
+   * user's newer words, so an occupied one keeps them and the cancelled text is discarded.
+   */
+  const cancelQueued = async (id: string) => {
+    if (onCancelQueued === undefined) return;
+    setFailure(undefined);
+    try {
+      const text = await onCancelQueued(id);
+      if (text === null) return;
+      setDraft((current) => (current === "" ? text : current));
+      focusComposer();
+    } catch (error) {
+      setFailure(describeError(error));
+    }
+  };
+
+  /** An undelivered switch is retried only by this explicit action, with its captured payload. */
+  const retryQueuedSwitch = async (id: string) => {
+    if (onRetryQueuedSwitch === undefined) return;
+    setFailure(undefined);
+    try {
+      await onRetryQueuedSwitch(id);
+    } catch (error) {
+      setFailure(describeError(error));
+    }
+  };
+
+  const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
+    const text = draft.trim();
+    const attachmentIds = pendingAttachments.map((attachment) => attachment.ref.id);
+    if ((text === "" && attachmentIds.length === 0) || sending || uploading > 0) return;
+    if (
+      mode === "steer" &&
+      steerDiffers &&
+      effectiveStaged === null &&
+      options.bypassSteerCheck !== true
+    ) {
+      setSteerChoice(selectionSignature);
+      return;
+    }
+    setSteerChoice(null);
+    const submitted = draft;
+    setFailure(undefined);
+    await submission.run(async () => {
+      if (effectiveStaged !== null && onSwitchProvider !== undefined) {
+        await onSwitchProvider(
+          effectiveStaged.target,
+          text,
+          working ? "follow-up" : "prompt",
+          attachmentIds,
+        );
+        onCancelStagedSwitch?.();
+      } else {
+        await onSend(text, mode, submitted, attachmentIds);
+      }
+      clearPendingAttachments();
+      // Acceptance removes only the submitted draft: text inserted before, between or after it
+      // stays. Any other in-place edit keeps the whole draft instead of losing what was written.
+      setDraft((current) => draftLeftAfterSend(current, submitted) ?? current);
+    });
+  };
+  const abort = async () => {
+    if (aborting) return;
+    setFailure(undefined);
+    try {
+      await onAbort();
+    } catch (error) {
+      setFailure(describeError(error));
+    }
+  };
+
+  const queueEntries = chatQueueEntries(snapshot);
+  const queueActionAvailable =
+    followUp === true &&
+    selectionIssue === null &&
+    !queueEntries.some((entry) =>
+      [
+        "uncertain",
+        "uncertain-idle",
+        "boundary-unknown",
+        "boundary-unverified",
+        "accepted-idle",
+      ].includes(entry.status),
+    );
+  return (
+    <>
+      <ChatNotices snapshot={snapshot} failure={failure} deliveryNotice={stopped?.notice} />
+      <ChatQueueHints
+        snapshot={snapshot}
+        queueEntries={queueEntries}
+        onCancelQueued={onCancelQueued && cancelQueued}
+        onRetryQueuedSwitch={onRetryQueuedSwitch && retryQueuedSwitch}
+        keepKeyboardInComposer={keepKeyboardInComposer}
+      />
+      {effectiveStaged !== null && (
+        <div
+          role="status"
+          aria-label="Staged provider switch"
+          className="flex items-center gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground"
+        >
+          <AgentIcon kind={effectiveStaged.target.kind} size="chrome" />
+          <span className="min-w-0 truncate">
+            Next turn:{" "}
+            <span
+              className="font-medium text-foreground"
+              title={[effectiveStaged.target.model?.provider, effectiveStaged.target.model?.id]
+                .filter(Boolean)
+                .join("/")}
+            >
+              {effectiveStaged.label}
+            </span>
+          </span>
+          {onCancelStagedSwitch !== undefined && (
+            <span className="ml-auto">
+              <IconButton
+                label="Cancel provider switch"
+                icon="close"
+                size="icon-micro"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  keepKeyboardInComposer(event);
+                  onCancelStagedSwitch();
+                }}
+              />
+            </span>
+          )}
+        </div>
+      )}
+      {steerChoiceOpen && (
+        <div
+          role="group"
+          aria-label="Steer choice"
+          className="flex flex-wrap items-center gap-2 rounded-md border border-border px-2 py-1.5 text-xs"
+        >
+          <span className="min-w-0 text-muted-foreground">
+            {applied === null ? (
+              "Running model unknown."
+            ) : (
+              <>
+                The next turn is set to {nextTurnDescription}; the running turn is on{" "}
+                {runningTurnDescription}.
+              </>
+            )}
+          </span>
+          {applied !== null && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void send("steer", { bypassSteerCheck: true })}
+            >
+              Steer on {runningTurnDescription}
+            </Button>
+          )}
+          {queueActionAvailable && (
+            <Button type="button" size="sm" variant="ghost" onClick={() => void send("follow-up")}>
+              Queue on {nextTurnDescription}
+            </Button>
+          )}
+          <span className="ml-auto">
+            <IconButton
+              label="Dismiss; keep the text"
+              icon="close"
+              size="icon-micro"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                keepKeyboardInComposer(event);
+                setSteerChoice(null);
+              }}
+            />
+          </span>
+        </div>
+      )}
+      <form
+        aria-label="Chat message"
+        className="flex flex-col gap-1.5"
+        onDragOver={(event) => {
+          if (attachmentApi !== undefined && event.dataTransfer.types.includes("Files")) {
+            event.preventDefault();
+          }
+        }}
+        onDrop={(event) => {
+          if (attachmentApi === undefined || event.dataTransfer.files.length === 0) return;
+          event.preventDefault();
+          void addFiles(event.dataTransfer.files);
+        }}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void send(working ? "steer" : "prompt");
+        }}
+      >
+        <ComposerSurface>
+          {pendingAttachments.length > 0 && (
+            <div
+              role="group"
+              aria-label="Attached files"
+              className="flex flex-wrap gap-1.5 px-2 pt-2"
+            >
+              {pendingAttachments.map((attachment, index) => (
+                <ComposerAttachmentChip
+                  key={attachment.ref.id}
+                  attachment={attachment.ref}
+                  previewUrl={attachment.previewUrl}
+                  onRemove={() => removePendingAttachment(index)}
+                />
+              ))}
+            </div>
+          )}
+          <ChatPrompt
+            composerRef={composerRef}
+            draft={draft}
+            onChange={(text) => {
+              setSteerChoice(null);
+              setDraft(text);
+            }}
+            onFiles={attachmentApi === undefined ? undefined : addFiles}
+            onEnter={(chord) => {
+              if (!working) void send("prompt");
+              else if (followUpOffered && chord) void send("follow-up");
+              else void send("steer");
+            }}
+          />
+          <ComposerToolbar busy={aborting || uploading > 0}>
+            {attachmentApi !== undefined && (
+              <>
+                <Input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onChange={(event) => {
+                    const files = event.target.files;
+                    if (files !== null && files.length > 0) void addFiles(files);
+                    event.target.value = "";
+                  }}
+                />
+                <IconButton
+                  label="Attach files"
+                  icon="attach"
+                  size="icon-sm"
+                  disabled={sending}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    keepKeyboardInComposer(event);
+                    fileInputRef.current?.click();
+                  }}
+                />
+              </>
+            )}
+            {stopped ? (
+              <ConfirmedModel snapshot={snapshot} agent={agent} variants={variants} />
+            ) : (
+              <>
+                <ModelPickerButton
+                  ref={modelPickerAnchor}
+                  kind={agent}
+                  label={chosenName ?? "Choose model"}
+                  aria-label={`Model ${chosenName ?? "none"}`}
+                  disabled={!canChooseAgent && snapshot.state.models.length === 0}
+                  onClick={onChangeModel}
+                />
+                <Button
+                  ref={reasoningPickerAnchor}
+                  variant="ghost"
+                  size="sm"
+                  aria-label={
+                    variants
+                      ? `Variant ${reasoning}`
+                      : reasoning === "Thinking"
+                        ? reasoning
+                        : `Reasoning ${reasoning}`
+                  }
+                  onClick={onChangeReasoning}
+                >
+                  <span
+                    ref={observeReasoning}
+                    className="min-w-0 truncate"
+                    title={clippedReasoning ? reasoning : undefined}
+                  >
+                    {reasoning}
+                  </span>
+                </Button>
+              </>
+            )}
+            <span className="ml-auto flex items-center gap-1">
+              {snapshot.state.context !== null && (
+                <ChatContextMeter usage={snapshot.state.context} />
+              )}
+              {/* One control with two states, as OpenCode's composer submit: a stop square
+                        while a turn runs and nothing is typed, the send arrow once there is text. */}
+              {stopping && !stopped ? (
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  aria-label={aborting ? "Stopping…" : "Stop"}
+                  disabled={aborting}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    keepKeyboardInComposer(event);
+                    void abort();
+                  }}
+                >
+                  <Icon name="stop" />
+                </Button>
+              ) : (
+                <Button
+                  type="submit"
+                  size="icon-sm"
+                  aria-label={working ? "Steer" : "Send"}
+                  disabled={
+                    (draft.trim() === "" && pendingAttachments.length === 0) ||
+                    sending ||
+                    uploading > 0
+                  }
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={keepKeyboardInComposer}
+                >
+                  <Icon name="up" />
+                </Button>
+              )}
+            </span>
+          </ComposerToolbar>
+        </ComposerSurface>
+      </form>
+    </>
+  );
+}

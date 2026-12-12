@@ -217,9 +217,7 @@ export function TaskSessionSurface({
         agent={session.kind}
         followUp={driver?.followUp}
         variants={driver?.variants ?? false}
-        modelControls={running}
-        canAbort={running}
-        deliveryNotice={stoppedNotice}
+        stopped={running ? undefined : { notice: stoppedNotice }}
         modelPickerAnchor={modelAnchor}
         reasoningPickerAnchor={reasoningAnchor}
         canChooseAgent={canChooseAgent}

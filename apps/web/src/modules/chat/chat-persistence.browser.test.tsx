@@ -123,8 +123,7 @@ test("cold open renders persisted history without calling chat.watch, and sendin
         store={store}
         agent="pi"
         followUp={true}
-        modelControls={false}
-        canAbort={false}
+        stopped={{}}
         files={NO_FILES}
         onSend={async (text) => {
           sent.push(text);
@@ -228,8 +227,7 @@ test("scrolling to the top of a multi-page transcript loads older pages via chat
         store={store}
         agent="pi"
         followUp={true}
-        modelControls={false}
-        canAbort={false}
+        stopped={{}}
         files={NO_FILES}
         onSend={async () => {}}
         onAbort={async () => {}}

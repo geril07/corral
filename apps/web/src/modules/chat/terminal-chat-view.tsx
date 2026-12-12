@@ -1,11 +1,13 @@
+import { initialChatSnapshot, type ChatStoreSnapshot } from "@corral/client/chat-state";
+import type { ChatStore } from "@corral/client/chat-store";
 import type { CorralClient } from "@corral/client/corral-client";
-import { initialChatSnapshot } from "@corral/client/chat-state";
-import type { Session } from "@corral/protocol/rpc";
+import type { AgentKind, ChatSendMode, Session } from "@corral/protocol/rpc";
 import {
   useEffect,
   useLayoutEffect,
   useRef,
   useSyncExternalStore,
+  type Dispatch,
   type ReactNode,
   type SetStateAction,
 } from "react";
@@ -13,13 +15,21 @@ import {
   Alert,
   AlertDescription,
   Button,
+  ComposerSurface,
+  ComposerToolbar,
+  Icon,
   Popover,
   PopoverButton,
   PopoverContent,
   PopoverDescription,
   toast,
 } from "../../common/ui/index.ts";
-import { ChatView } from "./chat-view.tsx";
+import { ChatContextMeter } from "./chat-context.tsx";
+import { ChatNotices, useChatSubmission } from "./chat-notices.tsx";
+import { ChatPane, useChatPane } from "./chat-pane.tsx";
+import { ChatPrompt } from "./chat-prompt.tsx";
+import { ChatTimeline, type ChatTimelineLocalRow } from "./chat-timeline.tsx";
+import { ConfirmedModel } from "./confirmed-model.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 import type { ChatFiles } from "./local-links.tsx";
 import { terminalRecovery, type TerminalRecoveryEntry } from "./terminal-chat-recovery.ts";
@@ -220,24 +230,18 @@ export function TerminalChatView({
     snapshot.state.transcriptStale !== true;
 
   return (
-    <ChatView
+    <TerminalConversation
       store={chat.store}
       memory={memory}
-      draft={draft.get(bound.key)}
+      snapshot={snapshot}
+      draft={boundDraft}
       autoFocus={autoFocus}
       onDraftChange={(update) => draft.change(bound.key, update)}
       files={files}
       agent={session.kind === "shell" ? "opencode" : session.kind}
-      followUp={false}
-      canChooseAgent={false}
-      modelControls={false}
-      variants
-      canAbort={false}
       canSend={canSend}
-      clearOnSend={false}
       deliveryNotice={deliveryNotice}
       localRows={localRows}
-      aborting={false}
       onSend={async (text, mode, submitted) => {
         let revision: number | undefined;
         const epoch = bindingEpoch.current;
@@ -254,14 +258,101 @@ export function TerminalChatView({
             draftRef.current.restoreIfUnchanged(bound.key, revision, submitted),
         });
       }}
-      onAbort={async () => undefined}
-      onRespond={async () => undefined}
-      onChangeModel={() => undefined}
-      onChangeReasoning={() => undefined}
     />
   );
 }
 
+function TerminalConversation({
+  store,
+  snapshot,
+  memory,
+  draft,
+  onDraftChange,
+  autoFocus,
+  files,
+  agent,
+  canSend,
+  deliveryNotice,
+  localRows,
+  onSend,
+}: {
+  store: ChatStore;
+  snapshot: ChatStoreSnapshot;
+  memory: ChatTranscriptStore;
+  draft: string;
+  onDraftChange: Dispatch<SetStateAction<string>>;
+  autoFocus: boolean;
+  files: ChatFiles;
+  agent: AgentKind;
+  canSend: boolean;
+  deliveryNotice: ReactNode;
+  localRows: readonly ChatTimelineLocalRow[];
+  onSend: (text: string, mode: ChatSendMode, submitted: string) => Promise<void>;
+}) {
+  const pane = useChatPane(store, snapshot, memory, autoFocus, draft, onDraftChange);
+  const { submission, failure, setFailure } = useChatSubmission();
+  const working = snapshot.state.turn === "working";
+  const disabled = !canSend || submission.pending || draft.trim() === "";
+  const send = () => {
+    if (disabled) return;
+    setFailure(undefined);
+    void submission.run(() => onSend(draft.trim(), working ? "steer" : "prompt", draft));
+  };
+  return (
+    <ChatPane
+      pane={pane}
+      files={files}
+      empty={snapshot.items.length === 0 && localRows.length === 0}
+      transcript={
+        <ChatTimeline
+          {...pane.timelineProps}
+          localRows={localRows}
+          onRespond={async () => undefined}
+          onFailure={setFailure}
+        />
+      }
+    >
+      <ChatNotices snapshot={snapshot} failure={failure} deliveryNotice={deliveryNotice} />
+      <form
+        aria-label="Chat message"
+        className="flex flex-col gap-1.5"
+        onSubmit={(event) => {
+          event.preventDefault();
+          send();
+        }}
+      >
+        <ComposerSurface>
+          <ChatPrompt
+            composerRef={pane.composerRef}
+            draft={draft}
+            onChange={onDraftChange}
+            onEnter={send}
+          />
+          <ComposerToolbar>
+            <ConfirmedModel snapshot={snapshot} agent={agent} variants />{" "}
+            <span className="ml-auto flex items-center gap-1">
+              {snapshot.state.context !== null && (
+                <ChatContextMeter usage={snapshot.state.context} />
+              )}
+              <Button
+                type="submit"
+                size="icon-sm"
+                aria-label={working ? "Steer" : "Send"}
+                disabled={disabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  if (document.activeElement === event.currentTarget) pane.focusComposer();
+                }}
+              >
+                <Icon name="up" />
+              </Button>
+            </span>
+          </ComposerToolbar>
+        </ComposerSurface>
+      </form>
+    </ChatPane>
+  );
+}
 function RecoveryList({ entries }: { entries: readonly TerminalRecoveryEntry[] }) {
   if (entries.length === 0) return null;
   return (
