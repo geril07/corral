@@ -197,7 +197,9 @@ function handle(message) {
           agentCapabilities: {
             loadSession: true,
             promptCapabilities: {},
-            sessionCapabilities: closeOnly ? { resume: {}, close: {} } : { resume: {}, delete: {} },
+            sessionCapabilities: closeOnly
+              ? { resume: {}, close: {} }
+              : { resume: {}, close: {}, load: {}, list: {} },
           },
           authMethods: [],
           agentInfo: { name: "fake-antigravity", version: "1.5.0" },
@@ -209,8 +211,22 @@ function handle(message) {
           configOptions: noConfig ? [] : configOptions(),
         });
         return;
+      case "session/list": {
+        let sessions = [];
+        try {
+          sessions = JSON.parse(process.env.FAKE_ACP_SESSIONS ?? "[]");
+        } catch {
+          sessions = [];
+        }
+        respond(message.id, { sessions });
+        return;
+      }
       case "session/load": {
         const sessionId = message.params?.sessionId ?? "acp-session-new";
+        if (process.env.FAKE_ACP_MISSING_ID === sessionId) {
+          fail(message.id, -32602, "Session not found");
+          return;
+        }
         if (replay) {
           update(sessionId, {
             sessionUpdate: "user_message_chunk",

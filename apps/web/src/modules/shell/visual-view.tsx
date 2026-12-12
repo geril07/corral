@@ -31,6 +31,9 @@ import {
 } from "../../common/focus/index.ts";
 import { copyText } from "../../common/lib/clipboard.ts";
 import {
+  DropdownIconButton,
+  DropdownMenu,
+  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
@@ -352,11 +355,14 @@ export interface VisualShellViewProps {
   /** While a draft is open no sidebar row is current. */
   composerOpen?: boolean | undefined;
   onNewTask?: (() => void) | undefined;
+  /** Opens the native-conversation importer; absent in a host that cannot show the dialog. */
+  onImportSession?: ((opener?: HTMLElement | null) => void) | undefined;
   /** Opens the one task and message search; absent in a host that cannot show the dialog. */
   onFindTask?: (() => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
   /** The prefix action `new-task`/`find-task`/`settings`/`add-project`, for tooltips and keymap. */
   newTaskShortcut?: VisualShortcut | undefined;
+  importSessionShortcut?: VisualShortcut | undefined;
   findTaskShortcut?: VisualShortcut | undefined;
   settingsShortcut?: VisualShortcut | undefined;
   addProjectShortcut?: VisualShortcut | undefined;
@@ -673,9 +679,11 @@ export function VisualShellView({
   mainFill = false,
   composerOpen = false,
   onNewTask,
+  onImportSession,
   onFindTask,
   onOpenSettings,
   newTaskShortcut,
+  importSessionShortcut,
   findTaskShortcut,
   settingsShortcut,
   addProjectShortcut,
@@ -699,6 +707,7 @@ export function VisualShellView({
   const shelf = useSettledShelf();
   const snoozedShelf = useSnoozedShelf();
   const paletteOpener = useRef<HTMLElement | null>(null);
+  const importTrigger = useRef<HTMLButtonElement | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // The selection may name a snoozed or settled task: both shelves are part of the one list, so a
   // hidden row is found before the fallback to the first active one.
@@ -761,6 +770,7 @@ export function VisualShellView({
   const prefix =
     shortcut?.prefix ??
     newTaskShortcut?.prefix ??
+    importSessionShortcut?.prefix ??
     findTaskShortcut?.prefix ??
     settingsShortcut?.prefix ??
     renameShortcut?.prefix ??
@@ -773,6 +783,12 @@ export function VisualShellView({
       bindings[shortcut.binding] = "toggle-sidebar";
     if (newTaskShortcut?.binding !== null && newTaskShortcut?.binding !== undefined)
       bindings[newTaskShortcut.binding] = "new-task";
+    if (
+      onImportSession !== undefined &&
+      importSessionShortcut?.binding !== null &&
+      importSessionShortcut?.binding !== undefined
+    )
+      bindings[importSessionShortcut.binding] = "import-session";
     if (
       onFindTask !== undefined &&
       findTaskShortcut?.binding !== null &&
@@ -813,7 +829,9 @@ export function VisualShellView({
     focusSidebarShortcut,
     newTaskShortcut,
     nextAreaShortcut,
+    importSessionShortcut,
     onFindTask,
+    onImportSession,
     paletteShortcut,
     prefix,
     prefixExtra,
@@ -1207,6 +1225,7 @@ export function VisualShellView({
     (action: string) => {
       if (action === "toggle-sidebar") toggleSidebar();
       else if (action === "new-task") onNewTask?.();
+      else if (action === "import-session") onImportSession?.();
       else if (action === "find-task") onFindTask?.();
       else if (action === "settings") onOpenSettings?.();
       else if (action === "add-project") onAddProject?.();
@@ -1229,6 +1248,7 @@ export function VisualShellView({
       focusList,
       onAddProject,
       onFindTask,
+      onImportSession,
       onNewTask,
       onOpenSettings,
       openPalette,
@@ -1256,6 +1276,11 @@ export function VisualShellView({
           return { enabled: true };
         case "new-task":
           return actionAvailability(onNewTask !== undefined, "Creating tasks is unavailable here.");
+        case "import-session":
+          return actionAvailability(
+            onImportSession !== undefined,
+            "Importing sessions is unavailable here.",
+          );
         case "settings":
           return actionAvailability(onOpenSettings !== undefined, "Settings is unavailable here.");
         case "add-project":
@@ -1314,6 +1339,7 @@ export function VisualShellView({
     currentTaskId,
     dispatch,
     onAddProject,
+    onImportSession,
     onNewTask,
     onOpenSettings,
     selected?.id,
@@ -1571,6 +1597,23 @@ export function VisualShellView({
               onNewTask === undefined ? "Creating tasks is unavailable here." : undefined
             }
           />
+          <DropdownMenu>
+            <DropdownIconButton
+              label="More task actions"
+              icon="more"
+              disabled={onImportSession === undefined}
+              buttonRef={importTrigger}
+            />
+            <DropdownMenuContent skin="visual" align="end">
+              <DropdownMenuItem
+                icon="chat"
+                disabled={onImportSession === undefined}
+                onClick={() => onImportSession?.(importTrigger.current)}
+              >
+                Import session
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
         <TooltipProvider>
           <SidebarList

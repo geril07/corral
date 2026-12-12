@@ -101,6 +101,8 @@ export interface ChatTimelineStore {
   /** Every child scope of one session, parsed from its stored descriptor and in creation order. */
   listSubagents(sessionId: string): ChatSubagentDescriptor[];
   hasPersistedItems(sessionId: string, subagentId?: string): boolean;
+  /** Hides a privately prepared import's rows from global search until it publishes. */
+  setPublished(sessionId: string, published: boolean): void;
   putItem(scopeId: number, item: ChatItem, meta?: ChatItemWriteMeta): ChatItemWriteResult;
   updateItemPayload(scopeId: number, item: ChatItem): ChatItem;
   tail(scopeId: number, limit: number): ChatTailPage;
@@ -224,6 +226,7 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
   readonly #selectChildScope: StatementSync;
   readonly #selectChildScopes: StatementSync;
   readonly #insertRootScope: StatementSync;
+  readonly #setScopePublished: StatementSync;
   readonly #insertChildScope: StatementSync;
   readonly #updateScopeDescriptor: StatementSync;
   readonly #selectScopeNextSeq: StatementSync;
@@ -276,9 +279,13 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
       `INSERT INTO chat_scopes (session_id, subagent_id, origin, epoch, next_seq, descriptor, updated_at)
        VALUES (?, NULL, NULL, ?, 1, NULL, ?)`,
     );
+    this.#setScopePublished = db.prepare(
+      "UPDATE chat_scopes SET published = ? WHERE session_id = ?",
+    );
     this.#insertChildScope = db.prepare(
-      `INSERT INTO chat_scopes (session_id, subagent_id, origin, epoch, next_seq, descriptor, updated_at)
-       VALUES (?, ?, ?, ?, 1, ?, ?)`,
+      `INSERT INTO chat_scopes (session_id, subagent_id, origin, epoch, next_seq, descriptor, published, updated_at)
+       VALUES (?, ?, ?, ?, 1, ?, (SELECT published FROM chat_scopes
+          WHERE session_id = ? AND subagent_id IS NULL), ?)`,
     );
     this.#updateScopeDescriptor = db.prepare(
       `UPDATE chat_scopes SET origin = ?, descriptor = ?, updated_at = ? WHERE id = ?`,
@@ -389,6 +396,9 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
          JOIN tasks t ON t.id = ss.task_id
         WHERE chat_items_fts MATCH ?
           AND i.retired_by IS NULL
+          AND s.published = 1
+          AND t.pending_import = 0
+          AND ss.pending_import = 0
           AND (? IS NULL OR t.project_id = ?)
           AND (? IS NULL OR t.id = ?)
         ORDER BY i.updated_at DESC
@@ -427,7 +437,7 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
     if (existing !== undefined) return existing;
     const now = this.#now();
     const epoch = randomUUID();
-    this.#insertChildScope.run(sessionId, subagentId, origin, epoch, descriptor, now);
+    this.#insertChildScope.run(sessionId, subagentId, origin, epoch, descriptor, sessionId, now);
     const created = this.getScope(sessionId, subagentId);
     if (created === undefined) {
       throw new Error(`failed to read created child chat scope for session ${sessionId}`);
@@ -456,6 +466,10 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
     const scope = this.getScope(sessionId, subagentId);
     if (scope === undefined) return false;
     return this.#selectAnyActive.get(scope.id) !== undefined;
+  }
+
+  setPublished(sessionId: string, published: boolean): void {
+    this.#setScopePublished.run(published ? 1 : 0, sessionId);
   }
 
   putItem(scopeId: number, item: ChatItem, meta?: ChatItemWriteMeta): ChatItemWriteResult {
@@ -786,6 +800,8 @@ export class MemoryChatTimelineStore implements ChatTimelineStore {
     const scope = this.#scopes.get(id);
     return scope !== undefined && scope.items.some((entry) => entry.retiredBy === null);
   }
+
+  setPublished(_sessionId: string, _published: boolean): void {}
 
   putItem(scopeId: number, item: ChatItem, meta?: ChatItemWriteMeta): ChatItemWriteResult {
     const scope = this.#scopes.get(scopeId);

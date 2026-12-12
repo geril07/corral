@@ -1,4 +1,7 @@
 import type { ChatModelRef, ChatQueuedMessage, ChatSwitchTarget } from "@corral/protocol/chat";
+import type { LaunchSnapshot } from "@corral/protocol/rpc";
+import type { PrivateLaunchSpec } from "./private-launch.ts";
+import { applyLaunchEnv, resolveLaunchEnv } from "../agents/launch-env.ts";
 import { normalizeLabel } from "@corral/protocol/label";
 import type {
   ChatForkInput,
@@ -12,17 +15,18 @@ import type {
   TerminalSize,
 } from "@corral/protocol/rpc";
 import type { StatusReport } from "@corral/protocol/status-report";
-import type { ChatSubject } from "../chat/chat-errors.ts";
+import { ChatUnavailableError, type ChatSubject } from "../chat/chat-errors.ts";
 import type { ProviderSwitchResult } from "../chat/turn-queue.ts";
 import type { TerminalChatTarget } from "../chat/terminal-chat.ts";
 import { forkChat, rewindChat } from "./chat-branch-coordinator.ts";
-import { chatSubject, promptSubject } from "./chat-launch.ts";
+import { chatSubject, launchChat, promptSubject } from "./chat-launch.ts";
 import {
   executeQueuedProviderSwitch,
   retryChatProviderSwitch,
   switchChatProvider,
 } from "./chat-switch-coordinator.ts";
-import { SessionNotFoundError } from "./errors.ts";
+import { newStatusToken } from "../status/status-token.ts";
+import { AgentDisabledError, SessionNotFoundError } from "./errors.ts";
 import {
   relaunchSession,
   reloadChat,
@@ -32,6 +36,7 @@ import {
   startSession,
 } from "./session-launch.ts";
 import {
+  openCodeOwner,
   SessionRuntime,
   type SessionRuntimeOptions,
   type SessionStartChoice,
@@ -132,6 +137,206 @@ export class SessionService {
       this.#runtime.changes.notify();
       if (wasPrimary) this.#runtime.taskEvents.primarySessionRemoved();
     });
+  }
+
+  /**
+   * Replays an imported chat conversation through its normal driver projection under strict
+   * resume, waits for preparation/history, then stops the temporary frontend. The caller has
+   * already inserted the private run and session rows and marked the scope unpublished.
+   */
+  importChat(id: string): Promise<void> {
+    return this.#runtime.queue.run(async () => {
+      const stored = this.#runtime.stored(id);
+      if (stored.view !== "chat" || stored.kind === "shell")
+        throw new ChatUnavailableError("this session does not run as chat", "no-driver");
+      const spec = this.#runtime.launchSpec(stored);
+      if (spec === null)
+        throw new ChatUnavailableError("this session has no chat launch", "no-driver");
+      const { env, sensitiveValues } = this.#runtime.launchEnv(stored);
+      const run = this.#runtime.chat.runs.active(id);
+      try {
+        await launchChat(this.#runtime, {
+          stored,
+          kind: stored.kind,
+          spec,
+          env,
+          statusToken: newStatusToken(),
+          resume: true,
+          prompt: null,
+          sensitiveValues,
+          explicitRunId: run?.id ?? null,
+        });
+        await this.#runtime.chat.waitReady(id);
+        if (!this.#runtime.chat.hasLiveFrontend(id))
+          throw new ChatUnavailableError(
+            this.#runtime.launchErrors.get(id) ?? "the agent exited before its history was read",
+            "exited",
+          );
+        const scope = this.#runtime.chat.rootScope(id);
+        if (
+          scope === undefined ||
+          !this.#runtime.chat.hasPersistedTimeline(id) ||
+          !this.#runtime.chat.history(this.#runtimeSubject(stored), { limit: 1 }).items.length
+        ) {
+          throw new ChatUnavailableError(
+            "the original conversation has no readable history",
+            "exited",
+          );
+        }
+      } finally {
+        await this.#runtime.chat.stop(id);
+        await this.#runtime.openCodeServers.release(openCodeOwner("chat", id));
+        this.#runtime.tools?.revoke(id);
+        this.#runtime.live.delete(id);
+        this.#runtime.store.setState(id, "stopped");
+        this.#runtime.changes.notify();
+      }
+    });
+  }
+
+  /**
+   * Resolves the enabled launch definition and effective environment a source uses for discovery,
+   * validation and resume. It never injects a profile's default model over the conversation.
+   */
+  resolveImportLaunch(input: {
+    kind: Exclude<SessionKind, "shell">;
+    profileId?: string | undefined;
+    acpAgentId?: string | undefined;
+    model?: { id: string; provider: string | null } | null | undefined;
+  }): {
+    launch: LaunchSnapshot;
+    spec: PrivateLaunchSpec;
+    env: Record<string, string>;
+    sensitiveValues: string[];
+    profileId: string | null;
+    acpAgentId: string | null;
+  } {
+    if (input.kind === "acp" && input.profileId !== undefined)
+      throw new Error("an ACP import names its entry, not a profile");
+    if (input.kind !== "acp" && input.acpAgentId !== undefined)
+      throw new Error("only an ACP import names an acpAgentId");
+    if (input.kind !== "acp" && !this.#runtime.agentEnabled(input.kind))
+      throw new AgentDisabledError(input.kind);
+    const profile =
+      input.profileId === undefined ? undefined : this.#runtime.profile(input.profileId);
+    if (profile !== undefined && profile.agent !== input.kind)
+      throw new Error(`profile ${profile.id} is not a ${input.kind} profile`);
+    const spec = this.#runtime.newLaunchSpec(input.kind, profile, input.acpAgentId);
+    const choice: { acpAgentId?: string } = {};
+    if (input.acpAgentId !== undefined) choice.acpAgentId = input.acpAgentId;
+    const base = this.#runtime.launchSnapshot(input.kind, profile, choice);
+    const launch: LaunchSnapshot = {
+      kind: input.kind,
+      profile: base?.profile ?? null,
+      ...(base?.acpAgentId === undefined ? {} : { acpAgentId: base.acpAgentId }),
+      // The conversation's own model when the source reported one; otherwise unknown, so the
+      // agent resumes on its own settings rather than the profile's current default.
+      model: input.model?.id ?? null,
+      provider: input.model?.provider ?? null,
+      env: base?.env ?? [],
+    };
+    const resolved = resolveLaunchEnv(
+      launch.env,
+      process.env,
+      this.#runtime.secrets,
+      profile?.id ?? null,
+      this.#runtime.home,
+    );
+    const applied = applyLaunchEnv(process.env, resolved);
+    return {
+      launch,
+      spec,
+      env: applied.env,
+      sensitiveValues: applied.sensitiveValues,
+      profileId: profile?.id ?? null,
+      acpAgentId: input.kind === "acp" ? (input.acpAgentId ?? null) : null,
+    };
+  }
+
+  /** Creates the imported session's root scope hidden from global search before replay starts. */
+  beginImportScope(id: string): void {
+    this.#runtime.chat.beginImportScope(id);
+  }
+
+  /** Publishes a fully prepared import session and scope. */
+  publishImport(id: string, notify = true): Session {
+    this.#runtime.store.publishImport(id);
+    this.#runtime.chat.setScopePublished(id, true);
+    if (notify) this.#runtime.changes.notify();
+    return this.#runtime.withTerminal(this.#runtime.stored(id));
+  }
+
+  /** One session as every read model spells it, or undefined. */
+  session(id: string): Session | undefined {
+    const stored = this.#runtime.store.get(id);
+    return stored === undefined ? undefined : this.#runtime.withTerminal(stored);
+  }
+
+  /** Republishes sessions after a caller published a private import and its task together. */
+  notifyChange(): void {
+    this.#runtime.changes.notify();
+  }
+
+  /** Removes a private import session whose task never published. */
+  async discardImport(id: string): Promise<void> {
+    await this.#runtime.queue.run(async () => {
+      await this.#runtime.halt(id);
+      this.#runtime.chat.forget(id);
+      this.#runtime.store.delete(id);
+      this.#runtime.statuses.delete(id);
+      this.#runtime.launchErrors.delete(id);
+      this.#runtime.changes.notify();
+    });
+  }
+
+  /** Marks which terminal sessions must resume strictly; set by the import service. */
+  setImportedSessionSource(source: ((sessionId: string) => boolean) | undefined): void {
+    this.#runtime.importedSession = source;
+  }
+
+  /** A session's effective native launch facts, for revalidating an imported binding. */
+  importSourceFacts(sessionId: string):
+    | {
+        kind: Exclude<SessionKind, "shell">;
+        acpAgentId: string | null;
+        command: string;
+        args: string[];
+        env: Record<string, string>;
+        profileId: string | null;
+      }
+    | undefined {
+    const stored = this.#runtime.store.get(sessionId);
+    if (stored === undefined || stored.kind === "shell") return undefined;
+    const spec = this.#runtime.launchSpec(stored);
+    if (spec === null) return undefined;
+    const { env } = this.#runtime.launchEnv(stored);
+    return {
+      kind: stored.kind,
+      acpAgentId: stored.acpAgentId ?? null,
+      command: spec.command,
+      args: spec.args,
+      env,
+      profileId: stored.launch?.profile?.id ?? null,
+    };
+  }
+
+  /** Whether the session's active chat run is the imported run. */
+  activeRunImported(id: string): boolean {
+    return this.#runtime.chat.runs.active(id)?.imported === true;
+  }
+
+  /** A source guard throws before a stopped imported session is resumed. */
+  setImportedSourceGuard(guard: ((sessionId: string) => Promise<void>) | undefined): void {
+    this.#runtime.importedSourceGuard = guard;
+  }
+
+  #runtimeSubject(stored: ReturnType<SessionRuntime["stored"]>): ChatSubject {
+    return {
+      sessionId: stored.id,
+      kind: stored.kind,
+      view: stored.view,
+      state: stored.state,
+    };
   }
 
   /**

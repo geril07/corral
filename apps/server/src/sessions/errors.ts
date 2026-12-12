@@ -195,6 +195,18 @@ export class LaunchViewUnsupportedError extends Error {
  * worktree or the task row is touched; the message names the terminal so the remove dialog can
  * show which one held it.
  */
+/**
+ * An imported session's original native conversation is gone. Corral keeps the saved timeline and
+ * the user's draft; it must never start a different conversation under the same task.
+ */
+export class NativeSessionNotFoundError extends Error {
+  readonly kind: AgentKind;
+  constructor(kind: AgentKind) {
+    super(`the original ${kind} conversation no longer exists`);
+    this.kind = kind;
+  }
+}
+
 export class TerminalCloseFailedError extends Error {
   readonly terminalId: string;
   readonly label: string | null;

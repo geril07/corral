@@ -33,7 +33,10 @@ export class SessionStore {
   }
 
   list(): StoredSession[] {
-    return this.#db.prepare(`SELECT ${COLUMNS} FROM sessions ORDER BY rowid`).all().map(fromRow);
+    return this.#db
+      .prepare(`SELECT ${COLUMNS} FROM sessions WHERE pending_import = 0 ORDER BY rowid`)
+      .all()
+      .map(fromRow);
   }
 
   get(id: string): StoredSession | undefined {
@@ -196,6 +199,16 @@ export class SessionStore {
     this.#db
       .prepare("UPDATE sessions SET launch_spec = ? WHERE id = ?")
       .run(JSON.stringify(next), id);
+  }
+
+  markPendingImport(id: string): void {
+    this.#db.prepare("UPDATE sessions SET pending_import = 1 WHERE id = ?").run(id);
+  }
+
+  publishImport(id: string): boolean {
+    return (
+      this.#db.prepare("UPDATE sessions SET pending_import = 0 WHERE id = ?").run(id).changes > 0
+    );
   }
 
   delete(id: string): void {

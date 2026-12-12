@@ -44,6 +44,8 @@ const buttonVariants = cva(
         "picker-row":
           "visual-settings-picker-row w-full min-w-0 overflow-hidden focus-visible:ring-0",
         model: "min-w-0 max-w-64 justify-start overflow-hidden text-left",
+        // The import picker's icon rail: one square radio row, selection marked by the kit's bar.
+        rail: "model-picker-instance",
         // A plain text control in a context row: content width up to a readable bound, then truncates.
         text: "min-w-0 max-w-64 justify-start overflow-hidden text-left",
         // A session tab takes its content width up to 200 px and the strip's height, then truncates.

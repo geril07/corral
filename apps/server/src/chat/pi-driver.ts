@@ -444,6 +444,20 @@ export class PiDriver implements ChatDriver {
         skipHistory ? Promise.resolve(undefined) : this.#requestCommand("get_messages"),
       ]);
       if (this.#closed) return;
+      if (this.#request.strictResume) {
+        const expected = this.#request.agentSessionId;
+        const stateId = stringField(state, "sessionId");
+        const sessionFile = stringField(state, "sessionFile");
+        if (
+          expected === null ||
+          stateId !== expected ||
+          sessionFile === undefined ||
+          !(sessionFile.endsWith(`${expected}.jsonl`) || sessionFile.endsWith(`${expected}.json`))
+        ) {
+          this.#fail("pi opened a different session than the imported conversation");
+          return;
+        }
+      }
       this.#clearReadyTimer();
       this.#projection.loadModelState(
         state,
@@ -892,11 +906,18 @@ function seconds(milliseconds: number): string {
  */
 export function piChatArgs(facts: ChatLaunchFacts): string[] {
   const id = facts.agentSessionId;
+  const strict = facts.strictResume === true && id !== null;
   return [
     "--mode",
     "rpc",
     ...(facts.how === "start" ? pi.launchArgs(facts.model, facts.provider) : []),
-    ...(facts.how === "resume" && id !== null ? pi.resumeArgs(id) : pi.startArgs(id)),
+    // `--session-id` creates a missing conversation; an import must use the lookup form so a
+    // removed source is a refusal rather than a fresh session.
+    ...(strict
+      ? ["--session", id]
+      : facts.how === "resume" && id !== null
+        ? pi.resumeArgs(id)
+        : pi.startArgs(id)),
   ];
 }
 

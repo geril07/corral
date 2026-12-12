@@ -2,7 +2,7 @@
 // user's global Codex config. Instead the server finds the rollout file the new Codex process
 // writes in `$CODEX_HOME/sessions`. Everything that depends on Codex's file layout is in here.
 import { readdirSync } from "node:fs";
-import { open, readdir, realpath } from "node:fs/promises";
+import { open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -82,9 +82,19 @@ function numericDirectories(path: string): string[] {
     return readdirSync(path, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && /^\d+$/.test(entry.name))
       .map((entry) => entry.name);
-  } catch {
-    return [];
+  } catch (error) {
+    if (missing(error)) return [];
+    throw error;
   }
+}
+
+function missing(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
 }
 
 export interface RolloutHead {
@@ -92,11 +102,21 @@ export interface RolloutHead {
   cwd: string;
   /** Epoch milliseconds at which Codex started the conversation. */
   startedAt: number;
+  /** The CLI entrypoint that wrote the rollout, used to exclude non-interactive children. */
+  originator?: string | undefined;
+  /** Codex's own source marker, when the rollout carries one. */
+  source?: unknown;
 }
 
 const SessionMeta = z.object({
   type: z.literal("session_meta"),
-  payload: z.object({ id: z.string().min(1), cwd: z.string(), timestamp: z.string() }),
+  payload: z.object({
+    id: z.string().min(1),
+    cwd: z.string(),
+    timestamp: z.string(),
+    originator: z.string().optional(),
+    source: z.unknown().optional(),
+  }),
 });
 
 /** The first line of a `rollout-*.jsonl` file; `undefined` for anything that is not a `session_meta` record. */
@@ -109,9 +129,71 @@ export function parseRolloutHead(line: string): RolloutHead | undefined {
   }
   const parsed = SessionMeta.safeParse(json);
   if (!parsed.success) return undefined;
-  const { id, cwd, timestamp } = parsed.data.payload;
+  const { id, cwd, timestamp, originator, source } = parsed.data.payload;
   const startedAt = Date.parse(timestamp);
-  return Number.isNaN(startedAt) ? undefined : { id, cwd, startedAt };
+  if (Number.isNaN(startedAt)) return undefined;
+  return {
+    id,
+    cwd,
+    startedAt,
+    ...(originator === undefined ? {} : { originator }),
+    ...(source === undefined ? {} : { source }),
+  };
+}
+
+export interface ListedCodexSession extends RolloutHead {
+  updatedAt: number;
+  file: string;
+}
+
+/**
+ * Every top-level rollout in the effective Codex home, newest first. Child and background
+ * conversations are excluded: only a rollout written by the interactive CLI can become a terminal
+ * task. Reading is bounded; an over-large store reports `truncated` instead of hiding the bound.
+ */
+export async function listCodexSessions(
+  home: string,
+  options: { maxFiles?: number } = {},
+): Promise<{ sessions: ListedCodexSession[]; truncated: boolean }> {
+  const max = options.maxFiles ?? 2000;
+  const files = allDayDirectories(join(home, "sessions"))
+    .flatMap((directory) => {
+      try {
+        return readdirSync(directory)
+          .filter((name) => name.startsWith("rollout-") && name.endsWith(".jsonl"))
+          .map((name) => join(directory, name));
+      } catch (error) {
+        if (missing(error)) return [];
+        throw error;
+      }
+    })
+    .slice(0, max + 1);
+  const truncated = files.length > max;
+  const sessions: ListedCodexSession[] = [];
+  for (const file of files.slice(0, max)) {
+    // oxlint-disable-next-line no-await-in-loop -- bounded independent heads; the limit is the bound
+    const head = await readRolloutHead(file).catch(() => undefined);
+    if (head === undefined || head === "incomplete") continue;
+    if (!isInteractiveCodexSession(head)) continue;
+    // oxlint-disable-next-line no-await-in-loop -- mtime belongs to the head that was just read
+    const info = await stat(file).catch(() => undefined);
+    const real = await realpath(file).catch(() => file);
+    sessions.push({ ...head, updatedAt: info?.mtimeMs ?? head.startedAt, file: real });
+  }
+  sessions.sort(
+    (left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id),
+  );
+  return { sessions, truncated };
+}
+
+function isInteractiveCodexSession(head: RolloutHead): boolean {
+  const originator = head.originator ?? "";
+  if (/exec|mcp|sdk|subagent/i.test(originator)) return false;
+  if (head.source !== undefined && head.source !== null) {
+    const text = JSON.stringify(head.source);
+    if (/subagent|background|exec/i.test(text)) return false;
+  }
+  return true;
 }
 
 /**

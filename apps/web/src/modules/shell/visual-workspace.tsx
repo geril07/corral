@@ -25,7 +25,12 @@ import {
   workspaceGoneNotice,
   type TaskComposerDraft,
 } from "../tasks/index.ts";
-import { RenameDialog, SearchDialog, type RenameTarget } from "../workspace/index.ts";
+import {
+  ImportSessionDialog,
+  RenameDialog,
+  SearchDialog,
+  type RenameTarget,
+} from "../workspace/index.ts";
 import {
   draftForProject,
   draftHasContent,
@@ -115,6 +120,21 @@ export function VisualWorkspace({
   // Labels tick every 30 s; a wake also lands exactly, so a snoozed row returns on time.
   const [passedWake, setPassedWake] = useState(0);
   const now = Math.max(useNow(30_000), passedWake);
+  const [importingSession, setImportingSession] = useState(false);
+  const [importSupported, setImportSupported] = useState(false);
+  const [importOpener, setImportOpener] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void client.connection.api.server
+      .info()
+      .then((info) => {
+        if (!cancelled) setImportSupported(info.features.includes("sessions.import.v1"));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
   const projects = useSyncExternalStore(client.projects.subscribe, client.projects.getSnapshot);
   const tasks = useSyncExternalStore(client.tasks.subscribe, client.tasks.getSnapshot);
   const sessions = useSyncExternalStore(client.sessions.subscribe, client.sessions.getSnapshot);
@@ -310,6 +330,7 @@ export function VisualWorkspace({
   const removeBinding = bindingOf(keymap, "remove-task");
   const addProjectBinding = bindingOf(keymap, "add-project");
   const findTaskBinding = bindingOf(keymap, "find-task");
+  const importSessionBinding = bindingOf(keymap, "import-session");
   const focusSidebarBinding = bindingOf(keymap, "focus-sidebar");
   const nextAreaBinding = bindingOf(keymap, "focus-next-area");
   const previousAreaBinding = bindingOf(keymap, "focus-previous-area");
@@ -327,6 +348,10 @@ export function VisualWorkspace({
   const findTaskShortcut = useMemo(
     () => (findTaskBinding === null ? undefined : { prefix, binding: findTaskBinding }),
     [findTaskBinding, prefix],
+  );
+  const importSessionShortcut = useMemo(
+    () => (importSessionBinding === null ? undefined : { prefix, binding: importSessionBinding }),
+    [importSessionBinding, prefix],
   );
   const settingsShortcut = useMemo(
     () => (settingsBinding === null ? undefined : { prefix, binding: settingsBinding }),
@@ -710,6 +735,23 @@ export function VisualWorkspace({
     openDraft(currentProjectId);
   }, [currentProjectId, openDraft]);
 
+  const openImport = useCallback(
+    (opener?: HTMLElement | null) => {
+      if (projects.projects.length === 0) {
+        setAddingProject(true);
+        return;
+      }
+      setImportOpener(
+        opener ??
+          (document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+            ? document.activeElement
+            : null),
+      );
+      setImportingSession(true);
+    },
+    [projects.projects.length],
+  );
+
   const direct = useMemo(
     () => ({
       bindings: keymap.direct,
@@ -938,6 +980,7 @@ export function VisualWorkspace({
         }
         shortcut={shortcut}
         newTaskShortcut={newTaskShortcut}
+        importSessionShortcut={importSessionShortcut}
         findTaskShortcut={findTaskShortcut}
         settingsShortcut={settingsShortcut}
         renameShortcut={renameShortcut}
@@ -956,6 +999,7 @@ export function VisualWorkspace({
         onSelectTask={selectTask}
         onAddProject={() => setAddingProject(true)}
         onNewTask={chooseProjectFirst}
+        onImportSession={importSupported ? openImport : undefined}
         onFindTask={() => setSearching(true)}
         onOpenSettings={onOpenSettings}
         drafts={draftRows}
@@ -1036,6 +1080,7 @@ export function VisualWorkspace({
           !addingProject &&
           !projectChoice &&
           !searching &&
+          !importingSession &&
           !composerModal &&
           !creating &&
           rename === undefined &&
@@ -1081,6 +1126,30 @@ export function VisualWorkspace({
             searchChosen.current = false;
             setSearching(false);
           }}
+        />
+      )}
+      {importingSession && (
+        <ImportSessionDialog
+          client={client}
+          projects={projects.projects}
+          projectId={currentProjectId}
+          config={config}
+          profiles={profiles}
+          agents={config.agents}
+          agentAvailability={agentAvailability}
+          chatDrivers={chatCapabilities.drivers.map((driver) => driver.kind)}
+          onAddProject={() => {
+            setImportingSession(false);
+            setAddingProject(true);
+          }}
+          onOpenTask={(id) => {
+            selectTask(id);
+          }}
+          onImported={(id) => {
+            selectTask(id);
+          }}
+          opener={importOpener}
+          onClose={() => setImportingSession(false)}
         />
       )}
       {addingProject && (

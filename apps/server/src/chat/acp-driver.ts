@@ -12,6 +12,7 @@ import { AcpClient, AcpRpcError, AcpTimeoutError, AcpUnavailableError } from "./
 import { AcpProjection, type AcpAction } from "./acp-projection.ts";
 import {
   ChatModelUnsupportedError,
+  ChatNativeSessionNotFoundError,
   ChatReasoningUnsupportedError,
   ChatRefusalError,
   ChatRequestUnknownError,
@@ -118,6 +119,7 @@ export class AcpDriver implements ChatDriver {
   #closed = false;
   #stopping = false;
   #failureReason: string | undefined;
+  #failureError: Error | undefined;
   #exited: Promise<void> = Promise.resolve();
   #resolveExited: (() => void) | undefined;
 
@@ -477,7 +479,17 @@ export class AcpDriver implements ChatDriver {
       if (this.#request.sendInitialPrompt !== undefined) this.#request.sendInitialPrompt(prompt);
       else if (prompt !== null) this.send(prompt, "prompt");
     } catch (error) {
-      this.#fail(messageOf(error));
+      const detail = messageOf(error);
+      if (
+        this.#request.strictResume === true &&
+        /not found|unknown session|no session|does not exist/i.test(detail)
+      ) {
+        this.#fail(
+          new ChatNativeSessionNotFoundError(this.#name === "antigravity" ? "antigravity" : "acp"),
+        );
+        return;
+      }
+      this.#fail(detail);
     }
   }
 
@@ -582,7 +594,7 @@ export class AcpDriver implements ChatDriver {
     this.#closed = true;
     this.#clearReadyTimer();
     for (const itemId of this.#dialogTimers.keys()) this.#clearDialogTimer(itemId);
-    this.#ready.reject(new Error(reason ?? "the chat frontend stopped"));
+    this.#ready.reject(this.#failureError ?? new Error(reason ?? "the chat frontend stopped"));
     if (reason !== null && !this.#stopping) {
       this.#request.onStatus(agentStatus("error", Date.now(), { message: reason }));
       this.#projection.fail(reason);
@@ -595,9 +607,11 @@ export class AcpDriver implements ChatDriver {
     this.#request.onExit(reason);
   }
 
-  #fail(reason: string): void {
+  #fail(reason: string | Error): void {
     if (this.#closed || this.#stopping) return;
-    this.#failureReason ??= reason;
+    const message = typeof reason === "string" ? reason : reason.message;
+    this.#failureReason ??= message;
+    if (typeof reason !== "string") this.#failureError ??= reason;
     void this.#client.stop();
   }
 

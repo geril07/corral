@@ -617,6 +617,41 @@ test("Mod+N and the New task prefix both show the picker with one project", asyn
   await screen.unmount();
 });
 
+test("Import session leaves an unsent New task draft intact", async () => {
+  const { project, screen } = await appWithProject("import-draft");
+  await openProjectDraft(project);
+  await expect.element(composer()).toBeVisible();
+  await promptField().fill("Keep this draft");
+  await prefixThen("i");
+  await expect.element(page.getByRole("dialog", { name: "Import session" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(page.getByRole("dialog", { name: "Import session" }))
+    .not.toBeInTheDocument();
+  await expect.element(composer()).toBeVisible();
+  await expect.element(promptField()).toHaveValue("Keep this draft");
+  await screen.unmount();
+});
+
+test("Import session from More task actions returns focus to its live trigger", async () => {
+  const { screen } = await appWithProject("import-menu-focus");
+  const newTask = page.getByRole("button", { name: "New task" });
+  await expect.element(newTask).toBeVisible();
+  const trigger = page.getByRole("button", { name: "More task actions" });
+  await trigger.click();
+  const item = page.getByRole("menuitem", { name: "Import session" });
+  await expect.element(item).toBeVisible();
+  await item.click();
+  await expect.element(page.getByRole("dialog", { name: "Import session" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(page.getByRole("dialog", { name: "Import session" }))
+    .not.toBeInTheDocument();
+  await expect.element(trigger).toHaveFocus();
+  await expect.element(newTask).toBeVisible();
+  await screen.unmount();
+});
+
 test("a configured direct chord replaces the default in the shell", async () => {
   await writeConfig({ keys: { direct: { "new-task": "ctrl+shift+j" } } });
   const { client, project, screen } = await appWithProject("composer-direct-config");

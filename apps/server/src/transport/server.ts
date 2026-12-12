@@ -61,6 +61,7 @@ import { FilesService } from "../files/files-service.ts";
 import { AgentToolSessions, handleMcpRequest, MCP_PATH } from "../mcp/session-tools.ts";
 import { IssueImportService, issueImportTimeoutMs } from "../issues/issue-import.ts";
 import { ProjectService } from "../projects/project-service.ts";
+import { ImportService } from "../imports/import-service.ts";
 import { ProjectStore } from "../projects/project-store.ts";
 import { SessionService } from "../sessions/session-service.ts";
 import { SessionStore } from "../sessions/session-store.ts";
@@ -397,6 +398,20 @@ export function startServer(options: {
   taskService = tasks;
   const issues = new IssueImportService({ timeoutMs: issueImportTimeoutMs(process.env) });
   const projects = new ProjectService(projectStore, tasks, issues, { home });
+  const imports = new ImportService({
+    db: database,
+    projects: projectStore,
+    tasks: taskStore,
+    taskService: tasks,
+    sessions: sessionStore,
+    sessionService: sessions,
+    runs: chat.runs,
+    workspaces,
+    openCodeServers,
+    ...(options.claudeSdk === undefined ? {} : { claudeSdk: options.claudeSdk }),
+  });
+  // A private import that never published is not a task the user made: drop it and its rows.
+  imports.recover();
   const files = new FilesService({ tasks, sessions: sessionStore, terminals, config });
   const terminalChat = new TerminalChatService({
     terminals,
@@ -419,6 +434,7 @@ export function startServer(options: {
       projects,
       tasks,
       sessions,
+      imports,
       chat,
       delegation,
       terminalChat,

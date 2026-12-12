@@ -118,6 +118,20 @@ export function describeError(error: unknown): string {
         return String(field(data, "message"));
       case "CHAT_ATTACHMENT_UNKNOWN":
         return "An attached file is no longer available. Attach it again.";
+      case "IMPORT_UNSUPPORTED":
+      case "IMPORT_SOURCE_READ_FAILED":
+      case "IMPORT_SESSION_UNRESUMABLE":
+      case "IMPORT_HISTORY_UNREADABLE":
+      case "IMPORT_CANDIDATE_STALE":
+        return String(field(data, "message"));
+      case "NATIVE_SESSION_NOT_FOUND":
+        return `The original ${String(field(data, "kind"))} conversation no longer exists. Corral kept the saved history; start a new task to continue elsewhere.`;
+      case "IMPORT_SOURCE_BUSY":
+        return `The ${String(field(data, "kind"))} conversation is still running. Finish or stop it in the external CLI, then retry.`;
+      case "IMPORT_WORKTREE_IN_USE": {
+        const title = field(data, "taskTitle");
+        return `${typeof title === "string" ? `"${title}"` : "Another task"} already uses that worktree. Open that task instead.`;
+      }
       case "ALREADY_RUNNING":
         return "This session is already running.";
       case "AGENT_NOT_FOUND": {
