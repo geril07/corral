@@ -59,7 +59,6 @@ async function ready(session: Session, text: string) {
 }
 
 test("a shell session runs the user's shell in the task's workspace and is listed with its terminal", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Shell work");
 
   const session = await api.sessions.start({ taskId: task.id, kind: "shell", size: WIDE });
@@ -231,7 +230,6 @@ test("an unknown task is TASK_NOT_FOUND", async () => {
 });
 
 test("starting a shell or an agent in a settled task makes it active and starts it", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Settled start");
   const existing = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   await api.tasks.setState({ id: task.id, state: "settled" });
@@ -249,7 +247,6 @@ test("starting a shell or an agent in a settled task makes it active and starts 
 });
 
 test("a shell started after its workspace was deleted outside keeps a stopped pane that names the path", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Deleted outside");
   await rm(task.workspacePath, { recursive: true, force: true });
 
@@ -279,7 +276,6 @@ test("an agent is not launched when the task's workspace is gone, and its sessio
 });
 
 test("restarting a session after its workspace is deleted names the path and leaves it stopped", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Restart gone");
   const session = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   await api.sessions.stop({ id: session.id });
@@ -355,7 +351,6 @@ test("a running session cannot be restarted; an unknown one is SESSION_NOT_FOUND
 });
 
 test("a stopped shell starts again fresh in a new terminal", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Shell again");
   const session = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   await api.sessions.stop({ id: session.id });

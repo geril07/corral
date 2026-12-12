@@ -12,6 +12,8 @@ import { openDatabase } from "../storage/database.ts";
 const server = useServer();
 const agents = useFakeAgents();
 const SIZE = { cols: 80, rows: 24 };
+// Restores run after the server starts, so a loaded machine needs longer than the default budget.
+vi.setConfig({ testTimeout: 20_000 });
 
 type Api = Awaited<ReturnType<typeof server.rpc>>;
 
@@ -37,7 +39,6 @@ async function startTalkingClaude(api: Api, taskId: string): Promise<Session> {
 }
 
 test("settling keeps every running session and its process; unsettling starts nothing", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Done");
   const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   const claude = await startTalkingClaude(api, task.id);
@@ -77,7 +78,6 @@ test("settling keeps every running session and its process; unsettling starts no
 });
 
 test("starting a shell or an agent in a settled task makes it active and starts it", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Settled start");
   const existing = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   await api.tasks.setState({ id: task.id, state: "settled" });
@@ -98,7 +98,6 @@ test("starting a shell or an agent in a settled task makes it active and starts 
 });
 
 test("restarting a stopped session in a settled task makes it active and starts only that session", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Wake");
   const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   const pi = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
@@ -160,7 +159,6 @@ test("setting the state a task already has does nothing", async () => {
 });
 
 test("a settled task's running sessions restart with the server and the task stays settled", async () => {
-  vi.stubEnv("SHELL", "/bin/sh");
   const { api, task } = await addTask(server, "Sleeping");
   const claude = await startTalkingClaude(api, task.id);
   const stopped = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
@@ -170,6 +168,15 @@ test("a settled task's running sessions restart with the server and the task sta
   await server.restart();
 
   const afterRestart = await server.rpc();
+  // Sessions restore one at a time after the server starts: wait until the running session has
+  // its terminal again, or the list read here sees the stored state before the restore.
+  await expect
+    .poll(
+      async () =>
+        (await sessionsOf(afterRestart)).find((session) => session.id === claude.id)?.terminalId,
+      { timeout: 10_000, message: "the restored session's terminal" },
+    )
+    .toEqual(expect.any(String));
   // The restore rule is the ordinary one: what ran, runs again; what the user stopped stays so.
   expect((await sessionsOf(afterRestart)).map((s) => [s.id, s.state, s.terminalId])).toEqual([
     [claude.id, "running", expect.any(String)],

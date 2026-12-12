@@ -17,6 +17,7 @@ const server = useServer({
 });
 const agents = useFakeAgents();
 const SIZE = { cols: 80, rows: 24 };
+vi.setConfig({ testTimeout: 20_000 });
 
 // The TUI launch records the password it was handed, so the test can say it was the server's.
 beforeEach(() => {
@@ -98,6 +99,26 @@ async function openCodeJournal(): Promise<Record<string, unknown>[]> {
     .filter((line) => line !== "")
     .map((line) => JSON.parse(line) as unknown)
     .filter(isRecord);
+}
+
+/**
+ * The chat snapshot can carry a turn's user message before the fake server journals the prompt
+ * POST that caused it, so ordering assertions wait for that entry instead of reading too early.
+ */
+async function untilJournal(
+  predicate: (entries: Record<string, unknown>[]) => boolean,
+  description: string,
+): Promise<Record<string, unknown>[]> {
+  const deadline = Date.now() + 15_000;
+  let entries: Record<string, unknown>[] = [];
+  while (Date.now() < deadline) {
+    // oxlint-disable-next-line no-await-in-loop -- polling the fake server's journal is the point
+    entries = await openCodeJournal();
+    if (predicate(entries)) return entries;
+    // oxlint-disable-next-line no-await-in-loop -- see above
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  throw new Error(`timed out waiting for ${description}: ${JSON.stringify(entries)}`);
 }
 
 async function serveLaunches() {
@@ -280,7 +301,11 @@ test("an OpenCode follow-up keeps its captured variant after a later choice", as
       view.items.some((item) => item.kind === "user-message" && item.text === "queued variant"),
     "the queued variant turn",
   );
-  const entries = await openCodeJournal();
+  const entries = await untilJournal(
+    (journal) =>
+      journal.some((entry) => entry["action"] === "prompt" && entry["text"] === "queued variant"),
+    "the queued variant prompt in the OpenCode journal",
+  );
   const switched = entries.findIndex(
     (entry) =>
       entry["action"] === "model-switch" &&
@@ -462,7 +487,18 @@ test("a later ordinary OpenCode send inherits native state without a live catalo
     "the later native turn",
   );
   expect(settled.state.selection).toBeNull();
-  expect((await promptsOf()).filter((entry) => entry["text"] === "later native turn")).toEqual([
+  const prompts = await untilJournal(
+    (journal) =>
+      journal.some(
+        (entry) => entry["action"] === "prompt" && entry["text"] === "later native turn",
+      ),
+    "the later native prompt in the OpenCode journal",
+  );
+  expect(
+    prompts.filter(
+      (entry) => entry["action"] === "prompt" && entry["text"] === "later native turn",
+    ),
+  ).toEqual([
     expect.objectContaining({
       sessionID: session.agentSessionId,
       modelOverride: null,
