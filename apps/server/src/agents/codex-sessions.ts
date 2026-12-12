@@ -148,7 +148,10 @@ export interface ListedCodexSession extends RolloutHead {
 
 /** Titles are resolved per returned row; a long prefix read per rollout is not worth it. */
 const MAX_TITLE_BYTES = 128 * 1024;
-/** The session index is append-only, so a tail read sees every current name. */
+/**
+ * Only the index tail is read. A name older than this bound is missed and the thread falls back
+ * to its first user line, as for any thread the tail does not name.
+ */
 const MAX_SESSION_INDEX_BYTES = 1024 * 1024;
 
 /**
@@ -218,8 +221,8 @@ export async function readRolloutFirstUserText(
 }
 
 /**
- * Every renamed thread in `CODEX_HOME/session_index.jsonl`, newest name winning, from a bounded
- * tail because Codex appends a record per rename. A missing index has no names.
+ * Renamed threads in `CODEX_HOME/session_index.jsonl`, newest name winning within the bounded
+ * tail. A name outside the tail is absent, and a missing index has no names.
  */
 export async function readCodexThreadNames(
   home: string,

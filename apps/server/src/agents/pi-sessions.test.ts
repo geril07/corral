@@ -64,6 +64,33 @@ test("the latest session_info name within the prefix wins over the first user li
   });
 });
 
+test("a session_info with an empty name clears an earlier rename", async () => {
+  const path = join(root, "session.jsonl");
+  writeFileSync(
+    path,
+    [
+      HEADER,
+      sessionInfo("Draft title"),
+      message("user", "Fix the focus return"),
+      sessionInfo(""),
+    ].join("\n"),
+  );
+  expect(await readPiSessionTitle(path)).toEqual({ firstUserText: "Fix the focus return" });
+});
+
+test("a session_info without a name field clears an earlier rename", async () => {
+  const path = join(root, "session.jsonl");
+  writeFileSync(
+    path,
+    [
+      HEADER,
+      sessionInfo("Draft title"),
+      JSON.stringify({ type: "session_info", id: "info", parentId: null }),
+    ].join("\n"),
+  );
+  expect(await readPiSessionTitle(path)).toEqual({});
+});
+
 test("a user message outside the bounded prefix is not found", async () => {
   const path = join(root, "session.jsonl");
   writeFileSync(
