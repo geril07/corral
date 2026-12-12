@@ -1,5 +1,5 @@
 import type { CorralClient } from "@corral/client/corral-client";
-import { describeError } from "@corral/client/rpc-errors";
+import { describeError, importBusyReason } from "@corral/client/rpc-errors";
 import type {
   AgentAvailability,
   AgentSettings,
@@ -13,7 +13,7 @@ import type {
   Project,
   SessionId,
 } from "@corral/protocol/rpc";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import "./import-session-dialog.css";
 import {
   AgentIcon,
@@ -62,29 +62,14 @@ function ageLabel(at: number | null): string {
 }
 
 /** The row's title in one line; a tooltip repeats it only when the row had to cut it. */
-function CandidateTitle({ title }: { title: string }) {
+function CandidateTitle({ title, tooltip }: { title: string; tooltip: boolean }) {
   const { observe, clipped } = useTruncatedText(title);
-  return (
-    <Hint content={clipped ? title : undefined}>
-      <span ref={observe} className="block truncate text-sm">
-        {title}
-      </span>
-    </Hint>
+  const text = (
+    <span ref={observe} className="block truncate text-sm">
+      {title}
+    </span>
   );
-}
-
-function availabilityLabel(candidate: ImportCandidate): string {
-  switch (candidate.availability.status) {
-    case "available":
-      return candidate.view === "terminal" ? "Terminal" : "Import";
-    case "existing":
-      return "Open task";
-    case "worktree-in-use":
-      return "Worktree in use";
-    case "busy":
-      return "Busy";
-  }
-  return "Import";
+  return tooltip && clipped ? <Hint content={title}>{text}</Hint> : text;
 }
 
 export interface ImportSessionDialogProps {
@@ -127,7 +112,10 @@ export function ImportSessionDialog({
   const [chosenProject, setChosenProject] = useState(projectId ?? projects[0]?.id ?? null);
   const project = projects.find((candidate) => candidate.id === chosenProject);
   const options = useMemo(
-    () => launchOptions(profiles, agents, config.acpAgents),
+    // A codex session resumes only as a terminal; a task imports a structured conversation, so the
+    // rail does not offer a source whose import would not become one.
+    () =>
+      launchOptions(profiles, agents, config.acpAgents).filter((option) => option.kind !== "codex"),
     [profiles, agents, config.acpAgents],
   );
   const preferred = useMemo(
@@ -183,8 +171,7 @@ export function ImportSessionDialog({
               ? entry.acpAgentId === undefined
               : entry.acpAgentId === source.acpAgent.id),
         );
-  const chatSupported =
-    source !== undefined && (source.kind === "codex" || chatDrivers.includes(source.kind));
+  const chatSupported = source !== undefined && chatDrivers.includes(source.kind);
   const sourceProblem =
     source === undefined
       ? "No importable agent is enabled."
@@ -488,13 +475,9 @@ export function ImportSessionDialog({
                 const actionable =
                   state === "available" || state === "existing" || state === "worktree-in-use";
                 const rowError = rowErrors.get(candidate.agentSessionId);
-                const action =
-                  importing === candidate.candidateKey
-                    ? "Importing…"
-                    : availabilityLabel(candidate);
-                return (
+                const importingThis = importing === candidate.candidateKey;
+                const row = (
                   <Button
-                    key={candidate.agentSessionId}
                     type="button"
                     variant="ghost"
                     size="row"
@@ -504,7 +487,7 @@ export function ImportSessionDialog({
                     tabIndex={index === highlight ? 0 : -1}
                     aria-selected={index === highlight}
                     aria-disabled={!actionable || undefined}
-                    aria-label={`${candidate.title}, ${action}`}
+                    aria-label={candidate.title}
                     data-import-row=""
                     onMouseEnter={() => setHighlight(index)}
                     onFocus={() => setHighlight(index)}
@@ -526,11 +509,11 @@ export function ImportSessionDialog({
                     onClick={() => choose(candidate)}
                   >
                     <span className="min-w-0 flex-1">
-                      <CandidateTitle title={candidate.title} />
+                      <CandidateTitle title={candidate.title} tooltip={!actionable} />
                       <span className="block truncate text-xs text-muted-foreground">
-                        {candidate.workspacePath === project?.path ? "main checkout" : "worktree"}
-                        {" · "}
-                        {candidate.branch ?? "detached"}
+                        {candidate.workspacePath === project?.path
+                          ? (candidate.branch ?? "detached")
+                          : `worktree · ${candidate.branch ?? "detached"}`}
                         {candidate.launchCwd !== candidate.workspacePath
                           ? ` · ${candidate.launchCwd.slice(candidate.workspacePath.length + 1)}`
                           : ""}
@@ -542,10 +525,20 @@ export function ImportSessionDialog({
                       )}
                     </span>
                     <span className="shrink-0 text-right text-xs text-muted-foreground">
-                      <span className="block">{ageLabel(candidate.updatedAt)}</span>
-                      <span className="block">{action}</span>
+                      <span className="block">
+                        {importingThis ? "Importing…" : ageLabel(candidate.updatedAt)}
+                      </span>
                     </span>
                   </Button>
+                );
+                // The busy sentence is the whole tooltip of a row the user cannot pick; a clipped
+                // title keeps its own tooltip on every other row.
+                return state === "busy" && source !== undefined ? (
+                  <Hint key={candidate.agentSessionId} content={importBusyReason(source.kind)}>
+                    {row}
+                  </Hint>
+                ) : (
+                  <Fragment key={candidate.agentSessionId}>{row}</Fragment>
                 );
               })}
               {cursor !== null && candidates.length > 0 && (
