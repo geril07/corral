@@ -264,6 +264,17 @@ test("rapid picks keep the newer optimistic target until it settles, then the se
       level: null,
     },
   };
+  const other: StagedProviderSwitch = {
+    key: "native:opencode",
+    label: "other-client-model",
+    target: {
+      kind: "opencode",
+      profileId: null,
+      profileRevision: null,
+      model: { provider: "openai", id: "other-client-model" },
+      level: null,
+    },
+  };
   const { store, pushState } = createControlledStore([], {
     ...IDLE_CHAT,
     stagedSwitch: null,
@@ -299,10 +310,11 @@ test("rapid picks keep the newer optimistic target until it settles, then the se
   pushState({ ...IDLE_CHAT, stagedSwitch: older.target });
   await expect.element(banner).toHaveTextContent("Next turn: newer-model");
 
-  // Once the newer stage call settles, the local copy is dropped and the server value shows.
-  pushState({ ...IDLE_CHAT, stagedSwitch: newer.target });
+  // Once the newer stage call settles, the local copy is dropped and a different value another
+  // client set in the meantime becomes visible.
+  pushState({ ...IDLE_CHAT, stagedSwitch: other.target });
   await screen.rerender(view(null));
-  await expect.element(banner).toHaveTextContent("Next turn: newer-model");
+  await expect.element(banner).toHaveTextContent("Next turn: other-client-model");
 
   // With no local copy, another client's clear and replacement both converge.
   pushState({ ...IDLE_CHAT, stagedSwitch: null });

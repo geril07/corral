@@ -88,16 +88,19 @@ function Harness({
   onStageSwitch,
   onClose,
   staged,
+  localStaged,
   chatDriverKinds,
 }: {
   client: CorralClient;
   staged: ChatSwitchTarget | null;
+  localStaged?: ChatSwitchTarget | null | undefined;
   chatDriverKinds?: readonly string[] | undefined;
   onSetModel: () => Promise<void>;
   onSetReasoning: () => Promise<void>;
   onStageSwitch: (next: StagedProviderSwitch | null) => Promise<void>;
   onClose: () => void;
 }) {
+  const optimistic = localStaged === undefined ? staged : localStaged;
   const anchor = useRef<HTMLButtonElement>(null);
   const store = createChatStore(
     {
@@ -136,7 +139,9 @@ function Harness({
         profiles={[]}
         agents={AGENTS}
         stagedSwitch={
-          staged === null ? null : { key: "native:opencode", label: "OpenCode", target: staged }
+          optimistic === null
+            ? null
+            : { key: "native:opencode", label: "OpenCode", target: optimistic }
         }
         chatDriverKinds={chatDriverKinds as never}
         onStageSwitch={onStageSwitch}
@@ -357,4 +362,64 @@ test("a candidate's option commits its model and level in one action", async () 
   expect(onSetModel).toHaveBeenCalledTimes(1);
   expect(onSetModel.mock.calls[0]?.[0]).toEqual({ provider: "stub", id: "stub-2" });
   expect(onSetModel.mock.calls[0]?.[1]).toBe("high");
+});
+
+test("a newer optimistic target outranks an older server staged target", async () => {
+  const optimistic: ChatSwitchTarget = {
+    ...STAGED,
+    model: { provider: "openai", id: "gpt-6" },
+  };
+  await render(
+    <Harness
+      client={fakeClient()}
+      onSetModel={async () => undefined}
+      onSetReasoning={async () => undefined}
+      onStageSwitch={async () => undefined}
+      onClose={() => undefined}
+      staged={STAGED}
+      localStaged={optimistic}
+    />,
+  );
+
+  const dialog = page.getByRole("dialog", { name: "Chat model" });
+  await expect.element(dialog.getByRole("option", { name: /gpt-6/ })).toBeVisible();
+  await expect.element(dialog.getByText("gpt-5")).not.toBeInTheDocument();
+});
+
+test("a stage call that misses its deadline drops the pick and reports the failure", async () => {
+  const client = fakeClient((kind) =>
+    Promise.resolve({
+      models: kind === "opencode" ? [{ provider: "openai", id: "gpt-6", name: "GPT Six" }] : [],
+      status: "ready" as const,
+      fetchedAt: null,
+      message: null,
+    }),
+  );
+  const onClose = vi.fn<() => void>();
+  await render(
+    <Harness
+      client={client}
+      onSetModel={async () => undefined}
+      onSetReasoning={async () => undefined}
+      onStageSwitch={() =>
+        new Promise<void>((_resolve, reject) => {
+          setTimeout(() => reject(new Error("Staging the provider switch timed out.")), 20);
+        })
+      }
+      onClose={onClose}
+      staged={null}
+    />,
+  );
+
+  const dialog = page.getByRole("dialog", { name: "Chat model" });
+  await expect.element(dialog).toBeVisible();
+  await dialog.getByRole("radio", { name: "opencode", exact: true }).click();
+  const model = dialog.getByRole("option", { name: /GPT Six/ });
+  await expect.element(model).toBeVisible();
+  await model.click();
+
+  await expect
+    .element(dialog.getByRole("alert"))
+    .toHaveTextContent("Staging the provider switch timed out.");
+  expect(onClose).not.toHaveBeenCalled();
 });
