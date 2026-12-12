@@ -42,7 +42,6 @@ function candidate(
     workspacePath: project.path,
     branch: "main",
     updatedAt: Date.now(),
-    view: "chat",
     availability: { status: "available" },
     ...overrides,
   };

@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { useFakeAgents } from "../../test/fake-agents.ts";
 import { isRecord } from "../../test/json.ts";
-import { addProject, addTask } from "../../test/project-fixture.ts";
+import { addProject } from "../../test/project-fixture.ts";
 import { useServer } from "../../test/server-fixture.ts";
 import { sessionsOf } from "../../test/session-helpers.ts";
 import { openDatabase } from "../storage/database.ts";
@@ -56,7 +56,7 @@ async function openCodeTask(
   const task = await api.tasks.create({
     projectId: project.id,
     prompt,
-    agent: { kind: "opencode", view: "chat" },
+    agent: { kind: "opencode" },
     workspace: { type: workspace },
   });
   const session = (await sessionsOf(api)).find((each) => each.id === task.primarySessionId);
@@ -348,7 +348,6 @@ test("an OpenCode launch and later turn distinguish a named variant from explici
     prompt: "variant launch",
     agent: {
       kind: "opencode",
-      view: "chat",
       expectedModel: model,
       thinking: { model, variant: { kind: "named", name: "Default" } },
     },
@@ -682,7 +681,7 @@ test.each(["empty", "single-variant"] as const)(
     const task = await api.tasks.create({
       projectId: project.id,
       prompt: `partial ${mode}`,
-      agent: { kind: "opencode", view: "chat", expectedModel: model },
+      agent: { kind: "opencode", expectedModel: model },
       workspace: { type: "new-branch" },
     });
     const session = (await sessionsOf(api)).find((each) => each.id === task.primarySessionId)!;
@@ -762,7 +761,6 @@ test.each(["expected", "explicit-variant", "remembered-variant"] as const)(
       prompt: text,
       agent: {
         kind: "opencode",
-        view: "chat",
         expectedModel: model,
         ...(choice === "explicit-variant"
           ? { thinking: { model, variant: { kind: "named" as const, name: "high" } } }
@@ -894,7 +892,7 @@ test("a new OpenCode chat applies the remembered variant when the launch carries
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "remembered variant",
-    agent: { kind: "opencode", view: "chat", expectedModel: model },
+    agent: { kind: "opencode", expectedModel: model },
     workspace: { type: "new-branch" },
   });
   const session = (await sessionsOf(api)).find((each) => each.id === task.primarySessionId)!;
@@ -929,7 +927,6 @@ test("an OpenCode task created with a chosen model starts on it without a redund
     prompt: "stream please",
     agent: {
       kind: "opencode",
-      view: "chat",
       expectedModel: { provider: "other", id: "other-model" },
     },
     workspace: { type: "new-branch" },
@@ -960,7 +957,6 @@ test("an unoffered pre-start model refuses the first prompt instead of sending i
     prompt: "stream please",
     agent: {
       kind: "opencode",
-      view: "chat",
       expectedModel: { provider: "stub", id: "missing-model" },
     },
     workspace: { type: "new-branch" },
@@ -1099,7 +1095,6 @@ test("a lost model switch response refuses another prompt without retrying", asy
   // generation that is no longer guarded.
   await api.sessions.stop({ id: session.id });
   expect(await api.sessions.restart({ id: session.id, size: SIZE })).toMatchObject({
-    view: "chat",
     state: "running",
   });
 });
@@ -1341,40 +1336,6 @@ test("two OpenCode sessions share the run's server, and the last stop ends it", 
     .toBe(true);
 });
 
-test("a terminal OpenCode session's status follows the shared server's activity", async () => {
-  const { api, task } = await addTask(server, "OpenCode activity");
-  const session = await api.sessions.start({ taskId: task.id, kind: "opencode", size: SIZE });
-  expect(session.terminalId).not.toBeNull();
-  const current = async () => (await sessionsOf(api)).find((each) => each.id === session.id);
-  const client = await server.attach(session.terminalId!);
-  try {
-    await client.waitForScreen("fake opencode ready");
-    // The observer attaches to the shared server and snapshots its active set: no turn has begun.
-    await expect
-      .poll(async () => (await current())?.status?.state, { timeout: 10_000 })
-      .toBe("idle");
-
-    client.type("prompt slow\n");
-    await expect
-      .poll(async () => (await current())?.status?.state, { timeout: 10_000 })
-      .toBe("working");
-    await expect
-      .poll(async () => (await current())?.status?.state, { timeout: 10_000 })
-      .toBe("idle");
-
-    client.type("prompt ask\n");
-    await expect
-      .poll(async () => (await current())?.status, { timeout: 10_000 })
-      .toMatchObject({ state: "blocked", kind: "permission" });
-    client.type("allow\n");
-    await expect
-      .poll(async () => (await current())?.status?.state, { timeout: 10_000 })
-      .toBe("idle");
-  } finally {
-    client.close();
-  }
-});
-
 test("a killed server is a typed refusal with the reason, and a restart recreates the session under Corral's id", async () => {
   const { api, session } = await openCodeTask();
   await untilChat(
@@ -1406,7 +1367,6 @@ test("a killed server is a typed refusal with the reason, and a restart recreate
     id: session.id,
     state: "running",
     agentSessionId: session.agentSessionId,
-    view: "chat",
   });
   const rebuilt = await untilChat(
     api,

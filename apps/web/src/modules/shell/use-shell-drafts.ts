@@ -6,7 +6,7 @@ import { toast, type VisualDraftRow } from "../../common/ui/index.ts";
 import { useCorralClient } from "../connection/index.ts";
 import { useConfig } from "../keymap/index.ts";
 import { defaultLaunch, describeLaunchError } from "../sessions/index.ts";
-import { draftSurface, type TaskComposerDraft } from "../tasks/index.ts";
+import type { TaskComposerDraft } from "../tasks/index.ts";
 import {
   draftForProject,
   draftHasContent,
@@ -22,16 +22,9 @@ import { reportFailure } from "./report-failure.ts";
 
 const DISCARD_TOAST_ID = "draft-discard";
 
-/** The first user-entered field, which is what a draft row shows under its project. */
+/** The first line of what the user typed, which is what a draft row shows under its project. */
 function draftPreview(draft: TaskDraft): string {
-  const { prompt, title, branchName, worktreeDirectory } = draft.composer;
-  return (
-    prompt.trim().split("\n", 1)[0]?.trim() ||
-    title?.trim() ||
-    branchName?.trim() ||
-    worktreeDirectory?.trim() ||
-    ""
-  );
+  return draft.composer.prompt.trim().split("\n", 1)[0]?.trim() ?? "";
 }
 
 /** The failure map without one draft's entry; the same map when it had none. */
@@ -63,18 +56,6 @@ export function useShellDrafts(
     [setActiveDraftIdState],
   );
   const activeDraft = drafts.find((entry) => entry.id === activeDraftId);
-  const activeDraftProject =
-    activeDraft === undefined || activeDraft.composer.projectId === null
-      ? undefined
-      : projects.find((project) => project.id === activeDraft.composer.projectId);
-  const activeDraftSettings =
-    activeDraftProject === undefined
-      ? config.tasks
-      : taskSettingsFor(config, activeDraftProject.path);
-  const draftView =
-    activeDraft === undefined
-      ? undefined
-      : draftSurface(activeDraft.composer, activeDraftSettings.view.value);
   const [focusRequest, setFocusRequest] = useState(0);
   const [composerModal, setComposerModal] = useState(false);
   // Creates in flight, by draft incarnation. A draft's busy state is its own: a create from a
@@ -138,15 +119,7 @@ export function useShellDrafts(
     (next: TaskComposerDraft) => {
       const id = activeDraftIdRef.current;
       if (id === undefined) return;
-      const previous = draftsRef.current.find((entry) => entry.id === id);
-      // A project switch asks the new project's effective view again; keeping the previous
-      // project's surface would apply its inherited default to this one. A chat draft with text
-      // still resolves to chat, so the switch cannot hide what was typed.
-      const moved =
-        previous !== undefined && previous.composer.projectId !== next.projectId
-          ? { ...next, surface: undefined }
-          : next;
-      const update = updateDraftComposer(draftsRef.current, id, moved);
+      const update = updateDraftComposer(draftsRef.current, id, next);
       // A project has one draft, and the one that already has text is the one you get: the
       // composer opens it instead of moving this draft onto it.
       if (update.openId !== undefined) {
@@ -175,13 +148,8 @@ export function useShellDrafts(
       if (discardUndo.current?.draft.composer.projectId !== projectId) selectionEpoch.current += 1;
       if (existing === undefined) {
         // Pin the launch the draft opened with. A later config edit then shows an invalidation
-        // instead of silently swapping the runtime under the same prompt. The creation surface is
-        // pinned too once the config is known; before that it follows the effective view.
-        const opened = newTaskDraft(
-          projectId,
-          opening,
-          configLoaded ? settings.view.value : undefined,
-        );
+        // instead of silently swapping the runtime under the same prompt.
+        const opened = newTaskDraft(projectId, opening);
         changeDrafts((current) => [...current, opened]);
         setActiveDraftId(opened.id);
       } else {
@@ -341,17 +309,8 @@ export function useShellDrafts(
           const current = draftsRef.current.find((entry) => entry.id === submitted.id);
           if (current === undefined) return;
           // Spend only what this payload carried. Edits made while it ran are not equal to the
-          // sent fields and stay; a Terminal launch spends no Chat prompt, so that draft remains.
-          const spent = remainingDiscardedDraft(current, input);
-          // A Terminal launch never sends the Chat prompt, and the Terminal form cannot show it.
-          // Keep that draft as Chat even when the launch consumed no other field.
-          const remaining =
-            spent !== undefined &&
-            input.agent?.view === "terminal" &&
-            spent.composer.prompt.trim() !== "" &&
-            spent.composer.surface !== "chat"
-              ? { ...spent, composer: { ...spent.composer, surface: "chat" as const } }
-              : spent;
+          // sent fields and stay.
+          const remaining = remainingDiscardedDraft(current, input);
           if (remaining === undefined && discardUndo.current?.draft.id === current.id)
             clearDiscardUndo();
           changeDrafts((all) =>
@@ -426,7 +385,6 @@ export function useShellDrafts(
 
   return {
     activeDraft,
-    draftView,
     focusRequest,
     composerModal,
     setComposerModal,

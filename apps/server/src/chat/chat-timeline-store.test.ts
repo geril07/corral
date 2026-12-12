@@ -31,8 +31,8 @@ function seedSession(db: ReturnType<typeof openDatabase>, sessionId: string): vo
        VALUES ('task-1', 'proj-1', 'Task', 'main', '/tmp/proj-1', 0, 'active', 1);`,
   );
   db.prepare(
-    `INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at, label, launch_spec, view)
-     VALUES (?, 'task-1', '/tmp/proj-1', 'pi', 'agent-1', 'stopped', 1, NULL, NULL, 'chat')`,
+    `INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at, label, launch_spec)
+     VALUES (?, 'task-1', '/tmp/proj-1', 'pi', 'agent-1', 'stopped', 1, NULL, NULL)`,
   ).run(sessionId);
 }
 
@@ -134,7 +134,6 @@ test("persists all ChatItem kinds, updates in place without duplicating seq, and
   const page = service.history({
     sessionId: "sess-1",
     kind: "pi",
-    view: "chat",
     state: "stopped",
   });
   expect(driverStarts).toBe(0);
@@ -509,8 +508,8 @@ test("searches active user, assistant and tool rows and excludes retired rows an
        VALUES ('task-2', 'proj-1', 'Second', 'main', '/tmp/proj-1', 0, 'active', 1)`,
   ).run();
   db.prepare(
-    `INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at, label, launch_spec, view)
-     VALUES ('sess-stopped', 'task-2', '/tmp/proj-1', 'claude', 'agent-2', 'stopped', 1, NULL, NULL, 'chat')`,
+    `INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at, label, launch_spec)
+     VALUES ('sess-stopped', 'task-2', '/tmp/proj-1', 'claude', 'agent-2', 'stopped', 1, NULL, NULL)`,
   ).run();
   const store = new SqliteChatTimelineStore(db, dataDir);
   const live = store.getOrCreateRootScope("sess-live");

@@ -18,12 +18,9 @@ import {
   SUBAGENT_STATUS_TOOL,
 } from "../mcp/session-tools.ts";
 import { openDatabase } from "../storage/database.ts";
-import { useFakeAgents } from "../../test/fake-agents.ts";
 import { addProject } from "../../test/project-fixture.ts";
 import { useServer } from "../../test/server-fixture.ts";
-import { launchesOf, sessionsOf } from "../../test/session-helpers.ts";
-
-const SIZE = { cols: 80, rows: 24 };
+import { sessionsOf } from "../../test/session-helpers.ts";
 
 interface McpAnswer {
   status: number;
@@ -240,7 +237,6 @@ const server = useServer({
     },
   },
 });
-const agents = useFakeAgents();
 
 beforeEach(() => {
   claudeHarness.reset();
@@ -284,7 +280,7 @@ async function createParentChat(options: { project?: Project; title: string }) {
   const task = await api.tasks.create({
     projectId: options.project?.id ?? null,
     title: options.title,
-    agent: { kind: "claude", view: "chat" },
+    agent: { kind: "claude" },
     workspace: options.project === undefined ? { type: "scratch" } : { type: "main-worktree" },
   });
   const session = (await sessionsOf(api)).find((entry) => entry.id === task.primarySessionId);
@@ -601,7 +597,7 @@ test("follow-up resumes a stopped child, cancel stops a running child, and paren
   expect(child2Instance.stopped).toBe(true);
 });
 
-test("security & depth=1 guard: child MCP token never receives delegation tools, terminal sessions never receive them, and cross-session access is rejected", async () => {
+test("security & depth=1 guard: child MCP tokens never receive delegation tools and cross-session access is rejected", async () => {
   const { project } = await addProject(server);
   const parentA = await createParentChat({ project, title: "Parent A" });
   const parentB = await createParentChat({ title: "Parent B" });
@@ -648,20 +644,6 @@ test("security & depth=1 guard: child MCP token never receives delegation tools,
   });
   expect(crossCancel.body.result?.isError).toBe(true);
   expect(textOf(crossCancel)).toBe("Subagent not found.");
-
-  // Terminal sessions never advertise delegation tools.
-  const api = await server.rpc();
-  const task = await api.tasks.create({
-    projectId: null,
-    title: "Terminal Only",
-    workspace: { type: "scratch" },
-  });
-  await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
-  const [launch] = await launchesOf(agents, "claude", 1);
-  const termToken = launch!.envSentinels["CORRAL_MCP_TOKEN"];
-  expect(termToken).toBeDefined();
-  const termTools = toolNames(await mcpRequest(termToken!, "tools/list", {}));
-  expect(termTools).not.toContain(DELEGATE_TOOL);
 });
 
 test("RPC chat.send/abort/respond with subagentId works for corral_managed, tracks pendingRequestCount/blocked status, refuses provider_native, and cold-opens after stop with zero launches", async () => {

@@ -275,12 +275,11 @@ test("single main agent invariant refuses a second agent on the same task while 
   const primary = await api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
   });
 
   await expect(
-    api.sessions.start({ taskId: task.id, kind: "claude", view: "chat", size: SIZE }),
+    api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE }),
   ).rejects.toMatchObject({
     code: "TASK_AGENT_EXISTS",
     data: { taskId: task.id, sessionId: primary.id },
@@ -298,7 +297,6 @@ test("chat.switchProvider cuts over under the same sessionId, hands off history,
   const session = await api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
   });
 
@@ -375,7 +373,6 @@ test("preflight failure keeps previous driver running; post-cutover failure retr
   const session = await api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
   });
   await api.chat.send({ sessionId: session.id, text: "Before switch", mode: "prompt" });
@@ -447,7 +444,6 @@ test("chat.switchProvider while working queues the switch behind the active turn
   const session = await api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
   });
 
@@ -487,7 +483,6 @@ test("a staged provider target survives a restart without switching the running 
   const session = await api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
   });
   const target = {
@@ -536,7 +531,6 @@ test("a queued switch refused at the boundary keeps its text, file and target, a
   const session = await api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
   });
 
@@ -593,7 +587,6 @@ test("an explicit retry of a refused queued switch sends its captured payload on
   const session = await api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
   });
   await api.chat.send({ sessionId: session.id, text: "Working turn", mode: "prompt" });
@@ -667,7 +660,6 @@ test("a queued profile switch refuses at the boundary when its revision changed"
   const session = await api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
   });
   await api.chat.send({ sessionId: session.id, text: "Working turn", mode: "prompt" });
@@ -713,7 +705,6 @@ test("in-place chat.setModel persists on chat_runs and survives server restart (
   const session = await api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
   });
 
@@ -749,7 +740,6 @@ test("switching into Antigravity persists onAgentSessionId on both sessions and 
   const session = await api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
   });
   await api.chat.send({ sessionId: session.id, text: "Start in pi", mode: "prompt" });

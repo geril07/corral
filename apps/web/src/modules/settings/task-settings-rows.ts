@@ -62,7 +62,6 @@ export function taskSettingRows(settings: ResolvedTaskSettings): TaskSettingRow[
       value: settings.slugMode.value,
       source: settings.slugMode.source,
     },
-    { key: "view", label: "View", value: settings.view.value, source: settings.view.source },
   ];
 }
 

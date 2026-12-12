@@ -17,9 +17,6 @@ export function TaskTabStrip({
   position,
   items,
   add,
-  terminalChatOffered,
-  terminalChatShown,
-  onToggleTerminalChat,
   canMaximize,
   expanded,
   onToggleGroup,
@@ -30,9 +27,6 @@ export function TaskTabStrip({
   position: "top" | "bottom";
   items: VisualTabItem[];
   add: ReactNode;
-  terminalChatOffered: boolean;
-  terminalChatShown: boolean;
-  onToggleTerminalChat: () => void;
   canMaximize: boolean;
   expanded: boolean;
   onToggleGroup: () => void;
@@ -49,25 +43,13 @@ export function TaskTabStrip({
       dragGroup={group}
       add={add}
       actions={
-        terminalChatOffered || canMaximize ? (
-          <>
-            {terminalChatOffered && (
-              <IconButton
-                size="chrome"
-                label={terminalChatShown ? "Terminal" : "Show terminal as chat"}
-                icon={terminalChatShown ? "terminal" : "chat"}
-                onClick={onToggleTerminalChat}
-              />
-            )}
-            {canMaximize && (
-              <IconButton
-                size="chrome"
-                label={expanded ? "Restore panel size" : "Maximize panel"}
-                icon={expanded ? "minimize" : "maximize"}
-                onClick={onToggleGroup}
-              />
-            )}
-          </>
+        canMaximize ? (
+          <IconButton
+            size="chrome"
+            label={expanded ? "Restore panel size" : "Maximize panel"}
+            icon={expanded ? "minimize" : "maximize"}
+            onClick={onToggleGroup}
+          />
         ) : undefined
       }
     />

@@ -5,7 +5,7 @@ import {
   addProject,
   chooseTaskProject,
   createRepo,
-  createTerminalTask,
+  createTask,
   git,
   newTaskView,
   openedWindow,
@@ -36,15 +36,15 @@ test("adding a project and opening its draft starts no agent", async ({ launchAp
 });
 
 // MVP step 2: a task is a branch in a worktree of its own, which the app creates and removes.
-test("a task gets a worktree and a terminal in it, and removing it leaves the branch", async ({
+test("a task gets a worktree and a shell in it, and removing it leaves the branch", async ({
   launchApp,
   stateDir,
 }) => {
-  writeConfig(stateDir, { tasks: { view: "terminal" } });
+  writeConfig(stateDir, { tasks: {} });
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
-  await createTerminalTask(window, "Fix login", { workspace: "new-worktree" });
+  await createTask(window, "Fix login", { workspace: "new-worktree" });
   const task = taskCard(window, "Fix login");
   await expect(task).toHaveAttribute("aria-current", "true");
 
@@ -76,22 +76,44 @@ test("a task gets a worktree and a terminal in it, and removing it leaves the br
   expect(branchesOf(repo)).toContain(taskBranch);
 });
 
-// A terminal task has no first prompt: the native TUI owns the conversation, so the task starts its
-// primary agent alone. The title stays out of the agent's command line; the browser suite checks
-// that launch argument, while this checks the packaged app opens no shell beside it.
-test("a terminal task starts its primary agent with no shell beside it", async ({
+test("projects and tasks are still there when the app is opened again", async ({
   launchApp,
   stateDir,
 }) => {
-  writeConfig(stateDir, { tasks: { view: "terminal" } });
+  const repo = createRepo(stateDir);
+  const first = await launchApp();
+  const firstWindow = await openedWindow(first);
+  await addProject(firstWindow, repo);
+  await createTask(firstWindow, "Keep me");
+  await startShell(firstWindow);
+  await first.close();
+
+  const secondWindow = await openedWindow(await launchApp());
+  await expect(taskCard(secondWindow, "Keep me")).toBeVisible();
+  // The task's shell kept running on the server, so it is listed too.
+  await expect(sessionTab(secondWindow, "shell")).toHaveCount(1);
+});
+
+// A task's agent always opens as chat: the prompt is the first turn, and no shell opens on its own.
+test("a prompt starts the agent as chat and opens no shell", async ({ launchApp, stateDir }) => {
+  writeConfig(stateDir, { tasks: { agent: "claude" } });
   const repo = createRepo(stateDir);
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
 
-  await createTerminalTask(window, "Explain the build");
+  await createTask(window, "Explain the build");
 
   await expect(taskCard(window, "Explain the build")).toHaveAttribute("aria-current", "true");
   await expect(sessionTab(window, "claude")).toHaveAttribute("aria-selected", "true");
-  await expect.poll(() => screenText(window)).toContain("fake claude ready");
+  await expect(window.getByRole("log", { name: "Chat transcript" })).toBeVisible();
+  // No shell opened on its own.
   await expect(sessionTab(window, "shell")).toHaveCount(0);
+
+  // The SDK spawns the CLI behind the driver; wait until the launch is in the journal.
+  await expect
+    .poll(() => readLaunches(stateDir).find((each) => each.agent === "claude")?.argv)
+    .toBeDefined();
+  const launch = readLaunches(stateDir).find((each) => each.agent === "claude")!;
+  expect(launch.argv).toContain("--output-format");
+  expect(launch.argv.some((argument) => argument.trim() === "Explain the build")).toBe(false);
 });

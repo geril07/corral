@@ -29,11 +29,9 @@ export function useTaskComposerContext(
     onModalChange,
   }: ComposerContextProps,
   field: RefObject<HTMLElement | null>,
-  surface: "chat" | "terminal",
 ) {
   const [picker, setPicker] = useState<Picker | null>(null);
-  const modal =
-    surface === "terminal" ? picker !== null : picker === "project" || picker === "agent";
+  const modal = picker === "project" || picker === "agent";
   useEffect(() => {
     onModalChange(modal);
   }, [modal, onModalChange]);
@@ -58,10 +56,7 @@ export function useTaskComposerContext(
 
   const { data, status, error } = useProjectBaseRefs(loadBaseRefs, project?.id);
   const branchNames = useMemo(() => [...(data?.local ?? []), ...(data?.remote ?? [])], [data]);
-  const choices =
-    surface === "terminal"
-      ? workspaceChoices(branchNames, draft.workspaceKey)
-      : workspaceChoices([]);
+  const choices = workspaceChoices([]);
   const workspace =
     choices.find((choice) => choice.key === draft.workspaceKey) ?? defaultWorkspace(settings);
   const checkoutBranch = data === undefined ? undefined : (data.currentBranch ?? "HEAD");

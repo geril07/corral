@@ -3,10 +3,9 @@ import {
   addProject,
   chooseTaskProject,
   createRepo,
-  newTaskView,
   openedWindow,
+  promptField,
   sessionTabs,
-  titleField,
   writeConfig,
 } from "./app-helpers.ts";
 import { test } from "./fixtures.ts";
@@ -19,7 +18,7 @@ test("a config file rebinds an action before launch, and the old key does nothin
   stateDir,
 }) => {
   writeConfig(stateDir, {
-    tasks: { agent: "pi", view: "terminal" },
+    tasks: { agent: "pi" },
     keys: { bindings: { "new-terminal": "z" } },
   });
   const repo = createRepo(stateDir);
@@ -27,8 +26,8 @@ test("a config file rebinds an action before launch, and the old key does nothin
   await addProject(window, repo);
   await window.getByRole("button", { name: "New task", exact: true }).click();
   await chooseTaskProject(window);
-  await titleField(window).fill("Keymap task");
-  await newTaskView(window).getByRole("button", { name: "Create task" }).click();
+  await promptField(window).fill("Keymap task");
+  await promptField(window).press("Enter");
   await expect(sessionTabs(window).getByRole("tab", { name: /^pi/ })).toBeVisible();
 
   await window.keyboard.press("Alt+KeyA");

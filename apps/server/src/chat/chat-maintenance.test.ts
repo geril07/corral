@@ -53,8 +53,8 @@ function seedSession(db: DatabaseSync, sessionId = "sess-1"): void {
        VALUES ('task-1', 'proj-1', 'Task', 'main', '/tmp/proj-1', 0, 'active', 1);`,
   );
   db.prepare(
-    `INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at, label, launch_spec, view)
-     VALUES (?, 'task-1', '/tmp/proj-1', 'pi', NULL, 'stopped', 1, NULL, NULL, 'chat')`,
+    `INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at, label, launch_spec)
+     VALUES (?, 'task-1', '/tmp/proj-1', 'pi', NULL, 'stopped', 1, NULL, NULL)`,
   ).run(sessionId);
 }
 

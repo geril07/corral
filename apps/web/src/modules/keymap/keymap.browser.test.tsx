@@ -178,7 +178,7 @@ test("both chat picker chords apply on a running chat, and the picker closes whe
     projectId: project.id,
     title: "Picker work",
     prompt: "Picker work",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   await page.getByRole("button", { name: /Picker work/ }).click();
@@ -189,11 +189,7 @@ test("both chat picker chords apply on a running chat, and the picker closes whe
     const found = client.sessions
       .getSnapshot()
       .sessions.find(
-        (each) =>
-          each.taskId === task.id &&
-          each.kind === "pi" &&
-          each.view === "chat" &&
-          each.state === "running",
+        (each) => each.taskId === task.id && each.kind === "pi" && each.state === "running",
       );
     if (found === undefined) throw new Error("the running chat is not in the store yet");
     return found;

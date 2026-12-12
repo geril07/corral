@@ -21,7 +21,6 @@ export {
   launchName,
   agentLabel,
   launchProblem,
-  launchView,
   chatSupportFor,
   CHAT_SUPPORT_CHECK_FAILED,
   CHAT_SUPPORT_CHECK_PENDING,

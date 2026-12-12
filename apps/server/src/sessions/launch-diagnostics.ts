@@ -16,7 +16,6 @@ import {
   LaunchProfileRevisionWithoutProfileError,
   LaunchProfileUnknownError,
   LaunchSpawnError,
-  LaunchViewUnsupportedError,
 } from "./errors.ts";
 
 const SAFE_CODE = /^[A-Z][A-Z0-9_]{0,31}$/;
@@ -67,7 +66,6 @@ export function launchFailureReason(error: unknown): string {
     error instanceof AgentNotFoundError ||
     error instanceof LaunchArgsUnsupportedError ||
     error instanceof LaunchInstanceDisabledError ||
-    error instanceof LaunchViewUnsupportedError ||
     error instanceof LaunchProfileUnknownError ||
     error instanceof LaunchProfileChangedError ||
     error instanceof LaunchProfileRevisionWithoutProfileError ||
@@ -92,7 +90,6 @@ export function launchDiagnostic(error: unknown): string {
     error instanceof AgentNotFoundError ||
     error instanceof LaunchArgsUnsupportedError ||
     error instanceof LaunchInstanceDisabledError ||
-    error instanceof LaunchViewUnsupportedError ||
     error instanceof LaunchProfileChangedError ||
     error instanceof LaunchProfileRevisionWithoutProfileError ||
     error instanceof LaunchProfileKindMismatchError ||

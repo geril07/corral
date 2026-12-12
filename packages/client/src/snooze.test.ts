@@ -31,7 +31,6 @@ function session(id: string, overrides: Partial<Session> = {}): Session {
     taskId: "task-1",
     launchCwd: "/tmp/task-1",
     kind: "pi",
-    view: "chat",
     agentSessionId: null,
     terminalId: null,
     state: "running",

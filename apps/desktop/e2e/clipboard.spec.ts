@@ -2,7 +2,7 @@ import { expect } from "@playwright/test";
 import {
   addProject,
   createRepo,
-  createTerminalTask,
+  createTask,
   openedWindow,
   screenText,
   sessionTab,
@@ -20,12 +20,12 @@ test("Control+V pastes into the shell and Control+C copies the selection", async
   launchApp,
   stateDir,
 }) => {
-  writeConfig(stateDir, { tasks: { view: "terminal" } });
+  writeConfig(stateDir, { tasks: {} });
   const repo = createRepo(stateDir);
   const app = await launchApp();
   const window = await openedWindow(app);
   await addProject(window, repo);
-  await createTerminalTask(window, "Clipboard");
+  await createTask(window, "Clipboard");
   await startShell(window);
   await sessionTab(window, "shell").click();
   const input = window.locator(".terminal-host .xterm-helper-textarea");

@@ -357,6 +357,16 @@ export const MIGRATIONS: readonly Migration[] = [
   (db) => {
     addColumn(db, "chat_pending_first_turns", "error", "TEXT NOT NULL DEFAULT ''");
   },
+  /**
+   * A task's agent always opens as chat, so a stored terminal agent session has no surface left.
+   * Those rows are deleted rather than converted: the task keeps its title, prompt and worktree,
+   * and its `primary_session_id` clears through the foreign key, so it opens without a session.
+   */
+  (db) => {
+    db.exec("DELETE FROM sessions WHERE kind <> 'shell' AND view = 'terminal'");
+    dropColumn(db, "sessions", "view");
+    dropColumn(db, "import_bindings", "view");
+  },
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */
@@ -364,6 +374,13 @@ function addColumn(db: DatabaseSync, table: string, column: string, definition: 
   const columns = db.prepare(`PRAGMA table_info(${table})`).all();
   if (columns.some((row) => row["name"] === column)) return;
   db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+/** Drops a column only when the table still has it; a database may have skipped the migration. */
+function dropColumn(db: DatabaseSync, table: string, column: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!columns.some((row) => row["name"] === column)) return;
+  db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
 }
 
 export const DATABASE_FILE = "corral.db";

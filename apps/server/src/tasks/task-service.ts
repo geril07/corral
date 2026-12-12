@@ -1,11 +1,4 @@
-import type {
-  CreateTaskInput,
-  Project,
-  Session,
-  SessionView,
-  Task,
-  TaskAgent,
-} from "@corral/protocol/rpc";
+import type { CreateTaskInput, Project, Session, Task, TaskAgent } from "@corral/protocol/rpc";
 import { existsSync } from "node:fs";
 import { mkdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -34,8 +27,9 @@ import { logNamingProblem, namingPlan, requestName } from "../naming/naming.ts";
 import type { NamingPlan, NamingSettingsSource } from "../naming/naming.ts";
 import { sanitizeGeneratedSlug } from "../naming/naming-output.ts";
 import type { NamingName } from "../naming/naming-output.ts";
+import { AgentChatUnsupportedError } from "../sessions/errors.ts";
 import { newId } from "../storage/ids.ts";
-import { allocatedTaskTitle, generatedTaskName } from "./generated-name.ts";
+import { allocatedTaskTitle } from "./generated-name.ts";
 import {
   BlankTaskTitleError,
   SettledTaskSnoozeError,
@@ -120,7 +114,7 @@ export interface TaskSessions {
     prompt: string | null,
     attachments?: { ownerId: string; ids: readonly string[] },
   ): Promise<Session>;
-  /** Whether this build has a chat driver for the agent, so a configured `chat` view can apply. */
+  /** Whether this build can run the agent as chat; a task's agent has no other surface. */
   hasChatDriver(kind: TaskAgent["kind"]): boolean;
 }
 
@@ -420,6 +414,10 @@ export class TaskService implements ProjectTasks {
 
   async #create(input: CreateTaskInput, ownerId?: string): Promise<Task> {
     const { workspace } = input;
+    // A task's agent always opens as chat, so an agent this build cannot show as chat never
+    // becomes a task: refusing here keeps the worktree and the row from existing at all.
+    if (input.agent !== undefined && !this.#sessions.hasChatDriver(input.agent.kind))
+      throw new AgentChatUnsupportedError(input.agent.kind);
     // A blank prompt is the same as none; the wire schema trimmed it already.
     const prompt = input.prompt === undefined || input.prompt === "" ? null : input.prompt;
     const attachmentIds = input.attachmentIds;
@@ -432,9 +430,7 @@ export class TaskService implements ProjectTasks {
       // Ownership is checked before idempotency: a wrong owner must never receive another
       // principal's recorded task.
       this.#attachments.assertOwner(attachments.ownerId, attachments.ids);
-      const project = input.projectId === null ? null : this.#project(input.projectId);
-      if (input.agent === undefined || this.#viewFor(project, input.agent) !== "chat")
-        throw new TaskAttachmentsUnsupportedError();
+      if (input.agent === undefined) throw new TaskAttachmentsUnsupportedError();
     }
     const creationKey =
       attachmentIds === undefined ? undefined : attachmentCreationKey(attachmentIds);
@@ -454,12 +450,10 @@ export class TaskService implements ProjectTasks {
     const named = input.title ?? input.source?.title;
     const title =
       named ?? (prompt !== null ? seedTitle(prompt) : (firstAttachmentName ?? undefined));
-    const explicitTerminal = input.agent?.view === "terminal";
-    // The contract requires one of the three, or an explicit terminal launch; this guard keeps
-    // direct callers honest too.
-    if (title === undefined && !explicitTerminal)
+    // The contract requires one of the three; this guard keeps direct callers honest too.
+    if (title === undefined)
       throw new Error(
-        "a title is required unless the task comes from an issue source, a prompt, attachments or an explicit terminal launch",
+        "a title is required unless the task comes from an issue source, a prompt or attachments",
       );
     const titleSource: Task["titleSource"] = named === undefined ? "seed" : "user";
     if (workspace.type === "scratch") {
@@ -516,19 +510,6 @@ export class TaskService implements ProjectTasks {
       const plan = namingPlan(this.#naming, { generatedSlug });
       if (plan !== undefined) naming = { plan, prompt };
     }
-    // A prompt-free worktree gets one local readable base when neither branch nor directory names
-    // it. Allocation happens on the mutation queue below, after the actual plan, so title,
-    // branch and directory come from what git accepted, not from a proposal.
-    const automaticSlug =
-      explicitTerminal &&
-      prompt === null &&
-      input.source === undefined &&
-      workspace.type === "new-branch" &&
-      workspace.branch === undefined &&
-      workspace.directory === undefined
-        ? generatedTaskName()
-        : undefined;
-
     if (workspace.type === "main-worktree") {
       return this.#mutations.run(async () => {
         const existing =
@@ -561,7 +542,6 @@ export class TaskService implements ProjectTasks {
         prompt,
         name,
         generatedSlug: naming?.plan.generatedSlug === true,
-        automaticSlug,
         attachments,
         creationKey,
       }),
@@ -604,12 +584,11 @@ export class TaskService implements ProjectTasks {
     workspace: Exclude<CreateTaskInput["workspace"], { type: "main-worktree" | "scratch" }>,
     project: Project,
     fields: {
-      title: string | undefined;
+      title: string;
       titleSource: Task["titleSource"];
       prompt: string | null;
       name: NamingName | undefined;
       generatedSlug: boolean;
-      automaticSlug: string | undefined;
       attachments: { ownerId: string; ids: readonly string[] } | undefined;
       creationKey: string | undefined;
     },
@@ -623,18 +602,11 @@ export class TaskService implements ProjectTasks {
     const slug =
       fields.generatedSlug && fields.name !== undefined
         ? this.#generatedSlugOf(fields.name, branchPrefix)
-        : fields.automaticSlug;
-    const plan = await this.#planWorktree(
-      workspace,
-      project,
-      fields.title ?? fields.automaticSlug ?? "task",
-      slug,
-    );
-    // An unnamed prompt-free task is labeled by the branch git actually allocated, not by the
-    // proposed base; collision suffixes therefore appear in the title too.
+        : undefined;
+    const plan = await this.#planWorktree(workspace, project, fields.title, slug);
     const task = this.#newTask(input, project, {
-      title: fields.title ?? plan.branch,
-      titleSource: fields.title === undefined ? "generated" : fields.titleSource,
+      title: fields.title,
+      titleSource: fields.titleSource,
       prompt: fields.prompt,
     });
     // The picker's list is a snapshot; the worktree list is read again immediately before the
@@ -829,12 +801,7 @@ export class TaskService implements ProjectTasks {
   ): Promise<Task> {
     try {
       if (agent !== undefined) {
-        const session = await this.#sessions.startPrimary(
-          task.id,
-          { ...agent, view: this.#viewFor(project, agent) },
-          task.prompt,
-          attachments,
-        );
+        const session = await this.#sessions.startPrimary(task.id, agent, task.prompt, attachments);
         this.#store.setPrimarySession(task.id, session.id);
       }
       this.#changes.notify();
@@ -845,21 +812,6 @@ export class TaskService implements ProjectTasks {
       if (this.#store.get(task.id) !== undefined) this.#changes.notify();
       throw error;
     }
-  }
-
-  /**
-   * The view a task's primary session opens in when the request names none: the project's
-   * configured view. A `chat` view needs a driver in this build, so for any other agent it opens
-   * in the terminal — the config file already warned when it named that agent itself.
-   */
-  #viewFor(project: Project | null, agent: TaskAgent): SessionView {
-    if (agent.view !== undefined) return agent.view;
-    // A local ACP agent has no terminal leg, so the configured default view cannot replace chat.
-    if (agent.kind === "acp") return "chat";
-    const configured = this.#settings.view(project);
-    return configured === "chat" && !this.#sessions.hasChatDriver(agent.kind)
-      ? "terminal"
-      : configured;
   }
 
   /** `<worktree root>/<repo>/<slug>`, in a directory that does not exist yet. */

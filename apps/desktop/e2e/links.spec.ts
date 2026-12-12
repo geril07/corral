@@ -29,7 +29,7 @@ test("a file link opens the editor at its line and a web link goes to the OS bro
   writeFileSync(path.join(repo, "src", "app.ts"), "const answer = 42;\n");
   // The server reads this at startup: the editor is the echo builtin, whose output is its argv.
   writeConfig(stateDir, {
-    tasks: { agent: "pi", view: "chat" },
+    tasks: { agent: "pi" },
     editor: { command: "/bin/echo {file}:{line}" },
   });
 
@@ -46,7 +46,7 @@ test("a file link opens the editor at its line and a web link goes to the OS bro
 
   await addProject(window, repo);
 
-  // A prompt-created task in chat view: pi is the agent with a driver in this build (chat.spec.ts).
+  // A prompt-created chat task: pi is the agent with a driver in this build (chat.spec.ts).
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyT");
   await chooseTaskProject(window);

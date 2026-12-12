@@ -164,7 +164,7 @@ export function useTaskShortcuts({
     "reload-session":
       focusedSession === undefined
         ? availabilityOf(false, "Select a chat session to reload.")
-        : focusedSession.view !== "chat" || focusedSession.kind === "shell"
+        : focusedSession.kind === "shell"
           ? availabilityOf(false, "Only a chat session has an agent to reload.")
           : focusedSession.pendingFirstTurn != null
             ? availabilityOf(false, "Retry the failed first message first.")

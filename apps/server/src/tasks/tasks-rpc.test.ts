@@ -43,7 +43,7 @@ test("scratch tasks own distinct persistent directories, start in them, and keep
   const second = await api.tasks.create({
     projectId: null,
     prompt: "Same prompt",
-    agent: { kind: "claude", view: "terminal" },
+    agent: { kind: "claude" },
     workspace: { type: "scratch" },
   });
   expect(first).toMatchObject({
@@ -116,7 +116,7 @@ test("scratch removal stops its agent and loose terminal while retaining its fil
   const doomed = await api.tasks.create({
     projectId: null,
     prompt: "Doomed",
-    agent: { kind: "claude", view: "terminal" },
+    agent: { kind: "claude" },
     workspace: { type: "scratch" },
   });
   const sibling = await api.tasks.create({
@@ -151,7 +151,7 @@ test("a refused scratch primary launch leaves its committed task, files and stop
   const task = await api.tasks.create({
     projectId: null,
     prompt: "Keep my scratch",
-    agent: { kind: "claude", profileId: "gone", view: "terminal" },
+    agent: { kind: "claude", profileId: "gone" },
     workspace: { type: "scratch" },
   });
   const failed = (await sessionsOf(api)).find((session) => session.id === task.primarySessionId);
@@ -168,80 +168,6 @@ test("a refused scratch primary launch leaves its committed task, files and stop
   await updates.return?.();
   expect(await readFile(join(task.workspacePath, "keep"), "utf8")).toBe("saved");
 });
-
-test("scratch primary view uses global defaults, never a project's override", async () => {
-  const { project } = await addProject(server);
-  const api = await server.rpc();
-  const updates = await api.config.watch();
-  await within(updates.next(), "initial config");
-  mkdirSync(server.configDir, { recursive: true });
-  writeFileSync(
-    join(server.configDir, "settings.json"),
-    JSON.stringify({
-      tasks: { view: "terminal" },
-      projects: { [project.path]: { view: "chat" } },
-    }),
-  );
-  const configured = await within(
-    (async () => {
-      for await (const raw of updates) {
-        const state = ConfigState.parse(raw);
-        if (
-          state.config.tasks.view.value === "terminal" &&
-          state.config.projects[project.path]?.view.value === "chat"
-        )
-          return state;
-      }
-      throw new Error("config watch ended");
-    })(),
-    "project and global view settings",
-  );
-  expect(configured.problems).toEqual([]);
-  await updates.return?.();
-  const scratch = await api.tasks.create({
-    projectId: null,
-    title: "Scratch",
-    agent: { kind: "pi" },
-    workspace: { type: "scratch" },
-  });
-  const projectTask = await api.tasks.create({
-    projectId: project.id,
-    title: "Project",
-    agent: { kind: "pi" },
-    workspace: { type: "main-worktree" },
-  });
-  const sessions = await sessionsOf(api);
-  expect(sessions.find((session) => session.id === scratch.primarySessionId)?.view).toBe(
-    "terminal",
-  );
-  expect(sessions.find((session) => session.id === projectTask.primarySessionId)?.view).toBe(
-    "chat",
-  );
-});
-
-/** Writes `agents.<kind>.command` and waits until the running server has read the file. */
-async function writeAgentCommand(kind: "codex" | "opencode", command: string): Promise<void> {
-  mkdirSync(server.configDir, { recursive: true });
-  writeFileSync(
-    join(server.configDir, "settings.json"),
-    JSON.stringify({ agents: { [kind]: { command } } }),
-  );
-  const api = await server.rpc();
-  const updates = await api.config.watch();
-  try {
-    await within(
-      (async () => {
-        for await (const raw of updates) {
-          if (ConfigState.parse(raw).config.agents[kind].command.value === command) return;
-        }
-        throw new Error("config.watch ended");
-      })(),
-      `the ${kind} command`,
-    );
-  } finally {
-    await updates.return?.();
-  }
-}
 
 test("a new-branch task gets a branch named from its title, in a worktree under the data dir, off the default base", async () => {
   const { project, repo } = await addProject(server);
@@ -345,45 +271,23 @@ test("two tasks created at once do not fight over a name", async () => {
   ).toEqual(["same", "same-2", "same-3"]);
 });
 
-test("a prompt-free terminal create names a new branch, its directory and the task from one base", async () => {
-  const { project } = await addProject(server);
-  const api = await server.rpc();
-
-  const task = await api.tasks.create({
-    projectId: project.id,
-    agent: { kind: "claude", view: "terminal" },
-    workspace: { type: "new-branch" },
-  });
-
-  expect(task.prompt).toBeNull();
-  expect(task.titleSource).toBe("generated");
-  expect(task.title).toBe(task.branch);
-  expect(task.branch).toMatch(/^[a-z]+-[a-z]+$/);
-  expect(basename(task.workspacePath)).toBe(task.branch);
-  expect(task.primarySessionId).not.toBeNull();
-  expect(
-    (await sessionsOf(api)).find((session) => session.id === task.primarySessionId)?.view,
-  ).toBe("terminal");
-  const [launch] = await launchesOf(agents, "claude", 1);
-  expect(launch!.cwd).toBe(task.workspacePath);
-});
-
-test("a supplied branch or directory names the other new worktree name without renaming an existing branch", async () => {
+test("a supplied branch or directory keeps its own name next to the title", async () => {
   const { project } = await addProject(server);
   const api = await server.rpc();
   const create = (workspace: { type: "new-branch"; branch?: string; directory?: string }) =>
     api.tasks.create({
       projectId: project.id,
-      agent: { kind: "claude", view: "terminal" },
+      title: "Worktree",
+      agent: { kind: "claude" },
       workspace,
     });
 
   const branchOnly = await create({ type: "new-branch", branch: "feature/oauth" });
-  expect(branchOnly.title).toBe("feature/oauth");
+  expect(branchOnly.title).toBe("Worktree");
+  expect(branchOnly.branch).toBe("feature/oauth");
   expect(basename(branchOnly.workspacePath)).toBe("feature-oauth");
 
   const directoryOnly = await create({ type: "new-branch", directory: "oauth-sso" });
-  expect(directoryOnly.title).toBe("oauth-sso");
   expect(directoryOnly.branch).toBe("oauth-sso");
   expect(basename(directoryOnly.workspacePath)).toBe("oauth-sso");
 
@@ -402,14 +306,14 @@ test("a supplied branch or directory names the other new worktree name without r
 
   const onlyTitle = await api.tasks.create({
     projectId: project.id,
-    agent: { kind: "claude", view: "terminal" },
+    agent: { kind: "claude" },
     title: "Write OAuth notes",
     workspace: { type: "new-branch" },
   });
   expect(onlyTitle).toMatchObject({
     title: "Write OAuth notes",
     titleSource: "user",
-    branch: expect.stringMatching(/^[a-z]+-[a-z]+(?:-\d+)?$/),
+    branch: expect.stringMatching(/^[a-z]+(?:-[a-z]+)*$/),
   });
   expect(basename(onlyTitle.workspacePath)).toBe(onlyTitle.branch);
 
@@ -425,43 +329,13 @@ test("a supplied branch or directory names the other new worktree name without r
   runGit(project.path, "branch", "keep-me");
   const existing = await api.tasks.create({
     projectId: project.id,
-    agent: { kind: "claude", view: "terminal" },
+    title: "Keep it",
+    agent: { kind: "claude" },
     workspace: { type: "existing-branch", branch: "keep-me", directory: "Keep Checkout" },
   });
-  expect(existing).toMatchObject({ title: "keep-me", branch: "keep-me", titleSource: "generated" });
+  expect(existing).toMatchObject({ title: "Keep it", branch: "keep-me", titleSource: "user" });
   expect(basename(existing.workspacePath)).toBe("Keep Checkout");
   expect(branches(project.path)).toContain("keep-me");
-});
-
-test("two unnamed common-checkout terminal tasks get distinct labels that survive a restart", async () => {
-  const { project, repo } = await addProject(server);
-  let api = await server.rpc();
-  const create = () =>
-    api.tasks.create({
-      projectId: project.id,
-      agent: { kind: "claude", view: "terminal" },
-      workspace: { type: "main-worktree" },
-    });
-
-  const [first, second] = await Promise.all([create(), create()]);
-
-  expect(first.title).not.toBe(second.title);
-  expect([first.title, second.title]).not.toContain("main");
-  expect([first.title, second.title]).not.toContain(basename(repo));
-  expect([first.titleSource, second.titleSource]).toEqual(["generated", "generated"]);
-  expect([first.prompt, second.prompt]).toEqual([null, null]);
-
-  await server.restart();
-  api = await server.rpc();
-  const updates = await api.tasks.watch();
-  const stored = await within(updates.next(), "the stored common-checkout labels");
-  await updates.return?.();
-  expect(stored.value).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ id: first.id, title: first.title }),
-      expect.objectContaining({ id: second.id, title: second.title }),
-    ]),
-  );
 });
 
 test("a worktree directory that already exists is never reused", async () => {
@@ -484,10 +358,11 @@ test("a worktree directory that already exists is never reused", async () => {
   // task gets the same `-2` collision suffix, while its branch keeps the requested basename.
   const custom = await api.tasks.create({
     projectId: project.id,
-    agent: { kind: "claude", view: "terminal" },
+    title: "Taken",
+    agent: { kind: "claude" },
     workspace: { type: "new-branch", directory: "taken" },
   });
-  expect(custom).toMatchObject({ title: "taken-2", branch: "taken-2", titleSource: "generated" });
+  expect(custom).toMatchObject({ title: "Taken", branch: "taken-2", titleSource: "user" });
   expect(basename(custom.workspacePath)).toBe("taken-3");
   expect(existsSync(join(occupied, "keep.txt"))).toBe(true);
 });
@@ -781,11 +656,7 @@ test("removing a worktree task closes its session and the loose terminals in tha
   // `twin` and `twin-2` share a prefix but not a directory: removing one must not sweep the other.
   expect(sibling.workspacePath).toBe(`${doomed.workspacePath}-2`);
 
-  const session = await api.sessions.start({
-    taskId: doomed.id,
-    kind: "claude",
-    size: SIZE,
-  });
+  await api.sessions.start({ taskId: doomed.id, kind: "claude", size: SIZE });
   const [sessionLaunch] = await launchesOf(agents, "claude", 1);
   expect(sessionLaunch).toBeDefined();
 
@@ -801,8 +672,8 @@ test("removing a worktree task closes its session and the loose terminals in tha
   const inside = await start(doomed.workspacePath, "inside.pid");
   const outside = await start(server.scratchDir, "outside.pid");
   const inSibling = await start(sibling.workspacePath, "sibling.pid");
+  // The chat session has no terminal; only the loose ones are listed.
   expect((await api.terminals.list()).map((terminal) => terminal.id)).toEqual([
-    session.terminalId,
     inside.info.id,
     outside.info.id,
     inSibling.info.id,
@@ -834,6 +705,30 @@ test("removing a worktree task closes its session and the loose terminals in tha
   await updates.return?.();
 });
 
+/** Writes `agents.<kind>.command` and waits until the running server has read the file. */
+async function writeAgentCommand(kind: "codex" | "opencode", command: string): Promise<void> {
+  mkdirSync(server.configDir, { recursive: true });
+  writeFileSync(
+    join(server.configDir, "settings.json"),
+    JSON.stringify({ agents: { [kind]: { command } } }),
+  );
+  const api = await server.rpc();
+  const updates = await api.config.watch();
+  try {
+    await within(
+      (async () => {
+        for await (const raw of updates) {
+          if (ConfigState.parse(raw).config.agents[kind].command.value === command) return;
+        }
+        throw new Error("config watch ended");
+      })(),
+      "the configured agent command",
+    );
+  } finally {
+    await updates.return?.();
+  }
+}
+
 test("a project removal requested during the primary launch waits for the record and is refused, leaving the new session terminal whole", async () => {
   const { project, repo } = await addProject(server);
   const api = await server.rpc();
@@ -849,7 +744,7 @@ test("a project removal requested during the primary launch waits for the record
   const creating = api.tasks.create({
     projectId: project.id,
     title: "During launch",
-    agent: { kind: "opencode", view: "terminal" },
+    agent: { kind: "opencode" },
     workspace: { type: "new-branch" },
   });
   await expect
@@ -861,18 +756,15 @@ test("a project removal requested during the primary launch waits for the record
   // The removal queued behind the create, so it saw the recorded session and refused by name.
   await expect(removing).rejects.toMatchObject({ code: "HAS_LIVE_TERMINALS" });
 
-  // Nothing was cleaned up and no invisible terminal was left: the one terminal belongs to the
-  // session and the task, in the worktree the create made.
-  const terminals = await api.terminals.list();
-  expect(terminals).toHaveLength(1);
-  expect(terminals[0]).toMatchObject({
-    taskId: task.id,
-    sessionId: task.primarySessionId,
-    cwd: task.workspacePath,
-    exit: null,
-  });
+  // The chat session never gets a terminal of its own; it runs in the worktree the create made.
+  expect(await api.terminals.list()).toEqual([]);
   const [session] = await sessionsOf(api);
-  expect(session).toMatchObject({ id: task.primarySessionId, state: "running" });
+  expect(session).toMatchObject({
+    id: task.primarySessionId,
+    state: "running",
+    terminalId: null,
+    launchCwd: task.workspacePath,
+  });
   expect(existsSync(task.workspacePath)).toBe(true);
   expect(worktreePaths(repo)).toContain(task.workspacePath);
   expect(branches(repo)).toContain(task.branch);
@@ -1290,7 +1182,6 @@ test("a prompt with an agent seeds the title and starts its primary chat by defa
     id: task.primarySessionId,
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     state: "running",
     terminalId: null,
   });
@@ -1401,7 +1292,7 @@ test("a primary session that cannot launch keeps the task and stays stopped with
     projectId: project.id,
     prompt: "Fix the flaky test",
     // A profile the config file does not have: the launch is refused before anything is spawned.
-    agent: { kind: "claude", profileId: "gone", view: "terminal" },
+    agent: { kind: "claude", profileId: "gone" },
     workspace: { type: "new-branch" },
   });
 
@@ -1421,12 +1312,16 @@ test("a primary session that cannot launch keeps the task and stays stopped with
   });
   expect(failed.launchError).toBe("no usable launch profile: gone");
 
-  // The same session starts again: no conversation was ever written, so it carries the prompt.
-  const restarted = await api.sessions.restart({ id: failed.id, size: SIZE });
+  // A chat launch that failed before dispatch keeps the first turn: its explicit retry sends it
+  // once, and a plain restart is refused until then.
+  await expect(api.sessions.restart({ id: failed.id, size: SIZE })).rejects.toMatchObject({
+    code: "CHAT_UNAVAILABLE",
+  });
+  await api.chat.retryFirstTurn({ sessionId: failed.id });
 
+  const restarted = (await sessionsOf(api))[0]!;
   expect(restarted).toMatchObject({ id: failed.id, state: "running", launchError: null });
-  const [launch] = await launchesOf(agents, "claude", 1);
-  expect(launch!.argv).toEqual(["--session-id", restarted.agentSessionId, " Fix the flaky test"]);
+  expect(await launchesOf(agents, "claude", 1)).toHaveLength(1);
 });
 
 test("restarting the primary session of a task resumes a conversation without repeating the prompt", async () => {
@@ -1436,7 +1331,7 @@ test("restarting the primary session of a task resumes a conversation without re
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "Write the migration",
-    agent: { kind: "claude", view: "terminal" },
+    agent: { kind: "claude" },
     workspace: { type: "main-worktree" },
   });
   await launchesOf(agents, "claude", 1);
@@ -1445,9 +1340,10 @@ test("restarting the primary session of a task resumes a conversation without re
   const conversation = (await sessionsOf(api)).find((session) => session.id === id)!.agentSessionId;
 
   await api.sessions.stop({ id });
-  await api.sessions.restart({ id, size: SIZE });
+  const restarted = await api.sessions.restart({ id, size: SIZE });
 
-  expect((await launchesOf(agents, "claude", 2))[1]!.argv).toEqual(["--resume", conversation]);
+  expect(restarted).toMatchObject({ id, state: "running", agentSessionId: conversation });
+  await expect.poll(async () => (await agents.launches()).length).toBe(2);
 });
 
 test("removing the primary session clears the task's reference and says so on the tasks feed", async () => {
@@ -1483,28 +1379,28 @@ test("a restored primary session whose agent never wrote a conversation starts o
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "Resume the primary work",
-    agent: { kind: "claude", view: "terminal" },
+    agent: { kind: "claude" },
     workspace: { type: "new-branch" },
   });
   const conversation = (await sessionsOf(api))[0]!.agentSessionId;
-  expect((await launchesOf(agents, "claude", 1))[0]!.argv).toEqual([
-    "--session-id",
-    conversation,
-    " Resume the primary work",
-  ]);
+  await launchesOf(agents, "claude", 1);
 
   // The server comes back and restores the session: nothing resumed, so the launch is a start and
   // carries the prompt again instead of leaving the agent waiting for work it never received.
   await server.restart();
 
+  await expect
+    .poll(async () => (await sessionsOf(await server.rpc()))[0]?.state, {
+      timeout: 10_000,
+      message: "the restored session",
+    })
+    .toBe("running");
   const restored = await sessionsOf(await server.rpc());
   expect(restored).toEqual([
-    expect.objectContaining({ id: task.primarySessionId, state: "running" }),
+    expect.objectContaining({
+      id: task.primarySessionId,
+      state: "running",
+      agentSessionId: conversation,
+    }),
   ]);
-  expect((await launchesOf(agents, "claude", 2))[1]!.argv).toEqual([
-    "--session-id",
-    conversation,
-    " Resume the primary work",
-  ]);
-  expect((await launchesOf(agents, "claude", 2))[1]!.cwd).toBe(task.workspacePath);
 });

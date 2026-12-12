@@ -4,12 +4,10 @@ import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { SqliteChatTimelineStore } from "../chat/chat-timeline-store.ts";
 import type { ChatDriver, ChatDriverRegistration, ChatDriverStart } from "../chat/chat-driver.ts";
 import { openDatabase } from "../storage/database.ts";
-import { useFakeAgents } from "../../test/fake-agents.ts";
-import { addProject, addTask } from "../../test/project-fixture.ts";
+import { addProject } from "../../test/project-fixture.ts";
 import { useServer } from "../../test/server-fixture.ts";
-import { launchesOf, sessionsOf } from "../../test/session-helpers.ts";
+import { sessionsOf } from "../../test/session-helpers.ts";
 
-const SIZE = { cols: 80, rows: 24 };
 const HISTORY_TOOL = "corral_read_history";
 
 interface Answer {
@@ -77,7 +75,6 @@ function createTokenRecordingDriver() {
 
 const harness = createTokenRecordingDriver();
 const server = useServer({ chat: { drivers: { claude: harness.registration } } });
-const agents = useFakeAgents();
 
 beforeEach(() => {
   // The fake agent's journal keeps the sentinel, so the test can act as the agent it launched.
@@ -132,7 +129,7 @@ async function chatSession(options: { project?: Project; title: string }) {
   const task = await api.tasks.create({
     projectId: options.project?.id ?? null,
     title: options.title,
-    agent: { kind: "claude", view: "chat" },
+    agent: { kind: "claude" },
     workspace: options.project === undefined ? { type: "scratch" } : { type: "main-worktree" },
   });
   const session = (await sessionsOf(api)).find((entry) => entry.id === task.primarySessionId);
@@ -218,16 +215,4 @@ test("a read cannot reach another session's row and names an unknown or retired 
   const own = JSON.parse(textOf(await callTool(first.token, { fromSeq: 1 })));
   expect(own.items.map((item: { itemId: string }) => item.itemId)).toEqual(["only-first"]);
   expect(own.items[0].text).toBe("first secret");
-});
-
-test("a terminal session is never shown the history tool", async () => {
-  const { api, task } = await addTask(server, "Terminal");
-  await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
-  const [launch] = await launchesOf(agents, "claude", 1);
-  const token = launch!.envSentinels["CORRAL_MCP_TOKEN"];
-  expect(token).toMatch(/^[A-Za-z0-9_-]{40,}$/);
-
-  const names = toolNames(await mcpRequest(token!, "tools/list", {}));
-  expect(names).not.toContain(HISTORY_TOOL);
-  expect(names).toContain("corral_attach_worktree");
 });

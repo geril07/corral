@@ -449,7 +449,7 @@ function request(sessionId: string, kind: AgentKind, prompt: string | null = nul
 
 /** A running chat session of one agent, as the session service would report it. */
 function subject(sessionId: string, kind: "pi" | "claude"): ChatSubject {
-  return { sessionId, view: "chat", kind, state: "running" };
+  return { sessionId, kind, state: "running" };
 }
 
 /** The first message of a watch, or `done` when the deadline passed with no event at all. */

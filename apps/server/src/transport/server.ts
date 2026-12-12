@@ -15,7 +15,6 @@ import {
   secretsDirPath,
   settingsFilePath,
 } from "@corral/protocol/server-endpoint";
-import { statusReportPath } from "@corral/protocol/status-report";
 import { RPCHandler } from "@orpc/server/ws";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -67,15 +66,6 @@ import { ProjectStore } from "../projects/project-store.ts";
 import { SessionService } from "../sessions/session-service.ts";
 import { SessionStore } from "../sessions/session-store.ts";
 import { SecretStore } from "../secrets/secret-store.ts";
-import { OpenCodeIntegration } from "../status/opencode-integration.ts";
-import { OpenCodeTuiIdentity } from "../chat/opencode-tui-identity.ts";
-import { TerminalChatService } from "../chat/terminal-chat.ts";
-import {
-  handleTuiIdentityReport,
-  tuiIdentityPath,
-  tuiIdentitySessionId,
-} from "../chat/tui-identity-http.ts";
-import { handleStatusReport, statusReportSessionId } from "../status/status-report-http.ts";
 import { openDatabase } from "../storage/database.ts";
 import { readOrCreateServerId } from "../storage/server-meta.ts";
 import { SERVER_FEATURES } from "../server-info.ts";
@@ -295,17 +285,23 @@ export function startServer(options: {
         return taskService.createWorktree(...args);
       },
     },
-    // Only a structured chat session with persisted rows advertises the history tool; a terminal
-    // session or a brand-new chat has nothing to read back.
+    // Only a chat session with persisted rows advertises the history tool; a shell or a brand-new
+    // chat has nothing to read back.
     history: {
-      available: (sessionId) =>
-        sessionStore.get(sessionId)?.view === "chat" && chat.hasPersistedTimeline(sessionId),
+      available: (sessionId) => {
+        const stored = sessionStore.get(sessionId);
+        return (
+          stored !== undefined && stored.kind !== "shell" && chat.hasPersistedTimeline(sessionId)
+        );
+      },
       read: (sessionId, query) => chat.readHistoryItems(sessionId, query),
     },
-    // Only live structured chat parent sessions advertise delegation tools (depth = 1).
+    // Only live chat parent sessions advertise delegation tools (depth = 1).
     delegation: {
-      available: (sessionId) =>
-        sessionStore.get(sessionId)?.view === "chat" && chat.hasLiveFrontend(sessionId),
+      available: (sessionId) => {
+        const stored = sessionStore.get(sessionId);
+        return stored !== undefined && stored.kind !== "shell" && chat.hasLiveFrontend(sessionId);
+      },
       listAgents: (sessionId) => {
         if (delegationManager === undefined) throw new Error("delegation is not ready");
         return delegationManager.listAgents(sessionId);
@@ -355,10 +351,6 @@ export function startServer(options: {
     tasks: taskStore,
     terminals,
     chat,
-    statusUrl: (sessionId) => `${agentOrigin}${statusReportPath(sessionId)}`,
-    tuiIdentityUrl: (sessionId) => `${agentOrigin}${tuiIdentityPath(sessionId)}`,
-    openCode: OpenCodeIntegration.install(dataDir),
-    openCodeTuiIdentity: OpenCodeTuiIdentity.install(dataDir),
     openCodeServers,
     config,
     secrets,
@@ -414,11 +406,6 @@ export function startServer(options: {
   // A private import that never published is not a task the user made: drop it and its rows.
   imports.recover();
   const files = new FilesService({ tasks, sessions: sessionStore, terminals, config });
-  const terminalChat = new TerminalChatService({
-    terminals,
-    target: (sessionId) => sessions.terminalChatTarget(sessionId),
-    watchTargets: (sessionId, signal) => sessions.watchTerminalChatTargets(sessionId, signal),
-  });
   const rpc = new RPCHandler(
     createRpcRouter({
       admission,
@@ -438,7 +425,6 @@ export function startServer(options: {
       imports,
       chat,
       delegation,
-      terminalChat,
       changes,
       terminals,
       files,
@@ -487,23 +473,7 @@ export function startServer(options: {
       });
       return;
     }
-    const identitySession = tuiIdentitySessionId(pathname);
-    if (identitySession !== undefined) {
-      handleTuiIdentityReport(request, response, identitySession, sessions).catch(() => {
-        if (!response.headersSent) response.writeHead(500);
-        response.end();
-      });
-      return;
-    }
-    const sessionId = statusReportSessionId(pathname);
-    if (sessionId === undefined) {
-      response.writeHead(404).end();
-      return;
-    }
-    handleStatusReport(request, response, sessionId, sessions).catch(() => {
-      if (!response.headersSent) response.writeHead(500);
-      response.end();
-    });
+    response.writeHead(404).end();
   });
   const wss = new WebSocketServer({
     noServer: true,

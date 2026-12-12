@@ -892,7 +892,7 @@ async function queuedClaude(root: string): Promise<QueueHarness> {
   const exits: (string | null)[] = [];
   const sessionId = "corral-session-ack";
   const cwd = await workspace(root);
-  const subject: ChatSubject = { sessionId, view: "chat", kind: "claude", state: "running" };
+  const subject: ChatSubject = { sessionId, kind: "claude", state: "running" };
   const chat = new ChatService({
     dataDir: root,
     choices,

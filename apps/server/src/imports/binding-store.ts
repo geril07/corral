@@ -15,7 +15,6 @@ export interface ImportBinding extends ImportIdentity {
   projectId: string;
   launchCwd: string;
   workspacePath: string;
-  view: "chat" | "terminal";
   createdAt: number;
 }
 
@@ -30,7 +29,6 @@ const Row = z.object({
   agent_session_id: z.string(),
   launch_cwd: z.string(),
   workspace_path: z.string(),
-  view: z.enum(["chat", "terminal"]),
   created_at: z.number(),
 });
 
@@ -47,13 +45,12 @@ function fromRow(row: Record<string, unknown>): ImportBinding {
     agentSessionId: parsed.agent_session_id,
     launchCwd: parsed.launch_cwd,
     workspacePath: parsed.workspace_path,
-    view: parsed.view,
     createdAt: parsed.created_at,
   };
 }
 
 const COLUMNS = `task_id, session_id, run_id, project_id, kind, acp_agent_id, store_key,
-  agent_session_id, launch_cwd, workspace_path, view, created_at`;
+  agent_session_id, launch_cwd, workspace_path, created_at`;
 
 /** The atomic source reservation and its eventual owners. Unique per family/ACP/store/native id. */
 export class ImportBindingStore {
@@ -85,8 +82,8 @@ export class ImportBindingStore {
       .prepare(
         `INSERT INTO import_bindings
            (task_id, session_id, run_id, project_id, kind, acp_agent_id, store_key,
-            agent_session_id, launch_cwd, workspace_path, view, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            agent_session_id, launch_cwd, workspace_path, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         binding.taskId,
@@ -99,7 +96,6 @@ export class ImportBindingStore {
         binding.agentSessionId,
         binding.launchCwd,
         binding.workspacePath,
-        binding.view,
         binding.createdAt,
       );
   }

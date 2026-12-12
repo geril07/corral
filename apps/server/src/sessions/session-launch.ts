@@ -20,10 +20,10 @@ import { newId } from "../storage/ids.ts";
 import { newStatusToken } from "../status/status-token.ts";
 import {
   AcpAgentKindMismatchError,
+  AgentChatUnsupportedError,
   AgentDisabledError,
   AlreadyRunningError,
   LaunchSpawnError,
-  LaunchViewUnsupportedError,
   NativeSessionNotFoundError,
   SessionNotFoundError,
   TaskAgentExistsError,
@@ -78,7 +78,6 @@ export function startPrimarySession(
       thinking: agent.thinking,
       prompt: prompt ?? undefined,
       ...(attachments === undefined ? {} : { attachments }),
-      view: agent.view,
     },
     true,
   );
@@ -150,15 +149,11 @@ async function start(
     }
   }
   runtime.activate(taskId);
-  // The requested view, until `viewFor` resolves it. A task created with a view this build
-  // cannot show keeps a stopped session with that view and the launch error (below), rather
-  // than throwing past `keepFailedLaunch` and leaving its worktree with no row.
   const stored: StoredSession = {
     id: newId(),
     taskId,
     launchCwd: task.workspacePath,
     kind,
-    view: choice.view ?? "terminal",
     agentSessionId: kind === "shell" ? null : AGENTS[kind].newSessionId(),
     state: "running",
     label: null,
@@ -170,8 +165,10 @@ async function start(
   let inserted = false;
   let claimedAttachments = false;
   try {
-    stored.view = runtime.viewFor(kind, choice.view);
-    if (choice.attachments !== undefined && (stored.view !== "chat" || kind === "shell"))
+    // A task's agent always opens as chat; an agent this build cannot show as chat never starts.
+    if (kind !== "shell" && !runtime.chat.hasDriver(kind))
+      throw new AgentChatUnsupportedError(kind);
+    if (choice.attachments !== undefined && kind === "shell")
       throw new TaskAttachmentsUnsupportedError();
     if (kind !== "acp" && choice.acpAgentId !== undefined)
       throw new AcpAgentKindMismatchError(kind);
@@ -194,7 +191,6 @@ async function start(
       const model = stored.launch?.model;
       const launchMatches =
         (kind === "pi" || kind === "claude") &&
-        stored.view === "chat" &&
         model != null &&
         (model === expected.id || model === `${expected.provider}/${expected.id}`) &&
         (stored.launch?.provider == null || stored.launch.provider === expected.provider) &&
@@ -202,7 +198,6 @@ async function start(
           (thinking.model.id === expected.id && thinking.model.provider === expected.provider));
       const conversationMatches =
         kind === "opencode" &&
-        stored.view === "chat" &&
         expected.provider !== null &&
         (thinking === undefined || thinking.level === undefined) &&
         (thinking === undefined ||
@@ -211,7 +206,6 @@ async function start(
       // command, so any catalog row offered for that instance is a valid request to carry.
       const sessionConfigMatches =
         (kind === "antigravity" || kind === "acp") &&
-        stored.view === "chat" &&
         (thinking === undefined ||
           (thinking.model.id === expected.id && thinking.model.provider === expected.provider));
       if (!launchMatches && !conversationMatches && !sessionConfigMatches) {
@@ -234,7 +228,6 @@ async function start(
       const model = stored.launch?.model;
       if (kind === "opencode") {
         if (
-          stored.view !== "chat" ||
           thinking.level !== undefined ||
           thinking.variant === undefined ||
           stored.launch?.model != null
@@ -245,7 +238,6 @@ async function start(
           );
       } else if (kind === "pi" || kind === "claude") {
         if (
-          stored.view !== "chat" ||
           thinking.level === undefined ||
           thinking.variant !== undefined ||
           model == null ||
@@ -258,7 +250,6 @@ async function start(
           );
       } else if (kind === "antigravity" || kind === "acp") {
         if (
-          stored.view !== "chat" ||
           thinking.level === undefined ||
           thinking.variant !== undefined ||
           thinking.model.id !== expected?.id
@@ -358,7 +349,7 @@ async function start(
     runtime.launchErrors.set(failed.id, reason);
     // This throw happened before `launchFrontend` handed the first turn to a live driver, so the
     // prompt is definitely unsent. An ambiguous post-start failure never reaches this branch.
-    if (keepFailedLaunch && kind !== "shell" && failed.view === "chat") {
+    if (keepFailedLaunch && kind !== "shell") {
       const pending =
         choice.attachments !== undefined && !claimedAttachments
           ? null
@@ -404,7 +395,7 @@ export async function restartSession(
   const exitedTerminal = previous?.terminalId ?? null;
   if (previous?.chat) {
     await runtime.chat.stop(id);
-    await runtime.openCodeServers.release(openCodeOwner("chat", id));
+    await runtime.openCodeServers.release(openCodeOwner(id));
   }
   try {
     await runtime.importedSourceGuard?.(id);
@@ -439,11 +430,10 @@ export async function resumeChatForSend(
   if (stored === undefined) return undefined;
   refusePendingBypass(runtime, id);
   runtime.activate(stored.taskId);
-  if (stored.view !== "chat" || stored.kind === "shell") {
+  if (stored.kind === "shell") {
     return {
       sessionId: stored.id,
       kind: stored.kind,
-      view: stored.view,
       state: stored.state,
     };
   }
@@ -452,7 +442,7 @@ export async function resumeChatForSend(
     const exitedTerminal = previous?.terminalId ?? null;
     if (previous?.chat) {
       await runtime.chat.stop(id);
-      await runtime.openCodeServers.release(openCodeOwner("chat", id));
+      await runtime.openCodeServers.release(openCodeOwner(id));
     }
     try {
       await runtime.importedSourceGuard?.(id);
@@ -480,14 +470,12 @@ export async function resumeChatForSend(
     return {
       sessionId: stored.id,
       kind: stored.kind,
-      view: stored.view,
       state: "running",
     };
   }
   return {
     sessionId: stored.id,
     kind: stored.kind,
-    view: stored.view,
     state: stored.state,
   };
 }
@@ -500,7 +488,7 @@ export async function resumeChatForSend(
 export async function reloadChat(runtime: SessionRuntime, id: string): Promise<ChatReloadOutput> {
   const stored = runtime.store.get(id);
   if (stored === undefined) throw new SessionNotFoundError(id);
-  if (stored.view !== "chat" || stored.kind === "shell")
+  if (stored.kind === "shell")
     throw new ChatUnavailableError("this session does not run as chat", "no-driver");
   if (!runtime.chat.hasDriver(stored.kind))
     throw new ChatUnavailableError(`the ${stored.kind} agent has no chat driver`, "no-driver");
@@ -508,7 +496,7 @@ export async function reloadChat(runtime: SessionRuntime, id: string): Promise<C
   if (runtime.chat.liveTurn(id) === "working") throw new ChatTurnActiveError();
   // A stopped or exited session has no frontend; both still reopen through a resume launch.
   await runtime.chat.stop(id);
-  await runtime.openCodeServers.release(openCodeOwner("chat", id));
+  await runtime.openCodeServers.release(openCodeOwner(id));
   try {
     await runtime.importedSourceGuard?.(id);
     await launchFrontend(runtime, stored, UNATTACHED_SIZE, "resume", null);
@@ -541,7 +529,7 @@ export async function relaunchSession(
 ): Promise<void> {
   try {
     // Starting it again would open a new conversation, which the user did not ask for.
-    if (stored.kind === "codex" && stored.agentSessionId === null) {
+    if (stored.kind !== "shell" && stored.agentSessionId === null) {
       runtime.tools?.revoke(stored.id);
       runtime.store.setState(stored.id, "unresumable");
       return;
@@ -569,8 +557,8 @@ export async function relaunchSession(
 }
 
 /**
- * Starts the session's frontend in the view it was created with; throws, changing nothing, when
- * it cannot. A terminal gets a PTY; a chat session uses its agent's driver and chat timeline.
+ * Starts the session's frontend; throws, changing nothing, when it cannot. A shell gets a PTY; an
+ * agent uses its chat driver and chat timeline.
  *
  * `prompt` is a candidate initial prompt, used only when the launch starts a conversation: the
  * first start, or a start under the same id that falls back here because the conversation was
@@ -596,25 +584,19 @@ export async function launchFrontend(
   }
   const spec = runtime.launchSpec(stored, privateLaunch);
   const statusToken = newStatusToken();
-  const tuiIdentityToken = newStatusToken();
   const { env, sensitiveValues } = runtime.launchEnv(stored);
   // Registered before the process exists, so its first tool call finds an identity. Only the
   // agents wired to receive a scoped credential get one; a lease left on a kind with no
-  // integration would be an unused secret.
-  // Antigravity's ACP chat passes Corral's MCP server as an ACP `mcpServers` entry; its plain
-  // terminal has no such wiring, so an unused credential is not registered for it.
+  // integration would be an unused secret. A shell runs no agent and gets none.
   const toolAccess =
-    stored.kind === "claude" ||
-    stored.kind === "codex" ||
-    ((stored.kind === "antigravity" || stored.kind === "acp") && stored.view === "chat")
+    stored.kind === "claude" || stored.kind === "antigravity" || stored.kind === "acp"
       ? runtime.tools?.begin(stored.id, stored.taskId, stored.launchCwd, {
-          delegationAllowed: stored.view === "chat",
+          delegationAllowed: true,
         })
       : undefined;
   if (toolAccess !== undefined) Object.assign(env, toolAccess.env);
-  // One resume decision for both legs: how the frontend opens the conversation, decided by the
-  // agent adapter (`AgentAdapter.hasConversation`). The chat leg cannot disagree with the
-  // terminal leg, and a revert to the raw `how` is caught by the service test.
+  // How the frontend opens the conversation, decided by the agent adapter
+  // (`AgentAdapter.hasConversation`); a revert to the raw `how` is caught by the service test.
   const recordedConversationId = stored.agentSessionId;
   const resumable =
     adapter !== undefined &&
@@ -624,14 +606,10 @@ export async function launchFrontend(
   // An imported binding must keep the exact native conversation. Falling back to a start would
   // silently create a second conversation under the same task, so it is a refusal instead.
   const importedRun = runtime.chat.runs.active(stored.id)?.imported === true;
-  const importedTerminal =
-    stored.view === "terminal" && runtime.importedSession?.(stored.id) === true;
-  if ((importedRun || importedTerminal) && !resumable) {
+  if (importedRun && !resumable) {
     throw new NativeSessionNotFoundError(stored.kind as Exclude<SessionKind, "shell">);
   }
-  if (stored.view === "chat") {
-    // A chat view is only created for an agent with a driver, and a shell never has one.
-    if (stored.kind === "shell") throw new LaunchViewUnsupportedError(stored.kind, stored.view);
+  if (stored.kind !== "shell") {
     await launchChat(runtime, {
       stored,
       kind: stored.kind,
@@ -646,16 +624,5 @@ export async function launchFrontend(
     });
     return;
   }
-  await launchTerminal(runtime, {
-    stored,
-    size,
-    spec,
-    toolAccess,
-    env,
-    statusToken,
-    tuiIdentityToken,
-    resumable,
-    prompt,
-    sensitiveValues,
-  });
+  await launchTerminal(runtime, { stored, size, env, sensitiveValues });
 }

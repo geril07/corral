@@ -1,16 +1,14 @@
 // Keeps the fake agents and the adapters (`src/agents/`) honest against the real CLIs installed
-// on this machine. Cheap and offline: `--help` output and a read of an existing Codex rollout;
-// this file starts no agent conversation. The one contract suite that does is `pi-rpc.contract.ts`:
+// on this machine. Cheap and offline: `--help` output; this file starts no agent conversation. The one contract suite that does is `pi-rpc.contract.ts`:
 // the real pi binary in RPC mode against a local OpenAI-compatible stub on port 0, no paid calls
 // and no writes to the user's pi directory. An agent that is not installed is skipped.
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { isExecutable } from "../../src/agents/executable-lookup.ts";
-import { codexHome, parseRolloutHead } from "../../src/agents/codex-sessions.ts";
 
 const run = promisify(execFile);
 let sandbox: string;
@@ -133,29 +131,3 @@ test.skipIf(!installed("opencode"))(
     expect(text).not.toMatch(/--provider\b/);
   },
 );
-
-// Reads, never writes, the user's real Codex home: the format our discovery depends on.
-test("the first line of a real Codex rollout is a session_meta record our parser understands", async (context) => {
-  const sessions = join(codexHome(process.env), "sessions");
-  const rollout = await newestRollout(sessions);
-  if (!rollout) context.skip();
-  const firstLine = (await readFile(rollout!, "utf8")).split("\n")[0]!;
-  expect(parseRolloutHead(firstLine)).toMatchObject({
-    id: expect.any(String),
-    cwd: expect.any(String),
-    startedAt: expect.any(Number),
-  });
-});
-
-async function newestRollout(directory: string): Promise<string | undefined> {
-  let newest: string | undefined;
-  const entries = await readdir(directory, { withFileTypes: true, recursive: true }).catch(
-    () => [],
-  );
-  for (const entry of entries)
-    if (entry.isFile() && /^rollout-.*\.jsonl$/.test(entry.name)) {
-      const path = join(entry.parentPath, entry.name);
-      if (!newest || entry.name > newest.split("/").pop()!) newest = path;
-    }
-  return newest;
-}

@@ -20,7 +20,5 @@ export function configTaskSettings(
       expandWorktreeRoot(effective(project).worktreeRoot.value, options.home),
     branchPrefix: (project) => effective(project).branchPrefix.value,
     slugMode: (project) => effective(project).slugMode.value,
-    view: (project) =>
-      (project === null ? config.state().config.tasks : effective(project)).view.value,
   };
 }

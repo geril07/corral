@@ -36,29 +36,17 @@ test("a custom command is used for a launch, so no PATH lookup can find the agen
 
   const { project } = await addProject(server);
   const api = await server.rpc();
-  const task = await api.tasks.create({
-    projectId: project.id,
-    prompt: "Name the files",
-    agent: { kind: "pi", view: "terminal" },
-    workspace: { type: "main-worktree" },
-  });
-
-  const session = await primarySession(task.primarySessionId);
-  expect(session).toMatchObject({ kind: "pi", state: "running" });
-  const [terminalLaunch] = await launchesOf(agents, "pi", 1);
-  expect(terminalLaunch?.argv.some((argument) => argument.trim() === "Name the files")).toBe(true);
-
-  // The chat launch reads the same effective command; with the fake bin off PATH it can only run
+  // The chat launch reads the effective command; with the fake bin off PATH it can only run
   // through the override.
   const chatTask = await api.tasks.create({
     projectId: project.id,
     prompt: "Chat with the custom command",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   const chatSession = await primarySession(chatTask.primarySessionId);
-  expect(chatSession).toMatchObject({ kind: "pi", view: "chat", state: "running" });
-  const launches = await launchesOf(agents, "pi", 2);
+  expect(chatSession).toMatchObject({ kind: "pi", state: "running" });
+  const launches = await launchesOf(agents, "pi", 1);
   expect(launches.some((launch) => launch.argv.includes("rpc"))).toBe(true);
 
   // Settings' "found" uses the same effective command, not the agent's name on PATH.
@@ -118,9 +106,8 @@ test("a disabled agent is refused and never launched", async () => {
   expect((await agents.launches()).filter((launch) => launch.agent === "claude")).toHaveLength(0);
 });
 
-test("a task opens in its project's chat view for every agent with a driver", async () => {
+test("a task always opens as chat, and an agent without a driver never becomes one", async () => {
   const { project } = await addProject(server);
-  await writeConfig({ projects: { [project.path]: { view: "chat" } } });
   const api = await server.rpc();
 
   const chatTask = await api.tasks.create({
@@ -130,30 +117,24 @@ test("a task opens in its project's chat view for every agent with a driver", as
     workspace: { type: "main-worktree" },
   });
   const chatSession = await primarySession(chatTask.primarySessionId);
-  expect(chatSession).toMatchObject({ kind: "pi", view: "chat", state: "running" });
+  expect(chatSession).toMatchObject({ kind: "pi", state: "running" });
   // A chat session has no terminal; the fake pi's RPC mode is its live frontend.
   expect(chatSession.terminalId).toBeNull();
   const [chatLaunch] = await launchesOf(agents, "pi", 1);
   expect(chatLaunch?.argv).toContain("rpc");
 
-  // An agent without a driver in this build opens its task in the terminal instead of keeping an
-  // unusable chat view; the config warning is covered where the driver set can be narrowed.
-  const codexTask = await api.tasks.create({
-    projectId: project.id,
-    prompt: "Say hello too",
-    agent: { kind: "codex" },
-    workspace: { type: "main-worktree" },
-  });
-  const codexSession = await primarySession(codexTask.primarySessionId);
-  expect(codexSession).toMatchObject({ kind: "codex", view: "terminal", state: "running" });
-
-  // No config warning: the file named no agent, so the composer (or this request) chooses one.
-  const config = await api.config.watch();
-  const first = await within(config.next(), "the config");
-  await config.return?.();
-  expect(ConfigState.parse(first.value).problems).toEqual([]);
+  // Codex has no chat driver in this build, so it has no surface left to open a task on: the
+  // create is refused before a task row exists.
+  await expect(
+    api.tasks.create({
+      projectId: project.id,
+      prompt: "Say hello too",
+      agent: { kind: "codex" },
+      workspace: { type: "main-worktree" },
+    }),
+  ).rejects.toMatchObject({ code: "AGENT_CHAT_UNSUPPORTED", data: { kind: "codex" } });
+  expect((await api.tasks.watch().then((updates) => updates.next())).value).toHaveLength(1);
 });
-
 test("the model and level lists come from the fake pi and a switch reaches it", async () => {
   // A choice applies to the next turn; settle the task's first turn so these are not deferred.
   vi.stubEnv("FAKE_PI_RPC_DIALOG", "none");
@@ -162,7 +143,7 @@ test("the model and level lists come from the fake pi and a switch reaches it", 
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "Model please",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   const session = await primarySession(task.primarySessionId);

@@ -539,7 +539,7 @@ async function upload(
   }
   if (sessionId !== null) {
     const session = options.sessions.get(sessionId);
-    if (session === undefined || session.view !== "chat") {
+    if (session === undefined || session.kind === "shell") {
       sendJson(response, 404, { error: "session_not_found" });
       return;
     }

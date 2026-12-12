@@ -8,14 +8,12 @@ import { ChatAttachmentRef } from "@corral/protocol/chat";
 import { ACCESS_TOKEN_HEADER } from "@corral/protocol/handshake";
 import { ConfigState } from "@corral/protocol/config";
 import { Task } from "@corral/protocol/rpc";
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, vi } from "vite-plus/test";
 import { z } from "zod";
-import { recordWriter, writerPath } from "./writer-claim.ts";
 import { SqliteChatChoices } from "./sqlite-chat-choices.ts";
 import type { ChatChoiceScope } from "./chat-choices.ts";
 import { openDatabase } from "../storage/database.ts";
@@ -74,7 +72,7 @@ async function chatTask(prompt = "Add a note to notes.txt", projectName = "app")
   const task = await api.tasks.create({
     projectId: project.id,
     prompt,
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   const session = (await sessionsOf(api)).find(
@@ -342,7 +340,7 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
   vi.stubEnv("FAKE_PI_RPC_DELAY_MS", "300");
   const { api, task, session } = await chatTask();
 
-  expect(session).toMatchObject({ view: "chat", kind: "pi", state: "running", terminalId: null });
+  expect(session).toMatchObject({ kind: "pi", state: "running", terminalId: null });
   expect(await api.terminals.list()).toEqual([]);
   expect(await api.chat.capabilities()).toEqual({
     drivers: [
@@ -481,7 +479,6 @@ test("a restart resumes the same pi session: the chat is rebuilt from history an
   const [restored] = await sessionsOf(restarted);
   expect(restored).toMatchObject({
     id: session.id,
-    view: "chat",
     state: "running",
     terminalId: null,
     agentSessionId: session.agentSessionId,
@@ -584,7 +581,7 @@ test("a crash retains the accepted initial prompt with an unknown boundary on re
 
   vi.stubEnv("FAKE_PI_RPC", "normal");
   const restarted = await api.sessions.restart({ id: session.id, size: SIZE });
-  expect(restarted).toMatchObject({ state: "running", view: "chat", terminalId: null });
+  expect(restarted).toMatchObject({ state: "running", terminalId: null });
   const again = follow(api, session.id);
   try {
     await again.until(
@@ -918,34 +915,27 @@ test("removing a chat session removes its persisted timeline and attachment file
   }
 });
 
-test("the view is validated, and chat refuses a terminal session, a stopped one and an unknown id", async () => {
+test("chat refuses a shell, a stopped session and an unknown id, and an agent without a driver is refused", async () => {
   const { api, task } = await chatTask();
   const emptyTask = await api.tasks.create({
     projectId: task.projectId,
     title: "View check",
     workspace: { type: "main-worktree" },
   });
-  await expect(
-    api.sessions.start({ taskId: task.id, kind: "shell", view: "chat", size: SIZE }),
-  ).rejects.toMatchObject({
-    code: "LAUNCH_VIEW_UNSUPPORTED",
-    data: { kind: "shell", view: "chat" },
-  });
-  // A shell and an agent this build has no chat driver for are refused before anything starts.
+  // An agent this build has no chat driver for has no other surface, so it never starts.
   await expect(
     api.sessions.start({
       taskId: emptyTask.id,
       kind: "codex",
-      view: "chat",
       size: SIZE,
     }),
   ).rejects.toMatchObject({
-    code: "LAUNCH_VIEW_UNSUPPORTED",
-    data: { kind: "codex", view: "chat" },
+    code: "AGENT_CHAT_UNSUPPORTED",
+    data: { kind: "codex" },
   });
 
   const terminal = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  expect(terminal.view).toBe("terminal");
+  expect(terminal.kind).toBe("shell");
   await expect(firstMessage(api.chat.watch({ sessionId: terminal.id }))).rejects.toMatchObject({
     code: "CHAT_UNAVAILABLE",
     data: { reason: "no-driver" },
@@ -1148,7 +1138,6 @@ test("a pre-launch pi model and level reach the first prompt, then survive resta
     prompt: "first chosen prompt",
     agent: {
       kind: "pi",
-      view: "chat",
       model: "stub/stub-2",
       thinking: { model: { provider: "stub", id: "stub-2" }, level: "high" },
     },
@@ -1187,7 +1176,6 @@ test("a pre-launch pi model and level reach the first prompt, then survive resta
   const second = await api2.sessions.start({
     taskId: secondTask.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
     model: "stub/stub-2",
   });
@@ -1223,7 +1211,6 @@ test("a pre-launch pi model and level reach the first prompt, then survive resta
   const unavailable = await api2.sessions.start({
     taskId: unavailableTask.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
     model: "stub/stub-2",
   });
@@ -1260,7 +1247,6 @@ test("a pre-launch pi model and level reach the first prompt, then survive resta
   const restored = await api2.sessions.start({
     taskId: restoredTask.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
     model: "stub/stub-2",
   });
@@ -1282,7 +1268,6 @@ test("a pre-launch pi model and level reach the first prompt, then survive resta
   const otherProfile = await api2.sessions.start({
     taskId: otherProfileTask.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
     profileId: "pi-one",
     model: "stub/stub-2",
@@ -1324,7 +1309,6 @@ test("an unoffered direct pi launch cannot poison another session's thinking mem
     prompt: "keep unoffered pi prompt",
     agent: {
       kind: "pi",
-      view: "chat",
       model: "stub/stub-2",
       thinking: { model, level: "fake-level" },
     },
@@ -1363,7 +1347,7 @@ test("a direct pi choice can be confirmed by its live driver when metadata disco
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "live pi confirmation",
-    agent: { kind: "pi", view: "chat", model: "stub/stub-2", thinking: { model, level: "high" } },
+    agent: { kind: "pi", model: "stub/stub-2", thinking: { model, level: "high" } },
     workspace: { type: "main-worktree" },
   });
   const session = (await sessionsOf(api)).find((entry) => entry.id === task.primarySessionId)!;
@@ -1385,7 +1369,6 @@ test("a pre-launch pi level that is not offered never sends the first prompt", a
     prompt: "keep my first prompt",
     agent: {
       kind: "pi",
-      view: "chat",
       model: "stub/stub-1",
       thinking: { model: { provider: "stub", id: "stub-1" }, level: "max" },
     },
@@ -1420,7 +1403,6 @@ test("a pi launch that does not confirm the selected model keeps the first promp
     prompt: "keep this model prompt",
     agent: {
       kind: "pi",
-      view: "chat",
       model: "stub/stub-2",
       expectedModel: { provider: "stub", id: "stub-2" },
     },
@@ -1456,7 +1438,6 @@ test.each([
     prompt: "the first prompt",
     agent: {
       kind: "pi",
-      view: "chat",
       model: "stub/stub-1",
       expectedModel: { provider: "stub", id: "stub-1" },
       ...(thinking === undefined ? {} : { thinking }),
@@ -2660,7 +2641,6 @@ test("a thinking level is remembered per agent, profile and model, and an unavai
     const session = await api.sessions.start({
       taskId: nextTask.id,
       kind: "pi",
-      view: "chat",
       profileId,
       size: SIZE,
     });
@@ -3005,44 +2985,6 @@ test("a stop of a pi that never answers abort does not block the server restart"
     .toBe("stopped");
 }, 20_000);
 
-test("a terminal launch stops a chat frontend's recorded writer before it spawns", async () => {
-  const { project } = await addProject(server, "Stale writer");
-  const api = await server.rpc();
-  const task = await api.tasks.create({
-    projectId: project.id,
-    agent: { kind: "pi", view: "terminal" },
-    workspace: { type: "main-worktree" },
-  });
-  const session = (await sessionsOf(api)).find(
-    (candidate) => candidate.id === task.primarySessionId,
-  )!;
-  await piLaunches(1);
-  await api.sessions.stop({ id: session.id });
-  const launchesBefore = (await agents.launches()).length;
-
-  // A record an earlier build (or a server that died) could have left behind: its pid is alive and
-  // is the writer the record names, so a launch that ignored it would write the same pi session
-  // beside a live process.
-  const stale = spawn("sleep", ["60"], { stdio: "ignore", detached: true });
-  const claimPath = writerPath(join(server.dataDir, "chat"), session.id);
-  recordWriter(claimPath, stale.pid!);
-  try {
-    const restarted = await api.sessions.restart({ id: session.id, size: SIZE });
-    expect(restarted).toMatchObject({ state: "running", view: "terminal" });
-  } finally {
-    try {
-      process.kill(-stale.pid!, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
-  }
-  expect(processExists(stale.pid!)).toBe(false);
-  // The terminal launch never records a writer of its own, so the record is gone, not replaced.
-  expect(existsSync(claimPath)).toBe(false);
-  // The PTY announces itself after `restart` returns; the point is that it is the next launch.
-  await piLaunches(launchesBefore + 1);
-}, 20_000);
-
 test("a chat task's native model reaches pi's RPC argv, not just the terminal's", async () => {
   // The chat argv moved out of the session service into the driver (C0): the model a profile or
   // the user chose must still be a pi flag before `--session-id`, as a terminal launch passes it.
@@ -3051,7 +2993,7 @@ test("a chat task's native model reaches pi's RPC argv, not just the terminal's"
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "Check the model flag",
-    agent: { kind: "pi", view: "chat", model: "stub-2" },
+    agent: { kind: "pi", model: "stub-2" },
     workspace: { type: "main-worktree" },
   });
   const session = (await sessionsOf(api)).find(
@@ -3265,21 +3207,13 @@ test("chat.reload with no external change refreshes the driver and reports uncha
   });
 });
 
-test("chat.reload refuses a shell and a terminal-view session", async () => {
+test("chat.reload refuses a shell", async () => {
   const { api, task } = await chatTask("Reload boundary");
-  const terminalTask = await api.tasks.create({
-    projectId: task.projectId,
-    title: "Reload terminal",
-    workspace: { type: "main-worktree" },
-  });
   const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  const terminal = await api.sessions.start({ taskId: terminalTask.id, kind: "pi", size: SIZE });
-  for (const session of [shell, terminal]) {
-    await expect(api.chat.reload({ sessionId: session.id })).rejects.toMatchObject({
-      code: "CHAT_UNAVAILABLE",
-      data: { reason: "no-driver" },
-    });
-  }
+  await expect(api.chat.reload({ sessionId: shell.id })).rejects.toMatchObject({
+    code: "CHAT_UNAVAILABLE",
+    data: { reason: "no-driver" },
+  });
 });
 
 test("chat.send forwards images to pi's images array and other files as a path reference", async () => {

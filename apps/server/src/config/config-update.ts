@@ -465,7 +465,6 @@ function stripDefaults(doc: Record<string, unknown>, dataDir: string, targets: S
       workspace: "main-worktree",
       branchPrefix: "",
       slugMode: "title",
-      view: "chat",
     });
     stripWorktreeRoot(doc, dataDir);
   }

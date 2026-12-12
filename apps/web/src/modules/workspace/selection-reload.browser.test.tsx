@@ -1,8 +1,8 @@
 import type { Session, Task } from "@corral/protocol/rpc";
-import { expect, test, vi } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { createGitRepo } from "../../../test/git-repo.ts";
-import { realServerClients, screenText } from "../../../test/real-client.ts";
+import { realServerClients } from "../../../test/real-client.ts";
 import { renderApp } from "../../../test/render-app.tsx";
 
 const { newClient } = realServerClients();
@@ -37,15 +37,16 @@ async function seed(
 test("a fresh client restores a selected non-first agent session", async () => {
   const { href } = await seed("claude");
   const first = await renderApp(newClient(), [href]);
+  const transcript = () => page.getByRole("log", { name: "Chat transcript" });
   await tab(/^claude/).click();
   await expect.element(tab(/^claude/)).toHaveAttribute("aria-selected", "true");
-  await vi.waitFor(() => expect(screenText()).toContain("fake claude ready"));
+  await expect.element(transcript()).toBeVisible();
   await first.unmount();
 
   await renderApp(newClient(), [href]);
   await expect.element(tab(/^claude/)).toHaveAttribute("aria-selected", "true");
   await expect.element(tab(/^shell/)).not.toHaveAttribute("aria-selected", "true");
-  await vi.waitFor(() => expect(screenText()).toContain("fake claude ready"));
+  await expect.element(transcript()).toBeVisible();
 });
 
 test("a fresh client restores a selected renamed non-first session", async () => {

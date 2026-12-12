@@ -17,8 +17,8 @@ afterEach(() => rm(dataDir, { recursive: true, force: true }));
 
 test("a new database initializes the baseline schema and survives being opened again with its data", () => {
   const first = openDatabase(join(dataDir, "nested", "data"));
-  expect(MIGRATIONS).toHaveLength(11);
-  expect(schemaVersion(first)).toBe(11);
+  expect(MIGRATIONS).toHaveLength(12);
+  expect(schemaVersion(first)).toBe(12);
   expect(
     first
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -82,7 +82,7 @@ test("a new database initializes the baseline schema and survives being opened a
 
   const second = openDatabase(join(dataDir, "nested", "data"));
   expect(second.prepare("SELECT id FROM projects").all()).toEqual([{ id: "p" }]);
-  expect(schemaVersion(second)).toBe(11);
+  expect(schemaVersion(second)).toBe(12);
   second.close();
 });
 
@@ -140,7 +140,6 @@ test("the task insert writes the primary session instead of dropping it", () => 
     taskId: "a",
     launchCwd: "/work/a",
     kind: "claude",
-    view: "terminal",
     acpAgentId: null,
     agentSessionId: "conversation",
     state: "running",
@@ -168,7 +167,6 @@ test("a task's primary session reference goes away with that session, not with t
     taskId: "a",
     launchCwd: "/work/a",
     kind: "claude",
-    view: "terminal",
     acpAgentId: null,
     agentSessionId: "conversation",
     state: "running",
@@ -189,7 +187,6 @@ test("a task's primary session reference goes away with that session, not with t
     taskId: "a",
     launchCwd: "/work/a",
     kind: "claude",
-    view: "terminal",
     acpAgentId: null,
     agentSessionId: "conversation-2",
     state: "stopped",
@@ -244,29 +241,46 @@ test("the task store keeps where a title came from, and a rename stores the user
   db.close();
 });
 
-test("the session store writes the view of a chat session and reads it back", () => {
-  const db = openDatabase(dataDir);
-  db.exec(
-    `INSERT INTO projects (id, name, path, default_base_branch) VALUES ('p', 'n', '/n', 'main');
-     INSERT INTO tasks (id, project_id, title, branch, workspace_path, owns_worktree, state, created_at)
-       VALUES ('t', 'p', 'title', 'branch', '/work/t', 0, 'active', 1);`,
-  );
-  const sessions = new SessionStore(db);
-  sessions.insert({
-    id: "s",
-    taskId: "t",
-    launchCwd: "/work/t",
-    kind: "pi",
-    view: "chat",
-    acpAgentId: null,
-    agentSessionId: "agent-session",
-    state: "running",
-    label: null,
-    createdAt: 2,
-    launch: null,
-  });
+test("the chat-only migration drops terminal agent sessions, keeps their tasks and removes the view column", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  migrate(db, MIGRATIONS.slice(0, -1));
+  db.exec(`
+    INSERT INTO tasks (id, title, workspace_path, owns_worktree, state, created_at)
+      VALUES ('t-agent', 'old terminal agent', '/work/t', 0, 'active', 1),
+             ('t-chat', 'chat', '/work/t', 0, 'active', 1),
+             ('t-shell', 'shell', '/work/t', 0, 'active', 1);
+    INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at, view)
+      VALUES ('s-terminal', 't-agent', '/work/t', 'claude', 'conversation', 'running', 2, 'terminal'),
+             ('s-chat', 't-chat', '/work/t', 'pi', 'conversation-2', 'running', 3, 'chat'),
+             ('s-shell', 't-shell', '/work/t', 'shell', NULL, 'running', 4, 'terminal');
+    UPDATE tasks SET primary_session_id = 's-terminal' WHERE id = 't-agent';
+    UPDATE tasks SET primary_session_id = 's-chat' WHERE id = 't-chat';
+    UPDATE tasks SET primary_session_id = 's-shell' WHERE id = 't-shell';
+  `);
 
-  expect(sessions.get("s")).toMatchObject({ id: "s", view: "chat", kind: "pi" });
+  migrate(db, MIGRATIONS);
+
+  expect(
+    db
+      .prepare("SELECT id FROM sessions ORDER BY id")
+      .all()
+      .map((row) => row["id"]),
+  ).toEqual(["s-chat", "s-shell"]);
+  // The task survives its session; the reference clears through the foreign key, so it opens
+  // without a session instead of pointing at a row that is gone.
+  expect(
+    db.prepare("SELECT primary_session_id AS id FROM tasks WHERE id = 't-agent'").get(),
+  ).toEqual({ id: null });
+  expect(
+    db.prepare("SELECT primary_session_id AS id FROM tasks WHERE id = 't-chat'").get(),
+  ).toEqual({ id: "s-chat" });
+  expect(
+    db
+      .prepare("PRAGMA table_info(sessions)")
+      .all()
+      .some((row) => row["name"] === "view"),
+  ).toBe(false);
   db.close();
 });
 
@@ -289,7 +303,6 @@ test("private launch data is stored beside the session, never in its public colu
       taskId: "t",
       launchCwd: "/work/t",
       kind: "pi",
-      view: "terminal",
       acpAgentId: null,
       agentSessionId: "agent-session",
       state: "running",

@@ -881,7 +881,7 @@ test("Settings opens the existing screen over the shell and returns to the draft
 });
 
 test("a disabled instance is filtered from new choices and invalidates the current pick", async () => {
-  await writeConfig({ tasks: { agent: "pi", view: "chat" }, agents: { pi: { enabled: true } } });
+  await writeConfig({ tasks: { agent: "pi" }, agents: { pi: { enabled: true } } });
   const { client, project, screen } = await appWithProject("composer-disabled-instance");
   await expect.poll(() => client.config.getSnapshot().config.tasks.agent.value).toBe("pi");
 
@@ -894,7 +894,7 @@ test("a disabled instance is filtered from new choices and invalidates the curre
   await expect.element(rail.getByRole("radio", { name: "Pi" })).toBeChecked();
   await userEvent.keyboard("{Escape}");
 
-  await writeConfig({ tasks: { agent: "pi", view: "chat" }, agents: { pi: { enabled: false } } });
+  await writeConfig({ tasks: { agent: "pi" }, agents: { pi: { enabled: false } } });
   await expect.poll(() => client.config.getSnapshot().config.agents.pi.enabled.value).toBe(false);
   await expect
     .element(composer().getByRole("alert"))
@@ -914,7 +914,7 @@ test("a disabled instance is filtered from new choices and invalidates the curre
 
 test("a stale profile selection keeps the draft and needs an explicit reselect before create", async () => {
   await writeConfig({
-    tasks: { agent: "claude", view: "chat" },
+    tasks: { agent: "claude" },
     profiles: {
       "claude-gateway": { name: "Claude gateway", agent: "claude", model: "claude-sonnet-4-5" },
     },
@@ -949,7 +949,7 @@ test("a stale profile selection keeps the draft and needs an explicit reselect b
       ?.revision;
   const before = revision();
   await writeConfig({
-    tasks: { agent: "claude", view: "chat" },
+    tasks: { agent: "claude" },
     profiles: {
       "claude-gateway": { name: "Claude gateway", agent: "claude", model: "claude-haiku-4" },
     },

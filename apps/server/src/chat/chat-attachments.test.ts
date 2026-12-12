@@ -47,7 +47,7 @@ async function chatSession(): Promise<{ sessionId: string }> {
   const task = await api.tasks.create({
     projectId: project.id,
     title: "Attachments",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   const sessionId = task.primarySessionId;

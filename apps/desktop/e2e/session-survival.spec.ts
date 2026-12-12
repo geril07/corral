@@ -4,9 +4,8 @@ import {
   addProject,
   chooseTaskProject,
   createRepo,
-  newTaskView,
   openedWindow,
-  titleField,
+  promptField,
   unwrappedScreenText,
   writeConfig,
 } from "./app-helpers.ts";
@@ -19,14 +18,14 @@ test("a terminal and its screen are still there after closing the app and openin
 }) => {
   const marker = `hello-${randomBytes(4).toString("hex")}`;
   const repo = createRepo(stateDir);
-  writeConfig(stateDir, { tasks: { agent: "pi", view: "terminal" } });
+  writeConfig(stateDir, { tasks: { agent: "pi" } });
   const first = await launchApp();
   const firstWindow = await openedWindow(first);
   await addProject(firstWindow, repo);
   await firstWindow.getByRole("button", { name: "New task", exact: true }).click();
   await chooseTaskProject(firstWindow);
-  await titleField(firstWindow).fill("Terminal survival");
-  await newTaskView(firstWindow).getByRole("button", { name: "Create task" }).click();
+  await promptField(firstWindow).fill("Terminal survival");
+  await promptField(firstWindow).press("Enter");
   await expect(firstWindow.getByRole("tab", { name: /^pi/ })).toBeVisible();
   await firstWindow.keyboard.press("Alt+KeyA");
   await firstWindow.keyboard.press("KeyC");

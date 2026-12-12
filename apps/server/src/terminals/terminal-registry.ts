@@ -1,5 +1,5 @@
 import { normalizeLabel } from "@corral/protocol/label";
-import type { AgentStatus, CreateTerminalInput, TerminalInfo } from "@corral/protocol/rpc";
+import type { CreateTerminalInput, TerminalInfo } from "@corral/protocol/rpc";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { ChangeFeed } from "../changes/change-feed.ts";
@@ -30,7 +30,6 @@ export class TerminalRegistry {
   create(
     input: CreateTerminalInput,
     owner: { taskId: string; sessionId: string } | null = null,
-    onStatus?: (status: AgentStatus | null) => void,
   ): TerminalInfo {
     const id = randomUUID();
     const session = new TerminalSession(
@@ -44,7 +43,7 @@ export class TerminalRegistry {
         env: stringEnv({ ...process.env, ...input.env, TERM: "xterm-256color" }),
         size: input.size,
       },
-      { onChange: () => this.#changes.notify(), ...(onStatus ? { onStatus } : {}) },
+      { onChange: () => this.#changes.notify() },
     );
     this.#sessions.set(id, session);
     this.#changes.notify();

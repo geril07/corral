@@ -9,20 +9,14 @@ import type {
   ChatLaunchThinking,
   Session,
   SessionKind,
-  SessionView,
   Task,
   TerminalSize,
 } from "@corral/protocol/rpc";
-import type { StatusReport } from "@corral/protocol/status-report";
-import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import type { CodexSessionWatch } from "../agents/codex-sessions.ts";
 import { applyLaunchEnv, resolveLaunchEnv } from "../agents/launch-env.ts";
 import type { ChatService } from "../chat/chat-service.ts";
 import type { DelegationManager } from "../chat/delegation-manager.ts";
-import type { OpenCodeServerAddress, OpenCodeServers } from "../chat/opencode-server.ts";
-import type { OpenCodeTerminalActivity } from "../chat/opencode-terminal-activity.ts";
-import type { OpenCodeTuiIdentity } from "../chat/opencode-tui-identity.ts";
+import type { OpenCodeServers } from "../chat/opencode-server.ts";
 import {
   MemoryPendingFirstTurnStore,
   type PendingFirstTurnStore,
@@ -31,8 +25,7 @@ import { ChangeFeed } from "../changes/change-feed.ts";
 import type { ConfigWatcher } from "../config/config-watcher.ts";
 import type { AgentToolSessions } from "../mcp/session-tools.ts";
 import type { SecretReader } from "../secrets/secret-store.ts";
-import { sameStatus, statusAfterExit, statusFromReport } from "../status/agent-status.ts";
-import type { OpenCodeIntegration } from "../status/opencode-integration.ts";
+import { sameStatus, statusAfterExit } from "../status/agent-status.ts";
 import { TaskNotFoundError } from "../tasks/errors.ts";
 import { SerialQueue } from "../tasks/serial-queue.ts";
 import type { TaskStore } from "../tasks/task-store.ts";
@@ -47,7 +40,6 @@ import {
   LaunchProfileRevisionWithoutProfileError,
   LaunchProfileUnknownError,
   LaunchSpawnError,
-  LaunchViewUnsupportedError,
   SessionNotFoundError,
   ShellPromptError,
 } from "./errors.ts";
@@ -92,67 +84,30 @@ export interface SessionStartChoice {
   prompt?: string | undefined;
   /** Staged uploads the creating principal owns; claimed to this session before dispatch. */
   attachments?: { ownerId: string; ids: readonly string[] } | undefined;
-  /** `terminal` when omitted; `chat` needs an agent with a chat driver. */
-  view?: SessionView | undefined;
 }
 
 /**
- * What a session runs in: a terminal, or for a chat session the RPC child and its chat timeline;
- * the search for the Codex id while there is none yet; and the token this launch reports status
- * with.
+ * What a session runs in: a shell's terminal, or for a chat session the RPC child and its chat
+ * timeline; and the token this launch is identified by.
  */
 export interface Live {
-  /** The terminal of a `terminal` session; null while a chat session is the live frontend. */
+  /** The shell's terminal; `null` while a chat session is the live frontend. */
   terminalId: string | null;
   /** Whether the live frontend is a chat child rather than a terminal. */
   chat: boolean;
-  discovery: CodexSessionWatch | undefined;
-  /** The terminal leg's launch token: its OSC reports and the HTTP status report carry it. */
-  statusToken: string;
   /**
-   * The chat leg's launch token, kept apart from the terminal's so neither leg's reports can be
-   * read as the other's.
+   * This launch's token: a chat frontend's callbacks carry it, so a launch being replaced cannot
+   * write over the new one's status or exit.
    */
   chatStatusToken: string;
-  /** Once this launch has had an HTTP report accepted, its OSC 7501 reports no longer change the status. */
-  reportedOverHttp: boolean;
-  openCodeActivity?: OpenCodeTerminalActivity | undefined;
-  /** A terminal leg that fell back to OpenCode's own private server because the shared one could not start. */
-  standaloneOpenCode: boolean;
-  /**
-   * The shared OpenCode server this terminal leg joined, when it did. The terminal-backed chat
-   * reads the identified conversation through it; a private-server fallback has none.
-   */
-  openCodeServer?: OpenCodeServerAddress | undefined;
-  /** This launch's identity-report token; a report from a previous terminal is refused. */
-  tuiIdentityToken: string;
 }
-
-export type StatusReportOutcome = "accepted" | "unknown-session" | "forbidden";
-
-/** What a TUI plugin reports about the route this Corral-managed terminal currently shows. */
-export interface TuiIdentityReport {
-  instance?: string | undefined;
-  pid?: number | undefined;
-  route: { type: string; sessionID?: string | undefined };
-}
-
-/** A missing heartbeat is unknown identity, not "unchanged": the plugin polls every 100 ms. */
-export const TUI_IDENTITY_FRESH_MS = 2500;
 
 export interface SessionRuntimeOptions {
   store: SessionStore;
   tasks: TaskStore;
   terminals: TerminalRegistry;
-  /** The chat frontends; a `view: "chat"` session launches here instead of a PTY. */
+  /** The chat frontends; every agent session launches here instead of a PTY. */
   chat: ChatService;
-  /** Where an agent of this session POSTs its status; resolved at launch, when the server is listening. */
-  statusUrl: (sessionId: string) => string;
-  /** Where this launch's TUI plugin reports its active route; resolved at launch. */
-  tuiIdentityUrl: (sessionId: string) => string;
-  openCode: OpenCodeIntegration;
-  /** Installs and overlays the TUI identity plugin without touching the user's config. */
-  openCodeTuiIdentity: OpenCodeTuiIdentity;
   /** The shared OpenCode server of this run; started lazily, stopped with its last client. */
   openCodeServers: OpenCodeServers;
   /** The current config, for the instance a new session names. Never read to resume one. */
@@ -181,11 +136,7 @@ export class SessionRuntime {
   readonly tasks: TaskStore;
   readonly terminals: TerminalRegistry;
   readonly chat: ChatService;
-  readonly statusUrl: (sessionId: string) => string;
-  readonly tuiIdentityUrl: (sessionId: string) => string;
-  readonly openCode: OpenCodeIntegration;
-  readonly openCodeTuiIdentity: OpenCodeTuiIdentity;
-  /** The one `opencode serve` of this Corral run; both legs of an OpenCode session are its clients. */
+  /** The one `opencode serve` of this Corral run; a chat frontend is its client. */
   readonly openCodeServers: OpenCodeServers;
   /** The current config, for the instance a new session names; never read to resume one. */
   readonly config: Pick<ConfigWatcher, "state" | "resolveInstance">;
@@ -201,21 +152,10 @@ export class SessionRuntime {
   // Why the last launch failed; visible to clients that connect after a restore. Not persisted.
   readonly launchErrors = new Map<string, string>();
   readonly changes = new ChangeFeed();
-  /** Identity reports by session; token-checked so a replaced terminal cannot report again. */
-  readonly tuiIdentities = new Map<
-    string,
-    { token: string; report: TuiIdentityReport; at: number }
-  >();
-  /** Terminal chat watches wake when a route, terminal or launch changes, not on every status. */
-  readonly tuiIdentityChanges = new ChangeFeed();
-  /** Per-run salt: a binding is opaque and cannot be reconstructed from public session facts. */
-  readonly terminalBindingSalt = randomBytes(32);
   // Starting, stopping and removing wait for processes; one at a time keeps a session's steps in order.
   readonly queue = new SerialQueue();
   readonly tools: Pick<AgentToolSessions, "begin" | "revoke" | "revokeAll"> | undefined;
   readonly delegation: DelegationManager | undefined;
-  /** True when an imported terminal session must resume its binding, never start fresh. */
-  importedSession: ((sessionId: string) => boolean) | undefined;
   /** Revalidates an imported native source before a stopped session is resumed. */
   importedSourceGuard: ((sessionId: string) => Promise<void>) | undefined;
   shuttingDown = false;
@@ -226,10 +166,6 @@ export class SessionRuntime {
     this.taskEvents = options.taskEvents;
     this.terminals = options.terminals;
     this.chat = options.chat;
-    this.statusUrl = options.statusUrl;
-    this.tuiIdentityUrl = options.tuiIdentityUrl;
-    this.openCode = options.openCode;
-    this.openCodeTuiIdentity = options.openCodeTuiIdentity;
     this.openCodeServers = options.openCodeServers;
     this.config = options.config;
     this.secrets = options.secrets;
@@ -316,7 +252,7 @@ export class SessionRuntime {
     return prompt;
   }
 
-  /** Whether this build can run the agent as chat at all; task creation asks before applying a view. */
+  /** Whether this build can run the agent as chat at all; every session start asks first. */
   hasChatDriver(kind: SessionKind): boolean {
     return this.chat.hasDriver(kind);
   }
@@ -331,19 +267,6 @@ export class SessionRuntime {
     const definition = this.config.state().config.acpAgents[id];
     if (definition === undefined) throw new AcpAgentUnknownError(id);
     return { id, definition };
-  }
-
-  /** The view a start runs in; a chat view needs an agent with a chat driver in this build. */
-  viewFor(kind: SessionKind, view: SessionView | undefined): SessionView {
-    // A local ACP agent has no terminal leg: its model, level and prompt are ACP requests.
-    if (kind === "acp") {
-      if (view === "terminal") throw new LaunchViewUnsupportedError(kind, view);
-      return "chat";
-    }
-    const resolved = view ?? "terminal";
-    if (resolved === "chat" && !this.chat.hasDriver(kind))
-      throw new LaunchViewUnsupportedError(kind, resolved);
-    return resolved;
   }
 
   /** The launch choices as they are stored on the session; resolves the profile the caller named. */
@@ -461,14 +384,13 @@ export class SessionRuntime {
     return { env, sensitiveValues };
   }
 
-  /** One leg's registration as a client of the shared OpenCode server of this run. */
+  /** One frontend's registration as a client of the shared OpenCode server of this run. */
   openCodeServer(
-    leg: "chat" | "terminal",
     stored: StoredSession,
     command: string,
     env: Record<string, string>,
   ): Promise<{ url: string; password: string }> {
-    return this.openCodeServers.acquire(openCodeOwner(leg, stored.id), {
+    return this.openCodeServers.acquire(openCodeOwner(stored.id), {
       command,
       cwd: stored.launchCwd,
       env,
@@ -505,28 +427,20 @@ export class SessionRuntime {
     this.changes.notify();
   }
 
-  setOpenCodeTerminalStatus(id: string, status: StatusReport | null): void {
-    const current = this.statuses.get(id) ?? null;
-    const next = status === null ? null : statusFromReport(status, Date.now());
-    if (sameStatus(current, next)) this.changes.notify();
-    else this.setStatus(id, next);
-  }
-
-  /** A session whose process is gone: `stopped`, unless it is a Codex session whose id was never learned. */
+  /**
+   * A session whose process is gone: `stopped`, unless its conversation id was never learned, so
+   * starting it again would open a new conversation.
+   */
   settle(id: string): void {
     this.tools?.revoke(id);
     this.setStatus(id, statusAfterExit(this.statuses.get(id) ?? null));
     const stored = this.store.get(id);
     if (!stored) return;
-    // Codex learns its id from a rollout; an Antigravity terminal has no id Corral can name, so a
-    // restart there is a new TUI conversation and the pane must say so.
-    const lost =
-      (stored.kind === "codex" && stored.agentSessionId === null) ||
-      (stored.kind === "antigravity" && stored.view === "terminal");
+    const lost = stored.kind !== "shell" && stored.agentSessionId === null;
     this.store.setState(id, lost ? "unresumable" : "stopped");
   }
 
-  /** Whether this session's terminal leg is still running (an exited one is listed but dead). */
+  /** Whether this session's shell terminal is still running (an exited one is listed but dead). */
   terminalAlive(sessionId: string): boolean {
     const live = this.live.get(sessionId);
     if (live?.terminalId === null || live?.terminalId === undefined) return false;
@@ -550,24 +464,15 @@ export class SessionRuntime {
           : leg.chatStatusToken !== live.chatStatusToken
       )
         return;
-      await live.discovery?.finish();
-      live.discovery = undefined;
-      if ("terminalId" in leg) {
-        live.openCodeActivity?.close();
-        live.openCodeActivity = undefined;
-        // The terminal keeps its place in the registry and this session's id: an exited terminal
-        // is still listed until it is closed or the session starts again.
-        await this.openCodeServers.release(openCodeOwner("terminal", sessionId));
-      } else {
+      if (!("terminalId" in leg)) {
         live.chat = false;
-        await this.openCodeServers.release(openCodeOwner("chat", sessionId));
+        await this.openCodeServers.release(openCodeOwner(sessionId));
       }
       if (!live.chat && !this.terminalAlive(sessionId)) {
         await this.delegation?.stopAllForSession(sessionId);
         if (live.terminalId === null) this.live.delete(sessionId);
         this.settle(sessionId);
       }
-      this.tuiIdentityChanges.notify();
       this.changes.notify();
     });
   }
@@ -584,22 +489,14 @@ export class SessionRuntime {
       await this.chat.stop(id);
       // The database release happens even when the driver already did it from `onExit`: it then
       // waits for the stop in flight, so an immediate restart cannot join a dying server.
-      await this.openCodeServers.release(openCodeOwner("chat", id));
+      await this.openCodeServers.release(openCodeOwner(id));
     }
-    if (live.terminalId !== null) {
-      live.openCodeActivity?.close();
-      live.openCodeServer = undefined;
-      await this.terminals.close(live.terminalId);
-      await this.openCodeServers.release(openCodeOwner("terminal", id));
-    }
-    await live.discovery?.finish();
+    if (live.terminalId !== null) await this.terminals.close(live.terminalId);
     this.live.delete(id);
-    this.tuiIdentities.delete(id);
-    this.tuiIdentityChanges.notify();
   }
 }
 
-/** Names one leg of a session's launch as a client of the shared server (acquire/release idempotent). */
-export function openCodeOwner(leg: "chat" | "terminal", sessionId: string): string {
-  return `${leg}:${sessionId}`;
+/** Names a session's frontend as a client of the shared server (acquire/release idempotent). */
+export function openCodeOwner(sessionId: string): string {
+  return `chat:${sessionId}`;
 }

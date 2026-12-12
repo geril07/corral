@@ -7,7 +7,6 @@ const shell = (id: string): Session => ({
   taskId: "t1",
   launchCwd: "/tmp/t1",
   kind: "shell",
-  view: "terminal",
   agentSessionId: null,
   terminalId: `term-${id}`,
   state: "running",

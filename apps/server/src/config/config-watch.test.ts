@@ -358,7 +358,7 @@ test("a task created from a prompt starts in the configured root, under the proj
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "Fix the flaky login test",
-    agent: { kind: "claude", view: "terminal" },
+    agent: { kind: "claude" },
     workspace: { type: "new-branch" },
   });
 
@@ -369,10 +369,9 @@ test("a task created from a prompt starts in the configured root, under the proj
     workspacePath: join(root, "app", "fix-the-flaky-login-test"),
   });
   const [launch] = await launchesOf(agents, "claude", 1);
-  expect(launch).toMatchObject({
-    cwd: task.workspacePath,
-    argv: ["--session-id", expect.any(String), " Fix the flaky login test"],
-  });
+  // The chat driver spawns the agent in the task's worktree; the prompt travels over the driver's
+  // protocol, not as argv.
+  expect(launch).toMatchObject({ agent: "claude", cwd: task.workspacePath });
 });
 
 test("a new subscription asks the filesystem again, so a newly installed command is found", async () => {

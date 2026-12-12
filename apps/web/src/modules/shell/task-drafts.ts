@@ -53,13 +53,12 @@ function idOf(): string {
 export function newTaskDraft(
   projectId: string | null,
   agent: LaunchSelection | undefined,
-  surface?: TaskComposerDraft["surface"],
 ): TaskDraft {
   nextKey += 1;
   return {
     id: idOf(),
     key: nextKey,
-    composer: { ...emptyTaskComposerDraft(projectId), agent, surface },
+    composer: { ...emptyTaskComposerDraft(projectId), agent },
   };
 }
 
@@ -122,49 +121,18 @@ export function updateDraftComposer(
  * when it is closed or the page reloads; choices alone do not make it a draft.
  */
 export function draftHasContent(draft: Pick<TaskDraft, "composer">): boolean {
-  const { composer } = draft;
-  return (
-    composer.prompt.trim() !== "" ||
-    (composer.title?.trim() ?? "") !== "" ||
-    (composer.branchName?.trim() ?? "") !== "" ||
-    (composer.worktreeDirectory?.trim() ?? "") !== ""
-  );
+  return draft.composer.prompt.trim() !== "";
 }
 
-/**
- * The Undo snapshot after a successful create sent `input`. Only the fields the payload carried
- * are spent: an unrelated create in the same project leaves the snapshot whole, and a Terminal
- * create keeps a Chat prompt it never sent.
- */
+/** The Undo snapshot after a successful create sent `input`, or `undefined` when it spent it. */
 export function remainingDiscardedDraft(
   draft: TaskDraft,
   input: CreateTaskInput,
 ): TaskDraft | undefined {
   const { composer } = draft;
   if (composer.projectId !== input.projectId) return draft;
-
-  const { workspace } = input;
-  const promptConsumed = input.prompt !== undefined && sentField(composer.prompt, input.prompt);
-  const titleConsumed = sentField(composer.title, input.title);
-  const branchConsumed =
-    workspace.type === "new-branch" && sentField(composer.branchName, workspace.branch);
-  const directoryConsumed =
-    "directory" in workspace && sentField(composer.worktreeDirectory, workspace.directory);
-  if (!promptConsumed && !titleConsumed && !branchConsumed && !directoryConsumed) return draft;
-
-  const prompt = promptConsumed ? "" : composer.prompt;
-  const remaining: TaskDraft = {
-    ...draft,
-    composer: {
-      ...composer,
-      prompt,
-      // A Chat prompt the create did not send stays visible as Chat, whatever surface it opened.
-      surface: prompt.trim() === "" ? composer.surface : "chat",
-      title: titleConsumed ? undefined : composer.title,
-      branchName: branchConsumed ? undefined : composer.branchName,
-      worktreeDirectory: directoryConsumed ? undefined : composer.worktreeDirectory,
-    },
-  };
+  if (input.prompt === undefined || !sentField(composer.prompt, input.prompt)) return draft;
+  const remaining: TaskDraft = { ...draft, composer: { ...composer, prompt: "" } };
   return draftHasContent(remaining) ? remaining : undefined;
 }
 
@@ -196,10 +164,6 @@ function storedComposer(composer: TaskComposerDraft): TaskComposerDraft {
     agent: composer.agent,
     workspaceKey: composer.workspaceKey,
     baseBranch: composer.baseBranch,
-    surface: composer.surface,
-    title: composer.title,
-    branchName: composer.branchName,
-    worktreeDirectory: composer.worktreeDirectory,
   };
 }
 
@@ -241,39 +205,13 @@ function readComposer(entry: Record<string, unknown>): TaskComposerDraft | undef
   if (typeof prompt !== "string") return undefined;
   const workspaceKey = composer["workspaceKey"];
   const baseBranch = composer["baseBranch"];
-  const surface = composer["surface"];
-  const title = composer["title"];
-  const branchName = composer["branchName"];
-  const worktreeDirectory = composer["worktreeDirectory"];
-  if (
-    !isOptionalString(workspaceKey) ||
-    !isOptionalString(baseBranch) ||
-    !isOptionalView(surface) ||
-    !isOptionalString(title) ||
-    !isOptionalString(branchName) ||
-    !isOptionalString(worktreeDirectory)
-  )
-    return undefined;
+  if (!isOptionalString(workspaceKey) || !isOptionalString(baseBranch)) return undefined;
   const agent = readLaunchSelection(composer["agent"]);
-  return {
-    projectId,
-    prompt,
-    agent,
-    workspaceKey,
-    baseBranch,
-    surface,
-    title,
-    branchName,
-    worktreeDirectory,
-  };
+  return { projectId, prompt, agent, workspaceKey, baseBranch };
 }
 
 function isOptionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === "string";
-}
-
-function isOptionalView(value: unknown): value is TaskComposerDraft["surface"] {
-  return value === undefined || value === "chat" || value === "terminal";
 }
 
 /** A pinned launch survives a reload; an unknown agent or a malformed profile is dropped. */

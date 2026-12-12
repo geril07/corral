@@ -64,14 +64,12 @@ export async function launchChat(
   // or fork creates a new run with `imported = false`, so strictness does not leak across it.
   const strictResume = activeRun?.imported === true;
   const command = spec.command;
-  env["CORRAL_STATUS_URL"] = runtime.statusUrl(stored.id);
-  env["CORRAL_STATUS_TOKEN"] = statusToken;
   if (!isExecutable(command, env["PATH"])) throw new AgentNotFoundError(command);
   const previous = runtime.live.get(stored.id);
-  const owner = openCodeOwner("chat", stored.id);
+  const owner = openCodeOwner(stored.id);
   let server: { url: string; password: string } | undefined;
   try {
-    if (kind === "opencode") server = await runtime.openCodeServer("chat", stored, command, env);
+    if (kind === "opencode") server = await runtime.openCodeServer(stored, command, env);
   } catch (error) {
     throw new LaunchSpawnError(
       stored.kind,
@@ -81,18 +79,10 @@ export async function launchChat(
   const live: Live = previous ?? {
     terminalId: null,
     chat: false,
-    discovery: undefined,
-    statusToken,
     chatStatusToken: statusToken,
-    reportedOverHttp: false,
-    standaloneOpenCode: false,
-    openCodeServer: undefined,
-    tuiIdentityToken: statusToken,
   };
   live.chat = true;
   live.chatStatusToken = statusToken;
-  live.reportedOverHttp = false;
-  live.standaloneOpenCode = false;
   try {
     await runtime.chat.launch({
       sessionId: stored.id,
@@ -157,7 +147,7 @@ export function chatSubject(runtime: SessionRuntime, id: string): ChatSubject | 
   const stored = runtime.store.get(id);
   return stored === undefined
     ? undefined
-    : { sessionId: stored.id, kind: stored.kind, view: stored.view, state: stored.state };
+    : { sessionId: stored.id, kind: stored.kind, state: stored.state };
 }
 
 /**
@@ -171,7 +161,6 @@ export function promptSubject(runtime: SessionRuntime, id: string): ChatSubject 
   return {
     sessionId: stored.id,
     kind: stored.kind,
-    view: stored.view,
     state: stored.state,
   };
 }

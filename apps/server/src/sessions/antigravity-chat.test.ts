@@ -56,7 +56,7 @@ test("an antigravity chat task launches agy acp, persists its session id and str
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "Say hello",
-    agent: { kind: "antigravity", view: "chat" },
+    agent: { kind: "antigravity" },
     workspace: { type: "main-worktree" },
   });
   const session = (await sessionsOf(api)).find(
@@ -64,7 +64,6 @@ test("an antigravity chat task launches agy acp, persists its session id and str
   );
   expect(session).toMatchObject({
     kind: "antigravity",
-    view: "chat",
     state: "running",
     terminalId: null,
   });
@@ -135,7 +134,7 @@ test("discovery closes a metadata session and trims levels the model refuses", a
   const task = await api.tasks.create({
     projectId: project.id,
     title: "Discovery close",
-    agent: { kind: "antigravity", view: "chat" },
+    agent: { kind: "antigravity" },
     workspace: { type: "main-worktree" },
   });
   const catalog = await api.models.catalog({
@@ -160,7 +159,6 @@ test("an antigravity first turn applies the chosen model and thinking before the
     prompt: "Say hello",
     agent: {
       kind: "antigravity",
-      view: "chat",
       expectedModel: { provider: null, id: "gemini-test-high" },
       thinking: { model: { provider: null, id: "gemini-test-high" }, level: "high" },
     },
@@ -207,7 +205,6 @@ test("an expected-model-only antigravity launch applies the model before the fir
     prompt: "Say hello",
     agent: {
       kind: "antigravity",
-      view: "chat",
       expectedModel: { provider: null, id: "gemini-test-high" },
     },
     workspace: { type: "main-worktree" },
@@ -232,7 +229,6 @@ test("a resumed antigravity session re-applies an expected-model-only launch", a
     title: "Resume expected model",
     agent: {
       kind: "antigravity",
-      view: "chat",
       expectedModel: { provider: null, id: "gemini-test-high" },
     },
     workspace: { type: "main-worktree" },
@@ -309,7 +305,7 @@ test("an ACP catalog with no configuration options is empty, not a failure", asy
   const task = await api.tasks.create({
     projectId: project.id,
     title: "No config options",
-    agent: { kind: "antigravity", view: "chat" },
+    agent: { kind: "antigravity" },
     workspace: { type: "main-worktree" },
   });
   const catalog = await api.models.catalog({
@@ -326,7 +322,7 @@ test("an interrupted level read is partial, not a model with no levels", async (
   const task = await api.tasks.create({
     projectId: project.id,
     title: "Partial discovery",
-    agent: { kind: "antigravity", view: "chat" },
+    agent: { kind: "antigravity" },
     workspace: { type: "main-worktree" },
   });
   const catalog = await api.models.catalog({

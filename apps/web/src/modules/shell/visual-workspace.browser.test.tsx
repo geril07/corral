@@ -553,7 +553,7 @@ test("settling the selected task keeps its working area, its tabs and the truth 
     projectId: project.id,
     title: "Settle me",
     prompt: "Explain the build",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   await client.connection.api.sessions.start({

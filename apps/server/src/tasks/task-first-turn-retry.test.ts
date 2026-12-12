@@ -192,7 +192,7 @@ test("a file-only launch failure keeps one task and its claimed file for an expl
   harness.failNext("pi");
   const task = await api.tasks.create({
     projectId: null,
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     attachmentIds: [ref],
     workspace: { type: "scratch" },
   });
@@ -202,7 +202,6 @@ test("a file-only launch failure keeps one task and its claimed file for an expl
   const [failed] = await sessionsOfTask(api, task.id);
   expect(failed).toMatchObject({
     state: "stopped",
-    view: "chat",
     kind: "pi",
     pendingFirstTurn: {
       text: "",
@@ -233,7 +232,7 @@ test("mixed text, image and file retry sends exactly one first prompt with every
   const task = await api.tasks.create({
     projectId: null,
     prompt: "Look at both",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     attachmentIds: [image, file],
     workspace: { type: "scratch" },
   });
@@ -263,7 +262,7 @@ test("a switched target before retry runs the first turn on that target", async 
   const task = await api.tasks.create({
     projectId: null,
     prompt: "Run elsewhere",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "scratch" },
   });
   const [failed] = await sessionsOfTask(api, task.id);
@@ -306,7 +305,7 @@ test("an ambiguous post-start failure leaves no one-click replay", async () => {
   const task = await api.tasks.create({
     projectId: null,
     prompt: "Maybe delivered",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "scratch" },
   });
 
@@ -326,7 +325,7 @@ test("restart, reload and composer send cannot bypass a kept first turn", async 
   harness.failNext("pi");
   const task = await api.tasks.create({
     projectId: null,
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     attachmentIds: [ref],
     workspace: { type: "scratch" },
   });
@@ -394,7 +393,7 @@ test("a missing blob keeps the pending turn and reports the failure", async () =
   harness.failNext("pi");
   const task = await api.tasks.create({
     projectId: null,
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     attachmentIds: [ref],
     workspace: { type: "scratch" },
   });
@@ -420,7 +419,7 @@ test("repeated retries dispatch once and never create a second task", async () =
   const task = await api.tasks.create({
     projectId: null,
     prompt: "Send once",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "scratch" },
   });
   const [failed] = await sessionsOfTask(api, task.id);

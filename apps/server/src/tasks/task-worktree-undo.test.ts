@@ -33,7 +33,7 @@ const sessions: TaskSessions = {
   startPrimary: () => {
     throw new Error("a creation without an agent starts no session");
   },
-  hasChatDriver: () => false,
+  hasChatDriver: () => true,
 };
 
 const localBranches = (repo: string) =>

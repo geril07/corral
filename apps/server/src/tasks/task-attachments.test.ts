@@ -108,7 +108,7 @@ test("a file-only project task starts one pi turn with the file and takes its ba
   const ref = await upload("draft-file-only", "notes.txt", "text/plain", "hello");
   const task = await api.tasks.create({
     projectId: project.id,
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     attachmentIds: [ref.id],
     workspace: { type: "main-worktree" },
   });
@@ -140,7 +140,7 @@ test("an explicit title survives attachments and a file-only first turn", async 
   const task = await api.tasks.create({
     projectId: project.id,
     title: "Chosen title",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     attachmentIds: [ref.id],
     workspace: { type: "main-worktree" },
   });
@@ -155,7 +155,7 @@ test("a mixed text, image and file first turn reaches pi with exactly those refe
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "Look at both",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     attachmentIds: [image.id, file.id],
     workspace: { type: "main-worktree" },
   });
@@ -187,13 +187,13 @@ test("a file-only scratch task starts one pi turn named by its file", async () =
   const ref = await upload("draft-scratch", "screenshot.png", "image/png", "png-bytes");
   const task = await api.tasks.create({
     projectId: null,
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     attachmentIds: [ref.id],
     workspace: { type: "scratch" },
   });
   expect(task).toMatchObject({ title: "screenshot.png", projectId: null, prompt: null });
   const session = await sessionOf(api, task.id);
-  expect(session.view).toBe("chat");
+  expect(session.kind).toBe("pi");
   const prompts = await waitForPrompt(session.agentSessionId!);
   expect(prompts[0]?.images).toHaveLength(1);
 });
@@ -208,7 +208,7 @@ test("another principal and an unknown id are refused before a task is recorded"
   await expect(
     other.api.tasks.create({
       projectId: project.id,
-      agent: { kind: "pi", view: "chat" },
+      agent: { kind: "pi" },
       attachmentIds: [ref.id],
       workspace: { type: "main-worktree" },
     }),
@@ -217,7 +217,7 @@ test("another principal and an unknown id are refused before a task is recorded"
   await expect(
     api.tasks.create({
       projectId: project.id,
-      agent: { kind: "pi", view: "chat" },
+      agent: { kind: "pi" },
       attachmentIds: ["no-such-upload"],
       workspace: { type: "main-worktree" },
     }),
@@ -228,7 +228,7 @@ test("another principal and an unknown id are refused before a task is recorded"
   // The refused upload still belongs to its owner and can be used by it.
   const task = await owner.api.tasks.create({
     projectId: project.id,
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     attachmentIds: [ref.id],
     workspace: { type: "main-worktree" },
   });
@@ -242,7 +242,7 @@ test("a wrong owner cannot receive the task recorded for the first owner", async
   const ref = await upload("draft-owner-idempotent", "notes.txt", "text/plain", "hello", "owner-a");
   const input = {
     projectId: project.id,
-    agent: { kind: "pi" as const, view: "chat" as const },
+    agent: { kind: "pi" as const },
     attachmentIds: [ref.id],
     workspace: { type: "main-worktree" as const },
   };
@@ -265,7 +265,7 @@ test("two concurrent creates with the same staged files return one recorded task
   const ref = await upload("draft-concurrent", "notes.txt", "text/plain", "hello");
   const input = {
     projectId: project.id,
-    agent: { kind: "pi" as const, view: "chat" as const },
+    agent: { kind: "pi" as const },
     attachmentIds: [ref.id],
     workspace: { type: "main-worktree" as const },
   };
@@ -294,7 +294,7 @@ test("a repeated create with the same files returns the recorded task and sends 
   const ref = await upload("draft-retry", "notes.txt", "text/plain", "hello");
   const input = {
     projectId: project.id,
-    agent: { kind: "pi" as const, view: "chat" as const },
+    agent: { kind: "pi" as const },
     attachmentIds: [ref.id],
     workspace: { type: "main-worktree" as const },
   };

@@ -376,7 +376,6 @@ test("the chat picker browses another agent without staging a switch", async () 
   const session = await client.connection.api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: { cols: 80, rows: 24 },
   });
   const screen = await render(<LiveChat client={client} session={session} />);
@@ -682,7 +681,6 @@ test("hiding a live model keeps its session, thinking, draft and composer node; 
   const session = await client.connection.api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: { cols: 80, rows: 24 },
   });
   const screen = await render(<LiveChat client={client} session={session} />);
@@ -1334,7 +1332,6 @@ test("existing-chat discovery is scoped to the session's task", async () => {
   const session = await client.connection.api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: { cols: 80, rows: 24 },
   });
   const recorded: Array<{

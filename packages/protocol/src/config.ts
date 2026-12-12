@@ -23,7 +23,7 @@ import { authenticated } from "./auth.ts";
  *       "env": [{ "targetName": "ANTHROPIC_AUTH_TOKEN", "secretRef": "gateway-token" }]
  *     }
  *   },
- *   "tasks": { "workspace": "new-worktree", "branchPrefix": "corral/", "view": "chat" },
+ *   "tasks": { "workspace": "new-worktree", "branchPrefix": "corral/" },
  *   "naming": { "agent": "claude", "model": "claude-haiku-4-5" },
  *   "snooze": { "presets": ["90m", "3h", "today 18:00", "tomorrow 09:00"] },
  *   "agents": { "pi": { "enabled": true, "command": "/opt/pi/bin/pi" } },
@@ -223,10 +223,6 @@ export type WorkspaceMode = z.infer<typeof WorkspaceMode>;
 export const SlugMode = z.enum(["title", "generated"]);
 export type SlugMode = z.infer<typeof SlugMode>;
 
-/** The view a task's primary agent opens in. */
-export const TaskView = z.enum(["terminal", "chat"]);
-export type TaskView = z.infer<typeof TaskView>;
-
 /** A local day a snooze preset wakes on: that day's next occurrence, today included. */
 const SNOOZE_PRESET_DAYS = [
   "today",
@@ -331,7 +327,6 @@ export const ResolvedTaskSettings = z.object({
   worktreeRoot: sourced(z.string()),
   branchPrefix: sourced(z.string()),
   slugMode: sourced(SlugMode),
-  view: sourced(TaskView),
 });
 export type ResolvedTaskSettings = z.infer<typeof ResolvedTaskSettings>;
 
@@ -433,7 +428,6 @@ export function defaultClientConfig(dataDir: string): ClientConfig {
       worktreeRoot: builtin(defaultWorktreeRoot(dataDir)),
       branchPrefix: builtin(""),
       slugMode: builtin<SlugMode>("title"),
-      view: builtin<TaskView>("chat"),
     },
     naming: defaultNamingSettings(),
     snooze: defaultSnoozeSettings(),
@@ -538,7 +532,6 @@ export const TaskSettingsPatch = z.object({
   worktreeRoot: z.string().nullable().optional(),
   branchPrefix: z.string().nullable().optional(),
   slugMode: z.string().nullable().optional(),
-  view: z.string().nullable().optional(),
 });
 
 export const NamingPatch = z.object({

@@ -63,7 +63,6 @@ function session(id: string, overrides: Partial<Session> = {}): Session {
     taskId: "task-1",
     launchCwd: "/worktrees/orbit/task-1",
     kind: "pi",
-    view: "chat",
     agentSessionId: "agent-1",
     terminalId: null,
     state: "running",

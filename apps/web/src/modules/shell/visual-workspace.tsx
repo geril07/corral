@@ -9,7 +9,7 @@ import type { ChatSearchResult } from "@corral/protocol/rpc";
 import { useConnection, useCorralClient } from "../connection/index.ts";
 import { bindingOf, useConfig } from "../keymap/index.ts";
 import { useAppearance } from "../settings/index.ts";
-import { TaskComposer, TerminalTaskComposer } from "../tasks/index.ts";
+import { TaskComposer } from "../tasks/index.ts";
 import { DRAFT_STORAGE_NOTICE } from "./use-task-drafts.ts";
 import { useTaskWorkspace } from "./task-workspace.tsx";
 import {
@@ -159,7 +159,6 @@ export function VisualWorkspace({
       : (listedRows.find((row) => row.id === selectedTaskId) ?? rows[0]);
   const {
     activeDraft,
-    draftView,
     focusRequest,
     composerModal,
     setComposerModal,
@@ -509,53 +508,32 @@ export function VisualWorkspace({
         main={
           activeDraft !== undefined ? (
             <div className="visual-draft-pane">
-              {draftView === "terminal" ? (
-                <TerminalTaskComposer
-                  key={activeDraft.id}
-                  projects={projects.projects}
-                  projectRecency={projectRecency}
-                  config={config}
-                  configProblems={configProblems}
-                  profiles={profiles}
-                  draft={activeDraft.composer}
-                  onDraftChange={updateDraft}
-                  onCreate={createTask}
-                  onCancel={closeDraft}
-                  onSetPinned={setProjectPinned}
-                  loadBaseRefs={loadBaseRefs}
-                  focusRequest={focusRequest}
-                  onModalChange={setComposerModal}
-                  creating={creating}
-                  failure={createError}
-                />
-              ) : (
-                <TaskComposer
-                  key={activeDraft.id}
-                  draftId={activeDraft.id}
-                  attachmentsSupported={attachmentsSupported}
-                  uploadAttachment={(draftId, file) => attachmentClient.uploadDraft(draftId, file)}
-                  projects={projects.projects}
-                  projectRecency={projectRecency}
-                  config={config}
-                  configProblems={configProblems}
-                  profiles={profiles}
-                  chatDrivers={chatCapabilities.drivers.map((driver) => driver.kind)}
-                  capabilitiesReady={chatCapabilities.loaded}
-                  capabilitiesFailed={chatCapabilities.failed}
-                  onRetryCapabilities={client.chatCapabilities.retry}
-                  agentAvailability={agentAvailability}
-                  draft={activeDraft.composer}
-                  onDraftChange={updateDraft}
-                  onCreate={createTask}
-                  onCancel={closeDraft}
-                  onSetPinned={setProjectPinned}
-                  loadBaseRefs={loadBaseRefs}
-                  focusRequest={focusRequest}
-                  onModalChange={setComposerModal}
-                  creating={creating}
-                  failure={createError}
-                />
-              )}
+              <TaskComposer
+                key={activeDraft.id}
+                draftId={activeDraft.id}
+                attachmentsSupported={attachmentsSupported}
+                uploadAttachment={(draftId, file) => attachmentClient.uploadDraft(draftId, file)}
+                projects={projects.projects}
+                projectRecency={projectRecency}
+                config={config}
+                configProblems={configProblems}
+                profiles={profiles}
+                chatDrivers={chatCapabilities.drivers.map((driver) => driver.kind)}
+                capabilitiesReady={chatCapabilities.loaded}
+                capabilitiesFailed={chatCapabilities.failed}
+                onRetryCapabilities={client.chatCapabilities.retry}
+                agentAvailability={agentAvailability}
+                draft={activeDraft.composer}
+                onDraftChange={updateDraft}
+                onCreate={createTask}
+                onCancel={closeDraft}
+                onSetPinned={setProjectPinned}
+                loadBaseRefs={loadBaseRefs}
+                focusRequest={focusRequest}
+                onModalChange={setComposerModal}
+                creating={creating}
+                failure={createError}
+              />
             </div>
           ) : selectedTask === undefined ? undefined : (
             taskWorkspace.main

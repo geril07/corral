@@ -1,7 +1,7 @@
 import { expect, test } from "vite-plus/test";
 import { useFakeAgents } from "../../test/fake-agents.ts";
 import { addTask } from "../../test/project-fixture.ts";
-import { launchesOf, tuiLaunchesOf } from "../../test/session-helpers.ts";
+import { launchesOf } from "../../test/session-helpers.ts";
 import { useServer } from "../../test/server-fixture.ts";
 
 const SIZE = { cols: 80, rows: 24 };
@@ -11,29 +11,12 @@ const server = useServer({ host: "0.0.0.0" });
 const agents = useFakeAgents();
 
 test("agent callback URLs stay on the loopback listener when the client listener is wildcarded", async () => {
-  const { api, project, task } = await addTask(server, "Loopback callbacks");
-  const secondTask = await api.tasks.create({
-    projectId: project.id,
-    title: "Loopback callbacks opencode",
-    workspace: { type: "main-worktree" },
-  });
+  const { api, task } = await addTask(server, "Loopback callbacks");
+  await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
 
-  const claude = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
-  const claudeLaunch = (await launchesOf(agents, "claude", 1))[0]!;
-  const claudeStatus = new URL(claudeLaunch.env.CORRAL_STATUS_URL!);
-  expect(claudeStatus.origin).toBe(server.agentUrl);
-  expect(claudeStatus.pathname).toBe(`/sessions/${claude.id}/status`);
-  expect(claudeLaunch.env.CORRAL_MCP_URL).toBe(`${server.agentUrl}/mcp`);
-
-  const opencode = await api.sessions.start({
-    taskId: secondTask.id,
-    kind: "opencode",
-    size: SIZE,
-  });
-  const opencodeTui = (await tuiLaunchesOf(agents, "opencode", 1))[0]!;
-  expect(opencodeTui.env.CORRAL_TUI_IDENTITY_URL).toBe(
-    `${server.agentUrl}/sessions/${opencode.id}/tui-identity`,
-  );
+  // The scoped MCP endpoint is the one callback a launch still learns through its environment.
+  const launch = (await launchesOf(agents, "claude", 1))[0]!;
+  expect(launch.env.CORRAL_MCP_URL).toBe(`${server.agentUrl}/mcp`);
 
   // The client URL still names a dialable loopback address, but on its own listener and port.
   expect(new URL(server.url).hostname).toBe("127.0.0.1");

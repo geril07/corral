@@ -21,8 +21,6 @@ import {
 } from "../auth/public-domains.ts";
 import type { ChatService } from "../chat/chat-service.ts";
 import { DelegationError, type DelegationManager } from "../chat/delegation-manager.ts";
-import type { TerminalChatService } from "../chat/terminal-chat.ts";
-import { TerminalChatRefusalError } from "../chat/terminal-chat.ts";
 import {
   ChatAttachmentUnknownError,
   ChatChoiceChangedError,
@@ -115,7 +113,7 @@ import {
   LaunchProfileRevisionWithoutProfileError,
   LaunchProfileUnknownError,
   LaunchSpawnError,
-  LaunchViewUnsupportedError,
+  AgentChatUnsupportedError,
   NativeSessionNotFoundError,
   SessionNotFoundError,
   TaskAgentExistsError,
@@ -174,7 +172,6 @@ export interface RpcServices {
   imports: ImportService;
   chat: ChatService;
   delegation?: DelegationManager;
-  terminalChat: TerminalChatService;
   changes: ChangesService;
   terminals: TerminalRegistry;
   files: FilesService;
@@ -257,8 +254,6 @@ const RPC_REQUIRED_SCOPES = {
   "terminals.close": "terminal:write",
   "terminals.setLabel": "write",
   "terminals.watch": "read",
-  "terminalChat.watch": "read",
-  "terminalChat.send": "terminal:write",
   "devices.list": "read",
   "devices.createPairingCode": "write",
   "devices.revoke": "write",
@@ -365,9 +360,7 @@ function launchError(
     LAUNCH_SECRET_MISSING: (options: {
       data: { profileId: string | null; secretRef: string };
     }) => Error;
-    LAUNCH_VIEW_UNSUPPORTED: (options: {
-      data: { kind: SessionKind; view: "terminal" | "chat" };
-    }) => Error;
+    AGENT_CHAT_UNSUPPORTED: (options: { data: { kind: AgentKind } }) => Error;
     AGENT_DISABLED: (options: { data: { kind: AgentKind } }) => Error;
     LAUNCH_FAILED: (options: { data: { kind: SessionKind; message: string } }) => Error;
     NATIVE_SESSION_NOT_FOUND?: (options: { data: { kind: AgentKind } }) => Error;
@@ -400,8 +393,8 @@ function launchError(
     });
   if (error instanceof ReservedEnvRefError)
     return errors.LAUNCH_ENV_RESERVED({ data: { name: error.variable } });
-  if (error instanceof LaunchViewUnsupportedError)
-    return errors.LAUNCH_VIEW_UNSUPPORTED({ data: { kind: error.kind, view: error.view } });
+  if (error instanceof AgentChatUnsupportedError)
+    return errors.AGENT_CHAT_UNSUPPORTED({ data: { kind: error.kind } });
   if (error instanceof AgentDisabledError)
     return errors.AGENT_DISABLED({ data: { kind: error.kind } });
   // A named ACP entry that is missing or disabled has no wire code of its own: it is a launch
@@ -598,7 +591,6 @@ export function createRpcRouter({
   imports,
   chat,
   delegation,
-  terminalChat,
   changes,
   terminals,
   files,
@@ -1012,7 +1004,6 @@ export function createRpcRouter({
               model: input.model,
               expectedModel: input.expectedModel,
               thinking: input.thinking,
-              view: input.view,
             }),
           (error) => {
             if (error instanceof TaskNotFoundError)
@@ -1353,32 +1344,6 @@ export function createRpcRouter({
             if (error instanceof SessionNotFoundError)
               return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
             return chatError(error, errors);
-          },
-        ),
-      ),
-    },
-    terminalChat: {
-      watch: os.terminalChat.watch.handler(({ input, errors, signal }) => {
-        if (sessions.chatSubject(input.sessionId) === undefined)
-          throw errors.SESSION_NOT_FOUND({ data: { id: input.sessionId } });
-        return terminalChat.watch(input.sessionId, input.after, signal);
-      }),
-      send: os.terminalChat.send.handler(({ input, errors }) =>
-        translating(
-          async () => {
-            if (sessions.chatSubject(input.sessionId) === undefined)
-              throw new SessionNotFoundError(input.sessionId);
-            await terminalChat.send(input.sessionId, input.text, input.binding);
-            await wakeTaskForSession(input.sessionId);
-          },
-          (error) => {
-            if (error instanceof SessionNotFoundError)
-              return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
-            if (error instanceof TerminalChatRefusalError)
-              return errors.TERMINAL_CHAT_REFUSED({
-                data: { message: error.message, uncertain: error.uncertain },
-              });
-            return undefined;
           },
         ),
       ),
