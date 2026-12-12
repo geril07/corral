@@ -220,8 +220,22 @@ export function configuredDefaultRow(
   return launchCatalogRow(selection, models);
 }
 
+/** The label a built-in agent shows; the raw kind is a protocol value, not a name. */
+const AGENT_LABELS = {
+  claude: "Claude",
+  codex: "Codex",
+  pi: "Pi",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
+  acp: "ACP",
+} satisfies Record<AgentKind, string>;
+
+export function agentLabel(kind: AgentKind): string {
+  return AGENT_LABELS[kind];
+}
+
 export function launchName(selection: LaunchSelection): string {
-  return selection.profile?.name ?? selection.acpAgent?.label ?? selection.kind;
+  return selection.profile?.name ?? selection.acpAgent?.label ?? agentLabel(selection.kind);
 }
 
 /** The model this launch names: an override, else the pinned profile's, else none. */

@@ -49,7 +49,7 @@ test("a prompt typed into the composer creates the task and its agent works on i
   const { client, project } = await appWithProject(newClient());
   await openDraft(project.name);
 
-  await pickAgent("pi");
+  await pickAgent("Pi");
   await promptField().click();
   // The prompt, then Enter. Shift+Enter would have added a newline instead.
   await userEvent.keyboard("Explain the build{Enter}");
@@ -76,7 +76,7 @@ test("the first pi chat message uses the model and thinking selected before crea
   await openDraft(project.name);
   await picker(/^Agent /).click();
   const models = page.getByRole("dialog", { name: "Agent and model" });
-  await models.getByRole("radio", { name: "pi", exact: true }).click();
+  await models.getByRole("radio", { name: "Pi", exact: true }).click();
   await vi.waitFor(() => expect(models.element().textContent).toContain("Stub Two"));
   await models.getByRole("option", { name: /Stub Two/ }).click();
   await expect.element(models).not.toBeInTheDocument();
@@ -114,7 +114,7 @@ test("the first pi chat message uses the model and thinking selected before crea
   expect(task?.primarySessionId).not.toBeNull();
   await openDraft(project.name);
   await picker(/^Agent /).click();
-  await models.getByRole("radio", { name: "pi", exact: true }).click();
+  await models.getByRole("radio", { name: "Pi", exact: true }).click();
   await models.getByRole("option", { name: /Stub Two/ }).click();
   await expect.element(composer().getByRole("button", { name: "Reasoning high" })).toBeVisible();
 });
@@ -125,7 +125,7 @@ test("a new Claude task offers its discovered model and effort before the first 
   await openDraft(project.name);
   await picker(/^Agent /).click();
   const models = page.getByRole("dialog", { name: "Agent and model" });
-  await models.getByRole("radio", { name: "claude", exact: true }).click();
+  await models.getByRole("radio", { name: "Claude", exact: true }).click();
   await vi.waitFor(() => expect(models.element().textContent).toContain("Sonnet"));
   await models.getByRole("option", { name: /Sonnet/ }).click();
   await expect.element(models).not.toBeInTheDocument();
@@ -143,9 +143,9 @@ test("the structured chat picker excludes a terminal-only agent", async () => {
   await openDraft(project.name);
   await picker(/^Agent /).click();
   const models = page.getByRole("dialog", { name: "Agent and model" });
-  await expect.element(models.getByRole("radio", { name: "pi", exact: true })).toBeVisible();
+  await expect.element(models.getByRole("radio", { name: "Pi", exact: true })).toBeVisible();
   // Codex runs only in the terminal; its separate creation surface owns that choice.
-  expect(models.getByRole("radio", { name: "codex", exact: true }).elements()).toHaveLength(0);
+  expect(models.getByRole("radio", { name: "Codex", exact: true }).elements()).toHaveLength(0);
   expect(models.getByText("Terminal only").elements()).toHaveLength(0);
 });
 
@@ -163,7 +163,7 @@ test("each project's own defaults prefill the composer and name the agent the ta
 
   await openDraft(project.name);
   await userEvent.keyboard("Prefilled work");
-  await expect.element(picker(/^Agent /)).toHaveAccessibleName("Agent pi");
+  await expect.element(picker(/^Agent /)).toHaveAccessibleName("Agent Pi");
   // The draft pins its launch when it opens, so a project switch would not re-resolve the agent.
   await expect.element(promptField()).toHaveValue("Prefilled work");
   await userEvent.click(promptField());
@@ -194,7 +194,7 @@ test("a project's chat view default opens the new task as chat", async () => {
   );
 
   await openDraft(project.name);
-  await pickAgent("pi");
+  await pickAgent("Pi");
 
   await userEvent.click(promptField());
   await userEvent.keyboard("Chat from the composer{Enter}");
@@ -230,12 +230,12 @@ test("a disabled agent disappears from the pickers and the task starts one still
   await openDraft(project.name);
   await userEvent.click(picker(/^Agent /));
   // The disabled agent is not in the rail at all.
-  await expect.element(page.getByRole("radio", { name: /^claude/ })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("radio", { name: /^Claude/ })).not.toBeInTheDocument();
   // A PTY-only default is refused in place; pick an enabled structured-chat agent explicitly.
   await page
     .getByRole("dialog", { name: "Agent and model" })
     .getByRole("radio", {
-      name: "pi",
+      name: "Pi",
       exact: true,
     })
     .click();
@@ -323,15 +323,15 @@ test("the rail, arrows and 1-9 only browse the catalog; the draft changes on a m
   const initial = label().element().textContent;
   await picker(/^Agent /).click();
   const dialog = page.getByRole("dialog", { name: "Agent and model" });
-  const claude = dialog.getByRole("radio", { name: "claude", exact: true });
+  const claude = dialog.getByRole("radio", { name: "Claude", exact: true });
   await expect.element(claude).toBeVisible();
   await claude.click();
   await userEvent.keyboard("{ArrowDown}{ArrowUp}");
   claude.element().focus();
   await userEvent.keyboard("{Enter}");
   await userEvent.keyboard("Space");
-  expect(dialog.getByRole("radio", { name: "claude", exact: true })).toBeChecked();
-  expect(dialog.getByRole("radio", { name: "pi", exact: true })).not.toBeChecked();
+  expect(dialog.getByRole("radio", { name: "Claude", exact: true })).toBeChecked();
+  expect(dialog.getByRole("radio", { name: "Pi", exact: true })).not.toBeChecked();
   await userEvent.keyboard("{Escape}");
   await expect.element(dialog).not.toBeInTheDocument();
   // Dismissal discarded only the browse; the committed draft is exactly what it was.
@@ -346,7 +346,7 @@ test("the rail, arrows and 1-9 only browse the catalog; the draft changes on a m
     .element()
     .dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }));
   await expect
-    .element(reopened.getByRole("radio", { name: "opencode", exact: true }))
+    .element(reopened.getByRole("radio", { name: "OpenCode", exact: true }))
     .toBeChecked();
   await userEvent.keyboard("{Escape}");
   expect(label().element().textContent).toBe(initial);
@@ -354,12 +354,12 @@ test("the rail, arrows and 1-9 only browse the catalog; the draft changes on a m
   // A center-column model commits the browsed instance and closes.
   await picker(/^Agent /).click();
   const committed = page.getByRole("dialog", { name: "Agent and model" });
-  await committed.getByRole("radio", { name: "claude", exact: true }).click();
+  await committed.getByRole("radio", { name: "Claude", exact: true }).click();
   const model = committed.getByRole("option").first();
   await expect.element(model).toBeVisible();
   await model.click();
   await expect.element(committed).not.toBeInTheDocument();
-  expect(label().element().textContent).toContain("claude");
+  expect(label().element().textContent).toContain("Claude");
 });
 
 test("a candidate's thinking option commits its model and level in one action", async () => {
@@ -367,7 +367,7 @@ test("a candidate's thinking option commits its model and level in one action", 
   await openDraft(project.name);
   await picker(/^Agent /).click();
   const dialog = page.getByRole("dialog", { name: "Agent and model" });
-  await dialog.getByRole("radio", { name: "pi", exact: true }).click();
+  await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
   const candidate = dialog.getByRole("option", { name: /Stub Two/ });
   await expect.element(candidate).toBeVisible();
   await candidate.hover();
@@ -377,7 +377,7 @@ test("a candidate's thinking option commits its model and level in one action", 
   await high.click();
   await expect.element(dialog).not.toBeInTheDocument();
   await expect
-    .element(composer().getByRole("button", { name: "Agent pi · stub/stub-2" }))
+    .element(composer().getByRole("button", { name: "Agent Pi · stub/stub-2" }))
     .toBeVisible();
   await expect.element(composer().getByRole("button", { name: "Reasoning high" })).toBeVisible();
   expect(client.tasks.getSnapshot().tasks).toEqual([]);
@@ -485,7 +485,7 @@ test("a pinned profile with a ready-but-empty catalog offers no Native defaults 
 test("a file alone creates a structured chat task named by the file", async () => {
   const { client, project } = await appWithProject(newClient());
   await openDraft(project.name);
-  await pickAgent("pi");
+  await pickAgent("Pi");
   await expect.element(composer().getByRole("button", { name: "Attach files" })).toBeEnabled();
 
   dropFile(new File(["hello"], "notes.txt", { type: "text/plain" }));
@@ -509,7 +509,7 @@ test("a file alone creates a structured chat task named by the file", async () =
 test("a first launch that fails before dispatch keeps the file and offers Retry first message", async () => {
   const { client, project } = await appWithProject(newClient());
   await openDraft(project.name);
-  await pickAgent("pi");
+  await pickAgent("Pi");
   dropFile(new File(["hello"], "notes.txt", { type: "text/plain" }));
   await writeConfig({ agents: { pi: { command: "/nonexistent/pi" } } });
   await vi.waitFor(() =>
@@ -575,7 +575,7 @@ test("a kept first turn can retry on a switched target", async () => {
   // The picker needs the restored executable to list the new model.
   const { client, project } = await appWithProject(newClient());
   await openDraft(project.name);
-  await pickAgent("pi");
+  await pickAgent("Pi");
   dropFile(new File(["hello"], "notes.txt", { type: "text/plain" }));
   await writeConfig({ agents: { pi: { command: "/nonexistent/pi" } } });
   await vi.waitFor(() =>
@@ -637,7 +637,7 @@ test("a kept first turn can retry on a switched target", async () => {
 test("removing the only attached file leaves the composer without a submittable first turn", async () => {
   const { project } = await appWithProject(newClient());
   await openDraft(project.name);
-  await pickAgent("pi");
+  await pickAgent("Pi");
   await expect.element(composer().getByRole("button", { name: "Attach files" })).toBeEnabled();
 
   dropFile(new File(["hello"], "notes.txt", { type: "text/plain" }));
@@ -653,7 +653,7 @@ test("removing the only attached file leaves the composer without a submittable 
 test("the New Task picker and paste paths add attachment chips", async () => {
   const { project } = await appWithProject(newClient());
   await openDraft(project.name);
-  await pickAgent("pi");
+  await pickAgent("Pi");
   await expect.element(composer().getByRole("button", { name: "Attach files" })).toBeEnabled();
 
   const form = composer().element();
@@ -686,7 +686,7 @@ test("the New Task picker and paste paths add attachment chips", async () => {
 test("chips disable Send when the server stops advertising attachment support", async () => {
   const { client, project } = await appWithProject(newClient());
   await openDraft(project.name);
-  await pickAgent("pi");
+  await pickAgent("Pi");
   await expect.element(composer().getByRole("button", { name: "Attach files" })).toBeEnabled();
   dropFile(new File(["hello"], "blocked.txt", { type: "text/plain" }));
   await expect.element(composer().getByRole("button", { name: "Create task" })).toBeEnabled();

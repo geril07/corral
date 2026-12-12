@@ -29,6 +29,7 @@ import {
   useTruncatedText,
 } from "../../common/ui/index.ts";
 import {
+  agentLabel,
   defaultLaunch,
   launchKey,
   launchName,
@@ -37,10 +38,6 @@ import {
 } from "../sessions/index.ts";
 
 const PAGE_SIZE = 50;
-
-function agentLabel(kind: AgentKind): string {
-  return kind === "acp" ? "ACP" : kind.charAt(0).toUpperCase() + kind.slice(1);
-}
 
 function sourceOf(selection: LaunchSelection): ImportSource {
   if (selection.acpAgent) return { kind: "acp", acpAgentId: selection.acpAgent.id };

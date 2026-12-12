@@ -133,11 +133,11 @@ test("the configured project default follows a project switch until a source is 
     />,
   );
   const sourceRadio = (name: string) => dialog().getByRole("radio", { name });
-  await expect.element(sourceRadio("Claude · claude")).toHaveAttribute("aria-checked", "true");
+  await expect.element(sourceRadio("Claude · Claude")).toHaveAttribute("aria-checked", "true");
 
   await page.getByRole("combobox", { name: "Import project" }).click();
   await page.getByRole("option", { name: "Project B" }).click();
-  await expect.element(sourceRadio("Pi · pi")).toHaveAttribute("aria-checked", "true");
+  await expect.element(sourceRadio("Pi · Pi")).toHaveAttribute("aria-checked", "true");
 
   await sourceRadio("Claude · work").click();
   await page.getByRole("combobox", { name: "Import project" }).click();
@@ -158,7 +158,7 @@ test("a late response from the previous source cannot replace the selected sourc
   );
   await render(<ImportSessionDialog {...props(client)} />);
   await expect.element(search()).toHaveFocus();
-  await dialog().getByRole("radio", { name: "Pi · pi" }).click();
+  await dialog().getByRole("radio", { name: "Pi · Pi" }).click();
   await expect.element(option(/Pi chat/)).toBeVisible();
   late.resolve({
     candidates: [candidate("claude-1", "Late Claude chat")],
@@ -281,7 +281,7 @@ test("the rail is one roving tab stop and arrows move within it", async () => {
   expect(radios.filter((radio) => radio.tabIndex === 0)).toHaveLength(1);
   radios[0]!.focus();
   await userEvent.keyboard("{ArrowDown}");
-  await expect.element(dialog().getByRole("radio", { name: "Claude · claude" })).not.toHaveFocus();
+  await expect.element(dialog().getByRole("radio", { name: "Claude · Claude" })).not.toHaveFocus();
   expect(document.activeElement?.getAttribute("role")).toBe("radio");
 });
 
@@ -418,7 +418,7 @@ test("Enter while a source change is loading submits nothing", async () => {
   );
   await render(<ImportSessionDialog {...props(client)} />);
   await expect.element(option(/Old row/)).toBeVisible();
-  await dialog().getByRole("radio", { name: "Pi · pi" }).click();
+  await dialog().getByRole("radio", { name: "Pi · Pi" }).click();
   await userEvent.keyboard("{Enter}");
   expect(importSession).not.toHaveBeenCalled();
   pi.resolve({ candidates: [candidate("new", "New row")], nextCursor: null, truncated: false });

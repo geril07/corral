@@ -156,7 +156,7 @@ test("an unknown Chat support failure keeps the prompt and retries in place", as
     capabilities.succeed();
     await recovered.getByRole("button", { name: "Retry", exact: true }).click();
     await expect.element(recovered.getByText(CHAT_CHECK_FAILED)).not.toBeInTheDocument();
-    await expect.element(recovered.getByRole("radio", { name: "pi" })).toBeChecked();
+    await expect.element(recovered.getByRole("radio", { name: "Pi" })).toBeChecked();
     await userEvent.keyboard("{Escape}");
     await expect.element(recovered).not.toBeInTheDocument();
     await expect.element(createButton()).toBeEnabled();
@@ -212,7 +212,7 @@ test("a failed launch model catalog retries in place without changing or submitt
     await openDraft(project.name);
     const prompt = "A catalog failure is not a send";
     await promptField().fill(prompt);
-    await expect.element(agentButton()).toHaveAccessibleName("Agent pi");
+    await expect.element(agentButton()).toHaveAccessibleName("Agent Pi");
 
     await agentButton().click();
     const dialog = agentDialog();
@@ -223,12 +223,12 @@ test("a failed launch model catalog retries in place without changing or submitt
     await retry.click();
     await expect.element(dialog.getByRole("option", { name: /Stub Two/ })).toBeVisible();
     await expect.element(dialog).toBeVisible();
-    await expect.element(dialog.getByRole("radio", { name: "pi" })).toBeChecked();
+    await expect.element(dialog.getByRole("radio", { name: "Pi" })).toBeChecked();
     expect(client.tasks.getSnapshot().tasks).toEqual([]);
 
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
-    await expect.element(agentButton()).toHaveAccessibleName("Agent pi");
+    await expect.element(agentButton()).toHaveAccessibleName("Agent Pi");
     await expect.element(promptField()).toHaveValue(prompt);
     await expect.element(createButton()).toBeEnabled();
     await createButton().click();

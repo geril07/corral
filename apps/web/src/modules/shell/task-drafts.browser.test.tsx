@@ -133,7 +133,7 @@ test("a reloaded OpenCode draft sends the same model and named variant to the fi
   await startNewTaskIn(project);
   await page.getByRole("button", { name: /^Agent / }).click();
   const firstPicker = page.getByRole("dialog", { name: "Agent and model" });
-  await firstPicker.getByRole("radio", { name: "opencode", exact: true }).click();
+  await firstPicker.getByRole("radio", { name: "OpenCode", exact: true }).click();
   await vi.waitFor(() => expect(firstPicker.element().textContent).toContain("Stub Model"));
   await firstPicker.getByRole("option", { name: /Stub Model/ }).click();
   await expect.element(firstPicker).not.toBeInTheDocument();
@@ -143,7 +143,7 @@ test("a reloaded OpenCode draft sends the same model and named variant to the fi
   await secondPicker.getByRole("button", { name: "high", exact: true }).click();
   await expect.element(page.getByRole("button", { name: "Variant high" })).toBeVisible();
   await promptField().fill(prompt);
-  await expect.element(page.getByRole("button", { name: /Agent opencode/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Agent OpenCode/ })).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(composer()).not.toBeInTheDocument();
   await screen.unmount();
@@ -154,7 +154,7 @@ test("a reloaded OpenCode draft sends the same model and named variant to the fi
   await draftRow(project.name).click();
   await expect.element(promptField()).toHaveValue(prompt);
   await expect.element(page.getByRole("button", { name: "Variant high" })).toBeVisible();
-  await expect.element(page.getByRole("button", { name: /Agent opencode/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Agent OpenCode/ })).toBeVisible();
   await userEvent.keyboard("{Enter}");
 
   const task = await vi.waitFor(() => {

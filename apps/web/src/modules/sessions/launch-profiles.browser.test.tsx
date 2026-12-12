@@ -341,7 +341,7 @@ test("browsing the rail stages nothing; a model row commits the switch", async (
   await page.getByRole("button", { name: "Model Stub One" }).click();
   const reopened = page.getByRole("dialog", { name: "Chat model" });
   // Reopening still starts on the running agent, not the merely browsed one.
-  await expect.element(reopened.getByRole("radio", { name: "pi", exact: true })).toBeChecked();
+  await expect.element(reopened.getByRole("radio", { name: "Pi", exact: true })).toBeChecked();
   await reopened.getByRole("radio", { name: /pi work/ }).click();
   await expect.element(reopened.getByRole("option", { name: /Stub One/ })).toBeVisible();
   await reopened.getByRole("option", { name: /Stub One/ }).click();
@@ -352,5 +352,5 @@ test("browsing the rail stages nothing; a model row commits the switch", async (
   await page.getByRole("button", { name: "Cancel provider switch" }).click();
   await page.getByRole("button", { name: "Model Stub One" }).click();
   const afterCancel = page.getByRole("dialog", { name: "Chat model" });
-  await expect.element(afterCancel.getByRole("radio", { name: "pi", exact: true })).toBeChecked();
+  await expect.element(afterCancel.getByRole("radio", { name: "Pi", exact: true })).toBeChecked();
 });

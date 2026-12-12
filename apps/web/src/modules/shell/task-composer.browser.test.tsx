@@ -526,7 +526,7 @@ test("a refused configured profile is named from the config problem, not silentl
     )
     .toBeVisible();
   // The parser drops the refused profile from resolved settings; the fallback agent is named.
-  await expect.element(composer().getByRole("button", { name: /^Agent pi/ })).toBeVisible();
+  await expect.element(composer().getByRole("button", { name: /^Agent Pi/ })).toBeVisible();
   await expect
     .element(composer().getByRole("button", { name: /^Agent Gateway/ }))
     .not.toBeInTheDocument();
@@ -952,10 +952,10 @@ test("a disabled instance is filtered from new choices and invalidates the curre
   await openProjectDraft(project);
   await expect.element(composer()).toBeVisible();
   await composer()
-    .getByRole("button", { name: /^Agent pi/ })
+    .getByRole("button", { name: /^Agent Pi/ })
     .click();
   const rail = page.getByRole("radiogroup", { name: "Instances" });
-  await expect.element(rail.getByRole("radio", { name: "pi" })).toBeChecked();
+  await expect.element(rail.getByRole("radio", { name: "Pi" })).toBeChecked();
   await userEvent.keyboard("{Escape}");
 
   await writeConfig({ tasks: { agent: "pi", view: "chat" }, agents: { pi: { enabled: false } } });
@@ -967,10 +967,10 @@ test("a disabled instance is filtered from new choices and invalidates the curre
   await promptField().fill("This cannot start the disabled agent");
   await expect.element(createButton()).toBeDisabled();
   await composer()
-    .getByRole("button", { name: /^Agent pi/ })
+    .getByRole("button", { name: /^Agent Pi/ })
     .click();
   await expect
-    .element(page.getByRole("radiogroup", { name: "Instances" }).getByRole("radio", { name: "pi" }))
+    .element(page.getByRole("radiogroup", { name: "Instances" }).getByRole("radio", { name: "Pi" }))
     .not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
   await screen.unmount();

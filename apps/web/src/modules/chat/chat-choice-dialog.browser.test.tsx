@@ -177,7 +177,7 @@ test("a refused running-model write keeps the staged switch", async () => {
 
   const dialog = page.getByRole("dialog", { name: "Chat model" });
   await expect.element(dialog).toBeVisible();
-  await dialog.getByRole("radio", { name: "pi", exact: true }).click();
+  await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
   const model = dialog.getByRole("option", { name: /Stub Two/ });
   await expect.element(model).toBeVisible();
   await model.click();
@@ -209,7 +209,7 @@ test("the current option closes when identical and reports a refusal in its own 
 
   const dialog = page.getByRole("dialog", { name: "Chat model" });
   await expect.element(dialog).toBeVisible();
-  await dialog.getByRole("radio", { name: "pi", exact: true }).click();
+  await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
   // Already selected: confirming it is a close, not another write.
   await dialog.getByRole("button", { name: /^low/ }).click();
   expect(onSetReasoning).not.toHaveBeenCalled();
@@ -256,8 +256,8 @@ test("a late catalog reply never replaces the list of the instance now browsed",
 
   const dialog = page.getByRole("dialog", { name: "Chat model" });
   await expect.element(dialog).toBeVisible();
-  await dialog.getByRole("radio", { name: "antigravity", exact: true }).click();
-  await dialog.getByRole("radio", { name: "opencode", exact: true }).click();
+  await dialog.getByRole("radio", { name: "Antigravity", exact: true }).click();
+  await dialog.getByRole("radio", { name: "OpenCode", exact: true }).click();
   await expect.element(dialog.getByRole("option", { name: /OpenCode One/ })).toBeVisible();
   pending.resolve?.({
     models: [{ provider: null, id: "ag-one", name: "Antigravity One" }],
@@ -308,9 +308,9 @@ test("the existing-chat rail omits agents without a structured chat driver", asy
   );
   const dialog = page.getByRole("dialog", { name: "Chat model" });
   await expect.element(dialog).toBeVisible();
-  await expect.element(dialog.getByRole("radio", { name: "pi", exact: true })).toBeVisible();
-  expect(dialog.getByRole("radio", { name: "codex", exact: true }).elements()).toHaveLength(0);
-  expect(dialog.getByRole("radio", { name: "claude", exact: true }).elements()).toHaveLength(0);
+  await expect.element(dialog.getByRole("radio", { name: "Pi", exact: true })).toBeVisible();
+  expect(dialog.getByRole("radio", { name: "Codex", exact: true }).elements()).toHaveLength(0);
+  expect(dialog.getByRole("radio", { name: "Claude", exact: true }).elements()).toHaveLength(0);
 });
 
 test("confirming the identical model row closes without a write", async () => {
@@ -329,7 +329,7 @@ test("confirming the identical model row closes without a write", async () => {
   );
   const dialog = page.getByRole("dialog", { name: "Chat model" });
   await expect.element(dialog).toBeVisible();
-  await dialog.getByRole("radio", { name: "pi", exact: true }).click();
+  await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
   await dialog.getByRole("option", { name: /Stub One/ }).click();
   expect(onSetModel).not.toHaveBeenCalled();
   expect(onClose).toHaveBeenCalledTimes(1);
@@ -356,7 +356,7 @@ test("a candidate's option commits its model and level in one action", async () 
   );
   const dialog = page.getByRole("dialog", { name: "Chat model" });
   await expect.element(dialog).toBeVisible();
-  await dialog.getByRole("radio", { name: "pi", exact: true }).click();
+  await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
   await dialog.getByRole("option", { name: /Stub Two/ }).hover();
   await dialog.getByRole("button", { name: "high", exact: true }).click();
   expect(onSetModel).toHaveBeenCalledTimes(1);
@@ -413,7 +413,7 @@ test("a stage call that misses its deadline drops the pick and reports the failu
 
   const dialog = page.getByRole("dialog", { name: "Chat model" });
   await expect.element(dialog).toBeVisible();
-  await dialog.getByRole("radio", { name: "opencode", exact: true }).click();
+  await dialog.getByRole("radio", { name: "OpenCode", exact: true }).click();
   const model = dialog.getByRole("option", { name: /GPT Six/ });
   await expect.element(model).toBeVisible();
   await model.click();

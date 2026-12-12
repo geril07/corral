@@ -340,7 +340,7 @@ test("the configured default row is marked in the real launch picker", async () 
   const { project } = await appWithProject(client);
   await openTaskDraftForProject(project.name);
   await newTaskView()
-    .getByRole("button", { name: /^Agent pi/ })
+    .getByRole("button", { name: /^Agent Pi/ })
     .click();
   const agentPicker = page.getByRole("dialog", { name: "Agent and model", exact: true });
   const row = agentPicker.getByRole("option", {
@@ -367,7 +367,7 @@ test("a refused preferences watch does not leave the launch picker loading forev
   const { project } = await appWithProject(client);
   await openTaskDraftForProject(project.name);
   await newTaskView()
-    .getByRole("button", { name: /^Agent pi/ })
+    .getByRole("button", { name: /^Agent Pi/ })
     .click();
   const picker = page.getByRole("dialog", { name: "Agent and model", exact: true });
   await expect.element(picker.getByText("Could not load model preferences.")).toBeVisible();
@@ -405,24 +405,24 @@ test("the chat picker browses another agent without staging a switch", async () 
       .not.toBeInTheDocument();
     const before = await settledPickerGeometry();
 
-    const other = dialog.getByRole("radio", { name: /^opencode/ });
+    const other = dialog.getByRole("radio", { name: /^OpenCode/ });
     await expect.element(other).not.toHaveAttribute("aria-disabled", "true");
     expectSamePickerGeometry(before, await settledPickerGeometry());
     await expect
-      .element(dialog.getByRole("radio", { name: /^pi$/ }))
+      .element(dialog.getByRole("radio", { name: /^Pi$/ }))
       .toHaveAttribute("aria-checked", "true");
     await other.click();
     // Browsing filters the center column; it never stages the opencode target or closes.
     await expect.element(dialog).toBeVisible();
     await expect.element(other).toHaveAttribute("aria-checked", "true");
     await expect
-      .element(dialog.getByRole("radio", { name: /^pi$/ }))
+      .element(dialog.getByRole("radio", { name: /^Pi$/ }))
       .not.toHaveAttribute("aria-checked", "true");
     expectSamePickerGeometry(before, await settledPickerGeometry());
-    await dialog.getByRole("radio", { name: /^pi$/ }).click();
+    await dialog.getByRole("radio", { name: /^Pi$/ }).click();
     await expect.element(dialog).toBeVisible();
     await expect
-      .element(dialog.getByRole("radio", { name: /^pi$/ }))
+      .element(dialog.getByRole("radio", { name: /^Pi$/ }))
       .toHaveAttribute("aria-checked", "true");
   } finally {
     await screen.unmount();
@@ -1381,7 +1381,7 @@ test("existing-chat discovery is scoped to the session's task", async () => {
     await page.getByRole("button", { name: "Model Stub One", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Chat model", exact: true });
     await expect.element(dialog).toBeVisible();
-    await dialog.getByRole("radio", { name: /^opencode/ }).click();
+    await dialog.getByRole("radio", { name: /^OpenCode/ }).click();
     await vi.waitFor(() =>
       expect(recorded.some((entry) => entry.scope.kind === "opencode")).toBe(true),
     );

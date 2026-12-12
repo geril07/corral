@@ -19,6 +19,7 @@ export {
   launchModel,
   launchModelLabel,
   launchName,
+  agentLabel,
   launchProblem,
   launchView,
   chatSupportFor,

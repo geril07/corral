@@ -314,3 +314,15 @@ test("a configured ACP agent is its own option, named by its label", () => {
   ).toContain("disabled in the config file");
   expect(supportsModel("acp")).toBe(false);
 });
+
+test("a native launch is named by its brand, not the protocol kind", () => {
+  const options = launchOptions([gateway], config.agents, {});
+  expect(options.map(launchName)).toEqual([
+    "Claude",
+    "Codex",
+    "Pi",
+    "OpenCode",
+    "Antigravity",
+    "Gateway",
+  ]);
+});
