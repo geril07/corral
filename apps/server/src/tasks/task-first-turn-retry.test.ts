@@ -1,6 +1,8 @@
 import type { ChatSessionState } from "@corral/protocol/chat";
 import { ACCESS_TOKEN_HEADER } from "@corral/protocol/handshake";
 import { CHAT_ATTACHMENTS_PATH, Task } from "@corral/protocol/rpc";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
 import { z } from "zod";
 import type { ChatDriver, ChatDriverRegistration, ChatDriverStart } from "../chat/chat-driver.ts";
@@ -154,6 +156,7 @@ const server = useServer({
 });
 vi.setConfig({ testTimeout: 20_000 });
 useFakeAgents();
+const SIZE = { cols: 80, rows: 24 };
 
 const UploadAnswer = z.object({ attachment: z.object({ id: z.string() }) });
 
@@ -315,6 +318,87 @@ test("an ambiguous post-start failure leaves no one-click replay", async () => {
   await expect(api.chat.retryFirstTurn({ sessionId: failed!.id })).rejects.toMatchObject({
     code: "CHAT_UNAVAILABLE",
   });
+});
+
+test("restart, reload and composer send cannot bypass a kept first turn", async () => {
+  const api = await server.rpc();
+  const ref = await upload("bypass.txt", "text/plain", "hello");
+  harness.failNext("pi");
+  const task = await api.tasks.create({
+    projectId: null,
+    agent: { kind: "pi", view: "chat" },
+    attachmentIds: [ref],
+    workspace: { type: "scratch" },
+  });
+  const [failed] = await sessionsOfTask(api, task.id);
+
+  await expect(api.sessions.restart({ id: failed!.id, size: SIZE })).rejects.toMatchObject({
+    code: "CHAT_UNAVAILABLE",
+  });
+  await expect(api.chat.reload({ sessionId: failed!.id })).rejects.toMatchObject({
+    code: "CHAT_UNAVAILABLE",
+  });
+  await expect(
+    api.chat.send({ sessionId: failed!.id, text: "Send instead", mode: "prompt" }),
+  ).rejects.toMatchObject({ code: "CHAT_UNAVAILABLE" });
+  const [stillPending] = await sessionsOfTask(api, task.id);
+  expect(stillPending?.pendingFirstTurn).toMatchObject({ attachmentIds: [ref] });
+  expect(
+    harness.launches
+      .filter((launch) => launch.launch.sessionId === failed!.id)
+      .flatMap((launch) => launch.sent),
+  ).toEqual([]);
+
+  // The reason is durable, so a new server process can still explain the kept turn.
+  await server.restart();
+  const afterRestart = await server.rpc();
+  const [reloaded] = await sessionsOfTask(afterRestart, task.id);
+  expect(reloaded).toMatchObject({
+    state: "stopped",
+    launchError: null,
+    pendingFirstTurn: {
+      attachmentIds: [ref],
+      error: expect.stringContaining("stub launch failed"),
+    },
+  });
+
+  await afterRestart.chat.retryFirstTurn({ sessionId: reloaded!.id });
+  await expect
+    .poll(
+      () =>
+        harness.launches
+          .filter((launch) => launch.launch.sessionId === failed!.id)
+          .flatMap((launch) => launch.sent).length,
+    )
+    .toBe(1);
+  const [running] = await sessionsOfTask(afterRestart, task.id);
+  expect(running).toMatchObject({ state: "running", pendingFirstTurn: null });
+});
+
+test("a missing blob keeps the pending turn and reports the failure", async () => {
+  const api = await server.rpc();
+  const ref = await upload("gone.txt", "text/plain", "hello");
+  harness.failNext("pi");
+  const task = await api.tasks.create({
+    projectId: null,
+    agent: { kind: "pi", view: "chat" },
+    attachmentIds: [ref],
+    workspace: { type: "scratch" },
+  });
+  const [failed] = await sessionsOfTask(api, task.id);
+  await rm(join(server.dataDir, "attachments", "blobs"), { recursive: true, force: true });
+
+  await expect(api.chat.retryFirstTurn({ sessionId: failed!.id })).rejects.toMatchObject({
+    code: "CHAT_ATTACHMENT_UNKNOWN",
+  });
+  const [still] = await sessionsOfTask(api, task.id);
+  expect(still).toMatchObject({
+    state: "stopped",
+    pendingFirstTurn: { attachmentIds: [ref] },
+  });
+  expect(harness.launches.filter((launch) => launch.launch.sessionId === failed!.id)).toHaveLength(
+    0,
+  );
 });
 
 test("repeated retries dispatch once and never create a second task", async () => {

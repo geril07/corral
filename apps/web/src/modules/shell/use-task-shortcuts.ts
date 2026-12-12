@@ -158,13 +158,17 @@ export function useTaskShortcuts({
     "restart-session":
       focusedSession === undefined
         ? availabilityOf(false, "Select a session to restart.")
-        : availabilityOf(focusedSession.state !== "running", "This session is running."),
+        : focusedSession.pendingFirstTurn != null
+          ? availabilityOf(false, "Retry the failed first message first.")
+          : availabilityOf(focusedSession.state !== "running", "This session is running."),
     "reload-session":
       focusedSession === undefined
         ? availabilityOf(false, "Select a chat session to reload.")
         : focusedSession.view !== "chat" || focusedSession.kind === "shell"
           ? availabilityOf(false, "Only a chat session has an agent to reload.")
-          : availabilityOf(focusedTurn !== "working", "The turn is still working."),
+          : focusedSession.pendingFirstTurn != null
+            ? availabilityOf(false, "Retry the failed first message first.")
+            : availabilityOf(focusedTurn !== "working", "The turn is still working."),
     "rename-session": availabilityOf(focusedSession !== undefined, "Select a session to rename."),
     "next-session": availabilityOf(
       layout !== undefined && stepTab(layout, focusGroup, 1) !== undefined,

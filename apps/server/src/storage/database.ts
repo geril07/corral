@@ -346,9 +346,17 @@ export const MIGRATIONS: readonly Migration[] = [
      text TEXT NOT NULL,
      attachment_ids TEXT NOT NULL,
      target TEXT NOT NULL,
+     error TEXT NOT NULL,
      remembered INTEGER NOT NULL DEFAULT 0,
      created_at INTEGER NOT NULL
    ) STRICT;`,
+  /**
+   * A development database from the first revision of the pending-first-turn table lacks the
+   * persisted failure reason. New databases already have it; this keeps an old one readable.
+   */
+  (db) => {
+    addColumn(db, "chat_pending_first_turns", "error", "TEXT NOT NULL DEFAULT ''");
+  },
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */

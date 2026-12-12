@@ -93,6 +93,7 @@ function pendingFirstTurn(
   kind: Exclude<SessionKind, "shell">,
   stored: StoredSession,
   choice: SessionStartChoice,
+  error: string,
 ): ChatPendingFirstTurn | null {
   const attachmentIds = choice.attachments?.ids ?? [];
   const text = choice.prompt ?? (attachmentIds.length > 0 ? "" : null);
@@ -115,8 +116,22 @@ function pendingFirstTurn(
     text,
     attachmentIds: [...attachmentIds],
     target,
+    error,
     remembered: choice.thinking?.remembered === true,
   };
+}
+
+/**
+ * A kept first turn must be sent by its explicit retry, never by a launch path that would drop
+ * its files or clear it behind the user's back.
+ */
+function refusePendingBypass(runtime: SessionRuntime, id: string): void {
+  if (runtime.pendingFirstTurns.get(id) !== null) {
+    throw new ChatUnavailableError(
+      "Retry the failed first message before continuing this session.",
+      "not-started",
+    );
+  }
 }
 
 async function start(
@@ -371,7 +386,7 @@ async function start(
       const pending =
         choice.attachments !== undefined && !claimedAttachments
           ? null
-          : pendingFirstTurn(kind, failed, choice);
+          : pendingFirstTurn(kind, failed, choice, reason);
       if (pending !== null) runtime.pendingFirstTurns.set(failed.id, pending);
     }
     runtime.changes.notify();
@@ -400,6 +415,7 @@ export async function restartSession(
 ): Promise<Session> {
   const stored = runtime.stored(id);
   if (stored.state === "running") throw new AlreadyRunningError(id);
+  refusePendingBypass(runtime, id);
   // Starting work in a settled task is new work: the task becomes active before the restart,
   // so no client keeps the session it is watching marked as shelved.
   runtime.activate(stored.taskId);
@@ -445,6 +461,7 @@ export async function resumeChatForSend(
 ): Promise<ChatSubject | undefined> {
   const stored = runtime.store.get(id);
   if (stored === undefined) return undefined;
+  refusePendingBypass(runtime, id);
   runtime.activate(stored.taskId);
   if (stored.view !== "chat" || stored.kind === "shell") {
     return {
@@ -511,6 +528,7 @@ export async function reloadChat(runtime: SessionRuntime, id: string): Promise<C
     throw new ChatUnavailableError("this session does not run as chat", "no-driver");
   if (!runtime.chat.hasDriver(stored.kind))
     throw new ChatUnavailableError(`the ${stored.kind} agent has no chat driver`, "no-driver");
+  refusePendingBypass(runtime, id);
   if (runtime.chat.liveTurn(id) === "working") throw new ChatTurnActiveError();
   // A stopped or exited session has no frontend; both still reopen through a resume launch.
   await runtime.chat.stop(id);
@@ -650,9 +668,6 @@ export async function launchFrontend(
       ...(runId === undefined ? {} : { explicitRunId: runId }),
       ...(attachmentIds === undefined ? {} : { attachmentIds }),
     });
-    // A launch that started a frontend hands its prompt to that frontend; a later ambiguous
-    // delivery is the turn queue's problem and must not leave a one-click replay behind.
-    runtime.pendingFirstTurns.delete(stored.id);
     return;
   }
   await launchTerminal(runtime, {

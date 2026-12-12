@@ -160,6 +160,8 @@ export const ChatPendingFirstTurn = z.object({
   text: z.string(),
   attachmentIds: z.array(z.string().min(1)),
   target: ChatSwitchTarget,
+  /** Why the launch failed, kept so the reason survives a server restart. */
+  error: z.string(),
   /** The level came from shared memory rather than an explicit launch choice. */
   remembered: z.boolean().optional(),
 });

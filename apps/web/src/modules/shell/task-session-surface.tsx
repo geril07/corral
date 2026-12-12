@@ -75,6 +75,60 @@ export interface TaskSessionSurfaceProps {
 }
 
 /**
+ * Why a stopped chat cannot run, and the one action that sends a kept first turn. It reads the
+ * persisted failure too: after a server restart the in-memory launch error is gone, but the
+ * pending row still names what went wrong.
+ */
+export function StoppedChatNotice({
+  session,
+  onRestart,
+  onRetryFirstTurn,
+  onChangeFirstTurnTarget,
+}: {
+  session: Session;
+  onRestart: () => void;
+  onRetryFirstTurn: () => void;
+  onChangeFirstTurnTarget?: (() => void) | undefined;
+}) {
+  const state = describeSessionState(session);
+  const failure = session.launchError ?? session.pendingFirstTurn?.error ?? null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      {failure !== null && failure !== "" && (
+        <div className="w-full">
+          <Alert variant="destructive">
+            <AlertDescription>{failure}</AlertDescription>
+          </Alert>
+        </div>
+      )}
+      {state.badge !== undefined && (
+        <span role="status" className="capitalize">
+          {state.badge}
+        </span>
+      )}
+      {session.pendingFirstTurn != null ? (
+        <>
+          <Button type="button" variant="outline" size="sm" onClick={onRetryFirstTurn}>
+            Retry first message
+          </Button>
+          {onChangeFirstTurnTarget !== undefined && (
+            <Button type="button" variant="ghost" size="sm" onClick={onChangeFirstTurnTarget}>
+              Change target
+            </Button>
+          )}
+        </>
+      ) : (
+        state.action !== undefined && (
+          <Button type="button" variant="outline" size="sm" onClick={onRestart}>
+            {state.action}
+          </Button>
+        )
+      )}
+    </div>
+  );
+}
+
+/**
  * One session tab's surface: its chat composer, its terminal-backed chat overlay, its terminal,
  * or the stopped pane that names why it is not running. The tabs decide which one is mounted.
  */
@@ -143,47 +197,14 @@ export function TaskSessionSurface({
   if (session.view === "chat" && session.kind !== "shell" && chat !== undefined) {
     if (files === undefined) return null;
     const running = session.state === "running";
-    const stoppedState = running ? undefined : describeSessionState(session);
-    const stoppedNotice =
-      stoppedState === undefined ? undefined : (
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {session.launchError != null && (
-            <div className="w-full">
-              <Alert variant="destructive">
-                <AlertDescription>{session.launchError}</AlertDescription>
-              </Alert>
-            </div>
-          )}
-          {stoppedState.badge !== undefined && (
-            <span role="status" className="capitalize">
-              {stoppedState.badge}
-            </span>
-          )}
-          {session.pendingFirstTurn != null ? (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={onRetryFirstTurn ?? (() => void chat.retryFirstTurn())}
-              >
-                Retry first message
-              </Button>
-              {onChangeFirstTurnTarget !== undefined && (
-                <Button type="button" variant="ghost" size="sm" onClick={onChangeFirstTurnTarget}>
-                  Change target
-                </Button>
-              )}
-            </>
-          ) : (
-            stoppedState.action !== undefined && (
-              <Button type="button" variant="outline" size="sm" onClick={onRestart}>
-                {stoppedState.action}
-              </Button>
-            )
-          )}
-        </div>
-      );
+    const stoppedNotice = running ? undefined : (
+      <StoppedChatNotice
+        session={session}
+        onRestart={onRestart}
+        onRetryFirstTurn={onRetryFirstTurn ?? (() => void chat.retryFirstTurn())}
+        onChangeFirstTurnTarget={onChangeFirstTurnTarget}
+      />
+    );
     return (
       <ChatView
         key={session.id}

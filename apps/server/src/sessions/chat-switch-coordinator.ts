@@ -71,6 +71,12 @@ export async function switchChatProvider(
   if (stored.view !== "chat" || stored.kind === "shell") {
     throw new ChatUnavailableError("this session does not run as chat", "no-driver");
   }
+  if (runtime.pendingFirstTurns.get(sessionId) !== null) {
+    throw new ChatUnavailableError(
+      "Retry the failed first message before continuing this session.",
+      "not-started",
+    );
+  }
   if (text.trim() === "" && (attachmentIds === undefined || attachmentIds.length === 0)) {
     throw new ChatMessageEmptyError();
   }

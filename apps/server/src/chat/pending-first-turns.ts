@@ -18,6 +18,7 @@ function fromRow(row: Record<string, unknown>): ChatPendingFirstTurn {
     text: row["text"],
     attachmentIds: JSON.parse(z.string().parse(row["attachment_ids"])),
     target: JSON.parse(z.string().parse(row["target"])),
+    error: row["error"],
     remembered: Number(row["remembered"]) === 1,
   });
 }
@@ -34,7 +35,7 @@ export class SqlitePendingFirstTurnStore implements PendingFirstTurnStore {
   get(sessionId: string): ChatPendingFirstTurn | null {
     const row = this.#db
       .prepare(
-        "SELECT text, attachment_ids, target, remembered FROM chat_pending_first_turns WHERE session_id = ?",
+        "SELECT text, attachment_ids, target, error, remembered FROM chat_pending_first_turns WHERE session_id = ?",
       )
       .get(sessionId);
     return row === undefined ? null : fromRow(row);
@@ -44,12 +45,13 @@ export class SqlitePendingFirstTurnStore implements PendingFirstTurnStore {
     this.#db
       .prepare(
         `INSERT INTO chat_pending_first_turns
-           (session_id, text, attachment_ids, target, remembered, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+           (session_id, text, attachment_ids, target, error, remembered, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(session_id) DO UPDATE SET
            text = excluded.text,
            attachment_ids = excluded.attachment_ids,
            target = excluded.target,
+           error = excluded.error,
            remembered = excluded.remembered,
            created_at = excluded.created_at`,
       )
@@ -58,6 +60,7 @@ export class SqlitePendingFirstTurnStore implements PendingFirstTurnStore {
         turn.text,
         JSON.stringify(turn.attachmentIds),
         JSON.stringify(turn.target),
+        turn.error,
         turn.remembered === true ? 1 : 0,
         this.#now(),
       );
