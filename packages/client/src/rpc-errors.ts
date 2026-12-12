@@ -86,6 +86,11 @@ export function procedureMissing(error: unknown): boolean {
 }
 
 /** A sentence for the user. Git's own message is shown as it is: it is written for people. */
+/** Why an import waits: the conversation is open in another process and would be written twice. */
+export function importBusyReason(kind: string): string {
+  return `The ${kind} conversation is still running. Finish or stop it in the external CLI, then retry.`;
+}
+
 export function describeError(error: unknown): string {
   const defined = definedError(error);
   if (defined) {
@@ -127,7 +132,7 @@ export function describeError(error: unknown): string {
       case "NATIVE_SESSION_NOT_FOUND":
         return `The original ${String(field(data, "kind"))} conversation no longer exists. Corral kept the saved history; start a new task to continue elsewhere.`;
       case "IMPORT_SOURCE_BUSY":
-        return `The ${String(field(data, "kind"))} conversation is still running. Finish or stop it in the external CLI, then retry.`;
+        return importBusyReason(String(field(data, "kind")));
       case "IMPORT_WORKTREE_IN_USE": {
         const title = field(data, "taskTitle");
         return `${typeof title === "string" ? `"${title}"` : "Another task"} already uses that worktree. Open that task instead.`;
