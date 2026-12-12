@@ -104,6 +104,7 @@ test("Claude import creates one stopped chat task with its history and never lau
   expect(imported.status).toBe("created");
   expect(imported.task).toMatchObject({
     projectId: project.id,
+    title: "Restore sidebar drafts",
     prompt: null,
     workspacePath: repo,
     ownsWorktree: false,
@@ -288,6 +289,64 @@ test("Codex imports a rollout as a stopped terminal session without starting a P
   expect((await agents.launches()).filter((launch) => launch.agent === "codex")).toEqual([]);
 });
 
+test("a Codex rollout title skips its context wrappers and never becomes the task prompt", async () => {
+  const { project, repo } = await addProject(server, "codex-title");
+  const id = randomUUID();
+  writeRollout(agents.codexHome, {
+    id,
+    cwd: repo,
+    records: [
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [
+            {
+              type: "input_text",
+              text: "<environment_context>\n  <cwd>" + repo + "</cwd>\n</environment_context>",
+            },
+          ],
+        },
+      },
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [
+            {
+              type: "input_text",
+              text: "<user_instructions>\nDo not commit without asking.\n</user_instructions>",
+            },
+          ],
+        },
+      },
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Fix the import title" }],
+        },
+      },
+    ],
+  });
+  const api = await server.rpc();
+  const listed = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "codex" },
+  });
+  const candidate = listed.candidates.find((row) => row.agentSessionId === id)!;
+  expect(candidate.title).toBe("Fix the import title");
+  const imported = await api.tasks.importSession({
+    projectId: project.id,
+    source: { kind: "codex" },
+    candidateKey: candidate.candidateKey,
+  });
+  expect(imported.task).toMatchObject({ title: "Fix the import title", prompt: null });
+});
+
 test("pi imports a JSONL header under the effective store and resumes with its full id", async () => {
   const { project, repo } = await addProject(server, "pi-import");
   const id = "019fb4b5-28f1-70fa-be76-253cee86f669";
@@ -338,6 +397,92 @@ test("pi imports a JSONL header under the effective store and resumes with its f
   ).rejects.toMatchObject({ code: "NATIVE_SESSION_NOT_FOUND" });
 });
 
+test("an untitled pi conversation takes its sanitized first user line as the title", async () => {
+  const { project, repo } = await addProject(server, "pi-title");
+  const id = "019fb4b5-28f1-70fa-be76-253cee86f670";
+  const store = join(server.scratchDir, "pi-agent-title");
+  vi.stubEnv("PI_CODING_AGENT_DIR", store);
+  const directory = join(store, "sessions", "--fake--");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, `2026-07-30T20-26-39-217Z_${id}.jsonl`),
+    [
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id,
+        timestamp: "2026-07-30T20:26:39.217Z",
+        cwd: repo,
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "first",
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "Fix\tthe\nfocus\u0007 return" }],
+        },
+      }),
+    ].join("\n"),
+  );
+  mkdirSync(agents.piRpcHome, { recursive: true });
+  writeFileSync(
+    join(agents.piRpcHome, `${id}.json`),
+    JSON.stringify([{ role: "user", content: [{ type: "text", text: "Fix the focus return" }] }]),
+  );
+  const api = await server.rpc();
+  const listed = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "pi" },
+  });
+  const candidate = listed.candidates.find((row) => row.agentSessionId === id)!;
+  expect(candidate.title).toBe("Fix the focus return");
+  const imported = await api.tasks.importSession({
+    projectId: project.id,
+    source: { kind: "pi" },
+    candidateKey: candidate.candidateKey,
+  });
+  expect(imported.task).toMatchObject({ title: "Fix the focus return", prompt: null });
+});
+
+test("a pi conversation whose first user line is past the prefix keeps the fallback title", async () => {
+  const { project, repo } = await addProject(server, "pi-long-prefix");
+  const id = "019fb4b5-28f1-70fa-be76-253cee86f671";
+  const store = join(server.scratchDir, "pi-agent-long");
+  vi.stubEnv("PI_CODING_AGENT_DIR", store);
+  const directory = join(store, "sessions", "--fake--");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, `2026-07-30T20-26-39-217Z_${id}.jsonl`),
+    [
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id,
+        timestamp: "2026-07-30T20:26:39.217Z",
+        cwd: repo,
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "filler",
+        message: { role: "system", content: "x".repeat(200 * 1024) },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "first",
+        message: { role: "user", content: [{ type: "text", text: "Beyond the bound" }] },
+      }),
+    ].join("\n"),
+  );
+  const api = await server.rpc();
+  const listed = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "pi" },
+  });
+  expect(listed.candidates.find((row) => row.agentSessionId === id)?.title).toBe(
+    `pi · ${id.slice(0, 8)}`,
+  );
+});
+
 test("opencode imports a top-level stored session from the shared serve store", async () => {
   const { project, repo } = await addProject(server, "opencode-import");
   const id = "ses_imported";
@@ -372,7 +517,11 @@ test("opencode imports a top-level stored session from the shared serve store", 
     source: { kind: "opencode" },
   });
   const candidate = listed.candidates.find((row) => row.agentSessionId === id);
-  expect(candidate).toMatchObject({ workspacePath: repo, view: "chat" });
+  expect(candidate).toMatchObject({
+    title: "Imported opencode",
+    workspacePath: repo,
+    view: "chat",
+  });
   const imported = await api.tasks.importSession({
     projectId: project.id,
     source: { kind: "opencode" },

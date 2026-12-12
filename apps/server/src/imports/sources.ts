@@ -112,9 +112,25 @@ export function storeIdentity(
   return hash.digest("hex");
 }
 
-function titleOf(value: string | undefined, fallback: string): string {
-  const text = value?.replace(/\s+/gu, " ").trim() ?? "";
-  return text === "" ? fallback : text.slice(0, 200);
+function titleOf(value: string | undefined, fallback: string, max = 200): string {
+  const text =
+    value
+      // oxlint-disable-next-line no-control-regex -- titles and first lines come from native stores
+      ?.replace(/[\u0000-\u001f\u007f]/gu, " ")
+      .replace(/\s+/gu, " ")
+      .trim() ?? "";
+  return text === "" ? fallback : text.slice(0, max);
+}
+
+/** A native title wins; a first user line is the fallback; the agent and short id are last. */
+function sessionTitle(
+  native: string | undefined,
+  firstUser: string | undefined,
+  fallback: string,
+): string {
+  const title = titleOf(native, "");
+  if (title !== "") return title;
+  return titleOf(firstUser, fallback, 100);
 }
 
 function shortId(id: string): string {
@@ -215,7 +231,7 @@ async function discoverPi(context: SourceContext): Promise<SourceDiscovery> {
     sessions: sessions.map((session: PiSessionHead) => ({
       agentSessionId: session.id,
       cwd: session.cwd,
-      title: `pi · ${shortId(session.id)}`,
+      title: sessionTitle(undefined, session.firstUserText, `pi · ${shortId(session.id)}`),
       updatedAt: Math.floor(session.updatedAt),
       view: "chat",
       model: null,
@@ -232,7 +248,7 @@ async function discoverCodex(context: SourceContext): Promise<SourceDiscovery> {
     sessions: sessions.map((session: ListedCodexSession) => ({
       agentSessionId: session.id,
       cwd: session.cwd,
-      title: `Codex · ${shortId(session.id)}`,
+      title: sessionTitle(undefined, session.firstUserText, `Codex · ${shortId(session.id)}`),
       updatedAt: Math.floor(session.updatedAt),
       view: "terminal",
       model: null,
