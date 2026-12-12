@@ -11,11 +11,13 @@ import { join } from "node:path";
 
 const repository = join(import.meta.dirname, "..");
 const endpointPath = join(repository, ".dev", "state", "endpoint.json");
+const webUrlPath = join(repository, ".dev", "state", "web-url.json");
 const env = {
   ...process.env,
   CORRAL_STATE_DIR: join(repository, ".dev", "state"),
   CORRAL_DATA_DIR: join(repository, ".dev", "data"),
   CORRAL_CONFIG_DIR: join(repository, ".dev", "config"),
+  CORRAL_WEB_URL_FILE: webUrlPath,
 };
 
 // An inherited ELECTRON_RUN_AS_NODE makes the Electron binary run as plain Node, so the desktop
@@ -26,7 +28,11 @@ delete env.ELECTRON_RUN_AS_NODE;
 // `--desktop` loads the running web dev server in Electron instead of starting the stack, so the
 // page keeps its hot reload; the server endpoint still reaches it over the preload bridge.
 const desktop = process.argv.includes("--desktop");
-const webUrl = env["CORRAL_WEB_URL"] ?? "http://localhost:5173";
+const webUrlOverride = env["CORRAL_WEB_URL"];
+// Vite takes the next free port when 5173 is busy (another checkout's dev stack, say), so the
+// parent cannot know the page URL up front: the web task publishes the URL it bound to. `--desktop`
+// reads that file instead of starting the web task itself, and an explicit URL still wins.
+const desktopWebUrl = webUrlOverride ?? (await publishedWebUrl())?.url ?? "http://localhost:5173";
 
 // `--fake-agents` puts the fake CLIs first on the dev server's PATH, so `pnpm seed` can create a
 // chat task without a login or a paid model call. Their tool directories stay inside `.dev/`, so
@@ -46,7 +52,7 @@ function withFakeAgents(base) {
 }
 
 const [args, childEnv] = desktop
-  ? [["run", "@corral/desktop#start"], withFakeAgents({ ...env, CORRAL_WEB_URL: webUrl })]
+  ? [["run", "@corral/desktop#start"], withFakeAgents({ ...env, CORRAL_WEB_URL: desktopWebUrl })]
   : [
       // Not `-r`: it also selects this very script as `corral#dev`, which would run itself again.
       ["run", "--parallel", "--filter", "./apps/*", "dev"],
@@ -62,12 +68,14 @@ child.on("exit", (code) => process.exit(code ?? 1));
 if (!desktop) void announceBrowserUrl();
 
 /**
- * Prints the page URL once the server publishes its endpoint, and again whenever `node --watch`
- * restarts it with a new access token. The window URL carries no token; this link is the one place
- * the dev page learns it (like pasting from `endpoint.json`, without the copying).
+ * Prints the page URL once the server publishes its endpoint and the web task publishes the port it
+ * bound to, and again when either republishes after a `node --watch` restart. The window URL carries
+ * no token; this link is the one place the dev page learns it (like pasting from `endpoint.json`,
+ * without the copying).
  */
 async function announceBrowserUrl() {
-  let announced;
+  let announcedToken;
+  let announcedWebUrl;
   let busy = false;
   setInterval(() => {
     if (busy) return;
@@ -79,38 +87,46 @@ async function announceBrowserUrl() {
 
   async function poll() {
     const endpoint = await publishedEndpoint();
-    if (endpoint === undefined || endpoint.accessToken === announced) return;
-    announced = endpoint.accessToken;
-    const url = new URL(webUrl);
+    const web = webUrlOverride === undefined ? await publishedWebUrl() : { url: webUrlOverride };
+    if (endpoint === undefined || web === undefined) return;
+    if (endpoint.accessToken === announcedToken && web.url === announcedWebUrl) return;
+    announcedToken = endpoint.accessToken;
+    announcedWebUrl = web.url;
+    const url = new URL(web.url);
     url.searchParams.set("server", endpoint.url);
     url.hash = `/?accessToken=${endpoint.accessToken}`;
     console.log(`\ncorral dev: ${url}\n`);
-    if (await servesApp(webUrl)) return;
+    if (await servesApp(web.url)) return;
     console.log(
-      `corral dev: nothing is serving the app at ${webUrl}, so the web task may have taken ` +
-        "another port; rerun with CORRAL_WEB_URL set to that port.\n",
+      `corral dev: nothing is serving the Corral app at ${web.url}; check the web task's output ` +
+        "or set CORRAL_WEB_URL to the page it serves.\n",
     );
   }
 }
 
+/** A killed run leaves its file behind; only a live pid published a record worth reading. */
+async function readPublished(path) {
+  try {
+    const published = JSON.parse(await readFile(path, "utf8"));
+    if (typeof published?.pid !== "number") return undefined;
+    process.kill(published.pid, 0);
+    return published;
+  } catch {
+    return undefined;
+  }
+}
+
 async function publishedEndpoint() {
-  let raw;
-  try {
-    raw = await readFile(endpointPath, "utf8");
-  } catch {
+  const endpoint = await readPublished(endpointPath);
+  if (typeof endpoint?.url !== "string" || typeof endpoint.accessToken !== "string") {
     return undefined;
   }
-  try {
-    const endpoint = JSON.parse(raw);
-    if (typeof endpoint.accessToken !== "string" || typeof endpoint.url !== "string") {
-      return undefined;
-    }
-    // A killed run leaves its file behind; only a live pid published an access token we can use.
-    process.kill(endpoint.pid, 0);
-    return endpoint;
-  } catch {
-    return undefined;
-  }
+  return endpoint;
+}
+
+async function publishedWebUrl() {
+  const web = await readPublished(webUrlPath);
+  return typeof web?.url === "string" ? web : undefined;
 }
 
 async function servesApp(url) {
