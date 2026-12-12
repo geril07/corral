@@ -347,6 +347,43 @@ test("a Codex rollout title skips its context wrappers and never becomes the tas
   expect(imported.task).toMatchObject({ title: "Fix the import title", prompt: null });
 });
 
+test("a Codex session_index thread name wins over the first user line", async () => {
+  const { project, repo } = await addProject(server, "codex-native-title");
+  const id = randomUUID();
+  writeRollout(agents.codexHome, {
+    id,
+    cwd: repo,
+    records: [
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Something else entirely" }],
+        },
+      },
+    ],
+  });
+  mkdirSync(agents.codexHome, { recursive: true });
+  writeFileSync(
+    join(agents.codexHome, "session_index.jsonl"),
+    `${JSON.stringify({ id, thread_name: "Restore drafts" })}\n`,
+  );
+  const api = await server.rpc();
+  const listed = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "codex" },
+  });
+  const candidate = listed.candidates.find((row) => row.agentSessionId === id)!;
+  expect(candidate.title).toBe("Restore drafts");
+  const imported = await api.tasks.importSession({
+    projectId: project.id,
+    source: { kind: "codex" },
+    candidateKey: candidate.candidateKey,
+  });
+  expect(imported.task).toMatchObject({ title: "Restore drafts", prompt: null });
+});
+
 test("pi imports a JSONL header under the effective store and resumes with its full id", async () => {
   const { project, repo } = await addProject(server, "pi-import");
   const id = "019fb4b5-28f1-70fa-be76-253cee86f669";
@@ -442,6 +479,86 @@ test("an untitled pi conversation takes its sanitized first user line as the tit
     candidateKey: candidate.candidateKey,
   });
   expect(imported.task).toMatchObject({ title: "Fix the focus return", prompt: null });
+});
+
+test("a pi session_info name wins over the first user line", async () => {
+  const { project, repo } = await addProject(server, "pi-native-title");
+  const id = "019fb4b5-28f1-70fa-be76-253cee86f672";
+  const store = join(server.scratchDir, "pi-agent-native");
+  vi.stubEnv("PI_CODING_AGENT_DIR", store);
+  const directory = join(store, "sessions", "--fake--");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, `2026-07-30T20-26-39-217Z_${id}.jsonl`),
+    [
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id,
+        timestamp: "2026-07-30T20:26:39.217Z",
+        cwd: repo,
+      }),
+      JSON.stringify({ type: "session_info", id: "a", parentId: null, name: "Restore drafts" }),
+      JSON.stringify({
+        type: "message",
+        id: "first",
+        message: { role: "user", content: [{ type: "text", text: "Something else entirely" }] },
+      }),
+    ].join("\n"),
+  );
+  mkdirSync(agents.piRpcHome, { recursive: true });
+  writeFileSync(
+    join(agents.piRpcHome, `${id}.json`),
+    JSON.stringify([
+      { role: "user", content: [{ type: "text", text: "Something else entirely" }] },
+    ]),
+  );
+  const api = await server.rpc();
+  const listed = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "pi" },
+  });
+  const candidate = listed.candidates.find((row) => row.agentSessionId === id)!;
+  expect(candidate.title).toBe("Restore drafts");
+  const imported = await api.tasks.importSession({
+    projectId: project.id,
+    source: { kind: "pi" },
+    candidateKey: candidate.candidateKey,
+  });
+  expect(imported.task.title).toBe("Restore drafts");
+});
+
+test("a first user line longer than the cap is truncated", async () => {
+  const { project, repo } = await addProject(server, "pi-long-title");
+  const id = "019fb4b5-28f1-70fa-be76-253cee86f673";
+  const store = join(server.scratchDir, "pi-agent-cap");
+  vi.stubEnv("PI_CODING_AGENT_DIR", store);
+  const directory = join(store, "sessions", "--fake--");
+  mkdirSync(directory, { recursive: true });
+  const line = "y".repeat(140);
+  writeFileSync(
+    join(directory, `2026-07-30T20-26-39-217Z_${id}.jsonl`),
+    [
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id,
+        timestamp: "2026-07-30T20:26:39.217Z",
+        cwd: repo,
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "first",
+        message: { role: "user", content: [{ type: "text", text: line }] },
+      }),
+    ].join("\n"),
+  );
+  const api = await server.rpc();
+  const listed = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "pi" },
+  });
+  expect(listed.candidates.find((row) => row.agentSessionId === id)?.title).toBe("y".repeat(100));
 });
 
 test("a pi conversation whose first user line is past the prefix keeps the fallback title", async () => {

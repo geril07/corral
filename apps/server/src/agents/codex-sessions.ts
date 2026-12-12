@@ -144,15 +144,19 @@ export function parseRolloutHead(line: string): RolloutHead | undefined {
 export interface ListedCodexSession extends RolloutHead {
   updatedAt: number;
   file: string;
-  /** The first real user message, read from a bounded prefix; absent when none is in it. */
-  firstUserText?: string;
 }
 
-/** A rollout has no title; the first user line names it, within this bounded prefix. */
-const MAX_FIRST_USER_BYTES = 128 * 1024;
+/** Titles are resolved per returned row; a long prefix read per rollout is not worth it. */
+const MAX_TITLE_BYTES = 128 * 1024;
+/** The session index is append-only, so a tail read sees every current name. */
+const MAX_SESSION_INDEX_BYTES = 1024 * 1024;
 
-/** Codex prepends its own context and instruction wrappers to the first user turn. */
-const USER_MESSAGE_WRAPPER = /<(environment_context|user_instructions)>[\s\S]*?<\/\1>/gu;
+/**
+ * Codex records setup context, plugin suggestions and app hand-offs as user text ahead of the
+ * real request. Skip those leading blocks when deriving a title.
+ */
+const TITLE_PREAMBLE =
+  /^(?:\s*(?:<(recommended_plugins|environment_context|user_instructions|INSTRUCTIONS|in-app-browser-context|external_codex_apps_open_page)(?:\s[^>]*)?>[\s\S]*?<\/\1>|# AGENTS\.md instructions\b[^\n]*|## My request for Codex:))+/u;
 
 function inputText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -180,17 +184,17 @@ function userMessageText(line: string): string | undefined {
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined;
   const message = payload as Record<string, unknown>;
   if (message["type"] !== "message" || message["role"] !== "user") return undefined;
-  const text = inputText(message["content"]).replace(USER_MESSAGE_WRAPPER, " ").trim();
+  const text = inputText(message["content"]).replace(TITLE_PREAMBLE, "").trim();
   return text === "" ? undefined : text;
 }
 
 /**
- * The first user message in a Codex rollout, skipping the environment/instruction wrappers the
- * CLI writes as user turns. Only a bounded prefix is read.
+ * The first real user message in a Codex rollout, skipping the leading context blocks the CLI
+ * writes as user turns. Only a bounded prefix is read.
  */
 export async function readRolloutFirstUserText(
   path: string,
-  maxBytes = MAX_FIRST_USER_BYTES,
+  maxBytes = MAX_TITLE_BYTES,
 ): Promise<string | undefined> {
   const stream = createReadStream(path, { encoding: "utf8", start: 0, end: maxBytes - 1 });
   try {
@@ -210,6 +214,52 @@ export async function readRolloutFirstUserText(
     return undefined;
   } finally {
     stream.destroy();
+  }
+}
+
+/**
+ * Every renamed thread in `CODEX_HOME/session_index.jsonl`, newest name winning, from a bounded
+ * tail because Codex appends a record per rename. A missing index has no names.
+ */
+export async function readCodexThreadNames(
+  home: string,
+  maxBytes = MAX_SESSION_INDEX_BYTES,
+): Promise<ReadonlyMap<string, string>> {
+  const path = join(home, "session_index.jsonl");
+  let size: number;
+  try {
+    size = (await stat(path)).size;
+  } catch (error) {
+    if (missing(error)) return new Map();
+    throw error;
+  }
+  const start = Math.max(0, size - maxBytes);
+  const file = await open(path, "r");
+  try {
+    const buffer = Buffer.alloc(size - start);
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, start);
+    let contents = buffer.subarray(0, bytesRead).toString("utf8");
+    // A tail can start mid-record; drop that partial line.
+    if (start > 0) contents = contents.slice(contents.indexOf("\n") + 1);
+    const names = new Map<string, string>();
+    for (const line of contents.split("\n")) {
+      let json: unknown;
+      try {
+        json = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (json === null || typeof json !== "object" || Array.isArray(json)) continue;
+      const record = json as Record<string, unknown>;
+      const id = record["id"];
+      const name = record["thread_name"];
+      if (typeof id !== "string" || typeof name !== "string") continue;
+      const title = name.trim();
+      if (id !== "" && title !== "") names.set(id, title);
+    }
+    return names;
+  } finally {
+    await file.close();
   }
 }
 
@@ -245,14 +295,7 @@ export async function listCodexSessions(
     // oxlint-disable-next-line no-await-in-loop -- mtime belongs to the head that was just read
     const info = await stat(file).catch(() => undefined);
     const real = await realpath(file).catch(() => file);
-    // oxlint-disable-next-line no-await-in-loop -- one bounded title read per validated file
-    const firstUserText = await readRolloutFirstUserText(real);
-    sessions.push({
-      ...head,
-      updatedAt: info?.mtimeMs ?? head.startedAt,
-      file: real,
-      ...(firstUserText === undefined ? {} : { firstUserText }),
-    });
+    sessions.push({ ...head, updatedAt: info?.mtimeMs ?? head.startedAt, file: real });
   }
   sessions.sort(
     (left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id),

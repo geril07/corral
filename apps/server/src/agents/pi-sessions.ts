@@ -20,12 +20,19 @@ export interface PiSessionHead {
   startedAt: number;
   updatedAt: number;
   file: string;
-  /** The first user message, read from a bounded prefix; absent when none is in it. */
+}
+
+/**
+ * What a pi session file says about its own title within a bounded prefix. `title` is the latest
+ * `session_info` name, which a user rename writes; `firstUserText` is the first user message.
+ */
+export interface PiSessionTitle {
+  title?: string;
   firstUserText?: string;
 }
 
-/** First user text drives a title when the native store has none; a long prefix is not worth it. */
-const MAX_FIRST_USER_BYTES = 128 * 1024;
+/** Titles are resolved per returned row; a long prefix read per file is not worth it. */
+const MAX_TITLE_BYTES = 128 * 1024;
 
 /** The header of a pi session JSONL file; `undefined` for anything else. */
 export function parsePiSessionHead(
@@ -75,7 +82,7 @@ function contentText(content: unknown): string {
   return parts.join("\n");
 }
 
-function userText(line: string): string | undefined {
+function recordOf(line: string): Record<string, unknown> | undefined {
   let json: unknown;
   try {
     json = JSON.parse(line);
@@ -83,7 +90,16 @@ function userText(line: string): string | undefined {
     return undefined;
   }
   if (json === null || typeof json !== "object" || Array.isArray(json)) return undefined;
-  const record = json as Record<string, unknown>;
+  return json as Record<string, unknown>;
+}
+
+function sessionInfoName(record: Record<string, unknown>): string | undefined {
+  if (record["type"] !== "session_info") return undefined;
+  const name = record["name"];
+  return typeof name === "string" && name.trim() !== "" ? name.trim() : undefined;
+}
+
+function userText(record: Record<string, unknown>): string | undefined {
   if (record["type"] !== "message") return undefined;
   const message = record["message"];
   if (message === null || typeof message !== "object" || Array.isArray(message)) return undefined;
@@ -94,29 +110,40 @@ function userText(line: string): string | undefined {
 }
 
 /**
- * The first user message in a pi session file. Only a bounded prefix is read, and a message
- * outside it is treated as absent rather than scanned for.
+ * A pi session's native title and first user message, read from a bounded prefix only. The last
+ * `session_info` name within the prefix wins, as a rename appends a new record.
  */
-export async function readPiFirstUserText(
+export async function readPiSessionTitle(
   path: string,
-  maxBytes = MAX_FIRST_USER_BYTES,
-): Promise<string | undefined> {
+  maxBytes = MAX_TITLE_BYTES,
+): Promise<PiSessionTitle> {
   const stream = createReadStream(path, { encoding: "utf8", start: 0, end: maxBytes - 1 });
   try {
     let pending = "";
+    let title: string | undefined;
+    let firstUserText: string | undefined;
+    const scan = (line: string) => {
+      const record = recordOf(line);
+      if (record === undefined) return;
+      title = sessionInfoName(record) ?? title;
+      firstUserText ??= userText(record);
+    };
     for await (const chunk of stream) {
       pending += chunk;
       let newline = pending.indexOf("\n");
       while (newline >= 0) {
-        const text = userText(pending.slice(0, newline));
-        if (text !== undefined) return text;
+        scan(pending.slice(0, newline));
         pending = pending.slice(newline + 1);
         newline = pending.indexOf("\n");
       }
     }
-    return userText(pending);
+    scan(pending);
+    return {
+      ...(title === undefined ? {} : { title }),
+      ...(firstUserText === undefined ? {} : { firstUserText }),
+    };
   } catch {
-    return undefined;
+    return {};
   } finally {
     stream.destroy();
   }
@@ -174,13 +201,10 @@ export async function listPiSessions(
       // oxlint-disable-next-line no-await-in-loop -- mtime beside the header that validated it
       const info = await stat(file).catch(() => undefined);
       const real = await realpath(file).catch(() => file);
-      // oxlint-disable-next-line no-await-in-loop -- one bounded title read per validated file
-      const firstUserText = await readPiFirstUserText(real);
       sessions.push({
         ...head,
         updatedAt: info?.mtimeMs ?? head.startedAt,
         file: real,
-        ...(firstUserText === undefined ? {} : { firstUserText }),
       });
     }
     if (truncated) break;
