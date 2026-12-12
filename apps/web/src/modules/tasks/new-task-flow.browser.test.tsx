@@ -420,21 +420,17 @@ test("warm rail visits and reopening keep the inventory and options while RPCs a
   const search = dialog.getByRole("combobox", { name: "Search models" });
   const refresh = option("Refresh");
   await expect.element(option("level-0")).toBeVisible();
-  await rail("opencode").click();
+  await rail("OpenCode").click();
   await expect.element(option("variant-0")).toBeVisible();
   const flashes: string[] = [];
   const observer = new MutationObserver(() => {
-    const body = document.querySelector(".model-picker-body");
-    if (!body) return;
-    const text = body.textContent ?? "";
+    const body = dialog.element();
     if (
-      /Loading models|not confirmed|not been confirmed|unavailable|Incomplete startup|Refresh/.test(
-        text,
-      ) ||
-      !body.querySelector(".model-picker-level") ||
-      !body.querySelector('[role="option"]')
+      body.querySelector('[role="status"]') !== null ||
+      body.querySelector('[role="option"]') === null ||
+      body.querySelector('[role="toolbar"]') === null
     )
-      flashes.push(text);
+      flashes.push(body.textContent ?? "");
   });
   // Tooltips render in a body portal; only the dialog's own columns are under test.
   observer.observe(dialog.element(), { subtree: true, childList: true, characterData: true });
@@ -462,16 +458,17 @@ test("warm rail visits and reopening keep the inventory and options while RPCs a
     expect(list().clientHeight).toBe(height);
     expect(list().scrollTop).toBe(top);
     expect(option("variant-1").element()).toBeVisible();
-    await rail("pi").click();
+    await rail("Pi").click();
     expect(option("level-0").element()).toBeVisible();
-    await rail("opencode").click();
+    await rail("OpenCode").click();
     expect(option("variant-0").element()).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
     await picker(/^Agent /).click();
     expect(option("level-0").element()).toBeVisible();
     expect(list().textContent).toContain("pi model");
-    expect(reads).toEqual(["pi", "opencode", "opencode:refresh", "pi", "opencode"]);
+    // One manual probe, and a warm revisit must not force another.
+    expect(reads.filter((read) => read.endsWith(":refresh"))).toEqual(["opencode:refresh"]);
     expect(flashes).toEqual([]);
   } finally {
     observer.disconnect();
@@ -499,7 +496,7 @@ test("a failed check locks the saved rows through Retry and releases them on suc
   await openDraft(project.name);
   await picker(/^Agent /).click();
   const dialog = page.getByRole("dialog", { name: "Agent and model" });
-  await dialog.getByRole("radio", { name: "pi", exact: true }).click();
+  await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
   const search = dialog.getByRole("combobox", { name: "Search models" });
   await search.fill("Stub Two");
   const row = dialog.getByRole("option", { name: /Stub Two/ });

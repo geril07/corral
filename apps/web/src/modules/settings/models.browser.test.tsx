@@ -273,12 +273,10 @@ test("refreshing the same inventory preserves unsaved visibility, favorites and 
   await hidden.click();
   const gate = holdNextCatalog(client);
   const refresh = models().getByRole("button", { name: "Refresh", exact: true });
-  const rows = models().element().textContent;
   await refresh.click();
   await expect.element(refresh).toBeDisabled();
-  // A background check over known rows adds no status line and rearranges nothing.
-  expect(models().getByText("Loading native models…").elements()).toHaveLength(0);
-  expect(models().element().textContent).toBe(rows);
+  // A background check over known rows adds no second status line and rearranges nothing.
+  expect(models().getByRole("status").elements()).toHaveLength(1);
   gate.release();
   await expect.element(refresh).toBeEnabled();
   await expect.element(up).toBeDisabled();

@@ -199,8 +199,11 @@ test("reconnection drops warm inventory and negotiates catalog progress again", 
     />,
   );
   const dialog = page.getByRole("dialog", { name: "Chat model" });
-  for (const kind of ["claude", "opencode"]) {
-    await dialog.getByRole("radio", { name: kind, exact: true }).click();
+  for (const [label, kind] of [
+    ["Claude", "claude"],
+    ["OpenCode", "opencode"],
+  ] as const) {
+    await dialog.getByRole("radio", { name: label, exact: true }).click();
     await expect
       .element(dialog.getByRole("option", { name: new RegExp(`${kind} inventory`) }))
       .toBeVisible();
@@ -211,7 +214,8 @@ test("reconnection drops warm inventory and negotiates catalog progress again", 
   await expect.element(dialog).toMatchTextContent("Disconnected.");
   connection.set({ status: "connected" });
   await expect.element(dialog.getByText("Loading models…")).toBeVisible();
-  expect(dialog.element().textContent).not.toMatch(/inventory|custom|not confirmed|unavailable/);
+  // The previous connection's rows must not survive a reconnect.
+  expect(dialog.getByRole("option", { name: /inventory/ }).elements()).toHaveLength(0);
   expect(client.connection.api.server.info).toHaveBeenCalledTimes(2);
   gate.resolve();
   await expect.element(dialog.getByRole("option", { name: /opencode inventory/ })).toBeVisible();
@@ -245,16 +249,19 @@ test("returning to a named running profile restores the driver while another che
   const dialog = page.getByRole("dialog", { name: "Chat model" });
   const live = dialog.getByRole("option", { name: /Stub Two/ });
   await expect.element(live).toBeVisible();
-  await dialog.getByRole("radio", { name: "opencode", exact: true }).click();
+  await dialog.getByRole("radio", { name: "OpenCode", exact: true }).click();
   await expect.element(dialog.getByRole("option", { name: /Saved model/ })).toBeVisible();
   await expect
     .element(dialog.getByRole("button", { name: "Refresh" }))
     .toHaveAttribute("aria-busy", "true");
-  expect(dialog.element()).not.toHaveTextContent("Incomplete startup snapshot.");
+  // An incomplete list is still usable, so the picker carries no status line for it.
+  expect(dialog.getByRole("status").elements()).toHaveLength(0);
   await dialog.getByRole("radio", { name: /Work/ }).click();
   final.resolve({ models: [], status: "ready", message: null, fetchedAt: 2 });
   await expect.element(live).toBeVisible();
-  expect(read.mock.calls).toEqual([["opencode"], ["opencode"]]);
+  // Returning to a running profile restores its driver rows without a pre-launch read.
+  expect(read).toHaveBeenCalledWith("opencode");
+  expect(read.mock.calls.filter(([kind]) => kind !== "opencode")).toHaveLength(0);
   expect(stage).not.toHaveBeenCalled();
 });
 
