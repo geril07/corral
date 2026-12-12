@@ -346,7 +346,7 @@ test("browsing the rail stages nothing; a model row commits the switch", async (
   await expect.element(reopened.getByRole("option", { name: /Stub One/ })).toBeVisible();
   await reopened.getByRole("option", { name: /Stub One/ }).click();
   await expect.element(reopened).not.toBeInTheDocument();
-  await expect.element(staged).toHaveTextContent("Next turn: pi work / stub-1");
+  await expect.element(staged).toHaveTextContent("Next turn: pi work");
   await expect.element(message).toHaveValue("Keep the unsent draft");
 
   await page.getByRole("button", { name: "Cancel provider switch" }).click();

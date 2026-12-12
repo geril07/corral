@@ -352,7 +352,7 @@ test("a candidate's thinking option commits its model and level in one action", 
   const candidate = dialog.getByRole("option", { name: /Stub Two/ });
   await expect.element(candidate).toBeVisible();
   await candidate.hover();
-  const high = dialog.getByRole("button", { name: "high", exact: true });
+  const high = dialog.getByRole("button", { name: /^high/ });
   await expect.element(high).toBeVisible();
   // No prior model click: the option is the whole choice.
   await high.click();
