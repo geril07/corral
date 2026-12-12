@@ -265,7 +265,10 @@ Discovery may start native agents and load their plugins or extensions; a metada
 not a sandbox and must not mutate a working session. Claude has no model-list command, so discovery
 starts a separate SDK query with a never-yielding prompt, `persistSession: false`, no MCP and hooks
 disabled, and reads `supportedModels()`. It sends no prompt and resumes no conversation, but native
-settings, credentials and plugin loading can still have effects. The last successful list is cached
+settings, credentials and plugin loading can still have effects. An ACP agent's model source is a
+bounded metadata session: Corral re-reads each offered model's dependent thought levels, keeps only
+levels that model accepts, and closes the probe with `session/close` (or `session/delete` when that
+is what the agent advertises). The last successful list is cached
 on disk per launch context and shown as stale after a failed refresh; there is no bundled fallback.
 A failed discovery does not block an otherwise valid configured launch. Profile arguments are argv,
 not a shell command. Launch and discovery apply the same agent-specific policy so extra arguments
