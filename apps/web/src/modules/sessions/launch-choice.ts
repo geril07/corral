@@ -34,7 +34,14 @@ export interface LaunchThinking {
   remembered?: boolean | undefined;
 }
 
-/** A user selection pins its profile; live config updates cannot silently substitute a launch. */
+/**
+ * The pre-launch seam, not a second runtime choice shape. It keeps what a picker needs before a
+ * catalog ref exists: an editable raw `model` string, a display name, and a profile's revision.
+ * `launchChoice` is the single conversion into the wire `AgentLaunchChoice`; once the user picks a
+ * catalog row, its model/level/variant are the same facts `ChatTurnChoice` carries into drafts,
+ * staged switches and the queue. New fields belong in `ChatTurnChoice` first and are mapped here,
+ * never independently invented.
+ */
 export interface LaunchSelection {
   kind: AgentKind;
   profile: Pick<LaunchProfile, "id" | "name" | "revision" | "model" | "provider"> | null;

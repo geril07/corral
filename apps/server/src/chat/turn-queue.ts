@@ -262,6 +262,37 @@ export class TurnQueue {
     if (control !== undefined) this.#removeQueued(control, id);
   }
 
+  /**
+   * Re-queues one undefined provider-switch row after the user explicitly asks to retry it. The
+   * row keeps the text, attachment ids and target it captured; a still-refused target leaves it
+   * undelivered again, and nothing is replayed without this call.
+   */
+  retryQueuedSwitch(sessionId: string, driver: ChatDriver, id: string): void {
+    const control = this.#control(sessionId, driver);
+    const entry = control.queue.find((candidate) => candidate.id === id);
+    if (entry === undefined || entry.switchTarget === undefined || entry.status !== "undelivered")
+      throw new ChatUnavailableError(
+        "This queued switch is not waiting to be retried.",
+        "not-started",
+      );
+    this.#setQueueStatus(control, entry.id, "queued");
+    this.#scheduleDrive(control);
+  }
+
+  /** Restores a switch row a cutover could not start, retaining its text, files and target. */
+  restoreQueuedSwitch(sessionId: string, entry: ChatQueuedMessage): void {
+    const restored: ChatQueuedMessage = { ...entry, status: "undelivered" };
+    const control = this.#turns.get(sessionId);
+    if (control === undefined) {
+      this.#choices.enqueue(sessionId, restored);
+      return;
+    }
+    if (control.queue.some((candidate) => candidate.id === entry.id)) return;
+    this.#choices.enqueue(sessionId, restored);
+    control.queue = [...control.queue, restored];
+    this.#publish(control);
+  }
+
   selectionContext(sessionId: string, driver: ChatDriver): SelectionSessionContext {
     return this.#control(sessionId, driver);
   }
@@ -304,14 +335,14 @@ export class TurnQueue {
       });
     } catch (error) {
       if (error instanceof ChatVariantUnconfirmedError)
-        this.#recordVariantRefusal(control, text, error.variant, "unconfirmed");
+        this.#recordVariantRefusal(control, text, error.variant, "unconfirmed", attachmentIds);
       throw error;
     }
     // A skipped level or variant is not a reason to deliver the words on whatever the agent
     // happens to have: the user asked for this one, and the state says it cannot be applied.
     if (issue !== null) {
       if (issue.variant !== undefined)
-        this.#recordVariantRefusal(control, text, issue.variant, issue.reason);
+        this.#recordVariantRefusal(control, text, issue.variant, issue.reason, attachmentIds);
       throw issueError(issue);
     }
     if (this.#blocked(control) || driver.timeline.state.turn === "working") throw turnUnconfirmed();
@@ -410,6 +441,28 @@ export class TurnQueue {
       return { text: null };
     this.#removeQueued(control, id);
     return { text: entry.text };
+  }
+
+  /**
+   * Ends the rows queued behind a refused provider switch. They were captured for the new
+   * provider; releasing them on the old one would run words on an agent the user did not choose.
+   * Nothing is deleted or retried, so text, files and targets stay recoverable.
+   */
+  #haltRowsAfter(control: TurnControl, id: string, reason?: string): void {
+    const index = control.queue.findIndex((entry) => entry.id === id);
+    if (index < 0) return;
+    let changed = false;
+    control.queue = control.queue.map((entry, position) => {
+      if (position <= index || entry.status !== "queued") return entry;
+      changed = true;
+      this.#choices.setQueueStatus(control.sessionId, entry.id, "undelivered");
+      return { ...entry, status: "undelivered" };
+    });
+    if (!changed) return;
+    this.#publish(control);
+    for (const entry of control.queue.slice(index + 1)) {
+      if (entry.status === "undelivered") this.#surfaceEntry(control, entry, reason);
+    }
   }
 
   /** Halts pending queued turns while preserving any in-flight attempt for the abort to resolve. */
@@ -717,8 +770,10 @@ export class TurnQueue {
       }
       if (result.outcome === "refused") {
         // The old provider is untouched and the row still owns the text, files and target; only a
-        // later explicit send retries it.
+        // later explicit send retries it. Every later row was queued for the new provider, so it
+        // must not run on the old one while the switch is refused.
         this.#setQueueStatus(control, entry.id, "undelivered");
+        this.#haltRowsAfter(control, entry.id, result.reason);
         this.#surfaceQueued(control, entry.id, result.reason);
         return;
       }
@@ -1065,6 +1120,7 @@ export class TurnQueue {
     text: string,
     variant: string,
     reason: "unconfirmed" | "unavailable",
+    attachmentIds?: readonly string[],
   ): void {
     const selection = control.selection;
     if (
@@ -1078,6 +1134,7 @@ export class TurnQueue {
     const entry = this.#createEntry(control, text, {
       selection: this.#entrySelection(control),
       status: "undelivered",
+      ...(attachmentIds === undefined ? {} : { attachmentIds }),
     });
     this.#surfaceVariantFailure(control, entry.id, variant, reason);
   }

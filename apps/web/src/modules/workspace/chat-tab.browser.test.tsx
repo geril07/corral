@@ -1358,7 +1358,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
         models: [state.models[1]!],
       },
     });
-    await expect.element(dialog).toMatchTextContent("has not been confirmed");
+    await expect.element(dialog).toMatchTextContent("The selected model was not confirmed");
     await expect
       .element(dialog.getByRole("button", { name: "Default", exact: true }))
       .not.toBeInTheDocument();

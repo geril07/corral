@@ -6,6 +6,7 @@ import type {
   ChatSwitchTarget,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
+import { CHAT_MODEL_UNCONFIRMED } from "@corral/protocol/chat";
 import { modelKey, modelVisible, orderModels } from "@corral/protocol/models";
 import { useModelPreferences } from "../settings/index.ts";
 import type { AcpAgentDefinition, AgentSettings, LaunchProfile } from "@corral/protocol/config";
@@ -37,17 +38,43 @@ export interface StagedProviderSwitch {
   readonly target: ChatSwitchTarget;
 }
 
-/** A staged target restored from server state, before config can supply a display name. */
-export function stagedSwitchOf(target: ChatSwitchTarget): StagedProviderSwitch {
+/** A staged target restored from server state, with configured names when the caller has them. */
+export function stagedSwitchOf(
+  target: ChatSwitchTarget,
+  options: {
+    profiles?: readonly LaunchProfile[] | undefined;
+    acpAgents?: Readonly<Record<string, { label: string }>> | undefined;
+    models?: readonly { provider: string | null; id: string; name: string }[] | undefined;
+  } = {},
+): StagedProviderSwitch {
   const key =
     target.profileId !== null
       ? `profile:${target.profileId}:${target.profileRevision ?? ""}`
       : target.acpAgentId != null
         ? `acp:${target.acpAgentId}`
         : `native:${target.kind}`;
+  const profile =
+    target.profileId === null
+      ? undefined
+      : options.profiles?.find((candidate) => candidate.id === target.profileId);
+  const acpLabel =
+    target.acpAgentId == null ? undefined : options.acpAgents?.[target.acpAgentId]?.label;
+  const modelName =
+    target.model === null
+      ? undefined
+      : options.models?.find(
+          (candidate) =>
+            candidate.provider === target.model?.provider && candidate.id === target.model?.id,
+        )?.name;
   return {
     key,
-    label: target.model?.id ?? target.acpAgentId ?? target.kind,
+    label:
+      profile?.name ??
+      acpLabel ??
+      modelName ??
+      target.model?.id ??
+      target.acpAgentId ??
+      target.kind,
     target,
   };
 }
@@ -118,8 +145,13 @@ export function ChatChoiceDialog({
 }: ChatChoiceDialogProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const state = snapshot.state;
-  const effectiveStaged =
-    stagedSwitch ?? (state.stagedSwitch == null ? null : stagedSwitchOf(state.stagedSwitch));
+  const serverStaged =
+    state.stagedSwitch == null
+      ? null
+      : stagedSwitchOf(state.stagedSwitch, { profiles, acpAgents, models: state.models });
+  // The server's durable target wins; the prop is the local optimistic copy only until the
+  // owning stage call settles and the workspace clears it.
+  const effectiveStaged = serverStaged ?? stagedSwitch ?? null;
   const current: LaunchSelection = {
     kind: agent,
     model: launch?.model ?? "",
@@ -198,7 +230,8 @@ export function ChatChoiceDialog({
   });
   const chooseInstance = (key: string) => {
     if (key === currentKey) {
-      onStageSwitch?.(null);
+      // Browsing (including arrow-key navigation) must not clear a staged target. The composer's
+      // explicit cancel is the only way to discard it.
       if (effectiveStaged !== null) onClose();
       return;
     }
@@ -213,9 +246,15 @@ export function ChatChoiceDialog({
         : option.model !== ""
           ? { provider: null, id: option.model }
           : null;
+    const modelName =
+      modelRef === null
+        ? undefined
+        : state.models.find(
+            (model) => model.provider === modelRef.provider && model.id === modelRef.id,
+          )?.name;
     onStageSwitch?.({
       key,
-      label: pickerItem.name,
+      label: option.profile?.name ?? modelName ?? pickerItem.name ?? modelRef?.id ?? option.kind,
       target: {
         kind: option.kind,
         profileId: option.profile?.id ?? null,
@@ -441,7 +480,7 @@ export function ChatChoiceDialog({
           : state.modelsStatus === "loading"
             ? "Loading models…"
             : unconfirmedModel
-              ? "The selected model has not been confirmed by the running agent. Refresh or choose another model."
+              ? CHAT_MODEL_UNCONFIRMED
               : capabilitiesStatus
       }
       onRetryModels={

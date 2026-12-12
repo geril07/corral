@@ -288,6 +288,18 @@ export class ChatService {
     this.#turns.transferQueued(sessionId, id);
   }
 
+  /** Restores a switch row a cutover could not start, before anything was sent for it. */
+  restoreQueuedSwitch(sessionId: string, entry: ChatQueuedMessage): void {
+    this.#turns.restoreQueuedSwitch(sessionId, entry);
+  }
+
+  /** Explicitly retries one undelivered provider-switch row; never runs on the old provider. */
+  async retryQueuedSwitch(subject: ChatSubject, id: string): Promise<void> {
+    await this.#mutate(subject, async (driver) => {
+      this.#turns.retryQueuedSwitch(subject.sessionId, driver, id);
+    });
+  }
+
   rememberedLevel(scope: ChatChoiceScope, model: ChatModelRef): string | null {
     return this.#selections.rememberedLevel(scope, model);
   }

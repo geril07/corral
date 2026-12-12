@@ -790,6 +790,13 @@ export const ChatCancelQueuedInput = z.object({
 });
 export type ChatCancelQueuedInput = z.infer<typeof ChatCancelQueuedInput>;
 
+/** Explicitly retries one undelivered provider-switch row with its captured text, files and target. */
+export const ChatRetryQueuedSwitchInput = z.object({
+  sessionId: SessionId,
+  id: ChatItemId,
+});
+export type ChatRetryQueuedSwitchInput = z.infer<typeof ChatRetryQueuedSwitchInput>;
+
 /** The cancelled entry's text, or `null` when it had already left the queue. */
 export const ChatCancelQueuedOutput = z.object({
   text: z.string().nullable(),
@@ -1433,6 +1440,11 @@ export const contract = {
       .errors({ ...sessionNotFound, ...chatUnavailable })
       .input(ChatCancelQueuedInput)
       .output(ChatCancelQueuedOutput),
+    /** Explicitly retries one undelivered provider-switch row with its captured payload. */
+    retryQueuedSwitch: authenticated
+      .errors({ ...sessionNotFound, ...chatUnavailable })
+      .input(ChatRetryQueuedSwitchInput)
+      .output(z.void()),
     /**
      * Sends a message: starts a turn, steers the running one, or queues one after it. A prompt
      * starts on the session's `selection`; a steer uses the turn already running and never changes

@@ -87,8 +87,8 @@ export const ChatTurnChoice = z.object({
   acpAgentId: AcpAgentId.nullable().optional(),
   /** `null` is a deliberate native choice, not an unknown model. */
   model: ChatModelRef.nullable().default(null),
-  /** `null` means no explicit level; a string is the explicit level the turn must run on. */
-  level: z.string().nullable().default(null),
+  /** `null` means no explicit level; a non-empty string is the explicit level the turn must run on. */
+  level: z.string().min(1).nullable().default(null),
   variant: ChatVariantChoice.optional(),
 });
 export type ChatTurnChoice = z.infer<typeof ChatTurnChoice>;
@@ -113,6 +113,13 @@ export function chatVariantMessageFailure(
 ): string {
   return `Variant ${variant} ${reason}. Message not sent.`;
 }
+
+/**
+ * One sentence for a selected model the live report has not confirmed. It is a refresh/reselection
+ * cause, not a removal, so the driver, the picker and the launch picker share this definition.
+ */
+export const CHAT_MODEL_UNCONFIRMED =
+  "The selected model was not confirmed by the running agent. Refresh the model list or choose another model.";
 
 /** The remembered choice for a model: at most one of a level or an OpenCode variant. */
 export const ChatRememberedChoice = z.object({

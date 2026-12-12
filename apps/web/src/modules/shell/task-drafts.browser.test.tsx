@@ -3,6 +3,7 @@ import type { CreateTaskInput, Project } from "@corral/protocol/rpc";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { createGitRepo } from "../../../test/git-repo.ts";
+import { openCodeJournal } from "../../../test/fake-agents.ts";
 import { prefixThen, realServerClients } from "../../../test/real-client.ts";
 import { renderApp } from "../../../test/render-app.tsx";
 import { recordOf } from "./json-record.ts";
@@ -121,6 +122,69 @@ test("typing survives closing the composer and a reload", async () => {
   await expect.element(promptField()).toHaveFocus();
   await expect.element(projectButton()).toHaveTextContent(project.name);
   await expect.element(page.getByRole("combobox", { name: "Base branch main" })).toBeVisible();
+  await second.unmount();
+});
+
+test("a reloaded OpenCode draft sends the same model and named variant to the first prompt", async () => {
+  const { projects, screen } = await appWithProjects(["drafts-opencode-choice"]);
+  const project = projects[0]!;
+  const prompt = "OpenCode draft choice";
+
+  await startNewTaskIn(project);
+  await page.getByRole("button", { name: /^Agent / }).click();
+  const firstPicker = page.getByRole("dialog", { name: "Agent and model" });
+  await firstPicker.getByRole("radio", { name: "opencode", exact: true }).click();
+  await vi.waitFor(() => expect(firstPicker.element().textContent).toContain("Stub Model"));
+  await firstPicker.getByRole("option", { name: /Stub Model/ }).click();
+  await expect.element(firstPicker).not.toBeInTheDocument();
+
+  await page.getByRole("button", { name: /^Agent / }).click();
+  const secondPicker = page.getByRole("dialog", { name: "Agent and model" });
+  await secondPicker.getByRole("button", { name: "high", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Variant high" })).toBeVisible();
+  await promptField().fill(prompt);
+  await expect.element(page.getByRole("button", { name: /Agent opencode/ })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(composer()).not.toBeInTheDocument();
+  await screen.unmount();
+
+  const reloaded = newClient();
+  const second = await renderApp(reloaded, ["/"]);
+  await expect.poll(() => reloaded.projects.getSnapshot().loaded).toBe(true);
+  await draftRow(project.name).click();
+  await expect.element(promptField()).toHaveValue(prompt);
+  await expect.element(page.getByRole("button", { name: "Variant high" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Agent opencode/ })).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+
+  const task = await vi.waitFor(() => {
+    const found = reloaded.tasks.getSnapshot().tasks.find((entry) => entry.title === prompt);
+    if (found === undefined) throw new Error("the task has not been created yet");
+    return found;
+  });
+  const session = reloaded.sessions
+    .getSnapshot()
+    .sessions.find((entry) => entry.id === task.primarySessionId);
+  expect(session?.launch?.expectedModel).toEqual({ provider: "stub", id: "stub-model" });
+
+  await vi.waitFor(async () => {
+    const entries = await openCodeJournal();
+    const switched = entries.find((entry) => {
+      const record = recordOf(entry);
+      return record?.["action"] === "model-switch" && record["tui"] !== true;
+    });
+    expect(recordOf(switched)?.["model"]).toMatchObject({
+      id: "stub-model",
+      providerID: "stub",
+      variant: "high",
+    });
+    expect(
+      entries.filter((entry) => {
+        const record = recordOf(entry);
+        return record?.["action"] === "prompt" && record["text"] === prompt;
+      }),
+    ).toHaveLength(1);
+  });
   await second.unmount();
 });
 

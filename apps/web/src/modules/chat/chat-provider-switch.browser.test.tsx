@@ -4,6 +4,7 @@ import { Store } from "@corral/client/store";
 import type {
   ChatItem,
   ChatProviderSwitch,
+  ChatSessionState,
   ChatStreamMessage,
   ChatSwitchTarget,
 } from "@corral/protocol/chat";
@@ -30,7 +31,10 @@ afterEach(() => {
   for (const store of stores.splice(0)) store.close();
 });
 
-function createControlledStore(initialItems: ChatItem[]) {
+function createControlledStore(
+  initialItems: ChatItem[],
+  initialState: ChatSessionState = IDLE_CHAT,
+) {
   const connection = new Store<ConnectionState>({ status: "connected" });
   const queue: ChatStreamMessage[] = [
     {
@@ -38,7 +42,7 @@ function createControlledStore(initialItems: ChatItem[]) {
       snapshot: {
         epoch: "ep-1",
         sequence: initialItems.length,
-        state: IDLE_CHAT,
+        state: initialState,
         items: initialItems.map((item, idx) => ({ seq: idx + 1, item })),
         hasOlder: false,
         oldestSeq: initialItems.length > 0 ? 1 : null,
@@ -86,8 +90,13 @@ function createControlledStore(initialItems: ChatItem[]) {
     queue.push({ type: "event", sequence: seq, event: { type: "item", item } });
     wake?.();
   };
+  const pushState = (state: ChatSessionState) => {
+    seq += 1;
+    queue.push({ type: "event", sequence: seq, event: { type: "state", state } });
+    wake?.();
+  };
 
-  return { store, pushItem };
+  return { store, pushItem, pushState };
 }
 
 test("staged provider switch banner submits via onSwitchProvider and renders a collapsible provider-switch divider", async () => {
@@ -157,7 +166,7 @@ test("staged provider switch banner submits via onSwitchProvider and renders a c
 
   const banner = page.getByRole("status", { name: "Staged provider switch" });
   await expect.element(banner).toBeVisible();
-  await expect.element(banner).toHaveTextContent("Next turn: OpenCode / gpt-5");
+  await expect.element(banner).toHaveTextContent("Next turn: OpenCode");
 
   const composer = page.getByRole("textbox", { name: "Message" });
   await composer.fill("Continue in OpenCode");
@@ -183,6 +192,128 @@ test("staged provider switch banner submits via onSwitchProvider and renders a c
   // Expanding the divider shows handoff details.
   await dividerBtn.click();
   await expect.element(page.getByText(/Handoff: 2 included, 0 omitted, 180 chars\./)).toBeVisible();
+});
+
+test("an undelivered switch row offers explicit retry with its captured file, not a silent replay", async () => {
+  const target: ChatSwitchTarget = {
+    kind: "claude",
+    profileId: null,
+    profileRevision: null,
+    model: { provider: null, id: "claude-model" },
+    level: null,
+  };
+  const { store } = createControlledStore([], {
+    ...IDLE_CHAT,
+    queue: [
+      {
+        id: "queued:switch",
+        text: "switch after this turn",
+        selection: null,
+        switchTarget: target,
+        attachmentIds: ["file-1"],
+        status: "undelivered",
+      },
+    ],
+  });
+  const retried: string[] = [];
+  await render(
+    <ChatView
+      store={store}
+      agent="pi"
+      followUp={true}
+      files={NO_FILES}
+      onSend={async () => undefined}
+      onAbort={async () => undefined}
+      onRespond={async () => undefined}
+      onChangeModel={() => undefined}
+      onChangeReasoning={() => undefined}
+      onRetryQueuedSwitch={async (id) => {
+        retried.push(id);
+      }}
+    />,
+  );
+
+  await expect.element(page.getByText("switch after this turn", { exact: false })).toBeVisible();
+  await expect.element(page.getByText("(1 file)", { exact: false })).toBeVisible();
+  const retry = page.getByRole("button", { name: "Retry switch" });
+  await expect.element(retry).toBeVisible();
+  (retry.element() as HTMLElement).click();
+  await vi.waitFor(() => expect(retried).toEqual(["queued:switch"]));
+});
+
+test("the server staged target outranks a stale local copy and another client's clear wins", async () => {
+  const local: StagedProviderSwitch = {
+    key: "native:opencode",
+    label: "Local OpenCode",
+    target: {
+      kind: "opencode",
+      profileId: null,
+      profileRevision: null,
+      model: { provider: "openai", id: "local-model" },
+      level: null,
+    },
+  };
+  const serverTarget: ChatSwitchTarget = {
+    kind: "claude",
+    profileId: null,
+    profileRevision: null,
+    model: { provider: null, id: "server-model" },
+    level: null,
+  };
+  const { store, pushState } = createControlledStore([], {
+    ...IDLE_CHAT,
+    stagedSwitch: serverTarget,
+  });
+  let cancelled = 0;
+  const screen = await render(
+    <ChatView
+      store={store}
+      agent="pi"
+      followUp={true}
+      files={NO_FILES}
+      onSend={async () => undefined}
+      onAbort={async () => undefined}
+      onRespond={async () => undefined}
+      onChangeModel={() => undefined}
+      onChangeReasoning={() => undefined}
+      stagedSwitch={local}
+      onCancelStagedSwitch={() => {
+        cancelled += 1;
+      }}
+    />,
+  );
+
+  const banner = page.getByRole("status", { name: "Staged provider switch" });
+  await expect.element(banner).toHaveTextContent("Next turn: server-model");
+  await expect.element(banner).not.toHaveTextContent("Local OpenCode");
+
+  // Another client clears the durable target; the owning stage call has settled and drops the
+  // local copy, so nothing reappears.
+  pushState({ ...IDLE_CHAT, stagedSwitch: null });
+  await screen.rerender(
+    <ChatView
+      store={store}
+      agent="pi"
+      followUp={true}
+      files={NO_FILES}
+      onSend={async () => undefined}
+      onAbort={async () => undefined}
+      onRespond={async () => undefined}
+      onChangeModel={() => undefined}
+      onChangeReasoning={() => undefined}
+      stagedSwitch={null}
+      onCancelStagedSwitch={() => {
+        cancelled += 1;
+      }}
+    />,
+  );
+  await expect.element(banner).not.toBeInTheDocument();
+
+  // An explicit local cancel is still delivered without affecting the server value by itself.
+  pushState({ ...IDLE_CHAT, stagedSwitch: serverTarget });
+  await expect.element(banner).toBeVisible();
+  (page.getByRole("button", { name: "Cancel provider switch" }).element() as HTMLElement).click();
+  await vi.waitFor(() => expect(cancelled).toBe(1));
 });
 
 test("failed provider-switch divider displays inline error and Retry recovers cleanly", async () => {

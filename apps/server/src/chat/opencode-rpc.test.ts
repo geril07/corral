@@ -1,4 +1,6 @@
 import type { ChatItem, ChatSnapshot } from "@corral/protocol/chat";
+import { ACCESS_TOKEN_HEADER } from "@corral/protocol/handshake";
+import { CHAT_ATTACHMENTS_PATH } from "@corral/protocol/rpc";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -17,6 +19,23 @@ const server = useServer({
 });
 const agents = useFakeAgents();
 const SIZE = { cols: 80, rows: 24 };
+
+async function uploadAttachment(sessionId: string): Promise<string> {
+  const url = new URL(CHAT_ATTACHMENTS_PATH, server.url.replace(/^ws/, "http"));
+  url.searchParams.set("sessionId", sessionId);
+  url.searchParams.set("filename", "variant-note.txt");
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      [ACCESS_TOKEN_HEADER]: server.accessToken,
+      "content-type": "text/plain",
+    },
+    body: new Blob([Uint8Array.from(Buffer.from("variant file"))]),
+  });
+  expect([200, 201]).toContain(response.status);
+  const body = (await response.json()) as { attachment: { id: string } };
+  return body.attachment.id;
+}
 
 // The TUI launch records the password it was handed, so the test can say it was the server's.
 beforeEach(() => {
@@ -488,13 +507,24 @@ test("ordinary variant refusals retain each unsent attempt without changing RPC 
   });
   await fakeScenario("catalog-mode", "single-variant");
   const text = "keep this refused draft";
+  const attachmentId = await uploadAttachment(session.id);
   await expect(
-    api.chat.send({ sessionId: session.id, text, mode: "prompt" }),
+    api.chat.send({
+      sessionId: session.id,
+      text,
+      mode: "prompt",
+      attachmentIds: [attachmentId],
+    }),
   ).rejects.toMatchObject({
     code: "CHAT_UNAVAILABLE",
   });
   await expect(
-    api.chat.send({ sessionId: session.id, text, mode: "prompt" }),
+    api.chat.send({
+      sessionId: session.id,
+      text,
+      mode: "prompt",
+      attachmentIds: [attachmentId],
+    }),
   ).rejects.toMatchObject({
     code: "CHAT_UNAVAILABLE",
   });
@@ -510,6 +540,7 @@ test("ordinary variant refusals retain each unsent attempt without changing RPC 
   expect(new Set(attempts.map((entry) => entry.id)).size).toBe(2);
   for (const entry of attempts) {
     expect(entry.selection).toMatchObject({ model, variant: { kind: "named", name: "high" } });
+    expect(entry.attachmentIds).toEqual([attachmentId]);
     expect(refused.items).toContainEqual({
       kind: "error",
       id: `chat:queue:${entry.id}`,
@@ -534,6 +565,9 @@ test("ordinary variant refusals retain each unsent attempt without changing RPC 
   expect(
     restored.state.queue?.filter((entry) => entry.text === text).map((entry) => entry.id),
   ).toEqual(attempts.map((entry) => entry.id));
+  for (const entry of restored.state.queue!.filter((candidate) => candidate.text === text)) {
+    expect(entry.attachmentIds).toEqual([attachmentId]);
+  }
   expect((await promptsOf()).filter((entry) => entry["text"] === text)).toEqual([]);
 }, 20_000);
 
