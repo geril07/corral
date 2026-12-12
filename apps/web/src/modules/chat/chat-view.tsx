@@ -258,8 +258,9 @@ export function ChatView({
   attachments: attachmentApi,
 }: ChatViewProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  // The server's durable staged target is authoritative. The prop is the client's optimistic copy
-  // until the workspace clears it when its stage call settles.
+  // The prop is this client's optimistic copy and outranks a durable target that an earlier stage
+  // call left behind. The workspace clears it when its own stage call settles, so the server value
+  // becomes authoritative then; the per-session guard keeps an older response from clearing it.
   const serverStaged =
     snapshot.state.stagedSwitch == null
       ? null
@@ -268,7 +269,7 @@ export function ChatView({
           acpAgents: stagedAcpAgents,
           models: snapshot.state.models,
         });
-  const effectiveStaged = serverStaged ?? stagedSwitch;
+  const effectiveStaged = stagedSwitch ?? serverStaged;
   /**
    * A search jump first loads the page that holds the hit, then hands the timeline an item to
    * reveal; doing the two in order keeps the scroll target in `rows` when it runs.

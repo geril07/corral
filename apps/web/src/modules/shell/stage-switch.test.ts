@@ -65,3 +65,37 @@ test("an earlier slow response cannot clear a newer optimistic target", async ()
   await second;
   expect(calls.at(-1)).toEqual(["s1", null]);
 });
+
+test("the newest pick settles first without an older response reviving or clearing it", async () => {
+  const calls: Array<[string, StagedProviderSwitch | null]> = [];
+  const pending = new Map<string, number>();
+  const resolvers: Array<() => void> = [];
+  const request = () => new Promise<void>((resolve) => resolvers.push(resolve));
+
+  const first = stageSwitchWithSettle({
+    sessionId: "s1",
+    next: staged("one"),
+    pending,
+    set: (sessionId, next) => calls.push([sessionId, next]),
+    request,
+  });
+  const second = stageSwitchWithSettle({
+    sessionId: "s1",
+    next: staged("two"),
+    pending,
+    set: (sessionId, next) => calls.push([sessionId, next]),
+    request,
+  });
+
+  resolvers[1]?.();
+  await second;
+  expect(calls.at(-1)).toEqual(["s1", null]);
+  resolvers[0]?.();
+  await first;
+  // The older response had no optimistic copy left to clear, so it neither revives nor re-drops.
+  expect(calls).toEqual([
+    ["s1", staged("one")],
+    ["s1", staged("two")],
+    ["s1", null],
+  ]);
+});
