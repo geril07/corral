@@ -4,6 +4,10 @@ import { FakeClaudeSdk } from "../../test/fake-agents/fake-claude-sdk.ts";
 import { useFakeAgents } from "../../test/fake-agents.ts";
 import { addProject } from "../../test/project-fixture.ts";
 import { useServer, within } from "../../test/server-fixture.ts";
+import { ImportBindingStore } from "./binding-store.ts";
+import { openDatabase } from "../storage/database.ts";
+import { SessionStore } from "../sessions/session-store.ts";
+import { TaskStore } from "../tasks/task-store.ts";
 import { expect, test, vi } from "vite-plus/test";
 import type { ChatDriver, ChatDriverLaunch, ChatDriverRegistration } from "../chat/chat-driver.ts";
 
@@ -170,10 +174,87 @@ test("partial history stays out of chat.search until the import publishes", asyn
   while (!state.written && Date.now() < deadline)
     await new Promise((settle) => setTimeout(settle, 10));
   expect(state.written).toBe(true);
+  const mid = await api.tasks.watch();
+  const midTasks = (await within(mid.next(), "tasks during import")).value as Array<{ id: string }>;
+  await mid.return?.();
+  expect(midTasks).toEqual([]);
   expect((await api.chat.search({ query: "earlier" })).results).toEqual([]);
   const release = state.release as unknown as (() => void) | undefined;
   release?.();
   const imported = await importing;
   expect(imported.status).toBe("created");
   expect((await api.chat.search({ query: "earlier" })).results.length).toBeGreaterThan(0);
+});
+
+test("startup recovery drops a task and binding left preparing by a crash", async () => {
+  const { project } = await addProject(server, "recover-import");
+  const db = openDatabase(server.dataDir);
+  try {
+    const taskId = "pending-task";
+    const sessionId = "pending-session";
+    const tasks = new TaskStore(db);
+    const sessions = new SessionStore(db);
+    tasks.insert({
+      id: taskId,
+      projectId: project.id,
+      title: "Interrupted import",
+      titleSource: "generated",
+      prompt: null,
+      primarySessionId: null,
+      branch: "main",
+      workspacePath: project.path,
+      workspaceRevision: 0,
+      ownsWorktree: false,
+      state: "active",
+      seenAt: null,
+      snoozedUntil: null,
+      snoozedAt: null,
+      createdAt: Date.now(),
+    });
+    tasks.markPendingImport(taskId);
+    sessions.insert({
+      id: sessionId,
+      taskId,
+      launchCwd: project.path,
+      kind: "claude",
+      view: "chat",
+      agentSessionId: randomUUID(),
+      state: "stopped",
+      label: null,
+      createdAt: Date.now(),
+      launch: null,
+      acpAgentId: null,
+    });
+    sessions.markPendingImport(sessionId);
+    tasks.setPrimarySession(taskId, sessionId);
+    new ImportBindingStore(db).insert({
+      taskId,
+      sessionId,
+      runId: null,
+      projectId: project.id,
+      kind: "claude",
+      acpAgentId: "",
+      storeKey: "store",
+      agentSessionId: "native",
+      launchCwd: project.path,
+      workspacePath: project.path,
+      view: "chat",
+      createdAt: Date.now(),
+    });
+  } finally {
+    db.close();
+  }
+  await server.restart();
+  const api = await server.rpc();
+  const tasks = await api.tasks.watch();
+  expect((await within(tasks.next(), "recovered tasks")).value).toEqual([]);
+  await tasks.return?.();
+  const check = openDatabase(server.dataDir);
+  try {
+    expect(check.prepare("SELECT COUNT(*) AS n FROM import_bindings").get()).toMatchObject({
+      n: 0,
+    });
+  } finally {
+    check.close();
+  }
 });

@@ -11,7 +11,11 @@ import { piSessionsRoot, listPiSessions, type PiSessionHead } from "../agents/pi
 import { AcpClient } from "../chat/acp-client.ts";
 import { CLAUDE_SDK, type ClaudeSdk } from "../chat/claude-driver.ts";
 import { openCodeAuthHeaders, type OpenCodeServers } from "../chat/opencode-server.ts";
-import { ImportSessionUnresumableError, ImportUnsupportedError } from "./errors.ts";
+import {
+  ImportSessionUnresumableError,
+  ImportSourceReadError,
+  ImportUnsupportedError,
+} from "./errors.ts";
 
 const execFileAsync = promisify(execFile);
 const CHILD_TIMEOUT_MS = 20_000;
@@ -25,6 +29,8 @@ export interface RawSession {
   updatedAt: number | null;
   view: "chat" | "terminal";
   model: { id: string; provider: string | null } | null;
+  /** The provider reports this conversation as actively running. */
+  busy?: boolean;
 }
 
 export interface SourceDiscovery {
@@ -145,7 +151,7 @@ async function claudeListPage(
   if (sameClaudeStore(context.env)) {
     return CLAUDE_SDK.listSessions({ offset, limit, includeWorktrees: false });
   }
-  const script = join(import.meta.dirname, "claude-store-child.ts");
+  const script = join(import.meta.dirname, "../chat/claude-store-child.ts");
   const { stdout } = await execFileAsync(
     process.execPath,
     [script, "list", String(offset), String(limit)],
@@ -164,7 +170,7 @@ async function claudeInfo(
 ): Promise<SDKSessionInfo | undefined> {
   if (context.claudeSdk !== undefined) return context.claudeSdk.getSessionInfo(agentSessionId);
   if (sameClaudeStore(context.env)) return CLAUDE_SDK.getSessionInfo(agentSessionId);
-  const script = join(import.meta.dirname, "claude-store-child.ts");
+  const script = join(import.meta.dirname, "../chat/claude-store-child.ts");
   const { stdout } = await execFileAsync(process.execPath, [script, "info", agentSessionId], {
     env: { ...context.env, CLAUDE_CONFIG_DIR: claudeRoot(context.env) },
     timeout: CHILD_TIMEOUT_MS,
@@ -180,7 +186,7 @@ async function discoverClaude(context: SourceContext): Promise<SourceDiscovery> 
   const page = 200;
   for (let offset = 0; offset < MAX_SESSIONS; offset += page) {
     // oxlint-disable-next-line no-await-in-loop -- the cursor is the page boundary
-    const list = await claudeListPage(context, offset, page).catch(() => []);
+    const list = await claudeListPage(context, offset, page);
     for (const info of list) {
       if (seen.has(info.sessionId) || info.cwd === undefined) continue;
       seen.add(info.sessionId);
@@ -240,7 +246,8 @@ interface OpenCodeSessionInfo {
   directory?: unknown;
   location?: { directory?: unknown };
   parentID?: unknown;
-  time?: { created?: unknown; updated?: unknown };
+  busy?: unknown;
+  time?: { created?: unknown; updated?: unknown; busy?: unknown };
   model?: { id?: unknown; providerID?: unknown };
 }
 
@@ -288,6 +295,7 @@ async function discoverOpenCode(context: SourceContext): Promise<SourceDiscovery
               provider: typeof row.model.providerID === "string" ? row.model.providerID : null,
             }
           : null;
+      const busy = row.time?.busy !== undefined || row.busy === true;
       sessions.push({
         agentSessionId: row.id,
         cwd: directory,
@@ -299,6 +307,7 @@ async function discoverOpenCode(context: SourceContext): Promise<SourceDiscovery
           typeof updated === "number" && Number.isFinite(updated) ? Math.floor(updated) : null,
         view: "chat",
         model,
+        busy,
       });
     }
     return { sessions, truncated: rows.length >= MAX_SESSIONS };
@@ -380,20 +389,33 @@ async function discoverAcp(context: SourceContext): Promise<SourceDiscovery> {
 }
 
 export async function discoverSource(context: SourceContext): Promise<SourceDiscovery> {
-  switch (context.kind) {
-    case "claude":
-      return discoverClaude(context);
-    case "pi":
-      return discoverPi(context);
-    case "codex":
-      return discoverCodex(context);
-    case "opencode":
-      return discoverOpenCode(context);
-    case "antigravity":
-    case "acp":
-      return discoverAcp(context);
+  try {
+    switch (context.kind) {
+      case "claude":
+        return await discoverClaude(context);
+      case "pi":
+        return await discoverPi(context);
+      case "codex":
+        return await discoverCodex(context);
+      case "opencode":
+        return await discoverOpenCode(context);
+      case "antigravity":
+      case "acp":
+        return await discoverAcp(context);
+    }
+    throw new Error("unreachable agent kind");
+  } catch (error) {
+    if (
+      error instanceof ImportUnsupportedError ||
+      error instanceof ImportSessionUnresumableError ||
+      error instanceof ImportSourceReadError
+    )
+      throw error;
+    throw new ImportSourceReadError(
+      context.kind,
+      `the ${context.kind} store could not be read: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
-  throw new Error("unreachable agent kind");
 }
 
 export interface RevalidatedSession {

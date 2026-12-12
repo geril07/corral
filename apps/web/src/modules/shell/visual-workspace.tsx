@@ -1138,7 +1138,6 @@ export function VisualWorkspace({
           onImported={(id) => {
             selectTask(id);
           }}
-          finalFocus={() => listFocus.current?.fallbackElement() ?? false}
           onClose={() => setImportingSession(false)}
         />
       )}

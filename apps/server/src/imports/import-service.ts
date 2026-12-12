@@ -21,7 +21,13 @@ import type { OpenCodeServers } from "../chat/opencode-server.ts";
 import type { ProjectStore } from "../projects/project-store.ts";
 import type { SerialQueue } from "../tasks/serial-queue.ts";
 import type { TaskStore } from "../tasks/task-store.ts";
-import { NativeSessionNotFoundError } from "../sessions/errors.ts";
+import { ChatNativeSessionNotFoundError } from "../chat/chat-errors.ts";
+import {
+  AcpAgentDisabledError,
+  AcpAgentUnknownError,
+  AgentDisabledError,
+  NativeSessionNotFoundError,
+} from "../sessions/errors.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { SessionService } from "../sessions/session-service.ts";
 import type { TaskService } from "../tasks/task-service.ts";
@@ -34,6 +40,7 @@ import {
   ImportHistoryUnreadableError,
   ImportSessionUnresumableError,
   ImportSourceBusyError,
+  ImportUnsupportedError,
   ImportWorktreeInUseError,
 } from "./errors.ts";
 import {
@@ -43,7 +50,12 @@ import {
   type RawSession,
   type SourceContext,
 } from "./sources.ts";
-import { projectCheckout, validateLaunchDirectory, type ProjectCheckout } from "./workspace.ts";
+import {
+  checkoutRootOf,
+  projectCheckout,
+  validateLaunchDirectory,
+  type ProjectCheckout,
+} from "./workspace.ts";
 
 const DEFAULT_PAGE = 50;
 const MAX_PAGE = 200;
@@ -126,6 +138,7 @@ export class ImportService {
     this.#sessionService.setImportedSessionSource(
       (sessionId) => this.#bindings.bySession(sessionId) !== undefined,
     );
+    this.#sessionService.setImportedSourceGuard((sessionId) => this.assertSessionSource(sessionId));
   }
 
   /** Drops private rows left by an interrupted import; the cascade removes their binding. */
@@ -244,6 +257,7 @@ export class ImportService {
       throw new ImportCandidateStaleError("The source store changed; search again.");
     const raw = await revalidateSource(context, decoded.agentSessionId);
     if (raw === undefined) throw new NativeSessionNotFoundError(context.kind);
+    if (raw.busy === true) throw new ImportSourceBusyError(context.kind);
     if (raw.cwd !== decoded.launchCwd)
       throw new ImportCandidateStaleError(
         "The conversation's working directory changed; search again.",
@@ -282,6 +296,9 @@ export class ImportService {
       } catch (error) {
         await this.#cleanup(attempt);
         if (error instanceof ImportSessionUnresumableError) throw error;
+        if (error instanceof NativeSessionNotFoundError) throw error;
+        if (error instanceof ChatNativeSessionNotFoundError)
+          throw new NativeSessionNotFoundError(error.kind);
         throw new ImportHistoryUnreadableError(
           context.kind,
           error instanceof Error ? error.message : String(error),
@@ -299,14 +316,25 @@ export class ImportService {
 
   #context(projectPath: string, source: ImportSource): SourceContext {
     const kind = AgentKind.parse(source.kind);
-    const resolved = this.#sessionService.resolveImportLaunch({
-      kind: kind,
-      ...(source.kind === "acp"
-        ? { acpAgentId: source.acpAgentId }
-        : source.profileId === undefined
-          ? {}
-          : { profileId: source.profileId }),
-    });
+    let resolved: ReturnType<SessionService["resolveImportLaunch"]>;
+    try {
+      resolved = this.#sessionService.resolveImportLaunch({
+        kind,
+        ...(source.kind === "acp"
+          ? { acpAgentId: source.acpAgentId }
+          : source.profileId === undefined
+            ? {}
+            : { profileId: source.profileId }),
+      });
+    } catch (error) {
+      if (
+        error instanceof AgentDisabledError ||
+        error instanceof AcpAgentDisabledError ||
+        error instanceof AcpAgentUnknownError
+      )
+        throw new ImportUnsupportedError(kind, error.message);
+      throw error;
+    }
     const args = kind === "antigravity" ? [...resolved.spec.args, "acp"] : resolved.spec.args;
     return {
       kind,
@@ -336,7 +364,9 @@ export class ImportService {
     if (path === undefined) return undefined;
     for (const root of checkout.roots) {
       const inside = relative(root, path);
-      if (inside === "" || (!inside.startsWith("..") && !inside.startsWith("/"))) return root;
+      if (inside !== "" && (inside.startsWith("..") || inside.startsWith("/"))) continue;
+      // A nested foreign repository is not part of this checkout, even though its path is.
+      return (await checkoutRootOf(path)) === root ? root : undefined;
     }
     return undefined;
   }
@@ -366,6 +396,7 @@ export class ImportService {
         taskTitle: this.#tasks.get(historical.taskId)?.title ?? "Imported task",
       };
     }
+    if (raw.busy === true) return { status: "busy" };
     if (root !== main) {
       const owner = await this.#worktreeOwner(root);
       if (owner !== undefined) {
@@ -402,14 +433,72 @@ export class ImportService {
         identity.agentSessionId,
       ) as Array<{ task_id: unknown; session_id: unknown }>;
     const distinct = new Map<string, string>();
+    let unresolved = false;
     for (const row of rows) {
-      if (typeof row.task_id === "string" && typeof row.session_id === "string")
-        distinct.set(row.task_id, row.session_id);
+      if (typeof row.task_id !== "string" || typeof row.session_id !== "string") continue;
+      let facts;
+      try {
+        facts = this.#sessionService.importSourceFacts(row.session_id);
+      } catch {
+        facts = undefined;
+      }
+      if (facts === undefined) {
+        // A legacy row cannot prove its store. Guessing would attach a different conversation.
+        unresolved = true;
+        continue;
+      }
+      const key = storeIdentity({
+        kind: facts.kind,
+        acpAgentId: facts.acpAgentId,
+        command: facts.command,
+        args: facts.args,
+        env: facts.env,
+      });
+      if (key === identity.storeKey) distinct.set(row.task_id, row.session_id);
     }
+    if (unresolved && distinct.size === 0)
+      throw new ImportCandidateStaleError(
+        "This conversation matches a row whose store cannot be identified. Choose the profile that created it.",
+      );
     if (distinct.size > 1)
       throw new ImportSourceBusyError(identity.kind as Exclude<SessionKind, "shell">);
     const first = distinct.entries().next().value;
     return first === undefined ? undefined : { taskId: first[0], sessionId: first[1] };
+  }
+
+  /** Revalidates an imported binding's native source before a stopped session resumes. */
+  async assertSessionSource(sessionId: string): Promise<void> {
+    const binding = this.#bindings.bySession(sessionId);
+    if (binding === undefined) return;
+    const session = this.#sessionService.session(sessionId);
+    if (session === undefined) return;
+    // A switch, rewind or fork creates a new run and no longer resumes the imported binding.
+    if (session.view === "chat" && !this.#sessionService.activeRunImported(sessionId)) return;
+    const facts = this.#sessionService.importSourceFacts(sessionId);
+    if (facts === undefined) throw new NativeSessionNotFoundError(binding.kind as AgentKind);
+    const context: SourceContext = {
+      kind: binding.kind as AgentKind,
+      acpAgentId: facts.acpAgentId,
+      profileId: facts.profileId,
+      storeKey: storeIdentity({
+        kind: facts.kind,
+        acpAgentId: facts.acpAgentId,
+        command: facts.command,
+        args: facts.args,
+        env: facts.env,
+      }),
+      command: facts.command,
+      args: facts.args,
+      env: facts.env,
+      projectPath: binding.launchCwd,
+      ...(this.#claudeSdk === undefined ? {} : { claudeSdk: this.#claudeSdk }),
+      openCodeServers: this.#openCodeServers,
+    };
+    if (context.storeKey !== binding.storeKey)
+      throw new NativeSessionNotFoundError(binding.kind as AgentKind);
+    const raw = await revalidateSource(context, binding.agentSessionId).catch(() => undefined);
+    if (raw === undefined || raw.cwd !== binding.launchCwd)
+      throw new NativeSessionNotFoundError(binding.kind as AgentKind);
   }
 
   async #worktreeOwner(root: string): Promise<Task | undefined> {
@@ -487,7 +576,9 @@ export class ImportService {
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       this.#tasks.insert(task);
+      this.#tasks.markPendingImport(taskId);
       this.#sessionStore.insert(stored, launch.spec);
+      this.#sessionStore.markPendingImport(sessionId);
       this.#tasks.setPrimarySession(taskId, sessionId);
       const run =
         raw.view === "chat"

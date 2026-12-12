@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
@@ -34,6 +34,37 @@ const server = useServer({
 const agents = useFakeAgents();
 
 vi.setConfig({ testTimeout: 30_000 });
+
+function writeRichClaudeTranscript(configDir: string, cwd: string, id: string): void {
+  const directory = join(configDir, "projects", cwd.replaceAll(/[^A-Za-z0-9]/g, "-"));
+  mkdirSync(directory, { recursive: true });
+  const now = new Date().toISOString();
+  writeFileSync(
+    join(directory, `${id}.jsonl`),
+    [
+      {
+        type: "user",
+        uuid: randomUUID(),
+        sessionId: id,
+        parentUuid: null,
+        timestamp: now,
+        cwd,
+        message: { role: "user", content: "earlier question" },
+      },
+      {
+        type: "assistant",
+        uuid: randomUUID(),
+        sessionId: id,
+        parentUuid: null,
+        timestamp: now,
+        cwd,
+        message: { role: "assistant", content: [{ type: "text", text: "earlier answer" }] },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n") + "\n",
+  );
+}
 
 function claudeSession(id: string, cwd: string, title = "Restore sidebar drafts") {
   return {
@@ -220,11 +251,26 @@ test("Codex imports a rollout as a stopped terminal session without starting a P
   const { project, repo } = await addProject(server, "codex-import");
   const id = randomUUID();
   writeRollout(agents.codexHome, { id, cwd: repo });
+  const child = randomUUID();
+  writeRollout(agents.codexHome, {
+    id: child,
+    cwd: repo,
+    firstLine: JSON.stringify({
+      type: "session_meta",
+      payload: {
+        id: child,
+        cwd: repo,
+        timestamp: new Date().toISOString(),
+        originator: "codex_exec",
+      },
+    }),
+  });
   const api = await server.rpc();
   const listed = await api.sessions.importCandidates({
     projectId: project.id,
     source: { kind: "codex" },
   });
+  expect(listed.candidates.map((row) => row.agentSessionId)).not.toContain(child);
   const candidate = listed.candidates.find((row) => row.agentSessionId === id);
   expect(candidate).toMatchObject({ view: "terminal", workspacePath: repo });
   const imported = await api.tasks.importSession({
@@ -334,6 +380,20 @@ test("opencode imports a top-level stored session from the shared serve store", 
   });
   const history = await api.chat.history({ sessionId: imported.session.id });
   expect(history.items.length).toBeGreaterThan(0);
+  await rm(join(agents.openCodeState, `${id}.json`));
+  await server.restart();
+  const restarted = await server.rpc();
+  await expect(
+    restarted.chat.send({ sessionId: imported.session.id, text: "continue", mode: "prompt" }),
+  ).rejects.toMatchObject({ code: "NATIVE_SESSION_NOT_FOUND" });
+  expect((await restarted.chat.history({ sessionId: imported.session.id })).items.length).toBe(
+    history.items.length,
+  );
+  const journal = (await readFile(agents.openCodeLog, "utf8"))
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as { action?: string });
+  expect(journal.filter((entry) => entry.action === "session-create")).toEqual([]);
 });
 
 test("Antigravity lists and loads a signed-in ACP store and filters it by Git membership", async () => {
@@ -448,4 +508,128 @@ test("the same conversation under two profiles opens the original task", async (
     status: "existing",
     taskId: imported.task.id,
   });
+});
+
+async function writeProfiles(profiles: unknown) {
+  mkdirSync(server.configDir, { recursive: true });
+  await writeFile(join(server.configDir, "settings.json"), JSON.stringify({ profiles }));
+  const api = await server.rpc();
+  const updates = await api.config.watch();
+  try {
+    await within(
+      (async () => {
+        for await (const raw of updates) {
+          const state = ConfigState.parse(raw);
+          if (state.profiles.length === Object.keys(profiles as object).length) return state;
+        }
+        throw new Error("config never loaded");
+      })(),
+      "profiles",
+    );
+  } finally {
+    await updates.return?.();
+  }
+}
+
+test("a profile's differing CLAUDE_CONFIG_DIR is used for history replay", async () => {
+  const { project, repo } = await addProject(server, "profile-store");
+  const store = join(server.scratchDir, "work-claude");
+  vi.stubEnv("WORK_CLAUDE_DIR", store);
+  await writeProfiles({
+    work: {
+      name: "Work",
+      agent: "claude",
+      env: [{ targetName: "CLAUDE_CONFIG_DIR", fromEnv: "WORK_CLAUDE_DIR" }],
+    },
+  });
+  const id = randomUUID();
+  sdk.sessions = [claudeSession(id, repo, "Work profile")];
+  writeRichClaudeTranscript(store, repo, id);
+  const api = await server.rpc();
+  const listed = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "claude", profileId: "work" },
+  });
+  const imported = await api.tasks.importSession({
+    projectId: project.id,
+    source: { kind: "claude", profileId: "work" },
+    candidateKey: listed.candidates[0]!.candidateKey,
+  });
+  expect(imported.session.launch?.profile?.id).toBe("work");
+  const history = await api.chat.history({ sessionId: imported.session.id });
+  expect(history.items.length).toBeGreaterThan(0);
+});
+
+test("equal native ids in two stores produce independent tasks", async () => {
+  const { project, repo } = await addProject(server, "equal-ids");
+  const workStore = join(server.scratchDir, "store-work");
+  const personalStore = join(server.scratchDir, "store-personal");
+  vi.stubEnv("WORK_STORE", workStore);
+  vi.stubEnv("PERSONAL_STORE", personalStore);
+  await writeProfiles({
+    work: {
+      name: "Work",
+      agent: "claude",
+      env: [{ targetName: "CLAUDE_CONFIG_DIR", fromEnv: "WORK_STORE" }],
+    },
+    personal: {
+      name: "Personal",
+      agent: "claude",
+      env: [{ targetName: "CLAUDE_CONFIG_DIR", fromEnv: "PERSONAL_STORE" }],
+    },
+  });
+  const id = randomUUID();
+  sdk.sessions = [claudeSession(id, repo, "Same id")];
+  writeRichClaudeTranscript(workStore, repo, id);
+  writeRichClaudeTranscript(personalStore, repo, id);
+  const api = await server.rpc();
+  const work = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "claude", profileId: "work" },
+  });
+  const personal = await api.sessions.importCandidates({
+    projectId: project.id,
+    source: { kind: "claude", profileId: "personal" },
+  });
+  const first = await api.tasks.importSession({
+    projectId: project.id,
+    source: { kind: "claude", profileId: "work" },
+    candidateKey: work.candidates[0]!.candidateKey,
+  });
+  const second = await api.tasks.importSession({
+    projectId: project.id,
+    source: { kind: "claude", profileId: "personal" },
+    candidateKey: personal.candidates[0]!.candidateKey,
+  });
+  expect(first.status).toBe("created");
+  expect(second.status).toBe("created");
+  expect(second.task.id).not.toBe(first.task.id);
+  expect(first.session.agentSessionId).toBe(id);
+  expect(second.session.agentSessionId).toBe(id);
+});
+
+test("a disabled agent source is refused as unsupported", async () => {
+  const { project } = await addProject(server, "disabled-source");
+  mkdirSync(server.configDir, { recursive: true });
+  await writeFile(
+    join(server.configDir, "settings.json"),
+    JSON.stringify({ agents: { claude: { enabled: false } } }),
+  );
+  let api = await server.rpc();
+  const updates = await api.config.watch();
+  await within(
+    (async () => {
+      for await (const raw of updates) {
+        const state = ConfigState.parse(raw);
+        if (!state.config.agents.claude.enabled.value) return state;
+      }
+      throw new Error("config never loaded");
+    })(),
+    "disabled claude",
+  );
+  await updates.return?.();
+  api = await server.rpc();
+  await expect(
+    api.sessions.importCandidates({ projectId: project.id, source: { kind: "claude" } }),
+  ).rejects.toMatchObject({ code: "IMPORT_UNSUPPORTED" });
 });

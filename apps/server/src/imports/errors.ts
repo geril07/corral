@@ -10,6 +10,14 @@ export class ImportUnsupportedError extends Error {
 
 export class ImportCandidateStaleError extends Error {}
 
+export class ImportSourceReadError extends Error {
+  readonly kind: AgentKind;
+  constructor(kind: AgentKind, message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
 export class ImportSessionUnresumableError extends Error {
   readonly kind: AgentKind;
   constructor(kind: AgentKind, message: string) {

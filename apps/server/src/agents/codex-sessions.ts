@@ -82,9 +82,19 @@ function numericDirectories(path: string): string[] {
     return readdirSync(path, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && /^\d+$/.test(entry.name))
       .map((entry) => entry.name);
-  } catch {
-    return [];
+  } catch (error) {
+    if (missing(error)) return [];
+    throw error;
   }
+}
+
+function missing(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
 }
 
 export interface RolloutHead {
@@ -152,8 +162,9 @@ export async function listCodexSessions(
         return readdirSync(directory)
           .filter((name) => name.startsWith("rollout-") && name.endsWith(".jsonl"))
           .map((name) => join(directory, name));
-      } catch {
-        return [];
+      } catch (error) {
+        if (missing(error)) return [];
+        throw error;
       }
     })
     .slice(0, max + 1);

@@ -26,7 +26,7 @@ import {
   switchChatProvider,
 } from "./chat-switch-coordinator.ts";
 import { newStatusToken } from "../status/status-token.ts";
-import { SessionNotFoundError } from "./errors.ts";
+import { AgentDisabledError, SessionNotFoundError } from "./errors.ts";
 import {
   relaunchSession,
   reloadChat,
@@ -215,6 +215,8 @@ export class SessionService {
       throw new Error("an ACP import names its entry, not a profile");
     if (input.kind !== "acp" && input.acpAgentId !== undefined)
       throw new Error("only an ACP import names an acpAgentId");
+    if (input.kind !== "acp" && !this.#runtime.agentEnabled(input.kind))
+      throw new AgentDisabledError(input.kind);
     const profile =
       input.profileId === undefined ? undefined : this.#runtime.profile(input.profileId);
     if (profile !== undefined && profile.agent !== input.kind)
@@ -290,6 +292,42 @@ export class SessionService {
   /** Marks which terminal sessions must resume strictly; set by the import service. */
   setImportedSessionSource(source: ((sessionId: string) => boolean) | undefined): void {
     this.#runtime.importedSession = source;
+  }
+
+  /** A session's effective native launch facts, for revalidating an imported binding. */
+  importSourceFacts(sessionId: string):
+    | {
+        kind: Exclude<SessionKind, "shell">;
+        acpAgentId: string | null;
+        command: string;
+        args: string[];
+        env: Record<string, string>;
+        profileId: string | null;
+      }
+    | undefined {
+    const stored = this.#runtime.store.get(sessionId);
+    if (stored === undefined || stored.kind === "shell") return undefined;
+    const spec = this.#runtime.launchSpec(stored);
+    if (spec === null) return undefined;
+    const { env } = this.#runtime.launchEnv(stored);
+    return {
+      kind: stored.kind,
+      acpAgentId: stored.acpAgentId ?? null,
+      command: spec.command,
+      args: spec.args,
+      env,
+      profileId: stored.launch?.profile?.id ?? null,
+    };
+  }
+
+  /** Whether the session's active chat run is the imported run. */
+  activeRunImported(id: string): boolean {
+    return this.#runtime.chat.runs.active(id)?.imported === true;
+  }
+
+  /** A source guard throws before a stopped imported session is resumed. */
+  setImportedSourceGuard(guard: ((sessionId: string) => Promise<void>) | undefined): void {
+    this.#runtime.importedSourceGuard = guard;
   }
 
   #runtimeSubject(stored: ReturnType<SessionRuntime["stored"]>): ChatSubject {

@@ -104,12 +104,6 @@ export class ImportBindingStore {
       );
   }
 
-  setRun(sessionId: string, runId: string): void {
-    this.#db
-      .prepare("UPDATE import_bindings SET run_id = ? WHERE session_id = ?")
-      .run(runId, sessionId);
-  }
-
   /** A removed session or task cascades its row; this is the explicit release for a failed import. */
   deleteBySession(sessionId: string): void {
     this.#db.prepare("DELETE FROM import_bindings WHERE session_id = ?").run(sessionId);
