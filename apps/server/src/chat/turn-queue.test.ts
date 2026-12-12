@@ -354,6 +354,131 @@ test("a switch row a failed cutover could not start is restorable with its paylo
   expect(driver.timeline.state.queue).toContainEqual({ ...entry, status: "undelivered" });
 });
 
+test("a restored provider cutover keeps the row instead of handing it to transfer", async () => {
+  const { choices, queue, makeDriver } = createHarness();
+  const driver = makeDriver();
+  queue.attach(driver, launchRequest(), driver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  driver.timeline.setState({
+    turn: "working",
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+  queue.setProviderSwitchHandler((_sessionId, entry) => {
+    queue.transferQueued("s1", entry.id);
+    queue.restoreQueuedSwitch("s1", entry);
+    return { outcome: "restored" };
+  });
+  const id = queue.enqueueSwitch("s1", driver, "restore me", {
+    kind: "claude",
+    profileId: null,
+    profileRevision: null,
+    model: null,
+    level: null,
+  });
+  driver.timeline.setState({ turn: "settled" });
+  await expect
+    .poll(() => choices.queue("s1").map((entry) => [entry.id, entry.status]))
+    .toEqual([[id, "undelivered"]]);
+});
+
+test("a restored provider cutover with a detached control leaves the durable row", async () => {
+  const { choices, queue, makeDriver } = createHarness();
+  const driver = makeDriver();
+  queue.attach(driver, launchRequest(), driver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  driver.timeline.setState({
+    turn: "working",
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+  queue.setProviderSwitchHandler((_sessionId, entry) => {
+    queue.transferQueued("s1", entry.id);
+    queue.detach("s1", driver, { preserveQueue: true });
+    queue.restoreQueuedSwitch("s1", entry);
+    return { outcome: "restored" };
+  });
+  const id = queue.enqueueSwitch("s1", driver, "detached restore", {
+    kind: "claude",
+    profileId: null,
+    profileRevision: null,
+    model: null,
+    level: null,
+  });
+  driver.timeline.setState({ turn: "settled" });
+  await expect
+    .poll(() => choices.queue("s1").map((entry) => [entry.id, entry.status]))
+    .toEqual([[id, "undelivered"]]);
+});
+
+test("a refused switch and its halted later row have no stranded state after recovery", async () => {
+  const { choices, queue, makeDriver } = createHarness();
+  const driver = makeDriver();
+  queue.attach(driver, launchRequest(), driver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  driver.timeline.setState({
+    turn: "working",
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+  let outcome: "refused" | "transferred" = "refused";
+  queue.setProviderSwitchHandler(() => ({ outcome }));
+  const switchId = queue.enqueueSwitch("s1", driver, "switch", {
+    kind: "claude",
+    profileId: null,
+    profileRevision: null,
+    model: null,
+    level: null,
+  });
+  const laterId = queue.enqueue("s1", driver, "later new-provider row");
+  driver.timeline.setState({ turn: "settled" });
+  await expect
+    .poll(() => choices.queue("s1").map((entry) => entry.status))
+    .toEqual(["undelivered", "undelivered"]);
+
+  // The halted ordinary row is cancellable, returning its text instead of staying stranded.
+  expect(queue.cancelQueued("s1", driver, laterId)).toEqual({ text: "later new-provider row" });
+  expect(choices.queue("s1").map((entry) => entry.id)).toEqual([switchId]);
+
+  outcome = "transferred";
+  queue.retryQueuedSwitch("s1", driver, switchId);
+  await expect.poll(() => choices.queue("s1")).toEqual([]);
+});
+
+test("a successful switch retry removes the stale not-sent transcript item", async () => {
+  const { queue, makeDriver } = createHarness();
+  const driver = makeDriver();
+  queue.attach(driver, launchRequest(), driver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  driver.timeline.setState({
+    turn: "working",
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+  queue.setProviderSwitchHandler(() => ({ outcome: "transferred" }));
+  const id = queue.enqueueSwitch("s1", driver, "retry and clear", {
+    kind: "claude",
+    profileId: null,
+    profileRevision: null,
+    model: null,
+    level: null,
+  });
+  driver.timeline.put({
+    kind: "error",
+    id: `chat:queue:${id}`,
+    text: "This queued message was not sent: retry and clear",
+  });
+  driver.timeline.setState({ turn: "settled" });
+  await expect.poll(() => queue.hasLiveControl("s1", driver)).toBe(true);
+  await expect
+    .poll(() => driver.timeline.snapshot().items.map((entry) => entry.item.id))
+    .toEqual([]);
+});
+
 test("detaching with an in-flight attempt marks it uncertain until resumed idle recovery clears it", async () => {
   const { choices, queue, makeDriver } = createHarness();
   const receipt = deferred<Error | null>();

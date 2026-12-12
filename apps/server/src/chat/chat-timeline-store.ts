@@ -128,6 +128,8 @@ export interface ChatTimelineStore {
    * append-only: the rows stay for an audit but leave `chat.history`, the history tool and FTS.
    */
   retireAfter(scopeId: number, keepUpToSeq: number): number;
+  /** Retires one active row by item id; returns whether it moved. */
+  retireItem(scopeId: number, itemId: string): boolean;
   /** Starts a new scope generation after a rewind and returns it. */
   rotateEpoch(scopeId: number): string;
   deleteSessionAttachments(sessionId: string): void;
@@ -607,6 +609,32 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
     }
   }
 
+  retireItem(scopeId: number, itemId: string): boolean {
+    const row = this.#selectRetirementSeq.get(scopeId);
+    if (row === undefined) return false;
+    const retirementSeq = Number(row["next_seq"]);
+    const now = this.#now();
+    this.#db.exec("BEGIN");
+    try {
+      const result = this.#db
+        .prepare(
+          `UPDATE chat_items SET retired_by = ?, updated_at = ?
+            WHERE scope_id = ? AND item_id = ? AND retired_by IS NULL`,
+        )
+        .run(retirementSeq, now, scopeId, itemId);
+      if (Number(result.changes) === 0) {
+        this.#db.exec("ROLLBACK");
+        return false;
+      }
+      this.#bumpScopeSeq.run(retirementSeq + 1, now, scopeId);
+      this.#db.exec("COMMIT");
+      return true;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   rotateEpoch(scopeId: number): string {
     const epoch = randomUUID();
     this.#rotateEpoch.run(epoch, this.#now(), scopeId);
@@ -911,6 +939,26 @@ export class MemoryChatTimelineStore implements ChatTimelineStore {
       updatedAt: this.#now(),
     };
     return retired;
+  }
+
+  retireItem(scopeId: number, itemId: string): boolean {
+    const scope = this.#scopes.get(scopeId);
+    if (scope === undefined) return false;
+    const index = scope.items.findIndex(
+      (entry) => entry.item.id === itemId && entry.retiredBy === null,
+    );
+    if (index < 0) return false;
+    const retirementSeq = scope.record.nextSeq;
+    scope.items = scope.items.with(index, {
+      ...scope.items[index]!,
+      retiredBy: retirementSeq,
+    });
+    scope.record = {
+      ...scope.record,
+      nextSeq: retirementSeq + 1,
+      updatedAt: this.#now(),
+    };
+    return true;
   }
 
   rotateEpoch(scopeId: number): string {

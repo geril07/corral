@@ -536,6 +536,11 @@ export const ChatEvent = z.discriminatedUnion("type", [
     text: z.string(),
   }),
   z.object({
+    type: z.literal("remove"),
+    /** The item retired from the transcript; a client removes it if it holds it. */
+    itemId: ChatItemId,
+  }),
+  z.object({
     type: z.literal("state"),
     /** Replaces the whole session state; it is small and never partial. */
     state: ChatSessionState,

@@ -206,6 +206,11 @@ function applyChatEvent(
         items: current.items.with(index, { ...item, text: item.text + event.text }),
       };
     }
+    case "remove":
+      return {
+        state: current.state,
+        items: current.items.filter((item) => item.id !== event.itemId),
+      };
     case "state":
       return { state: event.state, items: current.items };
     case "subagent": {

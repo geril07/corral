@@ -1088,7 +1088,10 @@ test("queue rows name their delivery state and only an addressable queued row ca
   }
   const buttons = page.getByRole("button", { name: "Cancel this queued message" });
   await expect.element(buttons.first()).toBeEnabled();
+  // A definitely unsent ordinary row is recoverable: cancel returns its text instead of stranding it.
+  await expect.element(buttons.nth(3)).toBeEnabled();
   for (let index = 1; index < statuses.length; index++) {
+    if (index === 3) continue;
     // oxlint-disable-next-line no-await-in-loop -- check every non-cancellable status
     await expect.element(buttons.nth(index)).toHaveAttribute("aria-disabled", "true");
   }

@@ -535,6 +535,22 @@ test("searches active user, assistant and tool rows and excludes retired rows an
   db.close();
 });
 
+test("retireItem removes one named row and leaves its neighbours active", () => {
+  const db = openDatabase(dataDir);
+  seedSession(db, "sess-retire-one");
+  const store = new SqliteChatTimelineStore(db, dataDir);
+  const scope = store.getOrCreateRootScope("sess-retire-one");
+  store.putItem(scope.id, { kind: "user-message", id: "keep", text: "keep this" });
+  store.putItem(scope.id, { kind: "error", id: "retire", text: "stale refusal" });
+
+  expect(store.retireItem(scope.id, "retire")).toBe(true);
+  expect(store.retireItem(scope.id, "retire")).toBe(false);
+  expect(store.readActiveItems("sess-retire-one").items.map((entry) => entry.item.id)).toEqual([
+    "keep",
+  ]);
+  db.close();
+});
+
 test("a query with punctuation or FTS syntax searches literally instead of throwing", () => {
   const db = openDatabase(dataDir);
   seedSession(db, "sess-parse");

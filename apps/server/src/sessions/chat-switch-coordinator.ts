@@ -115,20 +115,18 @@ export async function executeQueuedProviderSwitch(
   // Preflight passed, so the cutover now owns the row. Remove it before the old frontend stops:
   // the replacement frontend must not read the same switch row and run it a second time.
   runtime.chat.transferQueued(sessionId, entry.id);
+  const previousRunId = runtime.chat.runs.latest(sessionId)?.id;
   try {
     await performProviderCutover(runtime, stored, preflight, entry.text, entry.attachmentIds);
     return { outcome: "transferred" };
   } catch {
-    // A failure after the row left the queue is only owned once the failed-run record carries the
-    // same payload. A throw before that (stop/create/update) restores the row instead of losing it.
+    // Only a *new* failed run can own this attempt. An identical older failure is not evidence,
+    // and a throw before the new run exists must restore the row instead of losing it.
     const latest = runtime.chat.runs.latest(sessionId);
-    const owned =
-      latest?.status === "failed" &&
-      latest.handoffMeta?.pendingText === entry.text &&
-      JSON.stringify(latest.handoffMeta?.pendingAttachmentIds ?? []) ===
-        JSON.stringify(entry.attachmentIds ?? []);
-    if (!owned) runtime.chat.restoreQueuedSwitch(sessionId, entry);
-    return { outcome: "transferred" };
+    const owned = latest !== undefined && latest.id !== previousRunId && latest.status === "failed";
+    if (owned) return { outcome: "transferred" };
+    runtime.chat.restoreQueuedSwitch(sessionId, entry);
+    return { outcome: "restored" };
   }
 }
 /** Retries the most recent failed provider-switch cutover without duplicating the handoff block. */
