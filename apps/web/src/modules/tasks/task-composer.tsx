@@ -518,6 +518,9 @@ export function TaskComposer({
           selection={agent}
           thinkingEnabled={view === "chat"}
           focus={pickingReasoning ? "thinking" : "search"}
+          excludedKinds={agentAvailability
+            .filter((availability) => !availability.chatDriver)
+            .map((availability) => availability.kind)}
           defaultSelection={defaultLaunch(settings, profiles, config.agents)}
           onChange={(next) => onDraftChange({ ...draft, agent: next })}
           onCommit={(target) => {
@@ -532,21 +535,13 @@ export function TaskComposer({
               undefined
           }
           footer={
-            support === "supported" ? undefined : (
+            chatUnknown ? (
               <ChatSupportNotice
                 support={support}
                 failed={capabilitiesFailed}
                 onRetry={onRetryCapabilities}
-                action={
-                  chatUnknown
-                    ? {
-                        label: "Use Terminal",
-                        onClick: () => onDraftChange({ ...draft, surface: "terminal" }),
-                      }
-                    : undefined
-                }
               />
-            )
+            ) : undefined
           }
         />
       )}

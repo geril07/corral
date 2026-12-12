@@ -624,13 +624,9 @@ test("the chat model and reasoning controls apply what the driver reports, from 
         level: "high",
       }),
     );
-    // Choosing a level keeps the picker open on the chosen level.
-    await expect.element(levelDialog).toBeVisible();
-    await expect
-      .element(levelDialog.getByRole("button", { name: "high", exact: true }))
-      .toHaveFocus();
-    await userEvent.keyboard("{Escape}");
+    // Choosing the current model's level commits that exact option and closes on success.
     await expect.element(levelDialog).not.toBeInTheDocument();
+    await expect.element(page.getByRole("textbox", { name: "Message" })).toHaveFocus();
 
     // `prefix shift+m` reaches the same reasoning action from the keyboard.
     await prefixShifted("m");
