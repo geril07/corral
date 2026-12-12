@@ -48,7 +48,7 @@ function serviceWith(sessions: Partial<TaskSessions> = {}) {
     projects,
     sessions: {
       hasRunningIn: () => false,
-      blockedIn: () => false,
+      snoozeBlockerIn: () => null,
       removeAllIn: () => Promise.resolve(),
       closeTerminalsIn: () => Promise.resolve(),
       startPrimary: () => {
@@ -107,14 +107,21 @@ test("a wake time that is not in the future is refused and writes nothing", asyn
   db.close();
 });
 
-test("a task whose agent waits on the user is refused, and a working one is not", async () => {
-  let blocked = true;
-  const { tasks, store, db } = serviceWith({ blockedIn: () => blocked });
+test("a permission or sign-in wait is refused, while a question can be deferred", async () => {
+  let blocker: "permission" | "auth" | null = "permission";
+  const { tasks, store, db } = serviceWith({ snoozeBlockerIn: () => blocker });
 
   await expect(tasks.snooze("t", Date.now() + HOUR)).rejects.toBeInstanceOf(TaskNeedsUserError);
   expect(store.get("t")).toEqual(storedTask("t"));
 
-  blocked = false;
+  blocker = "auth";
+  await expect(tasks.snooze("t", Date.now() + HOUR)).rejects.toMatchObject({
+    blocker: "auth",
+  });
+
+  // The boundary reports a question as no blocker here: the server allows the snooze and the
+  // client's wake rule decides whether that question is the one being deferred.
+  blocker = null;
   expect((await tasks.snooze("t", Date.now() + HOUR)).snoozedUntil).toBeGreaterThan(0);
   db.close();
 });

@@ -101,12 +101,25 @@ describe("the wake rule", () => {
     ).toBe(true);
   });
 
-  test("an agent waiting on the user wakes the task at any age and cannot be snoozed", () => {
-    const waiting = [session("s", { status: { ...status("blocked", 0), kind: "permission" } })];
+  test("a permission or sign-in wait wakes the task and cannot be snoozed", () => {
+    const permission = [session("s", { status: { ...status("blocked", 0), kind: "permission" } })];
+    const auth = [session("s", { status: { ...status("blocked", 0), kind: "auth" } })];
     const at = NOW.getTime();
-    expect(isTaskSnoozed(task({ snoozedAt: at }), waiting, at + HOUR)).toBe(false);
-    expect(canSnoozeTask(waiting)).toBe(false);
+    expect(isTaskSnoozed(task({ snoozedAt: at }), permission, at + HOUR)).toBe(false);
+    expect(canSnoozeTask(permission)).toBe(false);
+    expect(canSnoozeTask(auth)).toBe(false);
     expect(canSnoozeTask([session("s", { status: status("working", at) })])).toBe(true);
+  });
+
+  test("an existing question is deferred, while a newer one wakes the task", () => {
+    const at = NOW.getTime();
+    const existing = [session("s", { status: { ...status("blocked", at - 1), kind: "question" } })];
+    const newer = [session("s", { status: { ...status("blocked", at + 1), kind: "question" } })];
+
+    expect(canSnoozeTask(existing)).toBe(true);
+    expect(isTaskSnoozed(task({ snoozedAt: at }), existing, at + HOUR / 2)).toBe(true);
+    expect(isTaskSnoozed(task({ snoozedAt: at }), newer, at + HOUR / 2)).toBe(false);
+    expect(snoozeWokeAt(task({ snoozedAt: at }), newer, at + 10)).toBe(at + 1);
   });
 
   test("the next wake is the soonest future one, and nothing when every snooze has passed", () => {

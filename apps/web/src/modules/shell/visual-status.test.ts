@@ -350,20 +350,32 @@ describe("the snoozed shelf", () => {
     expect(buildTaskRows([PROJECT], [waiting], [], NOW)[0]?.woke).toBeUndefined();
   });
 
-  test("the menu may offer a snooze unless the agent is waiting on the user", () => {
-    const cancelled = buildSnoozedRows(
-      [PROJECT],
-      [task("t", { snoozedUntil: NOW + HOUR, snoozedAt: NOW })],
-      [session("s", { taskId: "t", status: { ...status("blocked", NOW), kind: "question" } })],
-      NOW,
-    );
-    expect(cancelled).toEqual([]);
+  test("a permission or sign-in wait refuses the menu, while a question can be deferred", () => {
+    const permission = [
+      session("s", { taskId: "t", status: { ...status("blocked", NOW), kind: "permission" } }),
+    ];
+    expect(
+      buildSnoozedRows(
+        [PROJECT],
+        [task("t", { snoozedUntil: NOW + HOUR, snoozedAt: NOW })],
+        permission,
+        NOW,
+      ),
+    ).toEqual([]);
     const [waiting] = buildTaskRows(
       [PROJECT],
       [task("t", { snoozedUntil: NOW + HOUR, snoozedAt: NOW })],
-      [session("s", { taskId: "t", status: { ...status("blocked", NOW), kind: "question" } })],
+      permission,
       NOW,
     );
     expect(waiting?.canSnooze).toBe(false);
+
+    const [deferred] = buildSnoozedRows(
+      [PROJECT],
+      [task("t", { snoozedUntil: NOW + HOUR, snoozedAt: NOW })],
+      [session("s", { taskId: "t", status: { ...status("blocked", NOW - 1), kind: "question" } })],
+      NOW,
+    );
+    expect(deferred?.canSnooze).toBe(true);
   });
 });

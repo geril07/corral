@@ -243,7 +243,7 @@ test("a session revoked while its worktree is being created leaves no branch or 
     });
     const sessions: TaskSessions = {
       hasRunningIn: () => false,
-      blockedIn: () => false,
+      snoozeBlockerIn: () => null,
       removeAllIn: () => Promise.resolve(),
       closeTerminalsIn: () => Promise.resolve(),
       startPrimary: () => {
