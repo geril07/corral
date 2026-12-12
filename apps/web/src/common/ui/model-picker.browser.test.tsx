@@ -920,3 +920,36 @@ test("favorites from two providers head their own runs without sharing a row key
     errors.mockRestore();
   }
 });
+
+test("the bottom status strip spans the model column at compact width and larger text", async () => {
+  const original = { width: window.innerWidth, height: window.innerHeight };
+  const fontSize = document.documentElement.style.fontSize;
+  try {
+    await page.viewport(1024, 640);
+    document.documentElement.style.fontSize = "125%";
+    await render(
+      <ModelPicker
+        title="Models"
+        instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+        instance="pi"
+        onInstance={() => {}}
+        models={[{ key: "a", name: "Alpha", provider: "stub", current: true }]}
+        onModel={() => {}}
+        modelStatus="Could not load the rest of the catalog."
+        onRetryStatus={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    await settledGeometry();
+    const region = document.querySelector<HTMLElement>(".model-picker-models")!;
+    const status = document.querySelector<HTMLElement>(".model-picker-list-status[data-error]")!;
+    expect(status).not.toBeNull();
+    const regionBox = region.getBoundingClientRect();
+    const statusBox = status.getBoundingClientRect();
+    expect(Math.abs(statusBox.left - regionBox.left)).toBeLessThan(1.5);
+    expect(Math.abs(statusBox.right - regionBox.right)).toBeLessThan(1.5);
+  } finally {
+    document.documentElement.style.fontSize = fontSize;
+    await page.viewport(original.width, original.height);
+  }
+});
