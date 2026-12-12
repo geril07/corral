@@ -19,13 +19,17 @@ type DeviceDialog =
 
 function useDevices(active: boolean) {
   const { api } = useCorralClient().connection;
+  // oRPC answers every property read with a new proxy, so `api.devices` differs on each render.
+  // Capture it once: a callback memoized on that read (the pairing dialog's code request) would
+  // otherwise change identity every render and re-run its effect in a loop.
+  const devices = useRef(api.devices).current;
   const query = useRpcQuery(
     async (signal) => {
       const info = await api.server.info(undefined, { signal });
       if (!info.features.includes(PAIRING_FEATURE)) {
         return { info, devices: [] };
       }
-      const list = await api.devices.list(undefined, { signal });
+      const list = await devices.list(undefined, { signal });
       return { info, devices: list.devices };
     },
     "devices",
@@ -37,7 +41,7 @@ function useDevices(active: boolean) {
   const accessSupported = Boolean(
     features?.includes(PAIRING_FEATURE) && features.includes(ACCESS_FEATURE),
   );
-  const accessQuery = useRpcQuery((signal) => api.devices.access(undefined, { signal }), "access", {
+  const accessQuery = useRpcQuery((signal) => devices.access(undefined, { signal }), "access", {
     enabled: query.status === "ready" && accessSupported,
   });
   const { setSnapshot } = accessQuery;
@@ -52,14 +56,14 @@ function useDevices(active: boolean) {
   const loadPairingCode = useCallback(async () => {
     const version = ++accessVersion.current;
     const [nextAccess, code] = await Promise.all([
-      accessSupported ? api.devices.access() : Promise.resolve(undefined),
-      api.devices.createPairingCode(),
+      accessSupported ? devices.access() : Promise.resolve(undefined),
+      devices.createPairingCode(),
     ]);
     if (nextAccess !== undefined && accessVersion.current === version) {
       updateAccess(nextAccess);
     }
     return code;
-  }, [api, accessSupported, updateAccess]);
+  }, [devices, accessSupported, updateAccess]);
   const onRename = (updated: PairedDeviceInfo) => {
     const current = query.data;
     if (current)

@@ -1,5 +1,5 @@
 import type { PairingCodeInfo, ServerEndpointInfo } from "@corral/protocol/rpc";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAttempt } from "../../common/hooks/use-attempt.ts";
 import { useNow } from "../../common/hooks/use-now.ts";
 import { copyText } from "../../common/lib/clipboard.ts";
@@ -58,13 +58,20 @@ export function PairingDialog({
   );
   const { run, pending, message: error } = useAttempt();
   const closed = useRef(false);
+  // The mount effect must mint one code, not one per loader identity. Any caller whose api reads
+  // return fresh proxies (oRPC does) can hand over a new loader on every render, and a request
+  // keyed on it would loop: request, render, request. A retry uses the latest loader.
+  const loadLatest = useRef(loadPairingCode);
+  useLayoutEffect(() => {
+    loadLatest.current = loadPairingCode;
+  });
   const request = useCallback(() => {
     void run(async () => {
       setPairing(undefined);
-      const code = await loadPairingCode();
+      const code = await loadLatest.current();
       if (!closed.current) setPairing(code);
     });
-  }, [run, loadPairingCode]);
+  }, [run]);
   useEffect(() => {
     closed.current = false;
     request();
