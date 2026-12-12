@@ -26,6 +26,7 @@ import {
   Hint,
   Input,
   TaskDialog,
+  useTruncatedText,
 } from "../../common/ui/index.ts";
 import {
   defaultLaunch,
@@ -58,6 +59,18 @@ function ageLabel(at: number | null): string {
   if (hours < 48) return `${hours} h`;
   const days = Math.round(hours / 24);
   return `${days} d`;
+}
+
+/** The row's title in one line; a tooltip repeats it only when the row had to cut it. */
+function CandidateTitle({ title }: { title: string }) {
+  const { observe, clipped } = useTruncatedText(title);
+  return (
+    <Hint content={clipped ? title : undefined}>
+      <span ref={observe} className="block truncate text-sm">
+        {title}
+      </span>
+    </Hint>
+  );
 }
 
 function availabilityLabel(candidate: ImportCandidate): string {
@@ -426,41 +439,31 @@ export function ImportSessionDialog({
 
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="border-b px-4 py-3">
-              <div className="text-sm font-medium">
-                {source === undefined
-                  ? "No source"
-                  : `${agentLabel(source.kind)}${source.profile ? ` · ${source.profile.name}` : source.acpAgent ? ` · ${source.acpAgent.label}` : ""}`}
-                {source?.kind === "codex" && (
-                  <span className="ml-2 text-xs font-normal text-muted-foreground">Terminal</span>
-                )}
-              </div>
-              <div className="mt-2">
-                <Input
-                  ref={search}
-                  type="search"
-                  aria-label="Search conversations"
-                  placeholder="Search title, branch, path or session ID"
-                  value={query}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => setQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "ArrowDown") {
-                      event.preventDefault();
-                      move(1);
-                    } else if (event.key === "ArrowUp") {
-                      event.preventDefault();
-                      move(-1);
-                    } else if (event.key === "Enter") {
-                      event.preventDefault();
-                      startImportOrOpen();
-                    } else if (event.key === "ArrowLeft") {
-                      event.preventDefault();
-                      rail.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
-                    }
-                  }}
-                />
-              </div>
+              <Input
+                ref={search}
+                type="search"
+                aria-label="Search conversations"
+                placeholder="Search title, branch, path or session ID"
+                value={query}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    move(1);
+                  } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    move(-1);
+                  } else if (event.key === "Enter") {
+                    event.preventDefault();
+                    startImportOrOpen();
+                  } else if (event.key === "ArrowLeft") {
+                    event.preventDefault();
+                    rail.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+                  }
+                }}
+              />
             </div>
 
             <div
@@ -503,7 +506,6 @@ export function ImportSessionDialog({
                     aria-disabled={!actionable || undefined}
                     aria-label={`${candidate.title}, ${action}`}
                     data-import-row=""
-                    title={`${candidate.title}\n${candidate.launchCwd}\n${candidate.agentSessionId}`}
                     onMouseEnter={() => setHighlight(index)}
                     onFocus={() => setHighlight(index)}
                     onKeyDown={(event) => {
@@ -524,7 +526,7 @@ export function ImportSessionDialog({
                     onClick={() => choose(candidate)}
                   >
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm">{candidate.title}</span>
+                      <CandidateTitle title={candidate.title} />
                       <span className="block truncate text-xs text-muted-foreground">
                         {candidate.workspacePath === project?.path ? "main checkout" : "worktree"}
                         {" · "}

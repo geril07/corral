@@ -232,7 +232,7 @@ test("importing shows progress on the row and a second click does not submit twi
   expect(onClose).toHaveBeenCalledOnce();
 });
 
-test("a Codex source is marked Terminal before selection", async () => {
+test("a Codex row says the conversation opens in a terminal", async () => {
   const { client } = stub(async () => ({
     candidates: [candidate("codex-1", "Codex terminal", { view: "terminal" })],
     nextCursor: null,
@@ -240,7 +240,6 @@ test("a Codex source is marked Terminal before selection", async () => {
   }));
   await render(<ImportSessionDialog {...props(client)} />);
   await dialog().getByRole("radio", { name: "Codex · codex" }).click();
-  await expect.element(dialog().getByText("Terminal", { exact: true })).toBeVisible();
   await expect.element(option(/Codex terminal/)).toMatchTextContent(/Terminal/);
 });
 
