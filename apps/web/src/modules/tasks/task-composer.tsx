@@ -1,14 +1,10 @@
 import {
-  taskSettingsFor,
   type AgentAvailability,
   type AgentKind,
-  type ClientConfig,
-  type ConfigProblem,
   type LaunchProfile,
-  type ResolvedTaskSettings,
 } from "@corral/protocol/config";
 import type { ChatAttachmentRef } from "@corral/protocol/chat";
-import type { CreateTaskInput, Project, ProjectBaseRefs } from "@corral/protocol/rpc";
+import type { CreateTaskInput } from "@corral/protocol/rpc";
 import { useEffect, useRef, useState } from "react";
 import { useEnterGuard } from "../../common/hooks/use-enter-guard.ts";
 import {
@@ -41,34 +37,19 @@ import {
   launchProblem,
   type LaunchSelection,
 } from "../sessions/index.ts";
-import { defaultWorkspace } from "./new-task-defaults.ts";
-import { configuredDefaultProblem, configuredProfileProblem } from "./configured-problem.ts";
-import { BranchControl, useProjectBaseRefs } from "./project-base-refs.tsx";
+import { NEW_WORKTREE } from "./new-task-defaults.ts";
+import { BranchControl } from "./project-base-refs.tsx";
+import { useTaskComposerContext, type ComposerContextProps } from "./use-task-composer-context.ts";
 import type { TaskComposerDraft } from "./task-composer-draft.ts";
 
-/** The two ways a project draft can run: the checkout it starts on, or a fresh worktree. */
-const COMPOSER_WORKSPACES: readonly {
-  key: string;
-  label: string;
-}[] = [
-  { key: "main-tree", label: "Current checkout" },
-  { key: "new-worktree", label: "New worktree" },
-];
-
-const WORKTREE = "new-worktree";
-
-export interface TaskComposerProps {
+export interface TaskComposerProps extends ComposerContextProps {
   /** The client-only draft id; staged uploads use it as their token. */
   draftId: string;
   /** Whether the server advertises `tasks.attachments.v1`. */
   attachmentsSupported: boolean;
   /** Uploads one file before a session exists; the ref is what create names. */
   uploadAttachment: (draftId: string, file: File) => Promise<ChatAttachmentRef>;
-  projects: readonly Project[];
   projectRecency: ReadonlyMap<string | null, number>;
-  config: ClientConfig;
-  /** The config file's own problems; a refused profile cannot reach resolved settings. */
-  configProblems: readonly ConfigProblem[];
   profiles: readonly LaunchProfile[];
   chatDrivers: readonly AgentKind[];
   capabilitiesReady: boolean;
@@ -77,17 +58,11 @@ export interface TaskComposerProps {
   onRetryCapabilities: () => void;
   /** What the host says each agent can be; support stays unknown without an entry. */
   agentAvailability: readonly AgentAvailability[];
-  draft: TaskComposerDraft;
   onDraftChange: (draft: TaskComposerDraft) => void;
   onCreate: (input: CreateTaskInput) => void;
   onCancel: () => void;
   /** Pins a project from the picker the project name opens. */
   onSetPinned: (id: string, pinned: boolean) => Promise<void>;
-  /** Base refs a new worktree can start from and the main tree's checkout, re-read per project. */
-  loadBaseRefs: (projectId: string, signal: AbortSignal) => Promise<ProjectBaseRefs>;
-  /** Increments whenever the shell wants the prompt to take the keyboard. */
-  focusRequest: number;
-  onModalChange: (open: boolean) => void;
   creating: boolean;
   failure: string | undefined;
 }
@@ -98,31 +73,28 @@ export interface TaskComposerProps {
  * the workspace and its branch. It creates nothing until Send, so a draft costs no agent turn.
  * Attachments are not in the server contract yet.
  */
-export function TaskComposer({
-  draftId,
-  attachmentsSupported,
-  uploadAttachment,
-  projects,
-  projectRecency,
-  config,
-  configProblems,
-  profiles,
-  chatDrivers,
-  capabilitiesReady,
-  capabilitiesFailed,
-  onRetryCapabilities,
-  agentAvailability,
-  draft,
-  onDraftChange,
-  onCreate,
-  onCancel,
-  onSetPinned,
-  loadBaseRefs,
-  focusRequest,
-  onModalChange,
-  creating,
-  failure,
-}: TaskComposerProps) {
+export function TaskComposer(props: TaskComposerProps) {
+  const {
+    draftId,
+    attachmentsSupported,
+    uploadAttachment,
+    projects,
+    projectRecency,
+    config,
+    profiles,
+    chatDrivers,
+    capabilitiesReady,
+    capabilitiesFailed,
+    onRetryCapabilities,
+    agentAvailability,
+    draft,
+    onDraftChange,
+    onCreate,
+    onCancel,
+    onSetPinned,
+    creating,
+    failure,
+  } = props;
   const prompt = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const previewUrls = useRef(new Set<string>());
@@ -132,18 +104,27 @@ export function TaskComposer({
   const [uploading, setUploading] = useState(0);
   const [uploadFailure, setUploadFailure] = useState<string>();
   const agentAnchor = useRef<HTMLButtonElement>(null);
-  const [pickingAgent, setPickingAgent] = useState(false);
   const [pickingReasoning, setPickingReasoning] = useState(false);
-  const [pickingProject, setPickingProject] = useState(false);
-  const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  const [branchOpen, setBranchOpen] = useState(false);
   const guard = useEnterGuard();
-
-  useEffect(() => {
-    if (focusRequest === 0) return;
-    prompt.current?.focus();
-  }, [focusRequest]);
-
+  const {
+    project,
+    projectMissing,
+    settings,
+    configuredDisabled,
+    choices,
+    workspace,
+    checkoutBranch,
+    worktreeBase,
+    remoteBaseRefs,
+    baseRefChoices,
+    baseRefStatus,
+    baseRefError,
+    picker,
+    onPickerChange,
+    focusSoon,
+  } = useTaskComposerContext(props, prompt, "chat");
+  const pickingProject = picker === "project";
+  const pickingAgent = picker === "agent";
   useEffect(
     () => () => {
       for (const url of previewUrls.current) URL.revokeObjectURL(url);
@@ -152,30 +133,10 @@ export function TaskComposer({
     [],
   );
 
-  useEffect(() => {
-    onModalChange(pickingAgent || pickingProject);
-  }, [onModalChange, pickingAgent, pickingProject]);
-
-  // A picker cannot outlive the composer: the draft's tab can close with the project or agent
-  // popup open, and a stale `true` would keep the shell's whole prefix disabled.
-  useEffect(() => () => onModalChange(false), [onModalChange]);
-
-  const project =
-    draft.projectId === null
-      ? undefined
-      : projects.find((candidate) => candidate.id === draft.projectId);
-  const projectMissing = draft.projectId !== null && project === undefined;
-  const projectId = project?.id;
-  const settings: ResolvedTaskSettings =
-    project === undefined ? config.tasks : taskSettingsFor(config, project.path);
   const agent = draft.agent ?? defaultLaunch(settings, profiles, config.agents);
   const agentProblem = agent
     ? launchProblem(agent, profiles, config.agents, config.acpAgents)
     : undefined;
-  const settingsPath = project === undefined ? "tasks" : `projects."${project.path}"`;
-  const configuredDisabled =
-    configuredProfileProblem(configProblems, settingsPath, settings.profile.value) ??
-    configuredDefaultProblem(settings, config.agents);
   // This surface already resolved to Chat. The project's default can change while the draft is open.
   // The detailed capabilities answer is authoritative when it exists; before that (or after a
   // failed check) the config snapshot's build fact still confirms support, and an unlisted agent
@@ -189,31 +150,6 @@ export function TaskComposer({
   // changing the view.
   const view = "chat" as const;
   const canAttach = attachmentsSupported && view === "chat";
-  const baseRefState = useProjectBaseRefs(loadBaseRefs, projectId);
-  const workspace =
-    COMPOSER_WORKSPACES.find((choice) => choice.key === draft.workspaceKey) ??
-    workspaceFromSettings(settings);
-  // `Current checkout` is the main tree's checked-out branch, read with the base refs; the base a
-  // new worktree starts from is a separate value, so choosing one never changes the read-only row.
-  const checkoutBranch =
-    baseRefState?.status === "loaded" ? (baseRefState.currentBranch ?? "HEAD") : undefined;
-  const worktreeBase = draft.baseBranch ?? project?.defaultBaseBranch ?? "";
-  const remoteBaseRefs = new Set(baseRefState?.remote ?? []);
-  const baseRefNames = [...(baseRefState?.local ?? []), ...(baseRefState?.remote ?? [])];
-  // The current base is the first row, so opening the picker and pressing Enter confirms it. A
-  // remote-only or since-unlisted base stays selectable and is what the create sends.
-  const baseRefChoices =
-    worktreeBase === ""
-      ? baseRefNames
-      : [worktreeBase, ...baseRefNames.filter((name) => name !== worktreeBase)];
-
-  // The pickers restore focus to their triggers after a popup closes; hand it back to the prompt
-  // afterwards, so a project/workspace/branch switch keeps typing where the user left it.
-  const focusPromptSoon = () =>
-    requestAnimationFrame(() => {
-      prompt.current?.focus();
-    });
-
   const addFiles = async (files: Iterable<File>) => {
     if (!canAttach) return;
     const list = [...files].filter((file) => file.size > 0);
@@ -274,7 +210,7 @@ export function TaskComposer({
       workspace:
         draft.projectId === null
           ? { type: "scratch" }
-          : workspace.key !== WORKTREE
+          : workspace.key !== NEW_WORKTREE
             ? { type: "main-worktree" }
             : worktreeBase === ""
               ? { type: "new-branch" }
@@ -307,14 +243,7 @@ export function TaskComposer({
         onKeyDown={(event) => {
           if (event.key === "Escape") {
             // An open context popup owns Escape; the draft behind it must survive.
-            if (
-              pickingAgent ||
-              pickingProject ||
-              workspaceOpen ||
-              (workspace.key === WORKTREE && branchOpen) ||
-              event.defaultPrevented
-            )
-              return;
+            if (picker !== null || event.defaultPrevented) return;
             event.preventDefault();
             event.stopPropagation();
             // A failed create is no reason to trap the keyboard: closing keeps the draft and its
@@ -438,7 +367,7 @@ export function TaskComposer({
                   aria-label={`Agent ${[launchName(agent), launchModelLabel(agent, view === "chat")].filter(Boolean).join(" · ")}`}
                   onClick={() => {
                     setPickingReasoning(false);
-                    setPickingAgent(true);
+                    onPickerChange("agent")(true);
                   }}
                 />
               ) : (
@@ -476,7 +405,7 @@ export function TaskComposer({
                   onClick={() => {
                     if (view !== "chat") return;
                     setPickingReasoning(true);
-                    setPickingAgent(true);
+                    onPickerChange("agent")(true);
                   }}
                 >
                   {(view === "chat" ? launchThinkingLabel(agent) : undefined) ??
@@ -507,7 +436,7 @@ export function TaskComposer({
               project?.name ?? (projectMissing ? "unavailable" : "No project")
             }`}
             aria-haspopup="dialog"
-            onClick={() => setPickingProject(true)}
+            onClick={() => onPickerChange("project")(true)}
           >
             <Icon
               name={project === undefined && !projectMissing ? "no-project" : "project"}
@@ -523,22 +452,21 @@ export function TaskComposer({
                 /
               </span>
               <Combobox
-                items={COMPOSER_WORKSPACES.map((choice) => choice.key)}
+                items={choices.map((choice) => choice.key)}
                 value={workspace.key}
-                onOpenChange={setWorkspaceOpen}
+                onOpenChange={onPickerChange("workspace")}
                 onValueChange={(next) => {
-                  if (next === null || !COMPOSER_WORKSPACES.some((choice) => choice.key === next))
-                    return;
+                  if (next === null || !choices.some((choice) => choice.key === next)) return;
                   onDraftChange({
                     ...draft,
                     workspaceKey: next,
                     baseBranch:
-                      next === WORKTREE
+                      next === NEW_WORKTREE
                         ? (draft.baseBranch ?? project.defaultBaseBranch)
                         : draft.baseBranch,
                   });
-                  setBranchOpen(false);
-                  focusPromptSoon();
+
+                  focusSoon();
                 }}
                 autoHighlight
               >
@@ -547,13 +475,13 @@ export function TaskComposer({
                   chevron={false}
                   aria-label={`Workspace ${workspace.label}`}
                 >
-                  <Icon name={workspace.key === WORKTREE ? "add" : "project"} size="row" />
+                  <Icon name={workspace.key === NEW_WORKTREE ? "add" : "project"} size="row" />
                   <span className="min-w-0 truncate">{workspace.label}</span>
                 </ComboboxButton>
                 <ComboboxContent align="start">
                   <ComboboxList scrollbar="visible">
                     {(key: string) => {
-                      const choice = COMPOSER_WORKSPACES.find((candidate) => candidate.key === key);
+                      const choice = choices.find((candidate) => candidate.key === key);
                       if (choice === undefined) return null;
                       return (
                         <ComboboxItem key={key} value={key}>
@@ -564,23 +492,23 @@ export function TaskComposer({
                   </ComboboxList>
                 </ComboboxContent>
               </Combobox>
-              {(workspace.key === WORKTREE || checkoutBranch !== undefined) && (
+              {(workspace.key === NEW_WORKTREE || checkoutBranch !== undefined) && (
                 <span className="flex-none text-faint" aria-hidden="true">
                   /
                 </span>
               )}
-              {workspace.key === WORKTREE ? (
+              {workspace.key === NEW_WORKTREE ? (
                 <BranchControl
                   names={baseRefChoices}
                   remote={remoteBaseRefs}
-                  status={baseRefState?.status ?? "loading"}
-                  error={baseRefState?.error}
+                  status={baseRefStatus}
+                  error={baseRefError}
                   value={worktreeBase}
                   onChange={(branch) => {
                     onDraftChange({ ...draft, baseBranch: branch });
-                    focusPromptSoon();
+                    focusSoon();
                   }}
-                  onOpenChange={setBranchOpen}
+                  onOpenChange={onPickerChange("branch")}
                 />
               ) : checkoutBranch !== undefined ? (
                 <span className="task-composer-branch inline-flex items-center gap-chrome min-w-0 text-faint wrap-anywhere">
@@ -598,13 +526,11 @@ export function TaskComposer({
           </p>
         )}
 
-        {baseRefState?.status === "failed" &&
-          baseRefState.error !== undefined &&
-          failure === undefined && (
-            <p className="m-0 text-status-error text-chrome leading-chrome-line" role="alert">
-              {baseRefState.error}
-            </p>
-          )}
+        {baseRefStatus === "error" && baseRefError !== undefined && failure === undefined && (
+          <p className="m-0 text-status-error text-chrome leading-chrome-line" role="alert">
+            {baseRefError}
+          </p>
+        )}
 
         {configuredDisabled !== undefined && !pickingAgent && (
           <p className="m-0 text-faint text-chrome leading-chrome-line">{configuredDisabled}</p>
@@ -641,10 +567,10 @@ export function TaskComposer({
               projectId: chosenId,
               baseBranch: draft.projectId === chosenId ? draft.baseBranch : undefined,
             });
-            setPickingProject(false);
+            onPickerChange("project")(false);
           }}
           onSetPinned={onSetPinned}
-          onClose={() => setPickingProject(false)}
+          onClose={() => onPickerChange("project")(false)}
           finalFocus={() => prompt.current}
         />
       )}
@@ -668,9 +594,9 @@ export function TaskComposer({
           onChange={(next) => onDraftChange({ ...draft, agent: next })}
           onCommit={(target) => {
             if (launchProblem(target, profiles, config.agents, config.acpAgents) === undefined)
-              setPickingAgent(false);
+              onPickerChange("agent")(false);
           }}
-          onClose={() => setPickingAgent(false)}
+          onClose={() => onPickerChange("agent")(false)}
           error={agentProblem}
           blocked={
             agentProblem !== undefined ||
@@ -699,12 +625,4 @@ function launchThinkingLabel(agent: LaunchSelection | undefined): string | undef
   if (thinking.variant !== undefined)
     return thinking.variant.kind === "default" ? "Default" : thinking.variant.name;
   return undefined;
-}
-
-function workspaceFromSettings(settings: ResolvedTaskSettings) {
-  return COMPOSER_WORKSPACES.find((choice) => choice.key === draftWorkspaceKey(settings))!;
-}
-
-function draftWorkspaceKey(settings: ResolvedTaskSettings): string {
-  return defaultWorkspace(settings).key === WORKTREE ? WORKTREE : "main-tree";
 }

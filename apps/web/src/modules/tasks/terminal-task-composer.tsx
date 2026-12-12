@@ -1,12 +1,6 @@
-import {
-  taskSettingsFor,
-  type ClientConfig,
-  type ConfigProblem,
-  type LaunchProfile,
-  type ResolvedTaskSettings,
-} from "@corral/protocol/config";
-import type { CreateTaskInput, Project, ProjectBaseRefs } from "@corral/protocol/rpc";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type LaunchProfile } from "@corral/protocol/config";
+import type { CreateTaskInput } from "@corral/protocol/rpc";
+import { useMemo, useRef } from "react";
 import { useEnterGuard } from "../../common/hooks/use-enter-guard.ts";
 import {
   Button,
@@ -29,30 +23,18 @@ import {
   launchOptions,
   launchProblem,
 } from "../sessions/index.ts";
-import { configuredDefaultProblem, configuredProfileProblem } from "./configured-problem.ts";
-import {
-  defaultWorkspace,
-  NEW_WORKTREE,
-  workspaceChoices,
-  type ComposerWorkspace,
-} from "./new-task-defaults.ts";
-import { BranchControl, useProjectBaseRefs } from "./project-base-refs.tsx";
+import { NEW_WORKTREE } from "./new-task-defaults.ts";
+import { BranchControl } from "./project-base-refs.tsx";
+import { useTaskComposerContext, type ComposerContextProps } from "./use-task-composer-context.ts";
 import type { TaskComposerDraft } from "./task-composer-draft.ts";
 
-export interface TerminalTaskComposerProps {
-  projects: readonly Project[];
+export interface TerminalTaskComposerProps extends ComposerContextProps {
   projectRecency: ReadonlyMap<string | null, number>;
-  config: ClientConfig;
-  configProblems: readonly ConfigProblem[];
   profiles: readonly LaunchProfile[];
-  draft: TaskComposerDraft;
   onDraftChange: (draft: TaskComposerDraft) => void;
   onCreate: (input: CreateTaskInput) => void;
   onCancel: () => void;
   onSetPinned: (id: string, pinned: boolean) => Promise<void>;
-  loadBaseRefs: (projectId: string, signal: AbortSignal) => Promise<ProjectBaseRefs>;
-  focusRequest: number;
-  onModalChange: (open: boolean) => void;
   creating: boolean;
   failure: string | undefined;
 }
@@ -63,73 +45,43 @@ export interface TerminalTaskComposerProps {
  * absent here, because the native TUI owns the conversation and this form never waits for or
  * depends on `chat.capabilities`.
  */
-export function TerminalTaskComposer({
-  projects,
-  projectRecency,
-  config,
-  configProblems,
-  profiles,
-  draft,
-  onDraftChange,
-  onCreate,
-  onCancel,
-  onSetPinned,
-  loadBaseRefs,
-  focusRequest,
-  onModalChange,
-  creating,
-  failure,
-}: TerminalTaskComposerProps) {
+export function TerminalTaskComposer(props: TerminalTaskComposerProps) {
+  const {
+    projects,
+    projectRecency,
+    config,
+    profiles,
+    draft,
+    onDraftChange,
+    onCreate,
+    onCancel,
+    onSetPinned,
+    creating,
+    failure,
+  } = props;
   const title = useRef<HTMLInputElement>(null);
-  const [pickingProject, setPickingProject] = useState(false);
-  const [agentOpen, setAgentOpen] = useState(false);
-  const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  const [branchOpen, setBranchOpen] = useState(false);
   const guard = useEnterGuard();
-
-  useEffect(() => {
-    if (focusRequest === 0) return;
-    title.current?.focus();
-  }, [focusRequest]);
-
-  useEffect(() => {
-    onModalChange(pickingProject || agentOpen || workspaceOpen || branchOpen);
-  }, [agentOpen, branchOpen, onModalChange, pickingProject, workspaceOpen]);
-
-  // A picker cannot outlive the form: its tab can close with the project or agent popup open, and
-  // a stale `true` would keep the shell's whole prefix disabled.
-  useEffect(() => () => onModalChange(false), [onModalChange]);
-
-  const project =
-    draft.projectId === null
-      ? undefined
-      : projects.find((candidate) => candidate.id === draft.projectId);
-  const projectMissing = draft.projectId !== null && project === undefined;
-  const projectId = project?.id;
-  const settings: ResolvedTaskSettings =
-    project === undefined ? config.tasks : taskSettingsFor(config, project.path);
+  const {
+    project,
+    projectMissing,
+    settings,
+    configuredDisabled,
+    choices,
+    workspace,
+    checkoutBranch,
+    worktreeBase,
+    remoteBaseRefs,
+    baseRefChoices,
+    baseRefStatus,
+    baseRefError,
+    picker,
+    onPickerChange,
+    focusSoon,
+  } = useTaskComposerContext(props, title, "terminal");
+  const pickingProject = picker === "project";
+  const pickingAgent = picker === "agent";
   const agent = draft.agent ?? defaultLaunch(settings, profiles, config.agents);
   const agentProblem = agent ? launchProblem(agent, profiles, config.agents) : undefined;
-  const settingsPath = project === undefined ? "tasks" : `projects."${project.path}"`;
-  const configuredDisabled =
-    configuredProfileProblem(configProblems, settingsPath, settings.profile.value) ??
-    configuredDefaultProblem(settings, config.agents);
-  const baseRefState = useProjectBaseRefs(loadBaseRefs, projectId);
-  const branchNames = useMemo(
-    () => [...(baseRefState?.local ?? []), ...(baseRefState?.remote ?? [])],
-    [baseRefState],
-  );
-  const choices = workspaceChoices(branchNames, draft.workspaceKey);
-  const workspace: ComposerWorkspace =
-    choices.find((choice) => choice.key === draft.workspaceKey) ?? defaultWorkspace(settings);
-  const checkoutBranch =
-    baseRefState?.status === "loaded" ? (baseRefState.currentBranch ?? "HEAD") : undefined;
-  const worktreeBase = draft.baseBranch ?? project?.defaultBaseBranch ?? "";
-  const remoteBaseRefs = new Set(baseRefState?.remote ?? []);
-  const baseRefChoices =
-    worktreeBase === ""
-      ? branchNames
-      : [worktreeBase, ...branchNames.filter((name) => name !== worktreeBase)];
   const createsWorktree = project !== undefined && workspace.input.type !== "main-worktree";
   const agentChoices = useMemo(
     () => launchOptions(profiles, config.agents),
@@ -140,11 +92,6 @@ export function TerminalTaskComposer({
   const branchText = draft.branchName ?? "";
   const directoryText = draft.worktreeDirectory ?? "";
   const ready = !creating && !projectMissing && agent !== undefined && agentProblem === undefined;
-
-  const focusTitleSoon = () =>
-    requestAnimationFrame(() => {
-      title.current?.focus();
-    });
 
   const submit = () => {
     if (!ready || agent === undefined) return;
@@ -189,14 +136,7 @@ export function TerminalTaskComposer({
         onKeyDown={(event) => {
           if (event.key === "Escape") {
             // An open context popup owns Escape; the draft behind it must survive.
-            if (
-              pickingProject ||
-              agentOpen ||
-              workspaceOpen ||
-              branchOpen ||
-              event.defaultPrevented
-            )
-              return;
+            if (picker !== null || event.defaultPrevented) return;
             event.preventDefault();
             event.stopPropagation();
             // A failed create is no reason to trap the keyboard: closing keeps the draft and its
@@ -253,12 +193,12 @@ export function TerminalTaskComposer({
               <Combobox
                 items={agentChoices.map(launchKey)}
                 value={agent === undefined ? null : launchKey(agent)}
-                onOpenChange={setAgentOpen}
+                onOpenChange={onPickerChange("agent")}
                 onValueChange={(next) => {
                   if (next === null) return;
                   const choice = agentByKey.get(next);
                   if (choice !== undefined) onDraftChange({ ...draft, agent: choice });
-                  focusTitleSoon();
+                  focusSoon();
                 }}
                 autoHighlight
               >
@@ -320,7 +260,7 @@ export function TerminalTaskComposer({
               project?.name ?? (projectMissing ? "unavailable" : "No project")
             }`}
             aria-haspopup="dialog"
-            onClick={() => setPickingProject(true)}
+            onClick={() => onPickerChange("project")(true)}
           >
             <Icon
               name={project === undefined && !projectMissing ? "no-project" : "project"}
@@ -338,7 +278,7 @@ export function TerminalTaskComposer({
               <Combobox
                 items={choices.map((choice) => choice.key)}
                 value={workspace.key}
-                onOpenChange={setWorkspaceOpen}
+                onOpenChange={onPickerChange("workspace")}
                 onValueChange={(next) => {
                   const choice = choices.find((candidate) => candidate.key === next);
                   if (choice === undefined) return;
@@ -350,8 +290,8 @@ export function TerminalTaskComposer({
                         ? (draft.baseBranch ?? project.defaultBaseBranch)
                         : draft.baseBranch,
                   });
-                  setBranchOpen(false);
-                  focusTitleSoon();
+
+                  focusSoon();
                 }}
                 autoHighlight
               >
@@ -385,14 +325,14 @@ export function TerminalTaskComposer({
                   <BranchControl
                     names={baseRefChoices}
                     remote={remoteBaseRefs}
-                    status={baseRefState?.status ?? "loading"}
-                    error={baseRefState?.error}
+                    status={baseRefStatus}
+                    error={baseRefError}
                     value={worktreeBase}
                     onChange={(branch) => {
                       onDraftChange({ ...draft, baseBranch: branch });
-                      focusTitleSoon();
+                      focusSoon();
                     }}
-                    onOpenChange={setBranchOpen}
+                    onOpenChange={onPickerChange("branch")}
                   />
                 </>
               ) : checkoutBranch !== undefined ? (
@@ -416,18 +356,16 @@ export function TerminalTaskComposer({
           </p>
         )}
 
-        {baseRefState?.status === "failed" &&
-          baseRefState.error !== undefined &&
-          failure === undefined && (
-            <p className="m-0 text-status-error text-chrome leading-chrome-line" role="alert">
-              {baseRefState.error}
-            </p>
-          )}
+        {baseRefStatus === "error" && baseRefError !== undefined && failure === undefined && (
+          <p className="m-0 text-status-error text-chrome leading-chrome-line" role="alert">
+            {baseRefError}
+          </p>
+        )}
 
-        {configuredDisabled !== undefined && !agentOpen && (
+        {configuredDisabled !== undefined && !pickingAgent && (
           <p className="m-0 text-faint text-chrome leading-chrome-line">{configuredDisabled}</p>
         )}
-        {agentProblem !== undefined && !agentOpen && (
+        {agentProblem !== undefined && !pickingAgent && (
           <p className="m-0 text-status-error text-chrome leading-chrome-line" role="alert">
             {agentProblem}
           </p>
@@ -450,10 +388,10 @@ export function TerminalTaskComposer({
               baseBranch: draft.projectId === chosenId ? draft.baseBranch : undefined,
               workspaceKey: draft.projectId === chosenId ? draft.workspaceKey : undefined,
             });
-            setPickingProject(false);
+            onPickerChange("project")(false);
           }}
           onSetPinned={onSetPinned}
-          onClose={() => setPickingProject(false)}
+          onClose={() => onPickerChange("project")(false)}
           finalFocus={() => title.current}
         />
       )}

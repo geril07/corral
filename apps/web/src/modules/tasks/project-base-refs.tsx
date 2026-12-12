@@ -1,6 +1,6 @@
 import type { ProjectBaseRefs } from "@corral/protocol/rpc";
 import { describeError } from "@corral/client/rpc-errors";
-import { useEffect, useState } from "react";
+import { useRpcQuery } from "../../common/hooks/use-rpc-query.ts";
 import {
   Combobox,
   ComboboxButton,
@@ -12,15 +12,6 @@ import {
   Icon,
 } from "../../common/ui/index.ts";
 
-export interface BaseRefState {
-  projectId: string;
-  status: "loaded" | "failed";
-  local: readonly string[];
-  remote: readonly string[];
-  currentBranch: string | null;
-  error?: string | undefined;
-}
-
 /**
  * One read per project for both the branch picker and the checkout fact. The project is the only
  * key, so a change of project cannot mix two repositories' lists.
@@ -28,37 +19,15 @@ export interface BaseRefState {
 export function useProjectBaseRefs(
   loadBaseRefs: (projectId: string, signal: AbortSignal) => Promise<ProjectBaseRefs>,
   projectId: string | undefined,
-): BaseRefState | undefined {
-  const [baseRefs, setBaseRefs] = useState<BaseRefState>();
-  useEffect(() => {
-    if (projectId === undefined) return undefined;
-    const controller = new AbortController();
-    loadBaseRefs(projectId, controller.signal).then(
-      ({ local, remote, currentBranch }) => {
-        if (!controller.signal.aborted)
-          setBaseRefs({
-            projectId,
-            status: "loaded",
-            local,
-            remote,
-            currentBranch,
-          });
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted)
-          setBaseRefs({
-            projectId,
-            status: "failed",
-            local: [],
-            remote: [],
-            currentBranch: null,
-            error: describeError(error),
-          });
-      },
-    );
-    return () => controller.abort();
-  }, [loadBaseRefs, projectId]);
-  return baseRefs?.projectId === projectId ? baseRefs : undefined;
+) {
+  const query = useRpcQuery((signal) => loadBaseRefs(projectId!, signal), projectId, {
+    enabled: projectId !== undefined,
+  });
+  return {
+    status: query.status,
+    data: query.data,
+    error: query.status === "error" ? describeError(query.error) : undefined,
+  };
 }
 
 export function BranchControl({
@@ -72,7 +41,7 @@ export function BranchControl({
 }: {
   names: readonly string[];
   remote: ReadonlySet<string>;
-  status: "loading" | BaseRefState["status"];
+  status: ReturnType<typeof useProjectBaseRefs>["status"];
   error: string | undefined;
   value: string;
   onChange: (branch: string) => void;
@@ -100,7 +69,7 @@ export function BranchControl({
           placeholder="Search branches"
           autoFocus
         />
-        {status === "failed" ? (
+        {status === "error" ? (
           <p
             className="m-0 py-chrome-row px-chrome-panel text-status-error text-chrome leading-chrome-line"
             role="alert"
