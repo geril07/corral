@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
-import { readPiFirstUserText } from "./pi-sessions.ts";
+import { readPiSessionTitle } from "./pi-sessions.ts";
 
 const HEADER = JSON.stringify({
   type: "session",
@@ -20,6 +20,10 @@ function message(role: string, text: string): string {
   });
 }
 
+function sessionInfo(name: string): string {
+  return JSON.stringify({ type: "session_info", id: "info", parentId: null, name });
+}
+
 let root: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "corral-pi-"));
@@ -28,7 +32,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-test("the first user message names the session, past header and assistant records", async () => {
+test("the first user message names the session when no rename exists", async () => {
   const path = join(root, "session.jsonl");
   writeFileSync(
     path,
@@ -40,7 +44,24 @@ test("the first user message names the session, past header and assistant record
       message("user", "A later question"),
     ].join("\n"),
   );
-  expect(await readPiFirstUserText(path)).toBe("Fix the focus return");
+  expect(await readPiSessionTitle(path)).toEqual({ firstUserText: "Fix the focus return" });
+});
+
+test("the latest session_info name within the prefix wins over the first user line", async () => {
+  const path = join(root, "session.jsonl");
+  writeFileSync(
+    path,
+    [
+      HEADER,
+      sessionInfo("Draft title"),
+      message("user", "Fix the focus return"),
+      sessionInfo("  Restore sidebar drafts  "),
+    ].join("\n"),
+  );
+  expect(await readPiSessionTitle(path)).toEqual({
+    title: "Restore sidebar drafts",
+    firstUserText: "Fix the focus return",
+  });
 });
 
 test("a user message outside the bounded prefix is not found", async () => {
@@ -57,9 +78,9 @@ test("a user message outside the bounded prefix is not found", async () => {
       message("user", "Beyond the bound"),
     ].join("\n"),
   );
-  expect(await readPiFirstUserText(path)).toBeUndefined();
+  expect(await readPiSessionTitle(path)).toEqual({});
 });
 
-test("a missing file has no first user message", async () => {
-  expect(await readPiFirstUserText(join(root, "absent.jsonl"))).toBeUndefined();
+test("a missing file has no title and no first user message", async () => {
+  expect(await readPiSessionTitle(join(root, "absent.jsonl"))).toEqual({});
 });
