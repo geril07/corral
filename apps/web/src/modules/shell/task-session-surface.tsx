@@ -4,11 +4,10 @@ import type { ResolvedKeymap } from "@corral/client/resolve-keymap";
 import type { ChatUserMessage } from "@corral/protocol/chat";
 import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
 import type { AgentKind, Session, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
-import type { ComponentProps, Dispatch, Ref, SetStateAction } from "react";
+import type { Dispatch, Ref, SetStateAction } from "react";
 import { Alert, AlertDescription, Button } from "../../common/ui/index.ts";
 import {
   ChatView,
-  TerminalChatView,
   type ChatFiles,
   type ChatSessionHandle,
   type ChatTranscriptStore,
@@ -37,7 +36,6 @@ export interface TaskSessionSurfaceProps {
   memory: ChatTranscriptStore;
   draft: string;
   onDraftChange: Dispatch<SetStateAction<string>>;
-  chatDrafts: ComponentProps<typeof TerminalChatView>["draft"];
   driver: ChatDriverInfo | undefined;
   /** The name the tab strip shows for this session; a stopped pane heads with it too. */
   sessionLabel: string;
@@ -50,9 +48,6 @@ export interface TaskSessionSurfaceProps {
   onRetryFirstTurn?: (() => void) | undefined;
   /** Opens the launch picker for a kept first turn so the retry can run on another target. */
   onChangeFirstTurnTarget?: (() => void) | undefined;
-  /** Showing the TUI's own conversation instead of the terminal: a presentation choice. */
-  terminalChat: boolean;
-  submissionActions: ComponentProps<typeof TerminalChatView>["submissionActions"];
   terminal: TerminalInfo | undefined;
   keymap: ResolvedKeymap;
   onRestart: () => void;
@@ -150,7 +145,6 @@ export function TaskSessionSurface({
   memory,
   draft,
   onDraftChange,
-  chatDrafts,
   driver,
   sessionLabel,
   canChooseAgent,
@@ -160,8 +154,6 @@ export function TaskSessionSurface({
   onCancelStagedSwitch,
   onRetryFirstTurn,
   onChangeFirstTurnTarget,
-  terminalChat,
-  submissionActions,
   terminal,
   keymap,
   onRestart,
@@ -181,29 +173,7 @@ export function TaskSessionSurface({
     session.launchError == null &&
     (session.state !== "running" || terminal?.exit != null);
   if (shellOver) return null;
-  if (
-    terminalChat &&
-    session.view === "terminal" &&
-    session.state === "running" &&
-    session.kind === "opencode" &&
-    terminal !== undefined &&
-    terminal.exit === null
-  ) {
-    if (files === undefined) return null;
-    return (
-      <TerminalChatView
-        key={`terminal-chat:${session.id}`}
-        client={client}
-        session={session}
-        draft={chatDrafts}
-        files={files}
-        memory={memory}
-        autoFocus={autoFocus}
-        submissionActions={submissionActions}
-      />
-    );
-  }
-  if (session.view === "chat" && session.kind !== "shell" && chat !== undefined) {
+  if (session.kind !== "shell" && chat !== undefined) {
     if (files === undefined) return null;
     const running = session.state === "running";
     const stoppedNotice = running ? undefined : (
@@ -258,7 +228,7 @@ export function TaskSessionSurface({
       />
     );
   }
-  if (terminal !== undefined && session.view === "terminal") {
+  if (terminal !== undefined) {
     const restartHint = bindingOf(keymap, "restart-session");
     return (
       <TerminalView

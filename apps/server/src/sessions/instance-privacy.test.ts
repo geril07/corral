@@ -85,7 +85,7 @@ test("a stored secret never reaches a launch error, the session feed, the databa
     workspace: { type: "main-worktree" },
   });
   const refused = await api.sessions
-    .start({ taskId: task.id, kind: "pi", size: SIZE, profileId: "secret", view: "chat" })
+    .start({ taskId: task.id, kind: "pi", size: SIZE, profileId: "secret" })
     .then(
       () => undefined,
       (error: unknown) => error,
@@ -100,7 +100,7 @@ test("a stored secret never reaches a launch error, the session feed, the databa
   const failedTask = await api.tasks.create({
     projectId: project.id,
     prompt: "Keep it",
-    agent: { kind: "pi", profileId: "secret", view: "chat" },
+    agent: { kind: "pi", profileId: "secret" },
     workspace: { type: "main-worktree" },
   });
   const failed = (await sessionsOf(api)).find(

@@ -10,14 +10,11 @@ import {
 } from "./app-helpers.ts";
 import { readLaunches, test } from "./fixtures.ts";
 
-// The composer's view control and the chat tab: a prompt-created task opens in chat, its agent is
-// the fake pi in RPC mode, and the answer streams into the lane.
-test("a task created in chat view from the composer opens as chat", async ({
-  launchApp,
-  stateDir,
-}) => {
+// A prompt-created task always opens as chat: its agent is the fake pi in RPC mode, and the
+// answer streams into the lane.
+test("a task created from the composer opens as chat", async ({ launchApp, stateDir }) => {
   const repo = createRepo(stateDir);
-  writeConfig(stateDir, { tasks: { agent: "pi", view: "chat" } });
+  writeConfig(stateDir, { tasks: { agent: "pi" } });
   const window = await openedWindow(await launchApp());
   await addProject(window, repo);
 
@@ -28,7 +25,7 @@ test("a task created in chat view from the composer opens as chat", async ({
   await window.keyboard.type("Explain the build");
 
   // The configured pi launch is visible before submitting the prompt.
-  await expect(newTaskView(window).getByRole("button", { name: /^Agent pi/ })).toBeVisible();
+  await expect(newTaskView(window).getByRole("button", { name: /^Agent Pi/ })).toBeVisible();
   await promptField(window).click();
   await window.keyboard.press("Enter");
 

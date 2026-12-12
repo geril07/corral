@@ -109,72 +109,75 @@ test("a disabled agent is not a task default, a naming runner or a usable profil
   expect(problems[0]?.message).toContain("disabled in agents");
 });
 
-test("view = chat is accepted where the agent has a chat driver", () => {
-  const { config, problems } = parse({ tasks: { agent: "pi", view: "chat" } });
+test("a resolved agent with a chat driver raises no problem", () => {
+  const { config, problems } = parse({ tasks: { agent: "pi" } });
 
   expect(problems).toEqual([]);
-  expect(config.tasks.view).toEqual({ value: "chat", source: "global" });
+  expect(config.tasks.agent).toEqual({ value: "pi", source: "global" });
 });
 
-test("a chat view for an agent without a driver opens in the terminal with a warning", () => {
-  const { config, problems } = parse({ tasks: { agent: "codex", view: "chat" } }, (kind) => {
+test("an agent without a chat driver is reported where the tasks table set it", () => {
+  const { config, problems } = parse({ tasks: { agent: "codex" } }, (kind) => {
     return kind !== "codex";
   });
 
-  expect(config.tasks.view).toEqual({ value: "terminal", source: "global" });
+  expect(config.tasks.agent).toEqual({ value: "codex", source: "global" });
   expect(problems).toEqual([
     {
-      severity: "warning",
-      path: "tasks.view",
-      message: "the codex agent has no chat driver, so this view opens in the terminal",
+      severity: "error",
+      path: "tasks.agent",
+      message: "the codex agent has no chat driver, so it cannot run a task",
     },
   ]);
 });
 
-test("a project whose own agent cannot show chat warns there, and keeps the global chat view", () => {
-  const { config, problems } = parse(
-    { tasks: { agent: "pi", view: "chat" }, projects: { [REPO]: { agent: "codex" } } },
+test("a project whose own agent cannot show chat reports it there", () => {
+  const { problems } = parse(
+    { tasks: { agent: "pi" }, projects: { [REPO]: { agent: "codex" } } },
     (kind) => kind !== "codex",
   );
 
-  expect(config.tasks.view).toEqual({ value: "chat", source: "global" });
-  expect(config.projects[REPO]?.view).toEqual({ value: "terminal", source: "global" });
   expect(problems).toEqual([
     {
-      severity: "warning",
+      severity: "error",
       path: `projects."${REPO}"`,
-      message: "the codex agent has no chat driver, so this view opens in the terminal",
+      message: "the codex agent has no chat driver, so it cannot run a task",
     },
   ]);
 });
 
-test("a project that inherits an unusable chat view is covered by the tasks warning once", () => {
-  const { config, problems } = parse(
+test("a project that inherits an unusable agent is covered by the tasks problem once", () => {
+  const { problems } = parse(
     {
-      tasks: { agent: "codex", view: "chat" },
+      tasks: { agent: "codex" },
       projects: { [REPO]: { workspace: "main-worktree" } },
     },
     (kind) => kind !== "codex",
   );
 
-  expect(config.projects[REPO]?.view).toEqual({ value: "terminal", source: "global" });
   expect(problems).toHaveLength(1);
-  expect(problems[0]).toMatchObject({ severity: "warning", path: "tasks.view" });
+  expect(problems[0]).toMatchObject({ severity: "error", path: "tasks.agent" });
 });
 
-test("a project's chat view applies to that project when its agent has a driver", () => {
+test("a project's agent applies to that project when it has a chat driver", () => {
   const { config, problems } = parse({
-    projects: { [REPO]: { agent: "pi", view: "chat" } },
+    projects: { [REPO]: { agent: "pi" } },
   });
 
   expect(problems).toEqual([]);
-  expect(config.projects[REPO]?.view).toEqual({ value: "chat", source: "project" });
-  expect(config.tasks.view).toEqual({ value: "chat", source: "default" });
+  expect(config.projects[REPO]?.agent).toEqual({ value: "pi", source: "project" });
+  expect(config.tasks.agent).toEqual({ value: null, source: "default" });
 });
 
-test("a chat view with no agent configured stays chat for the agent the composer picks", () => {
+test("a removed view key is reported and has no effect", () => {
   const { config, problems } = parse({ tasks: { view: "chat" } });
 
-  expect(problems).toEqual([]);
-  expect(config.tasks.view).toEqual({ value: "chat", source: "global" });
+  expect(problems).toEqual([
+    {
+      severity: "error",
+      path: "tasks.view",
+      message: "the view setting was removed: every task's agent opens as chat",
+    },
+  ]);
+  expect(config.tasks.agent).toEqual({ value: null, source: "default" });
 });

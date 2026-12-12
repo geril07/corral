@@ -47,7 +47,6 @@ test("a saved Claude model and explicit effort reach the driver while discovery 
       prompt: "start before discovery",
       agent: {
         kind: "claude",
-        view: "chat",
         model: "sonnet",
         expectedModel,
         thinking: { model: expectedModel, level: "high" },

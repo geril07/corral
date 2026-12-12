@@ -54,7 +54,6 @@ function seededSession(taskId: string, sessionId: string, launchCwd: string): Se
     taskId,
     launchCwd,
     kind: "pi",
-    view: "chat",
     agentSessionId: "pi-links",
     terminalId: null,
     state: "running",

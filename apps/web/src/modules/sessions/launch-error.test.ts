@@ -42,13 +42,10 @@ test("each typed launch refusal becomes a sentence with names, never values", ()
   );
 });
 
-test("unsupported chat launches name the shell constraint or missing agent driver", () => {
-  expect(
-    describeLaunchError(defined("LAUNCH_VIEW_UNSUPPORTED", { kind: "shell", view: "chat" })),
-  ).toBe("A shell runs in a terminal only.");
-  expect(
-    describeLaunchError(defined("LAUNCH_VIEW_UNSUPPORTED", { kind: "claude", view: "chat" })),
-  ).toBe("The claude agent has no chat driver in this build.");
+test("an agent without a chat driver is named as such", () => {
+  expect(describeLaunchError(defined("AGENT_CHAT_UNSUPPORTED", { kind: "codex" }))).toBe(
+    "The codex agent has no chat driver in this build.",
+  );
 });
 
 test("a pinned revision conflict and an invalid revision-only launch are explained", () => {

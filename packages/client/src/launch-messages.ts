@@ -11,9 +11,6 @@ export function profileChanged(name: string): string {
   return `The profile "${name}" changed on the server. Review it and choose it again.`;
 }
 
-export function launchViewUnsupported(kind: string, view: unknown): string | undefined {
-  if (view !== "chat") return undefined;
-  return kind === "shell"
-    ? "A shell runs in a terminal only."
-    : `The ${kind} agent has no chat driver in this build.`;
+export function agentChatUnsupported(kind: string): string {
+  return `The ${kind} agent has no chat driver in this build.`;
 }

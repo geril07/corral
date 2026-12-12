@@ -10,7 +10,6 @@ const session = (state: Session["state"], kind: Session["kind"] = "claude"): Ses
   taskId: "t1",
   launchCwd: "/tmp/workspace",
   kind,
-  view: "terminal",
   agentSessionId: null,
   terminalId: null,
   state,

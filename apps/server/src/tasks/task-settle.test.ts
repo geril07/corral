@@ -28,20 +28,15 @@ async function taskStateOf(api: Api, taskId: string): Promise<Task["state"] | un
     .find((task) => task.id === taskId)?.state;
 }
 
-/** A Claude session with a conversation, so that resuming it passes `--resume`. */
-async function startTalkingClaude(api: Api, taskId: string): Promise<Session> {
-  const session = await api.sessions.start({ taskId, kind: "claude", size: SIZE });
-  const client = await server.attach(session.terminalId!);
-  await client.waitForScreen("fake claude ready");
-  client.type("hello\n");
-  await client.waitForScreen("fake claude got: hello");
-  return session;
+/** A chat session: it has no terminal, so settling and resuming are metadata and launch work. */
+async function startClaude(api: Api, taskId: string): Promise<Session> {
+  return api.sessions.start({ taskId, kind: "claude", size: SIZE });
 }
 
 test("settling keeps every running session and its process; unsettling starts nothing", async () => {
   const { api, task } = await addTask(server, "Done");
   const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  const claude = await startTalkingClaude(api, task.id);
+  const claude = await startClaude(api, task.id);
   const [claudeLaunch] = await launchesOf(agents, "claude", 1);
   const stoppedShell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   await api.sessions.stop({ id: stoppedShell.id });
@@ -56,7 +51,7 @@ test("settling keeps every running session and its process; unsettling starts no
     (await sessionsOf(api)).map((s) => [s.id, s.state, s.terminalId, s.agentSessionId]),
   ).toEqual([
     [shell.id, "running", shell.terminalId, null],
-    [claude.id, "running", claude.terminalId, claude.agentSessionId],
+    [claude.id, "running", null, claude.agentSessionId],
     [stoppedShell.id, "stopped", null, null],
   ]);
   expect(await api.terminals.list()).toEqual(terminalsBefore);
@@ -70,7 +65,7 @@ test("settling keeps every running session and its process; unsettling starts no
     (await sessionsOf(api)).map((s) => [s.id, s.state, s.terminalId, s.agentSessionId]),
   ).toEqual([
     [shell.id, "running", shell.terminalId, null],
-    [claude.id, "running", claude.terminalId, claude.agentSessionId],
+    [claude.id, "running", null, claude.agentSessionId],
     [stoppedShell.id, "stopped", null, null],
   ]);
   expect(await api.terminals.list()).toEqual(terminalsBefore);
@@ -84,11 +79,7 @@ test("starting a shell or an agent in a settled task makes it active and starts 
 
   const started = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
 
-  expect(started).toMatchObject({
-    kind: "claude",
-    state: "running",
-    terminalId: expect.any(String),
-  });
+  expect(started).toMatchObject({ kind: "claude", state: "running", terminalId: null });
   expect(await taskStateOf(api, task.id)).toBe("active");
   expect(await sessionsOf(api)).toEqual([
     expect.objectContaining({ id: existing.id, state: "running", terminalId: existing.terminalId }),
@@ -112,13 +103,10 @@ test("restarting a stopped session in a settled task makes it active and starts 
   expect(await taskStateOf(api, task.id)).toBe("active");
   expect(await sessionsOf(api)).toEqual([
     expect.objectContaining({ id: shell.id, state: "running", terminalId: shell.terminalId }),
-    expect.objectContaining({ id: pi.id, state: "running", terminalId: expect.any(String) }),
+    expect.objectContaining({ id: pi.id, state: "running", terminalId: null }),
   ]);
   // The running sibling was not restarted: settle never stopped it, so nothing resumes it.
-  expect(await api.terminals.list()).toEqual([
-    expect.objectContaining({ sessionId: shell.id }),
-    expect.objectContaining({ sessionId: pi.id }),
-  ]);
+  expect(await api.terminals.list()).toEqual([expect.objectContaining({ sessionId: shell.id })]);
   expect(await launchesOf(agents, "pi", 2)).toHaveLength(2);
 });
 
@@ -153,14 +141,14 @@ test("setting the state a task already has does nothing", async () => {
   await api.tasks.setState({ id: task.id, state: "settled" });
   expect((await api.tasks.setState({ id: task.id, state: "settled" })).state).toBe("settled");
   expect(await sessionsOf(api)).toEqual([
-    expect.objectContaining({ id: pi.id, state: "running", terminalId: pi.terminalId }),
+    expect.objectContaining({ id: pi.id, state: "running", terminalId: null }),
   ]);
   expect(await launchesOf(agents, "pi", 1)).toHaveLength(1);
 });
 
 test("a settled task's running sessions restart with the server and the task stays settled", async () => {
   const { api, task } = await addTask(server, "Sleeping");
-  const claude = await startTalkingClaude(api, task.id);
+  const claude = await startClaude(api, task.id);
   const stopped = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   await api.sessions.stop({ id: stopped.id });
   await api.tasks.setState({ id: task.id, state: "settled" });
@@ -168,25 +156,24 @@ test("a settled task's running sessions restart with the server and the task sta
   await server.restart();
 
   const afterRestart = await server.rpc();
-  // Sessions restore one at a time after the server starts: wait until the running session has
-  // its terminal again, or the list read here sees the stored state before the restore.
+  // Sessions restore one at a time after the server starts: wait until the chat frontend is
+  // running again, or the list read here sees the stored state before the restore.
   await expect
     .poll(
       async () =>
-        (await sessionsOf(afterRestart)).find((session) => session.id === claude.id)?.terminalId,
-      { timeout: 10_000, message: "the restored session's terminal" },
+        (await sessionsOf(afterRestart)).find((session) => session.id === claude.id)?.state,
+      { timeout: 10_000, message: "the restored session" },
     )
-    .toEqual(expect.any(String));
+    .toBe("running");
   // The restore rule is the ordinary one: what ran, runs again; what the user stopped stays so.
-  expect((await sessionsOf(afterRestart)).map((s) => [s.id, s.state, s.terminalId])).toEqual([
-    [claude.id, "running", expect.any(String)],
-    [stopped.id, "stopped", null],
+  expect((await sessionsOf(afterRestart)).map((s) => [s.id, s.state])).toEqual([
+    [claude.id, "running"],
+    [stopped.id, "stopped"],
   ]);
   expect(await taskStateOf(afterRestart, task.id)).toBe("settled");
-  expect((await launchesOf(agents, "claude", 2))[1]!.argv).toEqual([
-    "--resume",
+  expect((await sessionsOf(afterRestart)).find((s) => s.id === claude.id)?.agentSessionId).toBe(
     claude.agentSessionId,
-  ]);
+  );
 });
 
 test("a settled task can be removed, sessions and all", async () => {

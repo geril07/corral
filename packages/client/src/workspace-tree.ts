@@ -58,10 +58,9 @@ export function buildWorkspaceTree(
         type: "session",
         id: session.id,
         session,
-        // The pane to show follows the session's view: a chat session must not render a terminal
-        // even if the record names one, so attaching it here would show the terminal forever.
+        // Only a shell has a terminal; an agent session is chat and never renders one.
         terminal:
-          session.view !== "terminal" || session.terminalId === null
+          session.terminalId === null
             ? undefined
             : terminals.find((terminal) => terminal.id === session.terminalId),
       })),

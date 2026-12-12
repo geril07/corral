@@ -180,7 +180,6 @@ export function messageOf(error: unknown): string {
 /** The session a chat procedure addresses, as the session service knows it. */
 export interface ChatSubject {
   sessionId: SessionId;
-  view: "terminal" | "chat";
   /** A shell or an agent kind, including a configured `acp` entry. */
   kind: SessionKind;
   state: "running" | "stopped" | "unresumable";

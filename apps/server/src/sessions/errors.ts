@@ -174,19 +174,12 @@ export class LaunchSpawnError extends Error {
   }
 }
 
-export class LaunchViewUnsupportedError extends Error {
-  readonly kind: SessionKind;
-  readonly view: "terminal" | "chat";
-  constructor(kind: SessionKind, view: "terminal" | "chat") {
-    super(
-      kind === "shell"
-        ? "a shell runs in a terminal, not in chat"
-        : kind === "acp"
-          ? "a local ACP agent runs as chat, not in a terminal"
-          : `${kind} has no chat driver; start it in a terminal`,
-    );
+/** An agent this build cannot show as chat never runs: there is no other agent surface. */
+export class AgentChatUnsupportedError extends Error {
+  readonly kind: AgentKind;
+  constructor(kind: AgentKind) {
+    super(`the ${kind} agent has no chat driver in this build, so it cannot run a session`);
     this.kind = kind;
-    this.view = view;
   }
 }
 

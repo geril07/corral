@@ -65,7 +65,7 @@ test("a prompt typed into the composer creates the task and its agent works on i
   const session = client.sessions
     .getSnapshot()
     .sessions.find((candidate) => candidate.id === task.primarySessionId);
-  expect(session).toMatchObject({ kind: "pi", view: "chat", terminalId: null });
+  expect(session).toMatchObject({ kind: "pi", terminalId: null });
   await expect
     .element(page.getByRole("log", { name: "Chat transcript" }))
     .toMatchTextContent("Explain the build");
@@ -154,7 +154,7 @@ test("each project's own defaults prefill the composer and name the agent the ta
 
   // A global default and an override for this project: the composer renders what A0 resolved.
   await writeConfig({
-    tasks: { view: "chat", agent: "codex", workspace: "new-worktree" },
+    tasks: { agent: "codex", workspace: "new-worktree" },
     projects: { [repo]: { agent: "pi" } },
   });
   await vi.waitFor(() =>
@@ -185,16 +185,15 @@ test("each project's own defaults prefill the composer and name the agent the ta
   await vi.waitFor(() => expect(client.config.getSnapshot().config.tasks.agent.value).toBeNull());
 });
 
-test("a project's chat view default opens the new task as chat", async () => {
+test("a project's default agent opens the new task as chat", async () => {
   const { client, repo, project } = await appWithProject(newClient());
   const before = (await agentLaunches()).length;
-  await writeConfig({ projects: { [repo]: { view: "chat" } } });
+  await writeConfig({ projects: { [repo]: { agent: "pi" } } });
   await vi.waitFor(() =>
-    expect(client.config.getSnapshot().config.projects[repo]?.view.value).toBe("chat"),
+    expect(client.config.getSnapshot().config.projects[repo]?.agent.value).toBe("pi"),
   );
 
   await openDraft(project.name);
-  await pickAgent("Pi");
 
   await userEvent.click(promptField());
   await userEvent.keyboard("Chat from the composer{Enter}");
@@ -409,7 +408,7 @@ test("warm rail visits and reopening keep the inventory and options while RPCs a
       })),
     };
   });
-  await writeConfig({ tasks: { agent: "pi", view: "chat" } });
+  await writeConfig({ tasks: { agent: "pi" } });
   const { project } = await appWithProject(client);
   await openDraft(project.name);
   await picker(/^Agent /).click();
@@ -633,7 +632,7 @@ test("a file alone creates a structured chat task named by the file", async () =
   const session = client.sessions
     .getSnapshot()
     .sessions.find((candidate) => candidate.id === task?.primarySessionId);
-  expect(session).toMatchObject({ kind: "pi", view: "chat" });
+  expect(session).toMatchObject({ kind: "pi" });
 });
 
 test("a first launch that fails before dispatch keeps the file and offers Retry first message", async () => {

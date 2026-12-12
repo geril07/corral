@@ -23,7 +23,7 @@ async function seedChat(title: string): Promise<Seeded> {
   const task = await api.tasks.create({
     projectId: project.id,
     title,
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   const primary = await vi.waitFor(() => {

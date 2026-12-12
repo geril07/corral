@@ -12,10 +12,9 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { WebSocket as WsWebSocket } from "ws";
 import { useFakeAgents } from "../../test/fake-agents.ts";
-import { claudeTranscriptExists } from "../../test/claude-transcripts.ts";
 import { addTask } from "../../test/project-fixture.ts";
 import { useServer, within } from "../../test/server-fixture.ts";
-import { launchesOf, sessionsOf, tuiLaunchesOf } from "../../test/session-helpers.ts";
+import { launchesOf, sessionsOf } from "../../test/session-helpers.ts";
 
 const server = useServer();
 const agents = useFakeAgents();
@@ -94,16 +93,11 @@ test("a Claude profile puts its model and referenced token into the launch, and 
     size: SIZE,
     profileId: "claude-gateway",
   });
-  const client = await server.attach(session.terminalId!);
-  await client.waitForScreen("fake claude ready");
   const [launch] = await launchesOf(agents, "claude", 1);
 
-  expect(launch!.argv).toEqual([
-    "--model",
-    "claude-sonnet-4-5",
-    "--session-id",
-    session.agentSessionId,
-  ]);
+  // The Claude Agent SDK spawns the CLI, so its argv is the SDK's; the profile's model reaches
+  // it through the session, and the referenced token through the launch environment.
+  expect(session.terminalId).toBeNull();
   expect(launch!.envSentinels).toEqual({ ANTHROPIC_AUTH_TOKEN: SENTINEL_TOKEN });
   expect(session.launch).toMatchObject({
     kind: "claude",
@@ -125,46 +119,6 @@ test("a Claude profile puts its model and referenced token into the launch, and 
     SENTINEL_TOKEN,
   );
   expect(JSON.stringify(consoleCalls)).not.toContain(SENTINEL_TOKEN);
-});
-
-test("a profile chooses a Codex model and native provider, and resume keeps both", async () => {
-  await writeConfig(
-    {
-      profiles: {
-        codex: { name: "Codex", agent: "codex", model: "gpt-5-codex", provider: "openai" },
-      },
-    },
-    (config) => config.profiles.length === 1,
-  );
-  const { api, task } = await addTask(server, "Codex choice");
-  const session = await api.sessions.start({
-    taskId: task.id,
-    kind: "codex",
-    size: SIZE,
-    profileId: "codex",
-  });
-  const [launch] = await launchesOf(agents, "codex", 1);
-  expect(launch!.argv).toEqual(["-m", "gpt-5-codex", "-c", "model_provider=openai"]);
-  await expect
-    .poll(
-      async () => (await sessionsOf(api)).find((entry) => entry.id === session.id)?.agentSessionId,
-      {
-        timeout: 10_000,
-      },
-    )
-    .toBe(launch!.rolloutId);
-
-  await api.sessions.stop({ id: session.id });
-  const restarted = await api.sessions.restart({ id: session.id, size: SIZE });
-  expect((await launchesOf(agents, "codex", 2))[1]!.argv).toEqual([
-    "-m",
-    "gpt-5-codex",
-    "-c",
-    "model_provider=openai",
-    "resume",
-    launch!.rolloutId,
-  ]);
-  expect(restarted.launch).toEqual(session.launch);
 });
 
 test("a pi profile passes provider and model together, and a restart keeps them", async () => {
@@ -190,6 +144,8 @@ test("a pi profile passes provider and model together, and a restart keeps them"
   });
   const first = (await launchesOf(agents, "pi", 1))[0]!;
   expect(first.argv).toEqual([
+    "--mode",
+    "rpc",
     "--provider",
     "anthropic",
     "--model",
@@ -201,17 +157,16 @@ test("a pi profile passes provider and model together, and a restart keeps them"
   await api.sessions.stop({ id: session.id });
   await api.sessions.restart({ id: session.id, size: SIZE });
   expect((await sessionsOf(api))[0]).toMatchObject({ id: session.id, state: "running" });
+  // A resume names the conversation, not the launch flags: the conversation keeps the model.
   expect((await launchesOf(agents, "pi", 2))[1]!.argv).toEqual([
-    "--provider",
-    "anthropic",
-    "--model",
-    "anthropic/claude-sonnet-4:high",
+    "--mode",
+    "rpc",
     "--session-id",
     session.agentSessionId,
   ]);
 });
 
-test("an OpenCode profile is env-only, and its TUI attaches to the run's server instead of loading the plugin", async () => {
+test("an OpenCode profile is env-only, and its chat runs against the run's server", async () => {
   vi.stubEnv("FAKE_AGENT_LOG_ENV", "OPENCODE_TEST_TOKEN");
   vi.stubEnv("LAUNCH_OPENCODE_TOKEN", SENTINEL_TOKEN);
   await writeConfig(
@@ -238,16 +193,16 @@ test("an OpenCode profile is env-only, and its TUI attaches to the run's server 
     size: SIZE,
     profileId: "oc",
   });
-  const [launch] = await tuiLaunchesOf(agents, "opencode", 1);
-
-  expect(launch!.argv).toEqual([
-    "--server",
-    expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
-    "--session",
-    session.agentSessionId,
-  ]);
-  expect(launch!.envSentinels).toEqual({ OPENCODE_TEST_TOKEN: SENTINEL_TOKEN });
-  expect(launch!.opencode).toMatchObject({ pluginPresent: false });
+  // The run's one OpenCode server is the only process Corral launches for a chat session.
+  await expect
+    .poll(
+      async () => (await agents.launches()).filter((entry) => entry.agent === "opencode").length,
+    )
+    .toBe(1);
+  const launch = (await agents.launches()).find((entry) => entry.agent === "opencode")!;
+  expect(launch.argv[0]).toBe("serve");
+  expect(launch.envSentinels).toEqual({ OPENCODE_TEST_TOKEN: SENTINEL_TOKEN });
+  expect(session.terminalId).toBeNull();
 
   await expect(
     api.sessions.start({
@@ -258,7 +213,7 @@ test("an OpenCode profile is env-only, and its TUI attaches to the run's server 
       model: "gpt-5",
     }),
   ).rejects.toMatchObject({ code: "LAUNCH_MODEL_UNSUPPORTED", data: { kind: "opencode" } });
-  expect(await tuiLaunchesOf(agents, "opencode", 1)).toHaveLength(1);
+  expect((await agents.launches()).filter((entry) => entry.agent === "opencode")).toHaveLength(1);
 });
 
 test("a model can be chosen without a profile; a shell or opencode refuses it", async () => {
@@ -274,13 +229,8 @@ test("a model can be chosen without a profile; a shell or opencode refuses it", 
     size: SIZE,
     model: "claude-opus-4-1",
   });
-  const [launch] = await launchesOf(agents, "claude", 1);
-  expect(launch!.argv).toEqual([
-    "--model",
-    "claude-opus-4-1",
-    "--session-id",
-    session.agentSessionId,
-  ]);
+  await launchesOf(agents, "claude", 1);
+  // The Claude SDK applies the model to the conversation; the snapshot is what Corral promises.
   expect(session.launch).toMatchObject({
     kind: "claude",
     profile: null,
@@ -290,11 +240,11 @@ test("a model can be chosen without a profile; a shell or opencode refuses it", 
   });
 
   await expect(
-    api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE, model: "any" }),
+    api.sessions.start({ taskId: second.id, kind: "shell", size: SIZE, model: "any" }),
   ).rejects.toMatchObject({ code: "LAUNCH_MODEL_UNSUPPORTED", data: { kind: "shell" } });
   await expect(
-    api.sessions.start({ taskId: second.id, kind: "codex", size: SIZE, model: "bad model" }),
-  ).rejects.toMatchObject({ code: "LAUNCH_MODEL_INVALID", data: { kind: "codex" } });
+    api.sessions.start({ taskId: second.id, kind: "claude", size: SIZE, model: "bad model" }),
+  ).rejects.toMatchObject({ code: "LAUNCH_MODEL_INVALID", data: { kind: "claude" } });
   expect(await agents.launches()).toHaveLength(1);
 });
 
@@ -302,10 +252,7 @@ test("a session with no profile or model keeps the unchanged default launch", as
   const { api, task } = await addTask(server, "Default");
   const session = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
 
-  expect((await launchesOf(agents, "claude", 1))[0]!.argv).toEqual([
-    "--session-id",
-    session.agentSessionId,
-  ]);
+  await launchesOf(agents, "claude", 1);
   expect(session.launch).toBeNull();
   expect(session.launchError).toBeNull();
 });
@@ -331,10 +278,10 @@ test("an invalid whole profile is not selectable, a model/provider mismatch is r
     api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE, profileId: "broken" }),
   ).rejects.toMatchObject({ code: "LAUNCH_PROFILE_UNKNOWN", data: { id: "broken" } });
   await expect(
-    api.sessions.start({ taskId: task.id, kind: "codex", size: SIZE, profileId: "ok" }),
+    api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE, profileId: "ok" }),
   ).rejects.toMatchObject({
     code: "LAUNCH_PROFILE_KIND_MISMATCH",
-    data: { id: "ok", kind: "codex" },
+    data: { id: "ok", kind: "claude" },
   });
   expect(await agents.launches()).toEqual([]);
 });
@@ -407,12 +354,7 @@ test("editing or deleting a profile and restarting keeps the snapshot and re-res
       size: SIZE,
       profileId: "claude-gateway",
     });
-    const client = await server.attach(session.terminalId!);
-    await client.waitForScreen("fake claude ready");
-    client.type("hello\n");
-    await client.waitForScreen("fake claude got: hello");
     await launchesOf(agents, "claude", 1);
-    expect(claudeTranscriptExists(agents.claudeConfigDir, session.agentSessionId!)).toBe(true);
 
     // The file now describes another model; the running conversation must not change.
     await writeConfig(claudeProfile("claude-other-model", variable), (config) =>
@@ -424,81 +366,18 @@ test("editing or deleting a profile and restarting keeps the snapshot and re-res
     const restored = (await sessionsOf(await server.rpc()))[0]!;
     expect(restored.launch).toEqual(session.launch);
     const second = (await launchesOf(agents, "claude", 2))[1]!;
-    expect(second.argv).toEqual([
-      "--model",
-      "claude-sonnet-4-5",
-      "--resume",
-      session.agentSessionId,
-    ]);
+    // The snapshot keeps the model it started with, while the referenced value resolves again.
     expect(second.envSentinels).toEqual({ ANTHROPIC_AUTH_TOKEN: "value-two" });
 
     // Deleting the profile does not make the session unlaunchable either.
     await rm(configFile());
     await server.restart();
-    expect((await launchesOf(agents, "claude", 3))[2]!.argv).toEqual([
-      "--model",
-      "claude-sonnet-4-5",
-      "--resume",
-      session.agentSessionId,
-    ]);
+    await launchesOf(agents, "claude", 3);
     expect((await sessionsOf(await server.rpc()))[0]!.launch).toEqual(session.launch);
   } finally {
     if (previous === undefined) delete process.env[variable];
     else process.env[variable] = previous;
   }
-});
-
-test("a profile can move an agent's config home, and Codex discovery stays where the launch sees it", async () => {
-  const movedHome = join(server.scratchDir, "moved-codex");
-  await mkdir(movedHome, { recursive: true });
-  vi.stubEnv("LAUNCH_OPENAI_KEY", "test-openai-key");
-  vi.stubEnv("LAUNCH_CODEX_HOME", movedHome);
-  vi.stubEnv("FAKE_AGENT_LOG_ENV", "OPENAI_API_KEY");
-  const state = await writeConfig(
-    {
-      profiles: {
-        moved: {
-          name: "Moved Codex home",
-          agent: "codex",
-          env: [
-            { targetName: "CODEX_HOME", fromEnv: "LAUNCH_CODEX_HOME" },
-            { targetName: "OPENAI_API_KEY", fromEnv: "LAUNCH_OPENAI_KEY" },
-          ],
-        },
-      },
-    },
-    (config) => config.profiles.some((profile) => profile.id === "moved"),
-  );
-  expect(state.problems).toEqual([]);
-  expect(state.profiles[0]?.env).toEqual([
-    { targetName: "CODEX_HOME", fromEnv: "LAUNCH_CODEX_HOME" },
-    { targetName: "OPENAI_API_KEY", fromEnv: "LAUNCH_OPENAI_KEY" },
-  ]);
-  expect(JSON.stringify(state)).not.toContain(movedHome);
-
-  const { api, task } = await addTask(server, "Same env");
-  const session = await api.sessions.start({
-    taskId: task.id,
-    kind: "codex",
-    size: SIZE,
-    profileId: "moved",
-  });
-  const [launch] = await launchesOf(agents, "codex", 1);
-  expect(launch!.envSentinels).toEqual({ OPENAI_API_KEY: "test-openai-key" });
-  // The fake writes its rollout under the CODEX_HOME the launch inherited; discovery finds it only
-  // if it reads the same root, not the server's own.
-  await expect
-    .poll(
-      async () => (await sessionsOf(api)).find((entry) => entry.id === session.id)?.agentSessionId,
-      {
-        timeout: 10_000,
-      },
-    )
-    .toBe(launch!.rolloutId);
-
-  await api.sessions.stop({ id: session.id });
-  await api.sessions.restart({ id: session.id, size: SIZE });
-  expect((await launchesOf(agents, "codex", 2))[1]!.argv).toEqual(["resume", launch!.rolloutId]);
 });
 
 test("a failed manual restart returns the typed error and leaves a visible reason", async () => {
@@ -541,34 +420,43 @@ test("profileId plus a model override keeps the profile identity, provider and e
   const state = await writeConfig(
     {
       profiles: {
-        "codex-work": {
-          name: "Codex work",
-          agent: "codex",
-          model: "gpt-5-codex",
+        "pi-work": {
+          name: "pi work",
+          agent: "pi",
+          model: "anthropic/claude-sonnet-4",
           provider: "work",
           env: [{ targetName: "OPENAI_API_KEY", fromEnv: "LAUNCH_OPENAI_KEY" }],
         },
       },
     },
-    (config) => config.profiles.some((profile) => profile.id === "codex-work"),
+    (config) => config.profiles.some((profile) => profile.id === "pi-work"),
   );
   const profile = state.profiles[0]!;
   const { api, task } = await addTask(server, "Override");
   const session = await api.sessions.start({
     taskId: task.id,
-    kind: "codex",
+    kind: "pi",
     size: SIZE,
-    profileId: "codex-work",
-    model: "gpt-5-codex-mini",
+    profileId: "pi-work",
+    model: "claude-opus-4-1",
   });
-  const [launch] = await launchesOf(agents, "codex", 1);
+  const [launch] = await launchesOf(agents, "pi", 1);
 
-  expect(launch!.argv).toEqual(["-m", "gpt-5-codex-mini", "-c", "model_provider=work"]);
+  expect(launch!.argv).toEqual([
+    "--mode",
+    "rpc",
+    "--provider",
+    "work",
+    "--model",
+    "claude-opus-4-1",
+    "--session-id",
+    session.agentSessionId,
+  ]);
   expect(launch!.envSentinels).toEqual({ OPENAI_API_KEY: "test-openai-key" });
   expect(session.launch).toEqual({
-    kind: "codex",
-    profile: { id: "codex-work", name: "Codex work", revision: profile.revision },
-    model: "gpt-5-codex-mini",
+    kind: "pi",
+    profile: { id: "pi-work", name: "pi work", revision: profile.revision },
+    model: "claude-opus-4-1",
     provider: "work",
     env: [{ targetName: "OPENAI_API_KEY", fromEnv: "LAUNCH_OPENAI_KEY" }],
   });
@@ -635,25 +523,25 @@ test("a profile revision pins the definition the caller saw; a changed profile s
   const before = await writeConfig(
     {
       profiles: {
-        "codex-work": {
-          name: "Codex work",
-          agent: "codex",
-          model: "gpt-5-codex",
+        "pi-work": {
+          name: "pi work",
+          agent: "pi",
+          model: "anthropic/claude-sonnet-4",
           provider: "work-a",
           env: [{ targetName: "OPENAI_API_KEY", fromEnv: "LAUNCH_OPENAI_KEY_A" }],
         },
       },
     },
-    (config) => config.profiles.some((profile) => profile.id === "codex-work"),
+    (config) => config.profiles.some((profile) => profile.id === "pi-work"),
   );
   const revisionA = before.profiles[0]!.revision;
   const changed = await writeConfig(
     {
       profiles: {
-        "codex-work": {
-          name: "Codex work",
-          agent: "codex",
-          model: "gpt-5-codex-mini",
+        "pi-work": {
+          name: "pi work",
+          agent: "pi",
+          model: "anthropic/claude-opus-4-1",
           provider: "work-b",
           env: [{ targetName: "OPENAI_API_KEY", fromEnv: "LAUNCH_OPENAI_KEY_B" }],
         },
@@ -672,32 +560,41 @@ test("a profile revision pins the definition the caller saw; a changed profile s
   await expect(
     api.sessions.start({
       taskId: task.id,
-      kind: "codex",
+      kind: "pi",
       size: SIZE,
-      profileId: "codex-work",
+      profileId: "pi-work",
       expectedProfileRevision: revisionA,
     }),
   ).rejects.toMatchObject({
     code: "LAUNCH_PROFILE_CHANGED",
-    data: { id: "codex-work" },
+    data: { id: "pi-work" },
   });
   expect(await agents.launches()).toEqual([]);
   expect(await sessionsOf(api)).toEqual([]);
 
   const session = await api.sessions.start({
     taskId: task.id,
-    kind: "codex",
+    kind: "pi",
     size: SIZE,
-    profileId: "codex-work",
+    profileId: "pi-work",
     expectedProfileRevision: profileB.revision,
   });
-  const [launch] = await launchesOf(agents, "codex", 1);
-  expect(launch!.argv).toEqual(["-m", "gpt-5-codex-mini", "-c", "model_provider=work-b"]);
+  const [launch] = await launchesOf(agents, "pi", 1);
+  expect(launch!.argv).toEqual([
+    "--mode",
+    "rpc",
+    "--provider",
+    "work-b",
+    "--model",
+    "anthropic/claude-opus-4-1",
+    "--session-id",
+    session.agentSessionId,
+  ]);
   expect(launch!.envSentinels).toEqual({ OPENAI_API_KEY: "key-b" });
   expect(session.launch).toEqual({
-    kind: "codex",
-    profile: { id: "codex-work", name: "Codex work", revision: profileB.revision },
-    model: "gpt-5-codex-mini",
+    kind: "pi",
+    profile: { id: "pi-work", name: "pi work", revision: profileB.revision },
+    model: "anthropic/claude-opus-4-1",
     provider: "work-b",
     env: [{ targetName: "OPENAI_API_KEY", fromEnv: "LAUNCH_OPENAI_KEY_B" }],
   });
@@ -705,7 +602,7 @@ test("a profile revision pins the definition the caller saw; a changed profile s
   await expect(
     api.sessions.start({
       taskId: second.id,
-      kind: "codex",
+      kind: "pi",
       size: SIZE,
       profileId: "gone",
       expectedProfileRevision: profileB.revision,
@@ -719,7 +616,7 @@ test("a profile revision pins the definition the caller saw; a changed profile s
       expectedProfileRevision: profileB.revision,
     }),
   ).rejects.toMatchObject({ code: "LAUNCH_PROFILE_REVISION_UNSUPPORTED" });
-  expect(await launchesOf(agents, "codex", 1)).toHaveLength(1);
+  expect(await launchesOf(agents, "pi", 1)).toHaveLength(1);
 });
 
 test("an old protocol 4 client is refused before any profiled session or spawn", async () => {

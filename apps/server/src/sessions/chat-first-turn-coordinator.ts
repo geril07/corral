@@ -20,7 +20,7 @@ export async function retryFirstTurnChat(
 ): Promise<void> {
   const stored = runtime.store.get(sessionId);
   if (stored === undefined) throw new SessionNotFoundError(sessionId);
-  if (stored.view !== "chat" || stored.kind === "shell") {
+  if (stored.kind === "shell") {
     throw new ChatUnavailableError("this session does not run as chat", "no-driver");
   }
   const pending = runtime.pendingFirstTurns.get(sessionId);
@@ -41,7 +41,7 @@ export async function retryFirstTurnChat(
   const previous = runtime.live.get(sessionId);
   if (previous?.chat === true || runtime.chat.hasLiveFrontend(sessionId)) {
     await runtime.chat.stop(sessionId);
-    await runtime.openCodeServers.release(openCodeOwner("chat", sessionId));
+    await runtime.openCodeServers.release(openCodeOwner(sessionId));
   }
 
   // Removed before the launch can observe the row: a repeated click finds nothing to send.

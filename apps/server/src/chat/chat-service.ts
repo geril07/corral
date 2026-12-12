@@ -686,9 +686,6 @@ export class ChatService {
       const agent = subject.kind === "shell" ? "a shell" : `the ${subject.kind} agent`;
       throw new ChatUnavailableError(`${agent} has no chat driver`, "no-driver");
     }
-    if (subject.view !== "chat") {
-      throw new ChatUnavailableError("this session runs in a terminal, not in chat", "no-driver");
-    }
     // Flush any throttled streaming deltas from a live frontend before reading SQLite.
     const live = this.#drivers.get(subject.sessionId);
     if (live !== undefined && !live.closed) live.timeline.flush();
@@ -729,9 +726,6 @@ export class ChatService {
     if (subject.kind === "shell" || this.#registry[subject.kind] === undefined) {
       const agent = subject.kind === "shell" ? "a shell" : `the ${subject.kind} agent`;
       throw new ChatUnavailableError(`${agent} has no chat driver`, "no-driver");
-    }
-    if (subject.view !== "chat") {
-      throw new ChatUnavailableError("this session runs in a terminal, not in chat", "no-driver");
     }
     const live = this.#drivers.get(subject.sessionId);
     if (live !== undefined && !live.closed) live.timeline.flush();
@@ -968,11 +962,9 @@ export class ChatService {
       const agent = subject.kind === "shell" ? "a shell" : `the ${subject.kind} agent`;
       throw new ChatUnavailableError(`${agent} has no chat driver`, "no-driver");
     }
-    // A live frontend answers for its session before the stored view is consulted.
+    // A live frontend answers for its session before its stored state is consulted.
     const driver = this.#drivers.get(subject.sessionId);
     if (driver !== undefined && !driver.closed) return driver;
-    if (subject.view !== "chat")
-      throw new ChatUnavailableError("this session runs in a terminal, not in chat", "no-driver");
     const lastExit = this.#lastExit.get(subject.sessionId);
     if (lastExit !== undefined) {
       if (lastExit !== null) throw new ChatUnavailableError(lastExit, "exited");

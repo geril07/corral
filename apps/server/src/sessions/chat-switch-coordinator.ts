@@ -23,7 +23,7 @@ import {
   LaunchModelUnsupportedError,
   LaunchProfileChangedError,
   LaunchSpawnError,
-  LaunchViewUnsupportedError,
+  AgentChatUnsupportedError,
   SessionNotFoundError,
 } from "./errors.ts";
 import { launchSnapshotFor } from "./launch-snapshot.ts";
@@ -68,7 +68,7 @@ export async function switchChatProvider(
 ): Promise<string> {
   const stored = runtime.store.get(sessionId);
   if (stored === undefined) throw new SessionNotFoundError(sessionId);
-  if (stored.view !== "chat" || stored.kind === "shell") {
+  if (stored.kind === "shell") {
     throw new ChatUnavailableError("this session does not run as chat", "no-driver");
   }
   if (runtime.pendingFirstTurns.get(sessionId) !== null) {
@@ -104,7 +104,7 @@ export async function executeQueuedProviderSwitch(
   entry: ChatQueuedMessage,
 ): Promise<ProviderSwitchResult> {
   const stored = runtime.store.get(sessionId);
-  if (stored === undefined || stored.view !== "chat" || stored.kind === "shell")
+  if (stored === undefined || stored.kind === "shell")
     return { outcome: "refused", reason: "This session no longer runs as chat." };
   if (entry.switchTarget === undefined) return { outcome: "transferred" };
   let preflight: PreflightSwitchResult;
@@ -142,7 +142,7 @@ export async function retryChatProviderSwitch(
 ): Promise<string> {
   const stored = runtime.store.get(sessionId);
   if (stored === undefined) throw new SessionNotFoundError(sessionId);
-  if (stored.view !== "chat" || stored.kind === "shell") {
+  if (stored.kind === "shell") {
     throw new ChatUnavailableError("this session does not run as chat", "no-driver");
   }
   const latestRun = runtime.chat.runs.latest(sessionId);
@@ -242,7 +242,7 @@ export async function preflightSwitchTarget(
   target: ChatSwitchTarget,
 ): Promise<PreflightSwitchResult> {
   if (!runtime.chat.hasDriver(target.kind)) {
-    throw new LaunchViewUnsupportedError(target.kind, "chat");
+    throw new AgentChatUnsupportedError(target.kind);
   }
   if (target.kind === "acp" && target.acpAgentId == null) {
     throw new LaunchSpawnError("acp", "This switch names no ACP agent.");
@@ -361,7 +361,7 @@ async function performProviderCutover(
 
   // Stop old live driver while preserving any queued messages that came AFTER this switch boundary.
   await runtime.chat.stop(sessionId, { preserveQueue: true });
-  await runtime.openCodeServers.release(openCodeOwner("chat", sessionId));
+  await runtime.openCodeServers.release(openCodeOwner(sessionId));
   runtime.chat.runs.markEnded(oldRun.id);
 
   const newAgentSessionId = AGENTS[preflight.target.kind].newSessionId();
@@ -485,7 +485,7 @@ async function startRunAndDispatchHandoff(
     const reason = launchFailureReason(error);
     runtime.tools?.revoke(stored.id);
     await runtime.chat.stop(stored.id).catch(() => undefined);
-    await runtime.openCodeServers.release(openCodeOwner("chat", stored.id));
+    await runtime.openCodeServers.release(openCodeOwner(stored.id));
     runtime.chat.runs.markFailed(runId, {
       ...handoffStats,
       switchItemId: switchItem.id,

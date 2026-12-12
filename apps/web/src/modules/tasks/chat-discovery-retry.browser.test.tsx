@@ -111,9 +111,8 @@ function withCatalogRetry(client: CorralClient): CorralClient {
 }
 
 async function chatDefaults(client: CorralClient) {
-  await writeConfig({ tasks: { view: "chat", agent: "pi" } });
+  await writeConfig({ tasks: { agent: "pi" } });
   await vi.waitFor(() => {
-    expect(client.config.getSnapshot().config.tasks.view.value).toBe("chat");
     expect(client.config.getSnapshot().config.tasks.agent.value).toBe("pi");
   });
 }
@@ -196,7 +195,7 @@ test("a confirmed chat driver sends through a failed detailed capabilities reply
       client.sessions
         .getSnapshot()
         .sessions.find((session) => session.id === task.primarySessionId),
-    ).toMatchObject({ kind: "pi", view: "chat" });
+    ).toMatchObject({ kind: "pi" });
   } finally {
     await screen.unmount();
   }

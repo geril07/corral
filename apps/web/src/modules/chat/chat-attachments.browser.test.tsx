@@ -44,7 +44,7 @@ async function openAttachmentsChat(name = "attachments"): Promise<{
   const task = await api.tasks.create({
     projectId: project.id,
     title: "Attachments",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   if (task.primarySessionId === null) throw new Error("the task has no chat session");

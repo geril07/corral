@@ -107,11 +107,11 @@ test("a chat restart starts without a transcript and resumes once one exists", a
   const task = await api.tasks.create({
     projectId: project.id,
     title: "Resume wiring",
-    agent: { kind: "claude", view: "chat" },
+    agent: { kind: "claude" },
     workspace: { type: "main-worktree" },
   });
   const session = (await sessionsOf(api)).find((each) => each.id === task.primarySessionId)!;
-  expect(session).toMatchObject({ view: "chat", state: "running" });
+  expect(session).toMatchObject({ state: "running" });
   expect(launches).toEqual([{ how: "start", agentSessionId: session.agentSessionId }]);
 
   // Nothing wrote a transcript yet: a restart starts a new conversation under the same id rather
@@ -119,7 +119,6 @@ test("a chat restart starts without a transcript and resumes once one exists", a
   await api.sessions.stop({ id: session.id });
   const restarted = await api.sessions.restart({ id: session.id, size: SIZE });
   expect(restarted).toMatchObject({
-    view: "chat",
     state: "running",
     agentSessionId: session.agentSessionId,
   });

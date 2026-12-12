@@ -326,7 +326,7 @@ test("the watch lists every task, and a chat tool call makes it read again", asy
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "Add a note to notes.txt",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
 

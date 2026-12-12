@@ -132,14 +132,12 @@ test("an external worktree is bound while the agent keeps its launch directory",
   expect(config.mcpServers.corral.headers["Authorization"]).toBe("Bearer ${CORRAL_MCP_TOKEN}");
   expect(readFileSync(configPath, "utf8")).not.toContain(token);
   expect(statSync(configPath).mode & 0o777).toBe(0o600);
+  // The Claude Agent SDK reads its MCP servers from the CLI argv; the session's own directory
+  // did not move either.
   const launched = (await agents.launches()).find((entry) => entry.agent === "claude")!;
   expect(launched.argv).toContain("--mcp-config");
-  expect(launched.argv.join(" ")).not.toContain(token);
-
-  // Neither view moved: the session keeps the directory it launched in.
   expect((await sessionsOf(api)).find((each) => each.id === session.id)?.launchCwd).toBe(repo);
-  const existing = (await api.terminals.list()).find((each) => each.id === session.terminalId);
-  expect(existing?.cwd).toBe(repo);
+  expect(session.terminalId).toBeNull();
 
   // The next session starts at the binding; no Git write followed from the attach.
   const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
@@ -341,7 +339,7 @@ test("an unrelated repository, a missing directory and a scratch task are refuse
     projectId: null,
     title: "Scratch",
     prompt: "hello",
-    agent: { kind: "claude", view: "terminal" },
+    agent: { kind: "claude" },
     workspace: { type: "scratch" },
   });
   const launches = await launchesOf(agents, "claude", 2);
@@ -407,29 +405,6 @@ test("the token is required, cannot be reused by another session, and dies with 
   const fresh = tokenOf(launches[1]!);
   expect(fresh).not.toBe(token);
   expect((await callTool(fresh, worktree)).status).toBe(200);
-});
-
-test("a terminal codex session gets the MCP config as root overrides without the token in argv", async () => {
-  const { api, task } = await addTask(server, "Codex MCP", "main-worktree");
-  const session = await api.sessions.start({ taskId: task.id, kind: "codex", size: SIZE });
-  await launchesOf(agents, "codex", 1);
-
-  const expected = [
-    "-c",
-    `mcp_servers.corral.url=${JSON.stringify(mcpUrl())}`,
-    "-c",
-    'mcp_servers.corral.bearer_token_env_var="CORRAL_MCP_TOKEN"',
-  ];
-  const first = (await agents.launches()).find((entry) => entry.agent === "codex")!;
-  expect(first.argv.slice(0, expected.length)).toEqual(expected);
-  expect(first.argv.join(" ")).not.toContain(tokenOf(first));
-
-  await api.sessions.stop({ id: session.id });
-  await api.sessions.restart({ id: session.id, size: SIZE });
-  await launchesOf(agents, "codex", 2);
-  const resumed = (await agents.launches()).filter((entry) => entry.agent === "codex")[1]!;
-  expect(resumed.argv.slice(0, expected.length)).toEqual(expected);
-  expect(resumed.argv.join(" ")).not.toContain(tokenOf(resumed));
 });
 
 /** A repository that is not the task's project. */

@@ -84,7 +84,7 @@ export async function forkChat(
 ): Promise<ChatForkOutput> {
   const source = runtime.store.get(input.sessionId);
   if (source === undefined) throw new SessionNotFoundError(input.sessionId);
-  if (source.view !== "chat" || source.kind === "shell") {
+  if (source.kind === "shell") {
     throw new ChatUnavailableError("this session does not run as chat", "no-driver");
   }
   const scope = runtime.chat.rootScope(source.id);
@@ -146,7 +146,6 @@ export async function forkChat(
     taskId: task.id,
     launchCwd: task.workspacePath,
     kind,
-    view: "chat",
     agentSessionId,
     state: "stopped",
     label: null,
@@ -227,7 +226,7 @@ export async function rewindChat(
 ): Promise<ChatRewindOutput> {
   const stored = runtime.store.get(input.sessionId);
   if (stored === undefined) throw new SessionNotFoundError(input.sessionId);
-  if (stored.view !== "chat" || stored.kind === "shell") {
+  if (stored.kind === "shell") {
     throw new ChatUnavailableError("this session does not run as chat", "no-driver");
   }
   if (
@@ -244,7 +243,7 @@ export async function rewindChat(
   await runtime.chat.stop(stored.id);
   // The stopped frontend's credential dies with it; the next run gets its own lease at launch.
   runtime.tools?.revoke(stored.id);
-  await runtime.openCodeServers.release(openCodeOwner("chat", stored.id));
+  await runtime.openCodeServers.release(openCodeOwner(stored.id));
 
   const priorRun = runtime.chat.runs.active(stored.id);
   if (priorRun !== undefined) runtime.chat.runs.markEnded(priorRun.id);

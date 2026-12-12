@@ -160,7 +160,7 @@ async function chatTask(prompt = "Plan the release", projectName = "app") {
   const task = await api.tasks.create({
     projectId: project.id,
     prompt,
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   const session = (await sessionsOf(api)).find(
@@ -310,7 +310,7 @@ test("deleting a forked task keeps the source worktree on disk", async () => {
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "Worktree branch",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "new-branch" },
   });
   const session = (await sessionsOf(api)).find(

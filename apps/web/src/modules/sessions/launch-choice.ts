@@ -7,7 +7,6 @@ import {
   type AgentSettings,
   type LaunchProfile,
   type ResolvedTaskSettings,
-  type TaskView,
 } from "@corral/protocol/config";
 import type {
   ChatModel,
@@ -28,7 +27,6 @@ export interface AgentLaunchChoice {
   model?: string;
   expectedModel?: ChatModelRef | undefined;
   thinking?: LaunchThinking | undefined;
-  view?: TaskView;
 }
 
 /** A level (pi/Claude) or a named variant/Default (OpenCode) chosen before launch. */
@@ -254,8 +252,8 @@ export function launchModel(selection: LaunchSelection): string | undefined {
  * The model a launch button names. pi carries it on the launch flag; OpenCode carries it on the
  * chat conversation, so its catalog choice is the only name there is.
  */
-export function launchModelLabel(selection: LaunchSelection, chat: boolean): string | undefined {
-  return launchModel(selection) ?? (chat ? selection.expectedModel?.id : undefined);
+export function launchModelLabel(selection: LaunchSelection): string | undefined {
+  return launchModel(selection) ?? selection.expectedModel?.id;
 }
 
 export function launchChoice(selection: LaunchSelection): AgentLaunchChoice {
@@ -362,12 +360,6 @@ export function launchProblem(
     if (current.revision !== selection.profile.revision) return profileChanged(current.name);
   }
   return modelProblem(selection.kind, selection.model);
-}
-
-/** A known unsupported Chat launch falls back; an unanswered check cannot choose a view. */
-export function launchView(wanted: TaskView, support: ChatSupport): TaskView | undefined {
-  if (wanted === "terminal" || support === "unsupported") return "terminal";
-  return support === "supported" ? "chat" : undefined;
 }
 
 export const CHAT_SUPPORT_CHECK_FAILED = "Could not check Chat availability.";

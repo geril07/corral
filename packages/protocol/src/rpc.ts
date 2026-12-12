@@ -14,7 +14,7 @@ import {
   ChatSwitchTarget,
   ChatVariantChoice,
 } from "./chat.ts";
-import { AcpAgentId, AgentKind, EnvEntry, TaskView, configContract } from "./config.ts";
+import { AcpAgentId, AgentKind, EnvEntry, configContract } from "./config.ts";
 import { Label } from "./label.ts";
 import { modelsContract } from "./models.ts";
 import { secretsContract } from "./secrets.ts";
@@ -48,15 +48,6 @@ export const TaskId = z.string().min(1);
 
 export const SessionId = z.string().min(1);
 export type SessionId = z.infer<typeof SessionId>;
-
-/**
- * How a session runs: as a terminal, or as chat through its agent's driver.
- * One vocabulary with a task's view (`TaskView`). A start may name it and a task's agent carries
- * it; a stored session always has one, and a shell is always `terminal`, which the server refuses
- * to violate (`LAUNCH_VIEW_UNSUPPORTED`).
- */
-export const SessionView = TaskView;
-export type SessionView = z.infer<typeof SessionView>;
 
 export const TerminalInfo = z.object({
   id: TerminalId,
@@ -411,7 +402,7 @@ export type ChatLaunchThinking = z.infer<typeof ChatLaunchThinking>;
 
 /**
  * An agent the task's primary session starts. The shape `sessions.start` takes, without a shell: a
- * task never starts one on its own.
+ * task never starts one on its own, and its agent always opens as chat.
  */
 export const TaskAgent = z.object({
   kind: AgentKind,
@@ -422,11 +413,6 @@ export const TaskAgent = z.object({
   model: z.string().min(1).optional(),
   expectedModel: ChatModelRef.optional(),
   thinking: ChatLaunchThinking.optional(),
-  /**
-   * How the primary session opens. Omitted takes the project's configured view (`tasks.view`,
-   * overridable per project); a `chat` view the agent has no driver for opens in the terminal.
-   */
-  view: SessionView.optional(),
 });
 export type TaskAgent = z.infer<typeof TaskAgent>;
 
@@ -511,22 +497,15 @@ export const CreateTaskInput = z
       input.title !== undefined ||
       input.source !== undefined ||
       (input.prompt !== undefined && input.prompt !== "") ||
-      input.attachmentIds !== undefined ||
-      input.agent?.view === "terminal",
+      input.attachmentIds !== undefined,
     {
-      // An explicit terminal start needs no first prompt or title: the server allocates a
-      // readable task name, and the user works inside the agent's native TUI.
       message:
-        "a title is required unless the task comes from an issue source, a prompt, attachments or an explicit terminal launch",
+        "a title is required unless the task comes from an issue source, a prompt or attachments",
       path: ["title"],
     },
   )
   .refine((input) => input.attachmentIds === undefined || input.agent !== undefined, {
     message: "attachments need a primary agent to receive them",
-    path: ["attachmentIds"],
-  })
-  .refine((input) => input.attachmentIds === undefined || input.agent?.view !== "terminal", {
-    message: "attachments require a structured chat task",
     path: ["attachmentIds"],
   });
 export type CreateTaskInput = z.infer<typeof CreateTaskInput>;
@@ -550,7 +529,6 @@ export const ImportSource = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("opencode"), profileId: z.string().min(1).optional() }),
   z.strictObject({ kind: z.literal("pi"), profileId: z.string().min(1).optional() }),
   z.strictObject({ kind: z.literal("antigravity"), profileId: z.string().min(1).optional() }),
-  z.strictObject({ kind: z.literal("codex"), profileId: z.string().min(1).optional() }),
   z.strictObject({ kind: z.literal("acp"), acpAgentId: AcpAgentId }),
 ]);
 export type ImportSource = z.infer<typeof ImportSource>;
@@ -577,7 +555,6 @@ export const ImportCandidate = z.object({
   branch: z.string().nullable(),
   /** Epoch milliseconds, or `null` for a store that carries no usable time. */
   updatedAt: z.number().int().nullable(),
-  view: SessionView,
   availability: ImportAvailability,
 });
 export type ImportCandidate = z.infer<typeof ImportCandidate>;
@@ -662,15 +639,8 @@ export const Session = z.object({
   launchCwd: z.string(),
   kind: SessionKind,
   /**
-   * The view the session is shown in. A `chat` session runs a chat driver instead of a terminal
-   * (`chat.*`) and has no terminal; its live frontend is the agent's RPC child. Persisted, so a
-   * restore resumes the same id in the same view.
-   */
-  view: SessionView,
-  /**
-   * The agent's own session id, used to resume it. Set at start for agents that accept one
-   * (Claude Code, pi, OpenCode); discovered after start for a terminal Codex, so `null` until
-   * then. Always `null` for a shell.
+   * The agent's own session id, used to resume it. Set at start for every chat driver; always
+   * `null` for a shell.
    */
   agentSessionId: z.string().nullable(),
   /** The live or exited terminal running it; `null` when stopped. */
@@ -913,15 +883,6 @@ export const ChatCancelQueuedOutput = z.object({
 });
 export type ChatCancelQueuedOutput = z.infer<typeof ChatCancelQueuedOutput>;
 
-/** What `terminalChat.send` takes: the text typed into the running TUI's composer. */
-export const TerminalChatSendInput = z.object({
-  sessionId: SessionId,
-  text: z.string().min(1),
-  /** The `terminalBinding` from the snapshot the user is looking at. */
-  binding: z.string().min(1),
-});
-export type TerminalChatSendInput = z.infer<typeof TerminalChatSendInput>;
-
 export const ChatRespondInput = z.object({
   sessionId: SessionId,
   /** Target Corral-managed subagent scope; omitted targets the session's main timeline. */
@@ -1046,10 +1007,6 @@ const FileScope = z.union([
 export type FileScope = z.infer<typeof FileScope>;
 /** Input the wire schema accepts but a handler still refuses; `message` is shown to the user. */
 const badRequest = { BAD_REQUEST: { data: z.object({ message: z.string() }) } };
-/** A guarded terminal send was refused; `uncertain` says the text may already be in the TUI. */
-const terminalChatRefused = {
-  TERMINAL_CHAT_REFUSED: { data: z.object({ message: z.string(), uncertain: z.boolean() }) },
-};
 /** The recorded native conversation of an imported session is gone. */
 const nativeSessionNotFound = {
   NATIVE_SESSION_NOT_FOUND: { data: z.object({ kind: AgentKind }) },
@@ -1070,8 +1027,8 @@ const launchRefused = {
     status: 422,
     data: z.object({ profileId: z.string().nullable(), secretRef: z.string() }),
   },
-  /** The agent has no driver for the view, or a shell was asked to run as chat. */
-  LAUNCH_VIEW_UNSUPPORTED: { data: z.object({ kind: SessionKind, view: SessionView }) },
+  /** The agent has no chat driver in this build, so it cannot run a task or a chat session. */
+  AGENT_CHAT_UNSUPPORTED: { data: z.object({ kind: AgentKind }) },
   /** `agents.<kind>.enabled` is false: the agent is not offered, so a new launch is refused. */
   AGENT_DISABLED: { data: z.object({ kind: AgentKind }) },
   /** An unexpected spawn failure; `message` is redacted against referenced environment values. */
@@ -1475,11 +1432,13 @@ export const contract = {
   },
   sessions: {
     /**
-     * Starts a shell or an agent in the task's workspace, in a new terminal or, for `view: "chat"`,
-     * as a chat session with a driver. The agent CLI is looked up on the server's `PATH`, unless
-     * `agents.<kind>.command` names an executable; a disabled agent is refused with
-     * `AGENT_DISABLED` and a missing one fails with `AGENT_NOT_FOUND`. A settled task becomes
-     * active before the start; its shelf state is metadata, so it never refuses new work.
+     * Starts a shell in the task's workspace, in a new terminal, or an agent as a chat session.
+     * A task's agent is created with the task; this procedure exists for the shells the user opens
+     * by hand. The agent CLI is looked up on the server's `PATH`, unless `agents.<kind>.command`
+     * names an executable; a disabled agent is refused with `AGENT_DISABLED`, an agent without a
+     * chat driver with `AGENT_CHAT_UNSUPPORTED`, and a missing one fails with `AGENT_NOT_FOUND`.
+     * A settled task becomes active before the start; its shelf state is metadata, so it never
+     * refuses new work.
      *
      * `profileId` selects a profile from the server's config file. `expectedProfileRevision`
      * pins the definition the caller showed; a profile that changed since then is refused with
@@ -1507,8 +1466,6 @@ export const contract = {
           model: z.string().min(1).optional(),
           expectedModel: ChatModelRef.optional(),
           thinking: ChatLaunchThinking.optional(),
-          /** `terminal` when omitted; `chat` needs an agent with a chat driver. */
-          view: SessionView.optional(),
         }),
       )
       .output(Session),
@@ -1783,33 +1740,6 @@ export const contract = {
       .errors({ ...sessionNotFound, ...chatUnavailable, ...chatTurnActive, ...chatStaleEpoch })
       .input(ChatRewindInput)
       .output(ChatRewindOutput),
-  },
-  terminalChat: {
-    /**
-     * The conversation the running terminal shows, read through the native API and streamed with
-     * the same snapshot/event contract as `chat.watch`. It is a reader only: when the terminal's
-     * route cannot be confirmed, the snapshot says so and carries no guessed transcript. An
-     * identity change emits a loading snapshot without a binding and then follows the new
-     * conversation on the same stream; a client that reconnects starts from that conversation's
-     * own snapshot. Each watch reads a fresh native transcript, so it always starts with a
-     * snapshot; `after` is accepted for the shared input shape but is not a cursor into a previous
-     * attach.
-     */
-    watch: authenticated
-      .errors({ ...sessionNotFound })
-      .input(ChatWatchInput)
-      .output(eventIterator(ChatStreamMessage)),
-    /**
-     * Types one message into the running TUI's recognized empty composer and submits it once.
-     * There is no delivery acknowledgement in the PTY, so success means only that the bytes and
-     * Enter were written; the transcript is the evidence that follows. `binding` must still name
-     * the conversation the client is showing, or the write is refused before any byte. A refusal
-     * keeps the user's chat text recoverable and never clears or overwrites the TUI's own draft.
-     */
-    send: authenticated
-      .errors({ ...sessionNotFound, ...terminalChatRefused })
-      .input(TerminalChatSendInput)
-      .output(z.void()),
   },
   changes: {
     /**

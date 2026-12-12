@@ -57,9 +57,6 @@ export interface TaskTabActions {
   focusCompanion: () => void;
   /** A terminal whose tab was just added: the watch may not list it for a frame. */
   markPendingTerminal: (terminalId: string) => void;
-  /** Open a tab as chat instead of its terminal; a presentation choice, not the session record. */
-  terminalChats: ReadonlySet<string>;
-  toggleTerminalChat: (session: Session) => void;
 }
 
 interface PendingSessionTab {
@@ -98,7 +95,6 @@ export function useTaskTabActions(options: TaskTabActionsOptions): TaskTabAction
   // A terminal id whose tab was just added: the watch may not list it for a frame, and cleanup
   // must not treat that gap as "closed elsewhere".
   const pendingTerminals = useRef(new Set<string>());
-  const [terminalChats, setTerminalChats] = useState<ReadonlySet<string>>(() => new Set());
 
   // The RPC reply and sessions.watch are independent: reconcile only after the watch knows the
   // new session, or it can discard the requested group before that session is visible.
@@ -341,15 +337,6 @@ export function useTaskTabActions(options: TaskTabActionsOptions): TaskTabAction
     focusPane(other, tabId(tab));
   }, [change, focusGroup, focusPane, layout]);
 
-  const toggleTerminalChat = useCallback((session: Session) => {
-    setTerminalChats((current) => {
-      const next = new Set(current);
-      if (next.has(session.id)) next.delete(session.id);
-      else next.add(session.id);
-      return next;
-    });
-  }, []);
-
   const markPendingTerminal = useCallback((terminalId: string) => {
     pendingTerminals.current.add(terminalId);
   }, []);
@@ -367,7 +354,5 @@ export function useTaskTabActions(options: TaskTabActionsOptions): TaskTabAction
     toggleGroup,
     focusCompanion,
     markPendingTerminal,
-    terminalChats,
-    toggleTerminalChat,
   };
 }

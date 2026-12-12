@@ -9,9 +9,4 @@ export {
 } from "./branch-facts.ts";
 export { TaskSourceDialog } from "./task-source.tsx";
 export { TaskComposer } from "./task-composer.tsx";
-export { TerminalTaskComposer } from "./terminal-task-composer.tsx";
-export {
-  draftSurface,
-  emptyTaskComposerDraft,
-  type TaskComposerDraft,
-} from "./task-composer-draft.ts";
+export { emptyTaskComposerDraft, type TaskComposerDraft } from "./task-composer-draft.ts";

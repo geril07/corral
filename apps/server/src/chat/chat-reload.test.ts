@@ -147,7 +147,7 @@ async function startDriver(
 }
 
 function subject(sessionId: string, kind: AgentKind): ChatSubject {
-  return { sessionId, view: "chat", kind, state: "running" };
+  return { sessionId, kind, state: "running" };
 }
 
 function prompt(id: string, text: string): ChatItem {

@@ -3,7 +3,7 @@ import {
   agentDisabled,
   profileChanged,
   profileMissing,
-  launchViewUnsupported,
+  agentChatUnsupported,
 } from "./launch-messages.ts";
 
 /**
@@ -43,20 +43,6 @@ export function chatUnavailableReason(error: unknown): ChatUnavailableReason | u
     reason === "turn-unconfirmed"
     ? reason
     : undefined;
-}
-
-/**
- * A guarded terminal send refusal and whether the native composer may already hold the text.
- * `undefined` for every other error.
- */
-export function terminalChatRefusal(
-  error: unknown,
-): { message: string; uncertain: boolean } | undefined {
-  const defined = definedError(error);
-  if (defined?.code !== "TERMINAL_CHAT_REFUSED") return undefined;
-  const message = field(defined.data, "message");
-  const uncertain = field(defined.data, "uncertain");
-  return typeof message === "string" ? { message, uncertain: uncertain === true } : undefined;
 }
 
 /** The files that block removing a task's worktree, when that is why the call failed. */
@@ -163,19 +149,14 @@ export function describeError(error: unknown): string {
         return profileChanged(String(field(data, "id")));
       case "LAUNCH_PROFILE_UNKNOWN":
         return profileMissing(String(field(data, "id")));
-      case "LAUNCH_VIEW_UNSUPPORTED":
-        return (
-          launchViewUnsupported(String(field(data, "kind")), field(data, "view")) ??
-          (error instanceof Error ? error.message : String(error))
-        );
+      case "AGENT_CHAT_UNSUPPORTED":
+        return agentChatUnsupported(String(field(data, "kind")));
       case "LAUNCH_PROFILE_REVISION_UNSUPPORTED":
         return "A pinned profile revision requires a selected profile.";
       case "HAS_LIVE_TERMINALS":
         return "The project has tasks with running terminals. Close them first.";
       case "BAD_REQUEST":
       case "CONFLICT":
-        return String(field(data, "message"));
-      case "TERMINAL_CHAT_REFUSED":
         return String(field(data, "message"));
       case "WORKTREE_DIRTY":
         return "The worktree has local changes, including ignored files.";

@@ -79,11 +79,8 @@ test("a missing profile and unsupported chat launches keep the launch refusal se
   expect(describeError(defined("LAUNCH_PROFILE_UNKNOWN", { id: "gone" }))).toBe(
     'The profile "gone" is no longer in the config file. Choose an agent or another profile.',
   );
-  expect(describeError(defined("LAUNCH_VIEW_UNSUPPORTED", { kind: "shell", view: "chat" }))).toBe(
-    "A shell runs in a terminal only.",
-  );
-  expect(describeError(defined("LAUNCH_VIEW_UNSUPPORTED", { kind: "claude", view: "chat" }))).toBe(
-    "The claude agent has no chat driver in this build.",
+  expect(describeError(defined("AGENT_CHAT_UNSUPPORTED", { kind: "codex" }))).toBe(
+    "The codex agent has no chat driver in this build.",
   );
 });
 

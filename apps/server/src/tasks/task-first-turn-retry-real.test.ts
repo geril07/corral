@@ -32,7 +32,7 @@ test("a pre-claim launch failure claims its files and retry sends them on a new 
   // unclaimed when the task keeps its failed session.
   const task = await api.tasks.create({
     projectId: null,
-    agent: { kind: "pi", view: "chat", model: "not a model" },
+    agent: { kind: "pi", model: "not a model" },
     attachmentIds: [ref],
     workspace: { type: "scratch" },
   });

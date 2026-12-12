@@ -133,7 +133,7 @@ test("two instances of one agent launch their own executable, argv and environme
   const task = await api.tasks.create({
     projectId: null,
     prompt: "Instance launch",
-    agent: { kind: "pi", profileId: "one", view: "terminal" },
+    agent: { kind: "pi", profileId: "one" },
     workspace: { type: "scratch" },
   });
   const [first] = await launchesOf(agents, "pi", 1);
@@ -142,9 +142,10 @@ test("two instances of one agent launch their own executable, argv and environme
     "--no-skills",
     "--extension",
     "/tmp/ext-one",
+    "--mode",
+    "rpc",
     "--session-id",
     primary.agentSessionId,
-    "Instance launch",
   ]);
   expect(first!.envSentinels).toEqual({ INSTANCE_TOKEN: SECRET_ONE, INSTANCE_PROBE: "one" });
   expect(first!.cwd).toBe(task.workspacePath);
@@ -163,7 +164,13 @@ test("two instances of one agent launch their own executable, argv and environme
     profileId: "two",
   });
   const secondLaunch = (await launchesOf(agents, "pi", 2))[1]!;
-  expect(secondLaunch.argv).toEqual(["--verbose", "--session-id", second.agentSessionId]);
+  expect(secondLaunch.argv).toEqual([
+    "--verbose",
+    "--mode",
+    "rpc",
+    "--session-id",
+    second.agentSessionId,
+  ]);
   expect(secondLaunch.envSentinels).toEqual({ INSTANCE_TOKEN: SECRET_TWO, INSTANCE_PROBE: "two" });
   expect(secondLaunch.cwd).toBe(secondTask.workspacePath);
   expect((await api.terminals.list()).find((terminal) => terminal.id === loose.id)).toMatchObject({
@@ -215,7 +222,13 @@ test("restarting after editing the instance resumes the captured executable and 
   });
   const restarted = await api.sessions.restart({ id: session.id, size: SIZE });
   const second = (await launchesOf(agents, "pi", 2))[1]!;
-  expect(second.argv).toEqual(["--no-skills", "--session-id", session.agentSessionId]);
+  expect(second.argv).toEqual([
+    "--no-skills",
+    "--mode",
+    "rpc",
+    "--session-id",
+    session.agentSessionId,
+  ]);
   expect(second.envSentinels).toEqual({ INSTANCE_TOKEN: SECRET_ONE, INSTANCE_PROBE: "one" });
   expect(restarted.launch).toEqual(session.launch);
   expect(JSON.stringify(restarted)).not.toContain(SECRET_ONE);
@@ -224,7 +237,13 @@ test("restarting after editing the instance resumes the captured executable and 
   // A new server reads the private spec from SQLite, not the edited config.
   await server.restart();
   const third = (await launchesOf(agents, "pi", 3))[2]!;
-  expect(third.argv).toEqual(["--no-skills", "--session-id", session.agentSessionId]);
+  expect(third.argv).toEqual([
+    "--no-skills",
+    "--mode",
+    "rpc",
+    "--session-id",
+    session.agentSessionId,
+  ]);
   expect(third.envSentinels).toEqual({ INSTANCE_TOKEN: SECRET_ONE, INSTANCE_PROBE: "one" });
   const restored = (await sessionsOf(await server.rpc())).find((entry) => entry.id === session.id)!;
   expect(restored).toMatchObject({ state: "running", launch: session.launch });
@@ -277,6 +296,8 @@ test("a disabled or deleted instance refuses a new launch, while an existing ses
   expect(afterDelete.state).toBe("running");
   expect((await launchesOf(agents, "pi", 3))[2]!.argv).toEqual([
     "--no-skills",
+    "--mode",
+    "rpc",
     "--session-id",
     session.agentSessionId,
   ]);
@@ -332,7 +353,6 @@ test("a pi chat launch puts the instance's own flags before the driver's Corral-
     kind: "pi",
     size: SIZE,
     profileId: "pi-chat",
-    view: "chat",
   });
   const [launch] = await launchesOf(agents, "pi", 1);
   expect(launch!.argv.slice(0, 4)).toEqual(["--no-skills", "--mode", "rpc", "--session-id"]);

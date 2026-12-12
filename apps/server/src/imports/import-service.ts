@@ -13,7 +13,6 @@ import { realpath } from "node:fs/promises";
 import { relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { AgentKind } from "@corral/protocol/config";
-import { codexHasRollout, codexHome } from "../agents/codex-sessions.ts";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
 import type { ChatRunStore } from "../chat/chat-runs.ts";
 import { gitRead } from "../git/git.ts";
@@ -146,9 +145,6 @@ export class ImportService {
     this.#openCodeServers = options.openCodeServers;
     this.#claudeSdk = options.claudeSdk;
     this.#bindings = new ImportBindingStore(options.db);
-    this.#sessionService.setImportedSessionSource(
-      (sessionId) => this.#bindings.bySession(sessionId) !== undefined,
-    );
     this.#sessionService.setImportedSourceGuard((sessionId) => this.assertSessionSource(sessionId));
   }
 
@@ -233,7 +229,6 @@ export class ImportService {
             storeKey: context.storeKey,
             agentSessionId: row.raw.agentSessionId,
             launchCwd: row.raw.cwd,
-            view: row.raw.view,
           }),
           agentSessionId: row.raw.agentSessionId,
           // Only the returned page pays for title reads; browsing a huge store stays bounded.
@@ -242,7 +237,6 @@ export class ImportService {
           workspacePath: row.workspacePath,
           branch: row.branch,
           updatedAt: row.raw.updatedAt,
-          view: row.raw.view,
           availability: row.availability,
         })),
       ),
@@ -315,9 +309,8 @@ export class ImportService {
       );
       if (attempt.existing !== undefined) return attempt.existing;
       try {
-        if (raw.view === "chat") this.#sessionService.beginImportScope(attempt.session.id);
-        if (raw.view === "chat") await this.#sessionService.importChat(attempt.session.id);
-        else this.#assertTerminalSource(context, raw.agentSessionId);
+        this.#sessionService.beginImportScope(attempt.session.id);
+        await this.#sessionService.importChat(attempt.session.id);
       } catch (error) {
         await this.#cleanup(attempt);
         if (error instanceof ImportSessionUnresumableError) throw error;
@@ -353,6 +346,11 @@ export class ImportService {
 
   #context(projectPath: string, source: ImportSource): SourceContext {
     const kind = AgentKind.parse(source.kind);
+    if (!this.#sessionService.hasChatDriver(kind))
+      throw new ImportUnsupportedError(
+        kind,
+        `a ${kind} conversation cannot become a task: the ${kind} agent has no chat driver`,
+      );
     let resolved: ReturnType<SessionService["resolveImportLaunch"]>;
     try {
       resolved = this.#sessionService.resolveImportLaunch({
@@ -515,7 +513,7 @@ export class ImportService {
     const session = this.#sessionService.session(sessionId);
     if (session === undefined) return;
     // A switch, rewind or fork creates a new run and no longer resumes the imported binding.
-    if (session.view === "chat" && !this.#sessionService.activeRunImported(sessionId)) return;
+    if (!this.#sessionService.activeRunImported(sessionId)) return;
     const facts = this.#sessionService.importSourceFacts(sessionId);
     if (facts === undefined) throw new NativeSessionNotFoundError(binding.kind as AgentKind);
     const context: SourceContext = {
@@ -569,16 +567,6 @@ export class ImportService {
     if (owner !== undefined) throw new ImportWorktreeInUseError(owner.id, owner.title);
   }
 
-  #assertTerminalSource(context: SourceContext, agentSessionId: string): void {
-    if (context.kind !== "codex")
-      throw new ImportSessionUnresumableError(
-        context.kind,
-        `the ${context.kind} agent has no chat driver and no terminal import`,
-      );
-    if (!codexHasRollout(codexHome(context.env), agentSessionId))
-      throw new NativeSessionNotFoundError("codex");
-  }
-
   #reserve(
     projectId: string,
     context: SourceContext,
@@ -618,7 +606,6 @@ export class ImportService {
       taskId,
       launchCwd,
       kind: context.kind,
-      view: raw.view,
       agentSessionId: raw.agentSessionId,
       state: "stopped",
       label: null,
@@ -633,24 +620,21 @@ export class ImportService {
       this.#sessionStore.insert(stored, launch.spec);
       this.#sessionStore.markPendingImport(sessionId);
       this.#tasks.setPrimarySession(taskId, sessionId);
-      const run =
-        raw.view === "chat"
-          ? this.#runs.create({
-              sessionId,
-              kind: context.kind,
-              profileId: context.profileId,
-              acpAgentId: context.acpAgentId,
-              model: launch.launch.model,
-              provider: launch.launch.provider,
-              agentSessionId: raw.agentSessionId,
-              launchSpec: launch.spec,
-              imported: true,
-            })
-          : undefined;
+      const run = this.#runs.create({
+        sessionId,
+        kind: context.kind,
+        profileId: context.profileId,
+        acpAgentId: context.acpAgentId,
+        model: launch.launch.model,
+        provider: launch.launch.provider,
+        agentSessionId: raw.agentSessionId,
+        launchSpec: launch.spec,
+        imported: true,
+      });
       this.#bindings.insert({
         taskId,
         sessionId,
-        runId: run?.id ?? null,
+        runId: run.id,
         projectId,
         kind: context.kind,
         acpAgentId: context.acpAgentId ?? "",
@@ -658,14 +642,13 @@ export class ImportService {
         agentSessionId: raw.agentSessionId,
         launchCwd,
         workspacePath: checkoutRoot,
-        view: raw.view,
         createdAt: Date.now(),
       });
       this.#db.exec("COMMIT");
       return {
         task: this.#tasks.get(taskId)!,
         session: this.#sessionService.session(sessionId)!,
-        runId: run?.id ?? null,
+        runId: run.id,
       };
     } catch (error) {
       this.#db.exec("ROLLBACK");

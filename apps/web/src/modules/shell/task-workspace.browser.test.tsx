@@ -48,7 +48,7 @@ async function seedPrimary(): Promise<Omit<Seeded, "shell">> {
     projectId: project.id,
     title: "Alpha",
     prompt: "Explain the build",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   const primary = await vi.waitFor(() => {
@@ -322,7 +322,6 @@ test("closing a running chat tab stops its driver and leaves the task state alon
   const other = await seeded.client.connection.api.sessions.start({
     taskId: chatOnlyTask.id,
     kind: "pi",
-    view: "chat",
     size: SIZE,
   });
   await open({ href: `/?project=${seeded.projectId}&task=${chatOnlyTask.id}` });
@@ -358,7 +357,7 @@ test("closing a tab still applies to its task after switching tasks during the s
     projectId: seeded.projectId,
     title: "Beta",
     prompt: "Beta work",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   await open(seeded);
@@ -399,7 +398,7 @@ test("the focused group does not leak into another task", async () => {
     projectId: seeded.projectId,
     title: "Beta",
     prompt: "Beta work",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   await open(seeded);
@@ -437,7 +436,7 @@ test("group changes and reload preserve the draft, split and a running shell", a
     projectId: seeded.projectId,
     title: "Beta",
     prompt: "Beta work",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   const screen = await open(seeded);
@@ -703,7 +702,7 @@ test("the splitter stores the width the frame can show in both directions", asyn
     projectId: seeded.projectId,
     title: "Beta",
     prompt: "Beta work",
-    agent: { kind: "pi", view: "chat" },
+    agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
   await seeded.client.connection.api.sessions.start({ taskId: beta.id, kind: "shell", size: SIZE });

@@ -45,7 +45,7 @@ const TASK_SETTINGS = {
     slugMode: "generated",
   },
   naming: { agent: "claude", model: "claude-haiku-4-5", timeoutSeconds: 5 },
-  projects: { "/repos/app": { branchPrefix: "app/", view: "terminal" } },
+  projects: { "/repos/app": { branchPrefix: "app/" } },
 };
 
 /** A regular expression for `parts` in this order, with whitespace between and nothing else. */
@@ -327,36 +327,33 @@ test("effective task defaults and naming appear with the layer each came from", 
     expect(client.config.getSnapshot().config.tasks.agent.value).toBe("codex"),
   );
 
-  await expect.element(await section("Defaults")).toMatchTextContent(
-    sequence(
-      "Agent",
-      "codex",
-      "global",
-      "Launch profile",
-      "none",
-      "default",
-      "Model",
-      "agent default",
-      "default",
-      "Workspace",
-      "new-worktree",
-      "global",
-      "Worktree root",
-      "/srv/corral/worktrees",
-      "global",
-      "Branch prefix",
-      "corral/",
-      "global",
-      "Slug mode",
-      "generated",
-      "global",
-      // codex has no chat driver in this build, so the configured chat default resolves to the
-      // terminal for the agent the settings name.
-      "View",
-      "terminal",
-      "default",
-    ),
-  );
+  await expect
+    .element(await section("Defaults"))
+    .toMatchTextContent(
+      sequence(
+        "Agent",
+        "codex",
+        "global",
+        "Launch profile",
+        "none",
+        "default",
+        "Model",
+        "agent default",
+        "default",
+        "Workspace",
+        "new-worktree",
+        "global",
+        "Worktree root",
+        "/srv/corral/worktrees",
+        "global",
+        "Branch prefix",
+        "corral/",
+        "global",
+        "Slug mode",
+        "generated",
+        "global",
+      ),
+    );
 
   const naming = await section("Naming");
   await expect

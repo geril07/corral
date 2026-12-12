@@ -12,7 +12,6 @@ import {
   updateDraftComposer,
   type TaskDraft,
 } from "./task-drafts.ts";
-import { draftSurface } from "../tasks/index.ts";
 
 const AGENT: LaunchSelection = {
   kind: "pi",
@@ -36,19 +35,6 @@ test("a draft round-trips its prompt, project and composer choices", () => {
 
   expect(parsed).toHaveLength(1);
   expect(parsed?.[0]?.id).toBe(original.id);
-  expect(parsed?.[0]?.composer).toEqual(original.composer);
-});
-
-test("a terminal draft round-trips its surface and optional names", () => {
-  const original = draft("project-a", {
-    surface: "terminal",
-    title: "Release notes",
-    branchName: "feature/notes",
-    worktreeDirectory: "notes-work",
-  });
-
-  const parsed = parseDrafts(serializeDrafts([original]));
-
   expect(parsed?.[0]?.composer).toEqual(original.composer);
 });
 
@@ -192,15 +178,6 @@ test("a malformed reasoning or model choice drops the pinned launch, not the tex
 
   expect(parsed?.[0]?.composer.prompt).toBe("Keep the words");
   expect(parsed?.[0]?.composer.agent).toBeUndefined();
-});
-
-test("a chat draft with text stays chat when its project now defaults to terminal", () => {
-  const chat = draft("project-a", { prompt: "Already typed" });
-  const blank = draft("project-b", { surface: "terminal" });
-
-  expect(draftSurface(chat.composer, "terminal")).toBe("chat");
-  expect(draftSurface(blank.composer, "chat")).toBe("terminal");
-  expect(draftSurface(draft("project-c").composer, "terminal")).toBe("terminal");
 });
 
 test("a draft with nothing typed is not written", () => {
@@ -370,51 +347,6 @@ test("a create that sends the prompt spends it, so no Undo is left", () => {
       projectId: "project-a",
       prompt: "Sent once",
       workspace: { type: "main-worktree" },
-    }),
-  ).toBeUndefined();
-});
-
-test("a Terminal create keeps a Chat prompt it never sent", () => {
-  const discarded = draft("project-a", {
-    prompt: "Still unsent",
-    surface: "terminal",
-    title: "Terminal task",
-  });
-
-  const remaining = remainingDiscardedDraft(discarded, {
-    projectId: "project-a",
-    title: "Terminal task",
-    agent: { kind: "pi", model: "stub", view: "terminal" },
-    workspace: { type: "main-worktree" },
-  });
-
-  // The title was consumed, so what is left is the unsent prompt, shown as Chat rather than
-  // restored into a Terminal form that cannot display it.
-  expect(remaining?.composer).toMatchObject({
-    prompt: "Still unsent",
-    surface: "chat",
-    title: undefined,
-  });
-});
-
-test("a Terminal create spends the draft's own title and branch", () => {
-  const discarded = draft("project-a", {
-    surface: "terminal",
-    title: "Terminal task",
-    branchName: "feat/terminal",
-    worktreeDirectory: "terminal-work",
-  });
-
-  expect(
-    remainingDiscardedDraft(discarded, {
-      projectId: "project-a",
-      title: "Terminal task",
-      agent: { kind: "pi", model: "stub", view: "terminal" },
-      workspace: {
-        type: "new-branch",
-        branch: "feat/terminal",
-        directory: "terminal-work",
-      },
     }),
   ).toBeUndefined();
 });

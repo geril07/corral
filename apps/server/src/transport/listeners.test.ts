@@ -67,25 +67,19 @@ test("the client listener refuses every agent callback path", async () => {
 });
 
 test("the agent listener routes the callback paths and nothing else", async () => {
-  const answers = await Promise.all(
-    ["/mcp", "/sessions/some-session/status", "/sessions/some-session/tui-identity"].map(
-      async (path) => {
-        const response = await fetch(`${server.agentUrl}${path}`, { method: "POST" });
-        const answer = {
-          status: response.status,
-          authenticate: response.headers.get("www-authenticate"),
-        };
-        await response.body?.cancel();
-        return answer;
-      },
-    ),
-  );
-  // Without a bearer token the handler, not the router, refuses each call.
-  expect(answers).toEqual([
-    { status: 401, authenticate: "Bearer" },
-    { status: 401, authenticate: "Bearer" },
-    { status: 401, authenticate: "Bearer" },
-  ]);
+  const response = await fetch(`${server.agentUrl}/mcp`, { method: "POST" });
+  // Without a bearer token the handler, not the router, refuses the call.
+  expect({
+    status: response.status,
+    authenticate: response.headers.get("www-authenticate"),
+  }).toEqual({ status: 401, authenticate: "Bearer" });
+  await response.body?.cancel();
+  // The terminal-status and TUI-identity routes are gone: nothing else is served there.
+  for (const path of ["/sessions/some-session/status", "/sessions/some-session/tui-identity"]) {
+    const gone = await fetch(`${server.agentUrl}${path}`, { method: "POST" });
+    expect(gone.status).toBe(404);
+    await gone.body?.cancel();
+  }
 
   const unknown = await fetch(`${server.agentUrl}/`, { method: "GET" });
   expect(unknown.status).toBe(404);

@@ -20,7 +20,6 @@ export const SERVER_SCOPED_KEYS = {
   taskTabsPrefix: "corral.task-tabs.",
   chatDraftPrefix: "corral.chat-draft.",
   taskDrafts: "corral.task-drafts",
-  terminalChatRecoveryPrefix: "corral.terminal-chat-recovery.v2:",
 } as const;
 
 export const TAB_SCOPED_KEYS = {
@@ -35,9 +34,4 @@ export function taskTabsKey(taskId: string): string {
 /** One session's unsent composer text. */
 export function chatDraftKey(sessionId: string): string {
   return `${SERVER_SCOPED_KEYS.chatDraftPrefix}${sessionId}`;
-}
-
-/** One session's terminal-chat recovery entry; the id is encoded for a storage key. */
-export function terminalChatRecoveryKey(sessionId: string): string {
-  return `${SERVER_SCOPED_KEYS.terminalChatRecoveryPrefix}${encodeURIComponent(sessionId)}`;
 }

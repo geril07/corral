@@ -14,10 +14,8 @@ import type {
   TaskAgent,
   TerminalSize,
 } from "@corral/protocol/rpc";
-import type { StatusReport } from "@corral/protocol/status-report";
 import { ChatUnavailableError, type ChatSubject } from "../chat/chat-errors.ts";
 import type { ProviderSwitchResult } from "../chat/turn-queue.ts";
-import type { TerminalChatTarget } from "../chat/terminal-chat.ts";
 import { forkChat, rewindChat } from "./chat-branch-coordinator.ts";
 import { chatSubject, launchChat, promptSubject } from "./chat-launch.ts";
 import { retryFirstTurnChat } from "./chat-first-turn-coordinator.ts";
@@ -42,16 +40,8 @@ import {
   SessionRuntime,
   type SessionRuntimeOptions,
   type SessionStartChoice,
-  type StatusReportOutcome,
-  type TuiIdentityReport,
 } from "./session-runtime.ts";
-import {
-  closeTerminalsIn,
-  reportStatus,
-  reportTuiIdentity,
-  terminalChatTarget,
-  watchTerminalChatTargets,
-} from "./terminal-session.ts";
+import { closeTerminalsIn } from "./terminal-session.ts";
 
 /**
  * The session layer's public façade: it serialises every mutation through the runtime's queue and
@@ -149,7 +139,7 @@ export class SessionService {
   importChat(id: string): Promise<void> {
     return this.#runtime.queue.run(async () => {
       const stored = this.#runtime.stored(id);
-      if (stored.view !== "chat" || stored.kind === "shell")
+      if (stored.kind === "shell")
         throw new ChatUnavailableError("this session does not run as chat", "no-driver");
       const spec = this.#runtime.launchSpec(stored);
       if (spec === null)
@@ -187,7 +177,7 @@ export class SessionService {
         }
       } finally {
         await this.#runtime.chat.stop(id);
-        await this.#runtime.openCodeServers.release(openCodeOwner("chat", id));
+        await this.#runtime.openCodeServers.release(openCodeOwner(id));
         this.#runtime.tools?.revoke(id);
         this.#runtime.live.delete(id);
         this.#runtime.store.setState(id, "stopped");
@@ -291,11 +281,6 @@ export class SessionService {
     });
   }
 
-  /** Marks which terminal sessions must resume strictly; set by the import service. */
-  setImportedSessionSource(source: ((sessionId: string) => boolean) | undefined): void {
-    this.#runtime.importedSession = source;
-  }
-
   /** A session's effective native launch facts, for revalidating an imported binding. */
   importSourceFacts(sessionId: string):
     | {
@@ -336,7 +321,6 @@ export class SessionService {
     return {
       sessionId: stored.id,
       kind: stored.kind,
-      view: stored.view,
       state: stored.state,
     };
   }
@@ -438,32 +422,6 @@ export class SessionService {
     return this.#runtime.queue.run(() => rewindChat(this.#runtime, input));
   }
 
-  /** An agent's HTTP status report. Only the launch that got the token can report. */
-  reportStatus(id: string, token: string, report: StatusReport): StatusReportOutcome {
-    return reportStatus(this.#runtime, id, token, report);
-  }
-
-  /**
-   * A TUI plugin's route report. The token names this launch, so a report from a terminal that was
-   * replaced cannot bind the new one.
-   */
-  reportTuiIdentity(id: string, token: string, report: TuiIdentityReport): StatusReportOutcome {
-    return reportTuiIdentity(this.#runtime, id, token, report);
-  }
-
-  /** What the terminal-backed chat may read now. */
-  terminalChatTarget(id: string): TerminalChatTarget | undefined {
-    return terminalChatTarget(this.#runtime, id);
-  }
-
-  /** The terminal chat's target now and after every route, terminal or launch change. */
-  watchTerminalChatTargets(
-    id: string,
-    signal: AbortSignal | undefined,
-  ): AsyncGenerator<TerminalChatTarget | undefined> {
-    return watchTerminalChatTargets(this.#runtime, id, signal);
-  }
-
   /** Closing a session's terminal stops the session; any other terminal is just closed. */
   async closeTerminal(terminalId: string): Promise<boolean> {
     const sessionId = this.#runtime.terminals.get(terminalId)?.info.sessionId;
@@ -545,20 +503,14 @@ export class SessionService {
     this.#runtime.shuttingDown = true;
     this.#runtime.tools?.revokeAll();
     await this.#runtime.delegation?.closeAll();
-    for (const live of this.#runtime.live.values()) live.openCodeActivity?.close();
     // Closing stdin is pi's orderly shutdown; a child that outlives the server is killed with its
     // group, so no chat frontend keeps writing a session file after this server is gone.
     await this.#runtime.chat.closeAll();
-    await Promise.all(
-      [...this.#runtime.live.values()].flatMap((live) =>
-        live.discovery ? [live.discovery.finish()] : [],
-      ),
-    );
     // Its clients are gone; nothing of this run may keep the server on the data directory.
     await this.#runtime.openCodeServers.closeAll();
   }
 
-  /** Whether this build can run the agent as chat at all; task creation asks before applying a view. */
+  /** Whether this build can run the agent as chat at all; every session start asks first. */
   hasChatDriver(kind: SessionKind): boolean {
     return this.#runtime.hasChatDriver(kind);
   }

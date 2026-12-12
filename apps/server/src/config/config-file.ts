@@ -3,7 +3,6 @@ import {
   AgentKind,
   BUILTIN_AGENT_KINDS,
   MAX_SNOOZE_PRESETS,
-  TaskView,
   WorkspaceMode,
   SlugMode,
   defaultClientConfig,
@@ -80,7 +79,6 @@ const TASK_KEYS: ReadonlySet<string> = new Set([
   "worktreeRoot",
   "branchPrefix",
   "slugMode",
-  "view",
 ]);
 const NAMING_KEYS: ReadonlySet<string> = new Set(["profile", "agent", "model", "timeoutSeconds"]);
 const SNOOZE_KEYS: ReadonlySet<string> = new Set(["presets"]);
@@ -94,7 +92,6 @@ interface TaskValues {
   worktreeRoot: string;
   branchPrefix: string;
   slugMode: SlugMode;
-  view: TaskView;
 }
 
 /** The entries one table (`tasks` or a project's) sets; a missing key falls through. */
@@ -213,7 +210,7 @@ export function parseConfigFile(
   const tasks = taskLayer(document[TASKS_PATH], TASKS_PATH, problems, profilesById, disabled);
   const naming = namingLayer(document[NAMING_PATH], problems, profilesById, disabled);
   const snooze = snoozeLayer(document[SNOOZE_PATH], problems);
-  config.tasks = chatViewKeepingAgent(
+  config.tasks = chatOnlyAgent(
     resolveTaskSettings(tasks, undefined, dataDir),
     TASKS_PATH,
     problems,
@@ -806,6 +803,12 @@ function taskLayer(
     return {};
   }
   for (const key of Object.keys(value)) {
+    if (key === "view") {
+      problems.push(
+        errorAt(`${base}.view`, "the view setting was removed: every task's agent opens as chat"),
+      );
+      continue;
+    }
     if (!TASK_KEYS.has(key)) problems.push(errorAt(`${base}.${key}`, `unknown key "${key}"`));
   }
   const layer: TaskLayer = {};
@@ -840,8 +843,6 @@ function taskLayer(
   if (prefix !== undefined) layer.branchPrefix = prefix;
   const slugMode = choiceField(SlugMode.options, value["slugMode"], `${base}.slugMode`, problems);
   if (slugMode !== undefined) layer.slugMode = slugMode;
-  const view = taskView(value["view"], `${base}.view`, problems);
-  if (view !== undefined) layer.view = view;
   return layer;
 }
 
@@ -967,7 +968,7 @@ function resolvedProjects(
       taskLayer(entry, base, problems, profilesById, disabled),
       dataDir,
     );
-    projects[key] = chatViewKeepingAgent(
+    projects[key] = chatOnlyAgent(
       launchConsistentSettings(resolved, base, problems, profilesById),
       base,
       problems,
@@ -979,41 +980,33 @@ function resolvedProjects(
 }
 
 /**
- * A `chat` view is only usable by an agent with a chat driver. When the resolved settings name an
- * agent without one, the effective view is the terminal and the file says so —
- * a warning, never a silent downgrade. With no agent configured the view stays `chat` here; the
- * composer applies the rule to the agent the user picks, and `tasks.create` does the same for a
- * request that names none.
- *
- * The warning goes where the fix is: the table that set the view, or the project whose own agent
- * made an inherited view unusable. A project that inherits both from `tasks` is covered by the
- * warning `tasks` already got.
+ * A task's agent always opens as chat, so an agent without a chat driver cannot run one. The
+ * problem goes where the fix is: the table that set the agent, or the project whose own agent or
+ * profile made the inherited settings unusable. A project that inherits both from `tasks` is
+ * covered by the problem `tasks` already got.
  */
-function chatViewKeepingAgent(
+function chatOnlyAgent(
   settings: ResolvedTaskSettings,
   base: string,
   problems: ConfigProblem[],
   profilesById: ReadonlyMap<string, LaunchProfile>,
   hasDriver: (kind: AgentKind) => boolean,
 ): ResolvedTaskSettings {
-  if (settings.view.value !== "chat") return settings;
   const profile =
     settings.profile.value === null ? undefined : profilesById.get(settings.profile.value);
   const kind = profile?.agent ?? settings.agent.value;
   if (kind === null || hasDriver(kind)) return settings;
-  const viewOwnedHere = base === TASKS_PATH || settings.view.source === "project";
-  if (
-    viewOwnedHere ||
-    settings.agent.source === "project" ||
-    settings.profile.source === "project"
-  ) {
-    problems.push({
-      severity: "warning",
-      path: viewOwnedHere ? `${base}.view` : base,
-      message: `the ${kind} agent has no chat driver, so this view opens in the terminal`,
-    });
-  }
-  return { ...settings, view: { value: "terminal", source: settings.view.source } };
+  const ownedHere =
+    base === TASKS_PATH
+      ? settings.agent.source !== "default" || settings.profile.source !== "default"
+      : settings.agent.source === "project" || settings.profile.source === "project";
+  if (!ownedHere) return settings;
+  const path =
+    base === TASKS_PATH
+      ? `${TASKS_PATH}.${settings.profile.source !== "default" ? "profile" : "agent"}`
+      : base;
+  problems.push(errorAt(path, `the ${kind} agent has no chat driver, so it cannot run a task`));
+  return settings;
 }
 
 /**
@@ -1084,7 +1077,6 @@ function resolveTaskSettings(
     worktreeRoot: resolved("worktreeRoot"),
     branchPrefix: resolved("branchPrefix"),
     slugMode: resolved("slugMode"),
-    view: resolved("view"),
   };
 }
 
@@ -1117,7 +1109,6 @@ function builtinTaskValues(dataDir: string): TaskValues {
     worktreeRoot: tasks.worktreeRoot.value,
     branchPrefix: tasks.branchPrefix.value,
     slugMode: tasks.slugMode.value,
-    view: tasks.view.value,
   };
 }
 
@@ -1155,14 +1146,6 @@ function choiceField<T extends string>(
     return undefined;
   }
   return match;
-}
-
-/**
- * `view`: both values are accepted here; whether `chat` is usable depends on the agent that will
- * run, so the fallback is applied after the layers are resolved (`chatViewKeepingAgent`).
- */
-function taskView(value: unknown, path: string, problems: ConfigProblem[]): TaskView | undefined {
-  return choiceField(TaskView.options, value, path, problems);
 }
 
 /**

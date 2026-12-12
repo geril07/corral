@@ -3,12 +3,9 @@ import { taskStatus } from "./agent-status.ts";
 import { buildBoard } from "./board.ts";
 import { describeError } from "./rpc-errors.ts";
 import { buildWorkspaceTree, currentEntry, resolveSelection } from "./workspace-tree.ts";
-import { useFakeAgents } from "../../../apps/server/test/fake-agents.ts";
-import { reportBody } from "../../../apps/server/test/osc7501.ts";
 import { eventually, useServer } from "../test/server-fixture.ts";
 
 const server = useServer();
-const agents = useFakeAgents();
 const SIZE = { cols: 80, rows: 24 };
 
 async function clientWithTask() {
@@ -37,14 +34,10 @@ test("the list starts unloaded, then follows start, stop, restart and remove", a
   await eventually(() => expect(client.sessions.getSnapshot().loaded).toBe(true));
   const { api, task } = await clientWithTask();
 
-  const started = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
+  const started = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
   await eventually(() => expect(client.sessions.getSnapshot().sessions).toEqual([started]));
-  expect(started).toMatchObject({ kind: "claude", state: "running" });
-
-  // Claude only has a conversation to resume once a prompt was sent.
-  const { stream, terminal } = await server.attachConnected(client, started.terminalId!);
-  stream.input("hello\n");
-  await eventually(() => expect(terminal.screen).toContain("fake claude got: hello"));
+  expect(started).toMatchObject({ kind: "shell", state: "running" });
+  expect(started.terminalId).not.toBeNull();
 
   const stopped = await api.sessions.stop({ id: started.id });
   await eventually(() => expect(client.sessions.getSnapshot().sessions).toEqual([stopped]));
@@ -52,15 +45,8 @@ test("the list starts unloaded, then follows start, stop, restart and remove", a
 
   const restarted = await api.sessions.restart({ id: started.id, size: SIZE });
   await eventually(() => expect(client.sessions.getSnapshot().sessions).toEqual([restarted]));
-  expect(restarted).toMatchObject({ state: "running", agentSessionId: started.agentSessionId });
-  await eventually(async () => {
-    const argv = (await agents.launches()).at(-1)?.argv ?? [];
-    const flag = argv.indexOf("--mcp-config");
-    expect(flag === -1 ? argv : [...argv.slice(0, flag), ...argv.slice(flag + 2)]).toEqual([
-      "--resume",
-      started.agentSessionId,
-    ]);
-  });
+  expect(restarted).toMatchObject({ state: "running", agentSessionId: null });
+  expect(restarted.terminalId).not.toBe(started.terminalId);
 
   await api.sessions.remove({ id: started.id });
   await eventually(() => expect(client.sessions.getSnapshot().sessions).toEqual([]));
@@ -104,16 +90,16 @@ test("closing a session's terminal stops the session, and a process that ends by
     ]),
   );
 
-  const agent = await api.sessions.start({ taskId: task.id, kind: "opencode", size: SIZE });
-  const { stream } = await server.attachConnected(client, agent.terminalId!);
+  const second = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
+  const { stream } = await server.attachConnected(client, second.terminalId!);
   stream.input("exit 0\n");
   await eventually(() =>
     expect(
-      client.sessions.getSnapshot().sessions.find((session) => session.id === agent.id)?.state,
+      client.sessions.getSnapshot().sessions.find((session) => session.id === second.id)?.state,
     ).toBe("stopped"),
   );
   // The exited terminal stays listed, so the tree can still show the session's last screen.
-  const entry = treeOf(client).projects[0]?.active[0]?.sessions.find((e) => e.id === agent.id);
+  const entry = treeOf(client).projects[0]?.active[0]?.sessions.find((e) => e.id === second.id);
   expect(entry?.terminal?.exit).toEqual({ exitCode: 0 });
 });
 
@@ -121,11 +107,11 @@ test("a missing agent and a stale session are explained", async () => {
   const { api, task } = await clientWithTask();
   vi.stubEnv("PATH", "/nonexistent");
 
-  const missing = await api.sessions.start({ taskId: task.id, kind: "codex", size: SIZE }).then(
+  const missing = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE }).then(
     () => undefined,
     (error: unknown) => error,
   );
-  expect(describeError(missing)).toBe("codex was not found on the server's PATH.");
+  expect(describeError(missing)).toBe("claude was not found on the server's PATH.");
 
   const stale = await api.sessions.stop({ id: "nope" }).then(
     () => undefined,
@@ -135,45 +121,41 @@ test("a missing agent and a stale session are explained", async () => {
 });
 
 test("what an agent reports reaches the session, the task's status and the board, and done outlives the agent", async () => {
+  vi.stubEnv("FAKE_PI_RPC_DIALOG", "none");
   const { client, api, task } = await clientWithTask();
-  const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  const agent = await api.sessions.start({ taskId: task.id, kind: "codex", size: SIZE });
-  const { stream } = await server.attachConnected(client, agent.terminalId!);
+  const agentTask = await api.tasks.create({
+    projectId: task.projectId,
+    prompt: "hello",
+    agent: { kind: "pi" },
+    workspace: { type: "main-worktree" },
+  });
+  const agentId = agentTask.primarySessionId!;
+  const shell = await api.sessions.start({ taskId: agentTask.id, kind: "shell", size: SIZE });
   const statusOf = (id: string) =>
     client.sessions.getSnapshot().sessions.find((session) => session.id === id)?.status;
   expect(shell.status).toBeNull();
 
-  const blocked = reportBody({ state: "blocked", kind: "permission", msg: "Run rm -rf build?" });
-  stream.input(`osc ${blocked}\n`);
-  await eventually(() =>
-    expect(statusOf(agent.id)).toMatchObject({
-      state: "blocked",
-      kind: "permission",
-      message: "Run rm -rf build?",
-    }),
-  );
+  // The fake pi settles the task's first turn and reports it as done over its driver's protocol.
+  await eventually(() => expect(statusOf(agentId)).toMatchObject({ state: "done" }));
   expect(statusOf(shell.id)).toBeNull();
-  const tree = treeOf(client);
-  const sessions = tree.projects[0]?.active[0]?.sessions.map((entry) => entry.session) ?? [];
-  expect(taskStatus(sessions)).toMatchObject({
-    sessionId: agent.id,
-    status: { state: "blocked", message: "Run rm -rf build?" },
-  });
-  expect(buildBoard(tree)).toMatchObject([{ task: { id: task.id }, sessionId: agent.id }]);
-
-  stream.input(`osc ${reportBody({ state: "done", msg: "All green" })}\n`);
-  await eventually(() => expect(statusOf(agent.id)).toMatchObject({ state: "done" }));
-  expect(buildBoard(treeOf(client))[0]?.status).toMatchObject({
-    state: "done",
-    message: "All green",
+  const node = treeOf(client)
+    .projects.flatMap((project) => project.active)
+    .find((candidate) => candidate.task.id === agentTask.id)!;
+  const sessions = node.sessions.map((entry) => entry.session);
+  expect(taskStatus(sessions)).toMatchObject({ sessionId: agentId, status: { state: "done" } });
+  expect(buildBoard(treeOf(client)).find((row) => row.task.id === agentTask.id)).toMatchObject({
+    sessionId: agentId,
   });
 
-  stream.input("exit 0\n");
+  // Stopping the frontend keeps the verdict it reported.
+  await api.sessions.stop({ id: agentId });
   await eventually(() =>
     expect(
-      client.sessions.getSnapshot().sessions.find((session) => session.id === agent.id)?.state,
+      client.sessions.getSnapshot().sessions.find((session) => session.id === agentId)?.state,
     ).toBe("stopped"),
   );
-  expect(statusOf(agent.id)).toMatchObject({ state: "done", message: "All green" });
-  expect(buildBoard(treeOf(client))[0]?.status?.state).toBe("done");
+  expect(statusOf(agentId)).toMatchObject({ state: "done" });
+  expect(
+    buildBoard(treeOf(client)).find((row) => row.task.id === agentTask.id)?.status?.state,
+  ).toBe("done");
 });

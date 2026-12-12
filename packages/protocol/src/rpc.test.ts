@@ -41,21 +41,21 @@ test("a prompt up to the byte limit is accepted, one byte over is not, and paddi
   expect(CreateTaskInput.safeParse(creating(`${twoByte}é`)).success).toBe(false);
 });
 
-test("a prompt-free create is allowed only as an explicit terminal launch", () => {
-  const terminal = {
+test("a create needs a title, a source, a prompt or attachments", () => {
+  const agentOnly = {
     projectId: "p",
-    agent: { kind: "claude" as const, view: "terminal" as const },
+    agent: { kind: "claude" as const },
     workspace: { type: "new-branch" as const },
   };
-  expect(CreateTaskInput.safeParse(terminal).success).toBe(true);
-  expect(CreateTaskInput.safeParse({ ...terminal, agent: { kind: "claude" } }).success).toBe(false);
-  expect(CreateTaskInput.safeParse({ ...terminal, agent: undefined }).success).toBe(false);
+  expect(CreateTaskInput.safeParse(agentOnly).success).toBe(false);
+  expect(CreateTaskInput.safeParse({ ...agentOnly, title: "Named" }).success).toBe(true);
+  expect(CreateTaskInput.safeParse({ ...agentOnly, prompt: "Do it" }).success).toBe(true);
 });
 
 test("a file-only create needs a chat agent and unique attachment ids", () => {
   const fileOnly = {
     projectId: "p",
-    agent: { kind: "pi" as const, view: "chat" as const },
+    agent: { kind: "pi" as const },
     attachmentIds: ["a", "b"],
     workspace: { type: "main-worktree" as const },
   };
@@ -66,9 +66,6 @@ test("a file-only create needs a chat agent and unique attachment ids", () => {
       ...fileOnly,
       attachmentIds: Array.from({ length: 21 }, (_, index) => `id-${index}`),
     }).success,
-  ).toBe(false);
-  expect(
-    CreateTaskInput.safeParse({ ...fileOnly, agent: { kind: "pi", view: "terminal" } }).success,
   ).toBe(false);
   expect(CreateTaskInput.safeParse({ ...fileOnly, agent: undefined }).success).toBe(false);
 });
@@ -87,7 +84,7 @@ test("a worktree directory is an optional basename on a worktree workspace", () 
   ).toBe(false);
 });
 
-test("a session requires view, label, launch and launchError on the wire", () => {
+test("a session requires label, launch and launchError on the wire", () => {
   const session = {
     id: "s1",
     taskId: "t1",
@@ -99,15 +96,12 @@ test("a session requires view, label, launch and launchError on the wire", () =>
     status: null,
     createdAt: 1,
   };
-  const complete = { ...session, view: "terminal", label: null, launch: null, launchError: null };
+  const complete = { ...session, label: null, launch: null, launchError: null };
 
   // The server always fills these, so a peer that leaves one out is not a shape this build reads.
   expect(Session.safeParse(session).success).toBe(false);
-  expect(Session.safeParse({ ...complete, view: undefined }).success).toBe(false);
   expect(Session.safeParse({ ...complete, label: undefined }).success).toBe(false);
   expect(Session.safeParse({ ...complete, launch: undefined }).success).toBe(false);
   expect(Session.safeParse({ ...complete, launchError: undefined }).success).toBe(false);
-  expect(Session.parse(complete).view).toBe("terminal");
-  expect(Session.parse({ ...complete, view: "chat" }).view).toBe("chat");
-  expect(Session.safeParse({ ...complete, view: "screen" }).success).toBe(false);
+  expect(Session.parse(complete).kind).toBe("shell");
 });

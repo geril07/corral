@@ -122,7 +122,7 @@ export function TaskComposer(props: TaskComposerProps) {
     picker,
     onPickerChange,
     focusSoon,
-  } = useTaskComposerContext(props, prompt, "chat");
+  } = useTaskComposerContext(props, prompt);
   const pickingProject = picker === "project";
   const pickingAgent = picker === "agent";
   useEffect(
@@ -146,10 +146,7 @@ export function TaskComposer(props: TaskComposerProps) {
   // silently downgraded to a terminal task; terminal creation has its own surface.
   const chatUnsupported = agent !== undefined && support === "unsupported";
   const chatUnknown = agent !== undefined && support === "unknown";
-  // This surface is structured chat; an unsupported or unknown agent disables create instead of
-  // changing the view.
-  const view = "chat" as const;
-  const canAttach = attachmentsSupported && view === "chat";
+  const canAttach = attachmentsSupported;
   const addFiles = async (files: Iterable<File>) => {
     if (!canAttach) return;
     const list = [...files].filter((file) => file.size > 0);
@@ -190,8 +187,7 @@ export function TaskComposer(props: TaskComposerProps) {
     !projectMissing &&
     uploading === 0 &&
     (promptText !== "" || pendingAttachments.length > 0) &&
-    (pendingAttachments.length === 0 ||
-      (attachmentsSupported && agent !== undefined && view === "chat")) &&
+    (pendingAttachments.length === 0 || (attachmentsSupported && agent !== undefined)) &&
     (agent === undefined || (agentProblem === undefined && !chatUnknown && !chatUnsupported));
 
   const submit = () => {
@@ -205,7 +201,7 @@ export function TaskComposer(props: TaskComposerProps) {
       ...(agent === undefined
         ? {}
         : {
-            agent: { ...launchChoice(agent), view: "chat" },
+            agent: launchChoice(agent),
           }),
       workspace:
         draft.projectId === null
@@ -361,10 +357,8 @@ export function TaskComposer(props: TaskComposerProps) {
                 <ModelPickerButton
                   ref={agentAnchor}
                   kind={agent.kind}
-                  label={[launchName(agent), launchModelLabel(agent, view === "chat")]
-                    .filter(Boolean)
-                    .join(" · ")}
-                  aria-label={`Agent ${[launchName(agent), launchModelLabel(agent, view === "chat")].filter(Boolean).join(" · ")}`}
+                  label={[launchName(agent), launchModelLabel(agent)].filter(Boolean).join(" · ")}
+                  aria-label={`Agent ${[launchName(agent), launchModelLabel(agent)].filter(Boolean).join(" · ")}`}
                   onClick={() => {
                     setPickingReasoning(false);
                     onPickerChange("agent")(true);
@@ -383,35 +377,25 @@ export function TaskComposer(props: TaskComposerProps) {
                   </Button>
                 </Hint>
               )}
-              <Hint
-                content={
-                  view === "chat"
-                    ? undefined
-                    : "Thinking or a variant cannot be selected before launch for this agent."
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={
+                  agent?.thinking
+                    ? `${agent.kind === "opencode" ? "Variant" : "Reasoning"} ${launchThinkingLabel(agent)}`
+                    : agent?.kind === "opencode"
+                      ? "Variant"
+                      : "Reasoning"
                 }
+                onClick={() => {
+                  setPickingReasoning(true);
+                  onPickerChange("agent")(true);
+                }}
               >
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label={
-                    view === "chat" && agent?.thinking
-                      ? `${agent.kind === "opencode" ? "Variant" : "Reasoning"} ${launchThinkingLabel(agent)}`
-                      : agent?.kind === "opencode"
-                        ? "Variant"
-                        : "Reasoning"
-                  }
-                  aria-disabled={view !== "chat"}
-                  onClick={() => {
-                    if (view !== "chat") return;
-                    setPickingReasoning(true);
-                    onPickerChange("agent")(true);
-                  }}
-                >
-                  {(view === "chat" ? launchThinkingLabel(agent) : undefined) ??
-                    (agent?.kind === "opencode" ? "Variant" : "Reasoning")}
-                </Button>
-              </Hint>
+                {launchThinkingLabel(agent) ??
+                  (agent?.kind === "opencode" ? "Variant" : "Reasoning")}
+              </Button>
             </div>
             <div className="flex flex-none items-center ml-auto">
               <Button
@@ -585,7 +569,7 @@ export function TaskComposer(props: TaskComposerProps) {
           agents={config.agents}
           acpAgents={config.acpAgents}
           selection={agent}
-          thinkingEnabled={view === "chat"}
+          thinkingEnabled
           focus={pickingReasoning ? "thinking" : "search"}
           excludedKinds={agentAvailability
             .filter((availability) => !availability.chatDriver)

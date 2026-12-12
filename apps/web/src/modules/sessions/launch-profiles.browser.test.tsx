@@ -13,8 +13,6 @@ import { describeLaunchError } from "./launch-error.ts";
 
 const { newClient } = realServerClients();
 
-const stoppedPane = () => page.getByRole("region", { name: /^(?:stopped|failed) session$/ });
-
 const PROFILES = {
   profiles: {
     "claude-gateway": { name: "Claude gateway", agent: "claude", model: "claude-sonnet-4-5" },
@@ -125,9 +123,12 @@ test("a revision pinned before a config edit is refused by the real RPC with no 
     profile: { id: "claude-gateway" },
     model: "claude-haiku-4",
   });
-  await expect
-    .poll(() => argvOf(session.id))
-    .toEqual([["--model", "claude-haiku-4", "--session-id", session.agentSessionId]]);
+  // The Claude Agent SDK spawns the CLI: the conversation id is on its argv, and the model is
+  // the session's own choice.
+  await vi.waitFor(async () => {
+    const [argv] = await argvOf(session.id);
+    expect(argv).toContain(`--session-id=${session.agentSessionId}`);
+  });
 });
 
 test("a client that connects after a failed restart sees the safe launchError on the stopped session", async () => {
@@ -168,11 +169,11 @@ test("a client that connects after a failed restart sees the safe launchError on
       initialEntries={[`/?project=${project.id}&task=${task.id}&entry=${session.id}`]}
     />,
   );
-  await expect.element(stoppedPane()).toBeVisible();
+  // A stopped chat cold-opens its persisted conversation and names the failed restart beside it.
+  await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
   await expect
-    .element(stoppedPane().getByRole("alert"))
+    .element(page.getByRole("alert"))
     .toMatchTextContent("no environment variable PROFILE_MISSING_TOKEN");
-  await expect.element(stoppedPane().getByRole("alert")).toMatchTextContent("Last start failed");
   expect(sessionOf(late, "claude").launchError).toContain("PROFILE_MISSING_TOKEN");
 });
 
@@ -217,11 +218,10 @@ test("the live picker follows model-specific thinking and refuses another agent"
   await client.connection.api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: { cols: 80, rows: 24 },
   });
   await expect.element(page.getByRole("button", { name: "Model Stub One" })).toBeVisible();
-  expect(sessionOf(client, "pi")).toMatchObject({ view: "chat", terminalId: null });
+  expect(sessionOf(client, "pi")).toMatchObject({ terminalId: null });
   const message = page.getByRole("textbox", { name: "Message" });
   await message.fill("Keep the original chat draft");
   await page.getByRole("button", { name: "Model Stub One" }).click();
@@ -280,7 +280,6 @@ test("a configured local ACP agent stages a provider switch by its label", async
   await client.connection.api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: { cols: 80, rows: 24 },
   });
   await expect.element(page.getByRole("button", { name: "Model Stub One" })).toBeVisible();
@@ -321,7 +320,6 @@ test("browsing the rail stages nothing; a model row commits the switch", async (
   await client.connection.api.sessions.start({
     taskId: task.id,
     kind: "pi",
-    view: "chat",
     size: { cols: 80, rows: 24 },
   });
   await expect.element(page.getByRole("button", { name: "Model Stub One" })).toBeVisible();

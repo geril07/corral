@@ -21,7 +21,6 @@ import {
   launchName,
   launchOptions,
   launchProblem,
-  launchView,
   modelOverride,
   modelProblem,
   supportsModel,
@@ -247,13 +246,6 @@ test("the configured default is one row in the edited scope and is skipped when 
     ),
   ).toBeUndefined();
   expect(CONFIGURED_DEFAULT).toBe("Configured default");
-});
-
-test("an explicit terminal request works without a Chat answer; only known absence falls back", () => {
-  expect(launchView("chat", "supported")).toBe("chat");
-  expect(launchView("chat", "unsupported")).toBe("terminal");
-  expect(launchView("chat", "unknown")).toBeUndefined();
-  expect(launchView("terminal", "unknown")).toBe("terminal");
 });
 
 test("a launch names no model where nothing is configured or supported", () => {

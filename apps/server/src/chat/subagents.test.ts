@@ -25,8 +25,8 @@ function seedSession(db: ReturnType<typeof openDatabase>, sessionId: string): vo
        VALUES ('task-1', 'proj-1', 'Task', 'main', '/tmp/proj-1', 0, 'active', 1);`,
   );
   db.prepare(
-    `INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at, label, launch_spec, view)
-     VALUES (?, 'task-1', '/tmp/proj-1', 'claude', 'agent-1', 'stopped', 1, NULL, NULL, 'chat')`,
+    `INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at, label, launch_spec)
+     VALUES (?, 'task-1', '/tmp/proj-1', 'claude', 'agent-1', 'stopped', 1, NULL, NULL)`,
   ).run(sessionId);
 }
 

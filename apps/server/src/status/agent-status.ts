@@ -1,14 +1,8 @@
 import type { AgentStatus } from "@corral/protocol/rpc";
-import type { StatusReport } from "@corral/protocol/status-report";
-import { outlivesProgram } from "./osc7501-protocol.ts";
 
-export function statusFromReport(report: StatusReport, now: number): AgentStatus {
-  return {
-    state: report.state,
-    ...(report.kind !== undefined ? { kind: report.kind } : {}),
-    ...(report.message !== undefined ? { message: report.message } : {}),
-    updatedAt: now,
-  };
+/** Whether a program's verdict outlives it: a finished or failed agent keeps its state. */
+function outlivesProgram(state: AgentStatus["state"]): boolean {
+  return state === "done" || state === "error";
 }
 
 /** Whether a user would see a difference; `updatedAt` is when the status last changed, so a repeat does not move it. */

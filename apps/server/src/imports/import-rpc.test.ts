@@ -9,7 +9,6 @@ import { CHAT_DRIVER_REGISTRY } from "../chat/chat-drivers.ts";
 import { useFakeAgents } from "../../test/fake-agents.ts";
 import { FakeClaudeSdk, sessionMessage } from "../../test/fake-agents/fake-claude-sdk.ts";
 import { writeClaudeTranscript } from "../../test/claude-transcripts.ts";
-import { writeRollout } from "../../test/rollouts.ts";
 import { addProject } from "../../test/project-fixture.ts";
 import { ConfigState } from "@corral/protocol/config";
 import { useServer, within } from "../../test/server-fixture.ts";
@@ -92,7 +91,6 @@ test("Claude import creates one stopped chat task with its history and never lau
     agentSessionId: id,
     launchCwd: repo,
     workspacePath: repo,
-    view: "chat",
     availability: { status: "available" },
   });
 
@@ -111,7 +109,6 @@ test("Claude import creates one stopped chat task with its history and never lau
   });
   expect(imported.session).toMatchObject({
     kind: "claude",
-    view: "chat",
     state: "stopped",
     launchCwd: repo,
     agentSessionId: id,
@@ -190,7 +187,7 @@ test("a different conversation in an occupied linked worktree reports its owner 
   const owner = await api.tasks.create({
     projectId: project.id,
     prompt: "Owner",
-    agent: { kind: "claude", view: "chat" },
+    agent: { kind: "claude" },
     workspace: { type: "new-branch", branch: "owner-worktree" },
   });
   const worktree = owner.workspacePath;
@@ -248,142 +245,6 @@ test("a stale candidate key and a wrong project are refused without creating a t
   expect(all).toEqual([]);
 });
 
-test("Codex imports a rollout as a stopped terminal session without starting a PTY", async () => {
-  const { project, repo } = await addProject(server, "codex-import");
-  const id = randomUUID();
-  writeRollout(agents.codexHome, { id, cwd: repo });
-  const child = randomUUID();
-  writeRollout(agents.codexHome, {
-    id: child,
-    cwd: repo,
-    firstLine: JSON.stringify({
-      type: "session_meta",
-      payload: {
-        id: child,
-        cwd: repo,
-        timestamp: new Date().toISOString(),
-        originator: "codex_exec",
-      },
-    }),
-  });
-  const api = await server.rpc();
-  const listed = await api.sessions.importCandidates({
-    projectId: project.id,
-    source: { kind: "codex" },
-  });
-  expect(listed.candidates.map((row) => row.agentSessionId)).not.toContain(child);
-  const candidate = listed.candidates.find((row) => row.agentSessionId === id);
-  expect(candidate).toMatchObject({ view: "terminal", workspacePath: repo });
-  const imported = await api.tasks.importSession({
-    projectId: project.id,
-    source: { kind: "codex" },
-    candidateKey: candidate!.candidateKey,
-  });
-  expect(imported.session).toMatchObject({
-    kind: "codex",
-    view: "terminal",
-    state: "stopped",
-    launchCwd: repo,
-    terminalId: null,
-  });
-  expect((await agents.launches()).filter((launch) => launch.agent === "codex")).toEqual([]);
-});
-
-test("a Codex rollout title skips its context wrappers and never becomes the task prompt", async () => {
-  const { project, repo } = await addProject(server, "codex-title");
-  const id = randomUUID();
-  writeRollout(agents.codexHome, {
-    id,
-    cwd: repo,
-    records: [
-      {
-        type: "response_item",
-        payload: {
-          type: "message",
-          role: "user",
-          content: [
-            {
-              type: "input_text",
-              text: "<environment_context>\n  <cwd>" + repo + "</cwd>\n</environment_context>",
-            },
-          ],
-        },
-      },
-      {
-        type: "response_item",
-        payload: {
-          type: "message",
-          role: "user",
-          content: [
-            {
-              type: "input_text",
-              text: "<user_instructions>\nDo not commit without asking.\n</user_instructions>",
-            },
-          ],
-        },
-      },
-      {
-        type: "response_item",
-        payload: {
-          type: "message",
-          role: "user",
-          content: [{ type: "input_text", text: "Fix the import title" }],
-        },
-      },
-    ],
-  });
-  const api = await server.rpc();
-  const listed = await api.sessions.importCandidates({
-    projectId: project.id,
-    source: { kind: "codex" },
-  });
-  const candidate = listed.candidates.find((row) => row.agentSessionId === id)!;
-  expect(candidate.title).toBe("Fix the import title");
-  const imported = await api.tasks.importSession({
-    projectId: project.id,
-    source: { kind: "codex" },
-    candidateKey: candidate.candidateKey,
-  });
-  expect(imported.task).toMatchObject({ title: "Fix the import title", prompt: null });
-});
-
-test("a Codex session_index thread name wins over the first user line", async () => {
-  const { project, repo } = await addProject(server, "codex-native-title");
-  const id = randomUUID();
-  writeRollout(agents.codexHome, {
-    id,
-    cwd: repo,
-    records: [
-      {
-        type: "response_item",
-        payload: {
-          type: "message",
-          role: "user",
-          content: [{ type: "input_text", text: "Something else entirely" }],
-        },
-      },
-    ],
-  });
-  mkdirSync(agents.codexHome, { recursive: true });
-  writeFileSync(
-    join(agents.codexHome, "session_index.jsonl"),
-    `${JSON.stringify({ id, thread_name: "Restore drafts" })}\n`,
-  );
-  const api = await server.rpc();
-  const listed = await api.sessions.importCandidates({
-    projectId: project.id,
-    source: { kind: "codex" },
-  });
-  const candidate = listed.candidates.find((row) => row.agentSessionId === id)!;
-  expect(candidate.title).toBe("Restore drafts");
-  const imported = await api.tasks.importSession({
-    projectId: project.id,
-    source: { kind: "codex" },
-    candidateKey: candidate.candidateKey,
-  });
-  expect(imported.task).toMatchObject({ title: "Restore drafts", prompt: null });
-});
-
 test("pi imports a JSONL header under the effective store and resumes with its full id", async () => {
   const { project, repo } = await addProject(server, "pi-import");
   const id = "019fb4b5-28f1-70fa-be76-253cee86f669";
@@ -415,7 +276,7 @@ test("pi imports a JSONL header under the effective store and resumes with its f
     source: { kind: "pi" },
   });
   const candidate = listed.candidates.find((row) => row.agentSessionId === id);
-  expect(candidate).toMatchObject({ launchCwd: repo, view: "chat" });
+  expect(candidate).toMatchObject({ launchCwd: repo });
   const imported = await api.tasks.importSession({
     projectId: project.id,
     source: { kind: "pi" },
@@ -637,7 +498,6 @@ test("opencode imports a top-level stored session from the shared serve store", 
   expect(candidate).toMatchObject({
     title: "Imported opencode",
     workspacePath: repo,
-    view: "chat",
   });
   const imported = await api.tasks.importSession({
     projectId: project.id,

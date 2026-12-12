@@ -25,7 +25,6 @@ function session(id: string, kind: Session["kind"], createdAt: number): Session 
     taskId: "task-1",
     launchCwd: "/tmp/workspace",
     kind,
-    view: kind === "shell" ? "terminal" : "chat",
     agentSessionId: null,
     terminalId: null,
     state: "running",

@@ -101,7 +101,6 @@ test("a configured ACP agent runs a chat turn, streams models and keeps its sess
   const session = (await sessionOf(api, task.primarySessionId!)) as Session;
   expect(session).toMatchObject({
     kind: "acp",
-    view: "chat",
     state: "running",
     terminalId: null,
     acpAgentId: "my-acp",
@@ -260,7 +259,7 @@ test("a chat switches to a configured ACP agent in place", async () => {
   const task = await api.tasks.create({
     projectId: project.id,
     prompt: "first",
-    agent: { kind: "antigravity", view: "chat" },
+    agent: { kind: "antigravity" },
     workspace: { type: "main-worktree" },
   });
   const session = (await sessionOf(api, task.primarySessionId!)) as Session;
@@ -316,17 +315,6 @@ test("an ACP launch refuses a terminal view and an unknown agent id", async () =
     title: "No agent",
     workspace: { type: "main-worktree" },
   });
-
-  const terminal: unknown = await api.sessions
-    .start({
-      taskId: task.id,
-      kind: "acp",
-      acpAgentId: "my-acp",
-      view: "terminal",
-      size: { cols: 80, rows: 24 },
-    })
-    .catch((error: unknown) => error);
-  expect(terminal).toMatchObject({ code: "LAUNCH_VIEW_UNSUPPORTED" });
 
   const unknown: unknown = await api.sessions
     .start({

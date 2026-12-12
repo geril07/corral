@@ -25,8 +25,11 @@ import { z } from "zod";
  * create input rejects the field.
  * 43 adds `chat.retryFirstTurn` and the pending first turn on sessions: an older server has no
  * retry procedure.
+ * 44 removes `Session.view`, the `view` on `sessions.start` and a task's agent, `tasks.view` and
+ * `projects.<path>.view`, `ImportCandidate.view`, the `terminalChat` procedures and
+ * `LAUNCH_VIEW_UNSUPPORTED`: an older peer sends or expects a view this server cannot honor.
  */
-export const PROTOCOL_VERSION = 43;
+export const PROTOCOL_VERSION = 44;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

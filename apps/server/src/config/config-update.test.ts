@@ -75,7 +75,6 @@ test("top-level fields equal to a built-in default are stripped", () => {
       worktreeRoot: `${DATA_DIR}/worktrees`,
       branchPrefix: "",
       slugMode: "title",
-      view: "chat",
     },
     naming: { profile: null, timeoutSeconds: 8 },
     snooze: { presets: ["1h", "3h", "today 18:00", "tomorrow 09:00", "monday 09:00"] },

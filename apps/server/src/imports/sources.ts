@@ -6,13 +6,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
-  listCodexSessions,
-  readCodexThreadNames,
-  readRolloutFirstUserText,
-  type ListedCodexSession,
-} from "../agents/codex-sessions.ts";
-import { codexHome } from "../agents/codex-sessions.ts";
-import {
   piSessionsRoot,
   listPiSessions,
   readPiSessionTitle,
@@ -37,10 +30,9 @@ export interface RawSession {
   cwd: string;
   /** A title the listing already returned (Claude, OpenCode, ACP). */
   title?: string;
-  /** pi/Codex: the store file whose bounded prefix supplies title and first user line. */
+  /** pi: the store file whose bounded prefix supplies title and first user line. */
   titleFile?: string;
   updatedAt: number | null;
-  view: "chat" | "terminal";
   model: { id: string; provider: string | null } | null;
   /** The provider reports this conversation as actively running. */
   busy?: boolean;
@@ -162,7 +154,7 @@ function nativeName(kind: AgentKind): string {
 
 /**
  * The display title for one conversation, read on demand so a page pays only for its own rows.
- * Native title wins; for pi and Codex a bounded prefix supplies it and the first user line.
+ * Native title wins; for pi a bounded prefix supplies it and the first user line.
  */
 export async function resolveSessionTitle(
   context: Pick<SourceContext, "kind">,
@@ -170,12 +162,8 @@ export async function resolveSessionTitle(
 ): Promise<string> {
   const fallback = `${nativeName(context.kind)} · ${shortId(raw.agentSessionId)}`;
   if (raw.titleFile === undefined) return sessionTitle(raw.title, undefined, fallback);
-  if (context.kind === "pi") {
-    const { title, firstUserText } = await readPiSessionTitle(raw.titleFile);
-    return sessionTitle(title ?? raw.title, firstUserText, fallback);
-  }
-  const firstUserText = await readRolloutFirstUserText(raw.titleFile);
-  return sessionTitle(raw.title, firstUserText, fallback);
+  const { title, firstUserText } = await readPiSessionTitle(raw.titleFile);
+  return sessionTitle(title ?? raw.title, firstUserText, fallback);
 }
 
 function claudeRoot(env: Record<string, string>): string {
@@ -255,7 +243,6 @@ async function discoverClaude(context: SourceContext): Promise<SourceDiscovery> 
           `Claude · ${shortId(info.sessionId)}`,
         ),
         updatedAt: Number.isFinite(info.lastModified) ? Math.floor(info.lastModified) : null,
-        view: "chat",
         model: null,
       });
     }
@@ -274,33 +261,8 @@ async function discoverPi(context: SourceContext): Promise<SourceDiscovery> {
       cwd: session.cwd,
       titleFile: session.file,
       updatedAt: Math.floor(session.updatedAt),
-      view: "chat",
       model: null,
     })),
-  };
-}
-
-async function discoverCodex(context: SourceContext): Promise<SourceDiscovery> {
-  const home = codexHome(context.env);
-  const [{ sessions, truncated }, names] = await Promise.all([
-    listCodexSessions(home, { maxFiles: MAX_SESSIONS }),
-    // One tail read names every renamed thread; a rollout itself carries no title.
-    readCodexThreadNames(home),
-  ]);
-  return {
-    truncated,
-    sessions: sessions.map((session: ListedCodexSession) => {
-      const title = names.get(session.id);
-      return {
-        agentSessionId: session.id,
-        cwd: session.cwd,
-        ...(title === undefined ? {} : { title }),
-        titleFile: session.file,
-        updatedAt: Math.floor(session.updatedAt),
-        view: "terminal",
-        model: null,
-      };
-    }),
   };
 }
 
@@ -369,7 +331,6 @@ async function discoverOpenCode(context: SourceContext): Promise<SourceDiscovery
         ),
         updatedAt:
           typeof updated === "number" && Number.isFinite(updated) ? Math.floor(updated) : null,
-        view: "chat",
         model,
         busy,
       });
@@ -442,7 +403,6 @@ async function discoverAcp(context: SourceContext): Promise<SourceDiscovery> {
         cwd: row.cwd,
         title: titleOf(row.title, `${context.kind} · ${shortId(row.sessionId)}`),
         updatedAt: Number.isNaN(updated) ? null : Math.floor(updated),
-        view: "chat",
         model: null,
       });
     }
@@ -460,7 +420,10 @@ export async function discoverSource(context: SourceContext): Promise<SourceDisc
       case "pi":
         return await discoverPi(context);
       case "codex":
-        return await discoverCodex(context);
+        throw new ImportUnsupportedError(
+          "codex",
+          "a Codex conversation cannot become a task: the codex agent has no chat driver",
+        );
       case "opencode":
         return await discoverOpenCode(context);
       case "antigravity":
@@ -502,7 +465,6 @@ export async function revalidateSource(
         `Claude · ${shortId(agentSessionId)}`,
       ),
       updatedAt: Number.isFinite(info.lastModified) ? Math.floor(info.lastModified) : null,
-      view: "chat",
       model: null,
     };
   }

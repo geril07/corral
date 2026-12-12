@@ -13,7 +13,6 @@ const CandidatePayload = z.object({
   storeKey: z.string().min(1),
   agentSessionId: z.string().min(1),
   launchCwd: z.string().min(1),
-  view: z.enum(["chat", "terminal"]),
 });
 export type CandidatePayload = z.infer<typeof CandidatePayload>;
 

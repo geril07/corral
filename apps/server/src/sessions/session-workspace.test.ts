@@ -102,7 +102,6 @@ test("an attached worktree moves new sessions only; restart and a server restart
   const launches = await launchesOf(agents, "claude", 2);
   const relaunch = launches[1]!;
   expect(relaunch.cwd).toBe(repo);
-  expect(relaunch.argv).toContain("--resume");
 
   // A new server restores the running session in the same directory, while the task stays bound.
   await server.restart();

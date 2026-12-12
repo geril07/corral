@@ -28,7 +28,6 @@ import {
 import {
   chatTranscriptStore,
   reconcileTranscriptMemory,
-  terminalRecovery,
   useChatSession,
   useChatTurn,
   visibleUserText,
@@ -185,26 +184,6 @@ export function useTaskWorkspace({
       return updated;
     });
   }, []);
-  // Send attempts outlive the mounted composer and a reload: the recovery store persists them
-  // beside drafts from a previous conversation binding.
-  const terminalSubmissionActions = useMemo(
-    () => ({
-      add: (submission: {
-        id: string;
-        sessionId: string;
-        binding: string;
-        text: string;
-        state: "pending" | "uncertain" | "refused";
-        note: string;
-      }) => terminalRecovery.addAttempt(submission),
-      update: (
-        id: string,
-        patch: Partial<{ state: "pending" | "uncertain" | "refused"; note: string }>,
-      ) => terminalRecovery.updateAttempt(id, patch),
-      remove: (id: string) => terminalRecovery.remove(id),
-    }),
-    [],
-  );
   // Scroll offset and open folds per session, beside the draft: a tab switch unmounts the pane.
   const [transcriptMemory, setTranscriptMemory] = useState<
     ReadonlyMap<string, ChatTranscriptStore>
@@ -670,19 +649,17 @@ export function useTaskWorkspace({
             paneId,
             menu: (
               <>
-                {session.view === "chat" &&
-                  session.kind !== "shell" &&
-                  session.pendingFirstTurn == null && (
-                    <DropdownMenuItem
-                      availability={availabilityOf(
-                        chatTurnOf(session) !== "working",
-                        "The turn is still working.",
-                      )}
-                      onClick={() => void reloadSession(session)}
-                    >
-                      Reload agent
-                    </DropdownMenuItem>
-                  )}
+                {session.kind !== "shell" && session.pendingFirstTurn == null && (
+                  <DropdownMenuItem
+                    availability={availabilityOf(
+                      chatTurnOf(session) !== "working",
+                      "The turn is still working.",
+                    )}
+                    onClick={() => void reloadSession(session)}
+                  >
+                    Reload agent
+                  </DropdownMenuItem>
+                )}
                 {session.state !== "running" && session.pendingFirstTurn == null && (
                   <DropdownMenuItem onClick={() => void restartSession(session)}>
                     {described.action ?? "Restart"} {label}
@@ -752,27 +729,12 @@ export function useTaskWorkspace({
   );
 
   const strip = (group: TaskTabGroup) => {
-    const selected = group === "main" ? mainSession : companionSession;
-    const selectedTerminal =
-      selected?.terminalId == null ? undefined : terminalById.get(selected.terminalId);
-    const terminalChatOffered =
-      selected !== undefined &&
-      selected.kind === "opencode" &&
-      selected.view === "terminal" &&
-      selected.state === "running" &&
-      selectedTerminal !== undefined &&
-      selectedTerminal.exit === null;
     return (
       <TaskTabStrip
         group={group}
         position={position}
         items={sessionItems(group)}
         add={addSessionControl(group)}
-        terminalChatOffered={terminalChatOffered}
-        terminalChatShown={selected !== undefined && tabActions.terminalChats.has(selected.id)}
-        onToggleTerminalChat={() => {
-          if (selected !== undefined) tabActions.toggleTerminalChat(selected);
-        }}
         canMaximize={mainHasTabs && companionHasTabs}
         expanded={layout?.expanded === group}
         onToggleGroup={() => tabActions.toggleGroup(group)}
@@ -796,7 +758,6 @@ export function useTaskWorkspace({
         memory={memories.get(session.id) ?? chatTranscriptStore()}
         draft={chatDrafts.get(session.id)}
         onDraftChange={(update) => chatDrafts.change(session.id, update)}
-        chatDrafts={chatDrafts}
         driver={drivers.find((candidate) => candidate.kind === session.kind)}
         sessionLabel={labels.get(session.id) ?? session.kind}
         canChooseAgent={canChooseAgent}
@@ -817,8 +778,6 @@ export function useTaskWorkspace({
             .catch(report);
         }}
         onChangeFirstTurnTarget={() => changeFirstTurnTarget(session)}
-        terminalChat={tabActions.terminalChats.has(session.id)}
-        submissionActions={terminalSubmissionActions}
         terminal={terminal}
         keymap={keymap}
         onRestart={() => void restartSession(session)}

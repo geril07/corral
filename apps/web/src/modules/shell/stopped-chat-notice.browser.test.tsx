@@ -9,7 +9,6 @@ const session = (launchError: string | null): Session => ({
   taskId: "t1",
   launchCwd: "/tmp/workspace",
   kind: "pi",
-  view: "chat",
   agentSessionId: null,
   terminalId: null,
   state: "stopped",

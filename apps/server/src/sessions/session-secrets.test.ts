@@ -151,24 +151,30 @@ function service(options: {
     state: () => launchState(options.profiles ?? [profile]),
     resolveInstance,
   };
-  const { terminals, created } = terminalRegistry(
-    options.failSpawn === undefined ? {} : { fail: options.failSpawn },
-  );
+  const { terminals, created } = terminalRegistry();
+  const launched: { env: Record<string, string>; sessionId: string }[] = [];
   const chat = {
+    hasDriver: () => true,
     cancelInitialSelection: () => undefined,
-    releaseWriterBeforeTerminal: async () => undefined,
     capabilities: () => [],
-    runs: { active: () => undefined },
+    rememberedChoice: () => undefined,
+    claimStagedAttachments: () => undefined,
+    initializeSelection: () => undefined,
+    runs: {
+      active: () => undefined,
+      ensureInitialRun: () => ({ id: "run" }),
+      updateAgentSessionId: () => undefined,
+    },
+    launch: async (facts: { env: Record<string, string>; sessionId: string }) => {
+      if (options.failSpawn !== undefined) throw options.failSpawn;
+      launched.push({ env: facts.env, sessionId: facts.sessionId });
+    },
   } as unknown as ChatService;
   const sessions = new SessionService({
     store: store as unknown as SessionStore,
     tasks: taskStore(),
     terminals,
     chat,
-    statusUrl: () => "",
-    tuiIdentityUrl: () => "",
-    openCode: {} as never,
-    openCodeTuiIdentity: {} as never,
     openCodeServers: { release: async () => undefined } as never,
     config,
     secrets: options.secrets ?? secrets({}),
@@ -179,20 +185,20 @@ function service(options: {
       taskActivated: () => undefined,
     },
   });
-  return { sessions, store, created, resolveInstance };
+  return { sessions, store, created, launched, resolveInstance };
 }
 
 test("a new launch resolves a saved secretRef into the child environment", async () => {
-  const { sessions, created } = service({
+  const { sessions, launched } = service({
     instances: { work: instance },
     secrets: secrets({ token: SECRET }),
   });
 
   const session = await sessions.start("t", "pi", SIZE, { profileId: "work" });
 
-  expect(created).toHaveLength(1);
-  expect(created[0]?.env?.["TOKEN"]).toBe(SECRET);
-  expect(created[0]?.env?.["CORRAL_SESSION_ID"]).toBe(session.id);
+  expect(launched).toHaveLength(1);
+  expect(launched[0]?.env?.["TOKEN"]).toBe(SECRET);
+  expect(launched[0]?.env?.["CORRAL_SESSION_ID"]).toBe(session.id);
 });
 
 test("a restart resolves the stored snapshot's secretRef after its profile was deleted", async () => {
@@ -202,7 +208,6 @@ test("a restart resolves the stored snapshot's secretRef after its profile was d
     taskId: "t",
     launchCwd: dir,
     kind: "pi",
-    view: "terminal",
     acpAgentId: null,
     agentSessionId: null,
     state: "stopped",
@@ -217,7 +222,7 @@ test("a restart resolves the stored snapshot's secretRef after its profile was d
     },
   });
   store.specs.set("s", { instanceId: "gone", command: process.execPath, args: [] });
-  const { sessions, created, resolveInstance } = service({
+  const { sessions, launched, resolveInstance } = service({
     profiles: [],
     store,
     secrets: secrets({ token: SECRET }),
@@ -226,14 +231,14 @@ test("a restart resolves the stored snapshot's secretRef after its profile was d
   const session = await sessions.restart("s", SIZE);
 
   expect(session.state).toBe("running");
-  expect(created).toHaveLength(1);
-  expect(created[0]?.env?.["TOKEN"]).toBe(SECRET);
+  expect(launched).toHaveLength(1);
+  expect(launched[0]?.env?.["TOKEN"]).toBe(SECRET);
   expect(resolveInstance).not.toHaveBeenCalled();
 });
 
 test("a missing stored secret refuses the launch with no ambient fallback", async () => {
   vi.stubEnv("TOKEN", "ambient");
-  const { sessions, created, store } = service({
+  const { sessions, launched, store } = service({
     instances: { work: instance },
     secrets: secrets({}),
   });
@@ -242,7 +247,7 @@ test("a missing stored secret refuses the launch with no ambient fallback", asyn
     MissingSecretRefError,
   );
 
-  expect(created).toHaveLength(0);
+  expect(launched).toHaveLength(0);
   expect(store.sessions.size).toBe(0);
 });
 

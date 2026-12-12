@@ -43,6 +43,8 @@ function sourceOf(selection: LaunchSelection): ImportSource {
   if (selection.acpAgent) return { kind: "acp", acpAgentId: selection.acpAgent.id };
   const kind = selection.kind;
   if (kind === "acp") throw new Error("an ACP source names its configured entry");
+  if (kind === "codex")
+    throw new Error("codex has no chat driver in this build, so it cannot be imported");
   return selection.profile ? { kind, profileId: selection.profile.id } : { kind };
 }
 
@@ -108,12 +110,21 @@ export function ImportSessionDialog({
 }: ImportSessionDialogProps) {
   const [chosenProject, setChosenProject] = useState(projectId ?? projects[0]?.id ?? null);
   const project = projects.find((candidate) => candidate.id === chosenProject);
+  // Import can only resume an agent this build can show as chat; an agent without a driver has no
+  // conversation to project into a task.
   const options = useMemo(
-    // A codex session resumes only as a terminal; a task imports a structured conversation, so the
-    // rail does not offer a source whose import would not become one.
     () =>
-      launchOptions(profiles, agents, config.acpAgents).filter((option) => option.kind !== "codex"),
-    [profiles, agents, config.acpAgents],
+      launchOptions(profiles, agents, config.acpAgents).filter((option) => {
+        const entry = agentAvailability.find(
+          (candidate) =>
+            candidate.kind === option.kind &&
+            (option.acpAgent == null
+              ? candidate.acpAgentId === undefined
+              : candidate.acpAgentId === option.acpAgent.id),
+        );
+        return entry?.chatDriver === true;
+      }),
+    [profiles, agents, config.acpAgents, agentAvailability],
   );
   const preferred = useMemo(
     () =>

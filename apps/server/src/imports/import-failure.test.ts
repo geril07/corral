@@ -224,7 +224,6 @@ test("startup recovery drops a task and binding left preparing by a crash", asyn
       taskId,
       launchCwd: project.path,
       kind: "claude",
-      view: "chat",
       agentSessionId: randomUUID(),
       state: "stopped",
       label: null,
@@ -245,7 +244,6 @@ test("startup recovery drops a task and binding left preparing by a crash", asyn
       agentSessionId: "native",
       launchCwd: project.path,
       workspacePath: project.path,
-      view: "chat",
       createdAt: Date.now(),
     });
   } finally {

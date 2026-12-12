@@ -3,7 +3,7 @@ import {
   agentDisabled,
   profileChanged,
   profileMissing,
-  launchViewUnsupported,
+  agentChatUnsupported,
 } from "@corral/client/launch-messages";
 
 interface DefinedError {
@@ -39,11 +39,8 @@ export function describeLaunchError(error: unknown): string | undefined {
       return profileMissing(String(field(defined.data, "id")));
     case "LAUNCH_PROFILE_CHANGED":
       return profileChanged(String(field(defined.data, "id")));
-    case "LAUNCH_VIEW_UNSUPPORTED":
-      return launchViewUnsupported(
-        String(field(defined.data, "kind")),
-        field(defined.data, "view"),
-      );
+    case "AGENT_CHAT_UNSUPPORTED":
+      return agentChatUnsupported(String(field(defined.data, "kind")));
     case "LAUNCH_PROFILE_REVISION_UNSUPPORTED":
       return "A pinned profile revision needs a selected profile.";
     case "LAUNCH_PROFILE_KIND_MISMATCH":

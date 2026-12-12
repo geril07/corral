@@ -8,7 +8,6 @@ import { prefixThen, realServerClients } from "../../../test/real-client.ts";
 import { renderApp } from "../../../test/render-app.tsx";
 import { recordOf } from "./json-record.ts";
 import { SERVER_SCOPED_KEYS } from "../../common/storage-keys.ts";
-import { newTaskDraft, serializeDrafts } from "./task-drafts.ts";
 import { DRAFT_STORAGE_NOTICE } from "./use-task-drafts.ts";
 
 const { newClient } = realServerClients();
@@ -1029,38 +1028,5 @@ test("a failed create keeps every field and makes the draft discardable again", 
   await expect.element(composer()).not.toBeInTheDocument();
   await expect.element(draftRow(project.name)).not.toBeInTheDocument();
   await expect.element(undoButton()).toBeVisible();
-  await screen.unmount();
-});
-
-test("a Terminal launch keeps an unsent Chat prompt in the sidebar", async () => {
-  const client = newClient();
-  await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
-  const project = await client.connection.api.projects.add({
-    path: await createGitRepo("drafts-terminal-chat"),
-  });
-  const draft = newTaskDraft(project.id, undefined, "terminal");
-  draft.composer.prompt = "This Chat prompt is never sent";
-  draft.composer.title = "Terminal launch";
-  window.localStorage.setItem(SERVER_SCOPED_KEYS.taskDrafts, serializeDrafts([draft]));
-  const screen = await renderApp(client);
-  await expect.poll(() => client.projects.getSnapshot().loaded).toBe(true);
-
-  await draftRow(project.name).click();
-  // The Terminal form has no prompt field, but it offers the way back to the Chat one.
-  await expect
-    .element(page.getByRole("textbox", { name: "Title (optional)" }))
-    .toHaveValue("Terminal launch");
-  await expect.element(page.getByRole("button", { name: "Back to Chat" })).toBeVisible();
-  await createButton().click();
-  await vi.waitFor(() => {
-    expect(client.tasks.getSnapshot().tasks.some((task) => task.title === "Terminal launch")).toBe(
-      true,
-    );
-  });
-
-  // The title was sent, the prompt was not: its row survives with the unsent text.
-  await expect.element(draftRow(project.name)).toMatchTextContent("This Chat prompt is never sent");
-  await draftRow(project.name).click();
-  await expect.element(promptField()).toHaveValue("This Chat prompt is never sent");
   await screen.unmount();
 });
