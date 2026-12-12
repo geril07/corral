@@ -31,6 +31,9 @@ import {
 } from "../../common/focus/index.ts";
 import { copyText } from "../../common/lib/clipboard.ts";
 import {
+  DropdownIconButton,
+  DropdownMenu,
+  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
@@ -1593,15 +1596,22 @@ export function VisualShellView({
               onNewTask === undefined ? "Creating tasks is unavailable here." : undefined
             }
           />
-          <VisualIconButton
-            label="Import session"
-            icon="chat"
-            onClick={onImportSession}
-            shortcut={importSessionShortcut}
-            disabledReason={
-              onImportSession === undefined ? "Importing sessions is unavailable here." : undefined
-            }
-          />
+          <DropdownMenu>
+            <DropdownIconButton
+              label="More task actions"
+              icon="more"
+              disabled={onImportSession === undefined}
+            />
+            <DropdownMenuContent skin="visual" align="end">
+              <DropdownMenuItem
+                icon="chat"
+                disabled={onImportSession === undefined}
+                onClick={onImportSession}
+              >
+                Import session
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
         <TooltipProvider>
           <SidebarList

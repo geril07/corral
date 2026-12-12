@@ -18,6 +18,8 @@ import {
   type SpawnedProcess,
 } from "@anthropic-ai/claude-agent-sdk";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -94,6 +96,8 @@ export const CLAUDE_SDK: ClaudeSdk = {
   listSessions: sdkListSessions,
   getSessionInfo: sdkGetSessionInfo,
 };
+
+const execFileAsync = promisify(execFile);
 
 type ClaudeUserMessage = SDKUserMessage["message"];
 type ClaudeUserContent = Extract<ClaudeUserMessage, { role: "user" }>["content"];
@@ -235,7 +239,7 @@ export class ClaudeDriver implements ChatDriver {
     if (this.#closed) return null;
     let messages: SessionMessage[];
     try {
-      messages = await this.#sdk.getSessionMessages(id);
+      messages = await claudeSessionMessages(id, this.#request.env, this.#sdk);
     } catch {
       return null;
     }
@@ -663,7 +667,7 @@ export class ClaudeDriver implements ChatDriver {
         // No `dir`: the transcript's project directory is a slug scheme that is not ours (the
         // terminal leg searches all of them for the same reason, `agents/claude.ts`). A narrowed
         // read can answer `[]` for a conversation that exists, which would resend the task prompt.
-        history = await this.#sdk.getSessionMessages(id);
+        history = await claudeSessionMessages(id, this.#request.env, this.#sdk);
       } catch {
         // Unreadable history must never be mistaken for an empty one: that would resend the prompt.
         history = null;
@@ -1000,6 +1004,27 @@ export function historyIsReadable(
   processEnv: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return configDirOf(launchEnv) === configDirOf(processEnv);
+}
+
+/**
+ * Reads a transcript in the launch's own config directory. The in-process SDK resolves
+ * `CLAUDE_CONFIG_DIR` from the server, so a profile pointing elsewhere is read in a child with
+ * that environment instead of silently reporting an empty history.
+ */
+export async function claudeSessionMessages(
+  sessionId: string,
+  env: Record<string, string>,
+  sdk: Pick<ClaudeSdk, "getSessionMessages">,
+  processEnv: NodeJS.ProcessEnv = process.env,
+): Promise<SessionMessage[]> {
+  if (historyIsReadable(env, processEnv)) return sdk.getSessionMessages(sessionId);
+  const script = join(import.meta.dirname, "claude-store-child.ts");
+  const { stdout } = await execFileAsync(process.execPath, [script, "messages", sessionId], {
+    env,
+    timeout: 20_000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return (JSON.parse(stdout) as { messages: SessionMessage[] }).messages;
 }
 
 function configDirOf(env: Record<string, string | undefined>): string {

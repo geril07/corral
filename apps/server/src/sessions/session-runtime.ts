@@ -212,6 +212,8 @@ export class SessionRuntime {
   readonly delegation: DelegationManager | undefined;
   /** True when an imported terminal session must resume its binding, never start fresh. */
   importedSession: ((sessionId: string) => boolean) | undefined;
+  /** Revalidates an imported native source before a stopped session is resumed. */
+  importedSourceGuard: ((sessionId: string) => Promise<void>) | undefined;
   shuttingDown = false;
 
   constructor(options: SessionRuntimeOptions) {

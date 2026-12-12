@@ -1075,6 +1075,8 @@ const importRefused = {
   IMPORT_UNSUPPORTED: { data: z.object({ kind: AgentKind, message: z.string() }) },
   /** The candidate key expired or its source/project revision moved; refresh the list. */
   IMPORT_CANDIDATE_STALE: { data: z.object({ message: z.string() }) },
+  /** The selected native store exists but could not be read; Retry can help. */
+  IMPORT_SOURCE_READ_FAILED: { data: z.object({ kind: AgentKind, message: z.string() }) },
   /** The native conversation exists but this source cannot resume it. */
   IMPORT_SESSION_UNRESUMABLE: { data: z.object({ kind: AgentKind, message: z.string() }) },
   /** The native replay could not be read completely or produced no visible history. */

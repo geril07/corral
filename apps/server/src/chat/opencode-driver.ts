@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { OpenCodeVariantNames } from "../models/opencode-variants.ts";
 import {
   ChatModelUnsupportedError,
+  ChatNativeSessionNotFoundError,
   ChatReasoningUnsupportedError,
   ChatRefusalError,
   ChatRequestUnknownError,
@@ -922,11 +923,7 @@ export class OpenCodeDriver implements ChatDriver {
       await this.#json("GET", `/api/session/${encodeURIComponent(session)}`);
     } catch (error) {
       if (!(error instanceof OpenCodeHttpError) || error.status !== 404) throw error;
-      if (this.#request.strictResume === true)
-        throw new ChatUnavailableError(
-          "the original opencode conversation no longer exists",
-          "exited",
-        );
+      if (this.#request.strictResume === true) throw new ChatNativeSessionNotFoundError("opencode");
       // The first turn's model rides on the session creation (`POST /api/session` takes the same
       // `Model.Ref` as a switch), so a new conversation never starts on the server's default and
       // then has to be moved before its first prompt.

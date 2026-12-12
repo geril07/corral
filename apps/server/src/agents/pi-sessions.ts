@@ -58,13 +58,23 @@ async function firstLine(path: string, maxBytes = 64 * 1024): Promise<string | u
   }
 }
 
+function missing(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
+}
+
 async function numericDirectories(path: string): Promise<string[]> {
   try {
     return (await readdir(path, { withFileTypes: true }))
       .filter((entry) => entry.isDirectory())
       .map((entry) => join(path, entry.name));
-  } catch {
-    return [];
+  } catch (error) {
+    if (missing(error)) return [];
+    throw error;
   }
 }
 
@@ -84,8 +94,9 @@ export async function listPiSessions(
     let names: string[];
     try {
       names = (await readdir(directory)).filter((name) => name.endsWith(".jsonl")).sort();
-    } catch {
-      continue;
+    } catch (error) {
+      if (missing(error)) continue;
+      throw error;
     }
     for (const name of names) {
       if (sessions.length >= max) {

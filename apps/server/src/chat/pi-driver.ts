@@ -444,6 +444,20 @@ export class PiDriver implements ChatDriver {
         skipHistory ? Promise.resolve(undefined) : this.#requestCommand("get_messages"),
       ]);
       if (this.#closed) return;
+      if (this.#request.strictResume) {
+        const expected = this.#request.agentSessionId;
+        const stateId = stringField(state, "sessionId");
+        const sessionFile = stringField(state, "sessionFile");
+        if (
+          expected === null ||
+          stateId !== expected ||
+          sessionFile === undefined ||
+          !(sessionFile.endsWith(`${expected}.jsonl`) || sessionFile.endsWith(`${expected}.json`))
+        ) {
+          this.#fail("pi opened a different session than the imported conversation");
+          return;
+        }
+      }
       this.#clearReadyTimer();
       this.#projection.loadModelState(
         state,

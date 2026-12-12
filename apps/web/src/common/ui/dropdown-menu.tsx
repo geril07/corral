@@ -3,6 +3,7 @@ import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { cn } from "../lib/cn.ts";
 import { ChevronRightIcon, CheckIcon } from "lucide-react";
 import { VISUAL_SURFACE_CLASS } from "./floating-surface.ts";
+import { Button } from "./button.tsx";
 import { Hint } from "./hint.tsx";
 import { Icon, type IconName } from "./icon.tsx";
 
@@ -74,6 +75,32 @@ function DropdownMenuLabel({
       )}
       {...props}
     />
+  );
+}
+
+/**
+ * A menu trigger shaped as the shell's icon button. The kit owns the trigger composition so a
+ * module never passes a `render` override to a kit control.
+ */
+function DropdownIconButton({
+  label,
+  icon,
+  disabled,
+  ...props
+}: Omit<MenuPrimitive.Trigger.Props, "children"> & {
+  label: string;
+  icon: IconName;
+}) {
+  return (
+    <MenuPrimitive.Trigger
+      data-slot="dropdown-icon-button"
+      aria-label={label}
+      disabled={disabled}
+      render={<Button variant="ghost" size="icon" />}
+      {...props}
+    >
+      <Icon name={icon} />
+    </MenuPrimitive.Trigger>
   );
 }
 
@@ -260,6 +287,7 @@ function DropdownMenuShortcut({ className, ...props }: React.ComponentProps<"spa
 }
 
 export {
+  DropdownIconButton,
   DropdownMenu,
   DropdownMenuPortal,
   DropdownMenuTrigger,
