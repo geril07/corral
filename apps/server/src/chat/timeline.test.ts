@@ -1,5 +1,6 @@
 import type { ChatStreamMessage } from "@corral/protocol/chat";
 import { expect, test } from "vite-plus/test";
+import { MemoryChatTimelineStore } from "./chat-timeline-store.ts";
 import { ChatTimeline, MAX_REPLAYED_EVENTS } from "./timeline.ts";
 
 function notice(timeline: ChatTimeline, text: string): void {
@@ -158,4 +159,34 @@ test("a turn's clock starts when it enters working and stops when it leaves", ()
   timeline.setState({ turn: "working" });
   expect(timeline.state.turnStartedAt).toBe(4_000);
   expect(timeline.state.turnEndedAt).toBeNull();
+});
+
+test("removing a persisted item evicted from the hot tail still streams the removal", async () => {
+  const store = new MemoryChatTimelineStore();
+  const scope = store.getOrCreateRootScope("sess-remove");
+  const timeline = new ChatTimeline({
+    store,
+    scopeId: scope.id,
+    hotTailLimit: 1,
+  });
+  timeline.put({ kind: "error", id: "stale", text: "This queued message was not sent" });
+  timeline.put({ kind: "user-message", id: "newer", text: "newer row" });
+  // The error is still active in the store but no longer in the hot tail.
+  expect(timeline.snapshot().items.map((entry) => entry.item.id)).toEqual(["newer"]);
+
+  const watch = timeline.watch(timeline.snapshot().sequence, undefined);
+  try {
+    timeline.remove("stale");
+    const [removed] = await take(watch, 1);
+    expect(removed).toEqual({
+      type: "event",
+      sequence: expect.any(Number),
+      event: { type: "remove", itemId: "stale" },
+    });
+  } finally {
+    await watch.return(undefined);
+  }
+  expect(store.readActiveItems("sess-remove").items.map((entry) => entry.item.id)).toEqual([
+    "newer",
+  ]);
 });
