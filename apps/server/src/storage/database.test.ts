@@ -17,8 +17,8 @@ afterEach(() => rm(dataDir, { recursive: true, force: true }));
 
 test("a new database initializes the baseline schema and survives being opened again with its data", () => {
   const first = openDatabase(join(dataDir, "nested", "data"));
-  expect(MIGRATIONS).toHaveLength(12);
-  expect(schemaVersion(first)).toBe(12);
+  expect(MIGRATIONS).toHaveLength(13);
+  expect(schemaVersion(first)).toBe(13);
   expect(
     first
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -82,7 +82,7 @@ test("a new database initializes the baseline schema and survives being opened a
 
   const second = openDatabase(join(dataDir, "nested", "data"));
   expect(second.prepare("SELECT id FROM projects").all()).toEqual([{ id: "p" }]);
-  expect(schemaVersion(second)).toBe(12);
+  expect(schemaVersion(second)).toBe(13);
   second.close();
 });
 
@@ -244,7 +244,7 @@ test("the task store keeps where a title came from, and a rename stores the user
 test("the chat-only migration drops terminal agent sessions, keeps their tasks and removes the view column", () => {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
-  migrate(db, MIGRATIONS.slice(0, -1));
+  migrate(db, MIGRATIONS.slice(0, 11));
   db.exec(`
     INSERT INTO tasks (id, title, workspace_path, owns_worktree, state, created_at)
       VALUES ('t-agent', 'old terminal agent', '/work/t', 0, 'active', 1),

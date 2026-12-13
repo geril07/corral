@@ -1931,6 +1931,7 @@ test("cancelling a queued row removes only that row and leaves the running turn 
 
     expect(await api.chat.cancelQueued({ sessionId: session.id, id: cancelled })).toEqual({
       text: "cancel me",
+      status: "canceled",
     });
     await chat.until((view) => view.state.followUp.length === 1, "the remaining row");
     expect(chat.state.followUp).toEqual(["keep me"]);
@@ -1942,6 +1943,7 @@ test("cancelling a queued row removes only that row and leaves the running turn 
     // A second cancel of the same row is a no-op, not a second removal.
     expect(await api.chat.cancelQueued({ sessionId: session.id, id: cancelled })).toEqual({
       text: null,
+      status: "not-found",
     });
 
     await finishTurn(chat, api, session.id);
@@ -1977,7 +1979,11 @@ test("a queued row whose delivery started is not cancellable", async () => {
       "the attempt in flight",
     );
     // The agent may already have the words; the server must not claim they were withdrawn.
-    expect(await api.chat.cancelQueued({ sessionId: session.id, id })).toEqual({ text: null });
+    expect(await api.chat.cancelQueued({ sessionId: session.id, id })).toEqual({
+      text: null,
+      status: "not-queued",
+      currentStatus: "sending",
+    });
     expect(chat.state.queue?.find((entry) => entry.id === id)?.status).toBe("sending");
   } finally {
     await chat.close();

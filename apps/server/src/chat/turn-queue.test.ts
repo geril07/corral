@@ -111,14 +111,21 @@ test("follow-ups wait for a settled boundary, dispatch in order, and remove comp
   const firstId = queue.enqueue("s1", driver, "first follow-up", undefined, 1234);
   const secondId = queue.enqueue("s1", driver, "second follow-up");
   expect(sent).toEqual([]);
-  expect(queue.cancelQueued("s1", driver, secondId)).toEqual({ text: "second follow-up" });
+  expect(queue.cancelQueued("s1", driver, secondId)).toEqual({
+    text: "second follow-up",
+    status: "canceled",
+  });
 
   // Settling the running turn dispatches the remaining queued message.
   driver.timeline.setState({ turn: "settled" });
   await expect.poll(() => sent).toEqual(["first follow-up"]);
 
   // An in-flight entry cannot be cancelled once dispatched.
-  expect(queue.cancelQueued("s1", driver, firstId)).toEqual({ text: null });
+  expect(queue.cancelQueued("s1", driver, firstId)).toEqual({
+    text: null,
+    status: "not-queued",
+    currentStatus: "accepted",
+  });
 
   // Completing the queued turn removes it from the durable queue.
   driver.timeline.setState({ turn: "working" });
@@ -351,8 +358,13 @@ test("a switch row a failed cutover could not start is restorable with its paylo
     status: "queued",
   };
   queue.restoreQueuedSwitch("s1", entry);
-  expect(choices.queue("s1")).toEqual([{ ...entry, status: "undelivered" }]);
-  expect(driver.timeline.state.queue).toContainEqual({ ...entry, status: "undelivered" });
+  expect(choices.queue("s1")).toEqual([{ ...entry, revision: 1, status: "undelivered" }]);
+  expect(driver.timeline.state.queue).toContainEqual({
+    ...entry,
+    revision: 1,
+    itemId: `chat:queue:${entry.id}`,
+    status: "undelivered",
+  });
 });
 
 test("a restored provider cutover keeps the row at the head and blocks later rows", async () => {
@@ -473,7 +485,10 @@ test("a refused switch and its halted later row have no stranded state after rec
     .toEqual(["undelivered", "undelivered"]);
 
   // The halted ordinary row is cancellable, returning its text instead of staying stranded.
-  expect(queue.cancelQueued("s1", driver, laterId)).toEqual({ text: "later new-provider row" });
+  expect(queue.cancelQueued("s1", driver, laterId)).toEqual({
+    text: "later new-provider row",
+    status: "canceled",
+  });
   expect(choices.queue("s1").map((entry) => entry.id)).toEqual([switchId]);
 
   outcome = "transferred";
@@ -613,4 +628,148 @@ test("a correlated native boundary proves delivery even after an unknown transpo
   // The native boundary correlates to this prompt, confirming delivery and releasing the queue.
   boundary.resolve("settled");
   await expect.poll(() => choices.queue("s1")).toEqual([]);
+});
+
+test("editQueued updates in place, checks revision, and refuses non-queued or empty edits", async () => {
+  const { choices, queue, makeDriver } = createHarness();
+  const driver = makeDriver();
+  queue.attach(driver, launchRequest(), driver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  driver.timeline.setState({
+    turn: "working",
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+
+  const firstId = queue.enqueue("s1", driver, "first", undefined, 1000);
+  const secondId = queue.enqueue("s1", driver, "second", undefined, 2000);
+
+  const updated = queue.editQueued("s1", driver, firstId, "first edited", undefined, 1);
+  expect(updated).toMatchObject({
+    status: "updated",
+    entry: { id: firstId, text: "first edited", revision: 2, acceptedAt: 1000 },
+  });
+  expect(choices.queue("s1").map((entry) => entry.id)).toEqual([firstId, secondId]);
+
+  // Stale revision is rejected without mutating the row.
+  expect(queue.editQueued("s1", driver, firstId, "stale", undefined, 1)).toEqual({
+    status: "unavailable",
+    reason: "stale-revision",
+    currentStatus: "queued",
+  });
+
+  // Empty text with no attachments is rejected.
+  expect(() => queue.editQueued("s1", driver, firstId, "   ")).toThrow(/text or an attachment/i);
+
+  // Missing row returns not-found.
+  expect(queue.editQueued("s1", driver, "queued:missing", "nope")).toEqual({
+    status: "unavailable",
+    reason: "not-found",
+  });
+
+  // Once dispatching starts, editQueued reports not-queued without mutating.
+  driver.timeline.setState({ turn: "settled" });
+  await expect
+    .poll(() => choices.queue("s1").find((entry) => entry.id === firstId)?.status)
+    .toBe("accepted");
+  expect(queue.editQueued("s1", driver, firstId, "too late")).toEqual({
+    status: "unavailable",
+    reason: "not-queued",
+    currentStatus: "accepted",
+  });
+});
+
+test("sendQueuedNow steers when working and compatible, or refuses mismatched/unsupported/switch rows", async () => {
+  const sent: Array<{ text: string; mode: string }> = [];
+  const { choices, queue, makeDriver } = createHarness();
+  const driver = makeDriver({
+    send: (text, mode) => {
+      sent.push({ text, mode });
+      return { id: `m:${sent.length}`, outcome: Promise.resolve(null) };
+    },
+  });
+  queue.attach(driver, launchRequest(), driver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  driver.timeline.setState({
+    turn: "working",
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+    reasoning: null,
+  });
+
+  const compatibleId = queue.enqueue("s1", driver, "steer me");
+  const switchId = queue.enqueueSwitch("s1", driver, "switch me", {
+    kind: "claude",
+    profileId: null,
+    profileRevision: null,
+    model: null,
+    level: null,
+  });
+
+  // Switch row cannot be steered.
+  expect(await queue.sendQueuedNow("s1", driver, switchId, { steer: true })).toMatchObject({
+    status: "unavailable",
+    reason: "switch-cannot-steer",
+  });
+
+  // Unsupported driver refuses steer.
+  expect(await queue.sendQueuedNow("s1", driver, compatibleId, { steer: false })).toMatchObject({
+    status: "unavailable",
+    reason: "steer-unsupported",
+  });
+
+  // Active model mismatch refuses steer.
+  driver.timeline.setState({
+    model: { provider: "anthropic", id: "claude-opus", name: "Claude Opus" },
+  });
+  expect(await queue.sendQueuedNow("s1", driver, compatibleId, { steer: true })).toMatchObject({
+    status: "unavailable",
+    reason: "target-mismatch",
+  });
+
+  // Matching active model steers and removes the row atomically.
+  driver.timeline.setState({
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+  expect(await queue.sendQueuedNow("s1", driver, compatibleId, { steer: true })).toEqual({
+    status: "steered",
+    entryId: compatibleId,
+  });
+  expect(sent).toEqual([{ text: "steer me", mode: "steer" }]);
+  expect(choices.queue("s1").map((entry) => entry.id)).toEqual([switchId]);
+});
+
+test("sendBlocked tracks blocking states and clears on uncertain-idle recovery (scenario 014)", async () => {
+  const { choices, queue, makeDriver } = createHarness();
+  const receipt = deferred<Error | null>();
+  const firstDriver = makeDriver({
+    send: () => ({ id: "m1", outcome: receipt.promise }),
+  });
+  queue.attach(firstDriver, launchRequest(), firstDriver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  firstDriver.timeline.setState({
+    model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  });
+
+  await queue.sendPrompt("s1", firstDriver, "in-flight");
+  expect(firstDriver.timeline.state.sendBlocked?.reason).toBe("dispatching");
+  queue.detach("s1", firstDriver);
+
+  const resumedDriver = makeDriver({ recoverIdle: async () => true });
+  queue.attach(resumedDriver, launchRequest({ how: "resume" }), resumedDriver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  expect(resumedDriver.timeline.state.sendBlocked?.reason).toBe("delivery-uncertain");
+
+  queue.scheduleRecovery("s1");
+  await expect
+    .poll(() => choices.queue("s1").map((entry) => entry.status))
+    .toEqual(["uncertain-idle"]);
+  // Once idle is confirmed, uncertain-idle is no longer blocking.
+  expect(resumedDriver.timeline.state.sendBlocked).toBeNull();
 });

@@ -49,6 +49,14 @@ export interface ChatChoiceStore {
   /** Adds a message ahead of every queued turn, for a launch prompt that preceded them. */
   enqueueFirst(sessionId: string, message: ChatQueuedMessage): void;
   setQueueStatus(sessionId: string, id: string, status: ChatQueueStatus): void;
+  /** Updates text (and optionally attachmentIds) in place, incrementing `revision`. */
+  updateQueued(
+    sessionId: string,
+    id: string,
+    patch: { text: string; attachmentIds?: readonly string[] },
+  ): ChatQueuedMessage | null;
+  /** Moves an existing row ahead of all other rows for `sessionId`, preserving relative order. */
+  moveQueuedFirst(sessionId: string, id: string): boolean;
   removeQueued(sessionId: string, id: string): void;
   /** Drops every queued turn, e.g. when a rewind makes them describe a conversation that is gone. */
   clearQueue(sessionId: string): void;
@@ -162,11 +170,13 @@ export class MemoryChatChoices implements ChatChoiceStore {
   }
 
   enqueue(sessionId: string, message: ChatQueuedMessage): void {
-    this.#queues.set(sessionId, [...this.queue(sessionId), message]);
+    const entry: ChatQueuedMessage = { ...message, revision: message.revision ?? 1 };
+    this.#queues.set(sessionId, [...this.queue(sessionId), entry]);
   }
 
   enqueueFirst(sessionId: string, message: ChatQueuedMessage): void {
-    this.#queues.set(sessionId, [message, ...this.queue(sessionId)]);
+    const entry: ChatQueuedMessage = { ...message, revision: message.revision ?? 1 };
+    this.#queues.set(sessionId, [entry, ...this.queue(sessionId)]);
   }
 
   setQueueStatus(sessionId: string, id: string, status: ChatQueueStatus): void {
@@ -174,6 +184,44 @@ export class MemoryChatChoices implements ChatChoiceStore {
     const index = queue.findIndex((entry) => entry.id === id);
     if (index >= 0) queue[index] = { ...queue[index]!, status };
     this.#queues.set(sessionId, queue);
+  }
+
+  updateQueued(
+    sessionId: string,
+    id: string,
+    patch: { text: string; attachmentIds?: readonly string[] },
+  ): ChatQueuedMessage | null {
+    const queue = this.queue(sessionId);
+    const index = queue.findIndex((entry) => entry.id === id);
+    if (index < 0) return null;
+    const current = queue[index]!;
+    const nextAttachments =
+      patch.attachmentIds === undefined
+        ? current.attachmentIds
+        : patch.attachmentIds.length === 0
+          ? undefined
+          : [...patch.attachmentIds];
+    const updated: ChatQueuedMessage = {
+      ...current,
+      text: patch.text,
+      revision: (current.revision ?? 1) + 1,
+    };
+    if (nextAttachments === undefined) delete updated.attachmentIds;
+    else updated.attachmentIds = nextAttachments;
+    queue[index] = updated;
+    this.#queues.set(sessionId, queue);
+    return updated;
+  }
+
+  moveQueuedFirst(sessionId: string, id: string): boolean {
+    const queue = this.queue(sessionId);
+    const index = queue.findIndex((entry) => entry.id === id);
+    if (index < 0) return false;
+    if (index === 0) return true;
+    const [target] = queue.splice(index, 1);
+    queue.unshift(target!);
+    this.#queues.set(sessionId, queue);
+    return true;
   }
 
   removeQueued(sessionId: string, id: string): void {

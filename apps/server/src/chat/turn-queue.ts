@@ -1,15 +1,23 @@
 import type {
+  ChatAttachmentRef,
+  ChatDriverCapabilities,
   ChatItem,
   ChatModelRef,
   ChatQueuedMessage,
   ChatQueueStatus,
   ChatSelectionIssue,
+  ChatSendBlock,
   ChatSessionState,
   ChatSwitchTarget,
   ChatTurnChoice,
   ChatTurnState,
 } from "@corral/protocol/chat";
 import { chatVariantMessageFailure } from "@corral/protocol/chat";
+import type {
+  ChatCancelQueuedOutput,
+  ChatEditQueuedOutput,
+  ChatSendQueuedNowOutput,
+} from "@corral/protocol/rpc";
 import {
   sameModelRef,
   selectionKey,
@@ -24,6 +32,7 @@ import type {
   ChatSendReceipt,
 } from "./chat-driver.ts";
 import {
+  ChatMessageEmptyError,
   ChatRefusalError,
   ChatUnavailableError,
   ChatVariantUnconfirmedError,
@@ -173,6 +182,11 @@ export class TurnQueue {
     timeline: ChatTimeline,
     options: TurnAttachOptions,
   ): void {
+    // `attach()` only runs when a brand-new driver process is launched or resumed (never on a
+    // client `chat.watch` reconnect, which reads the existing timeline snapshot and preserves
+    // `uncertain-idle` / `accepted-idle` with `sendBlocked: null`). For a freshly started driver,
+    // idle has not been confirmed yet, so we conservatively revert `uncertain-idle` -> `uncertain`
+    // and `accepted-idle` -> `boundary-unknown` until `#recoverIdle()` confirms idle again.
     const queue = this.#choices.queue(request.sessionId).map((entry) => {
       const status =
         entry.status === "uncertain-idle"
@@ -395,6 +409,7 @@ export class TurnQueue {
       acceptedAt,
       text,
       ...(attachmentIds === undefined ? {} : { attachmentIds: [...attachmentIds] }),
+      revision: 1,
       selection: followsSwitch ? null : this.#entrySelection(control),
       status: "queued",
     };
@@ -429,6 +444,7 @@ export class TurnQueue {
       acceptedAt,
       text,
       ...(attachmentIds === undefined ? {} : { attachmentIds: [...attachmentIds] }),
+      revision: 1,
       selection: null,
       switchTarget,
       status: "queued",
@@ -449,18 +465,174 @@ export class TurnQueue {
    * whose attempt started may already have reached the agent, so it stays and reports `null`; a
    * steer is the driver's, not this queue, and is never addressable here.
    */
-  cancelQueued(sessionId: string, driver: ChatDriver, id: string): { text: string | null } {
+  cancelQueued(sessionId: string, driver: ChatDriver, id: string): ChatCancelQueuedOutput {
     const control = this.#control(sessionId, driver);
     const entry = control.queue.find((candidate) => candidate.id === id);
+    if (entry === undefined) return { text: null, status: "not-found" };
     if (
-      entry === undefined ||
       (entry.status !== "queued" && entry.status !== "undelivered") ||
       control.attempt?.id === id
-    )
-      return { text: null };
+    ) {
+      return { text: null, status: "not-queued", currentStatus: entry.status };
+    }
+    const attachments = this.#resolveAttachmentRefs(sessionId, entry.attachmentIds);
     this.#removeQueued(control, id);
     control.driver.timeline.remove(`chat:queue:${id}`);
-    return { text: entry.text };
+    return {
+      text: entry.text,
+      ...(attachments === undefined ? {} : { attachments }),
+      status: "canceled",
+    };
+  }
+
+  /**
+   * Edits one queued entry in place while preserving its queue position, `acceptedAt`, `selection`,
+   * and `switchTarget`. Must be called inside the driver's mutation queue.
+   */
+  editQueued(
+    sessionId: string,
+    driver: ChatDriver,
+    id: string,
+    text: string,
+    attachmentIds?: readonly string[],
+    expectedRevision?: number,
+  ): ChatEditQueuedOutput {
+    const control = this.#control(sessionId, driver);
+    const entry = control.queue.find((candidate) => candidate.id === id);
+    if (entry === undefined) return { status: "unavailable", reason: "not-found" };
+    if (entry.status !== "queued" || control.attempt?.id === id) {
+      return { status: "unavailable", reason: "not-queued", currentStatus: entry.status };
+    }
+    const currentRevision = entry.revision ?? 1;
+    if (expectedRevision !== undefined && currentRevision !== expectedRevision) {
+      return { status: "unavailable", reason: "stale-revision", currentStatus: entry.status };
+    }
+    const effectiveAttachmentIds =
+      attachmentIds === undefined ? entry.attachmentIds : attachmentIds;
+    if (
+      text.trim().length === 0 &&
+      (effectiveAttachmentIds === undefined || effectiveAttachmentIds.length === 0)
+    ) {
+      throw new ChatMessageEmptyError();
+    }
+    if (attachmentIds !== undefined && attachmentIds.length > 0) {
+      this.#resolveAttachments(sessionId, attachmentIds);
+    }
+    const updated = this.#choices.updateQueued(sessionId, id, {
+      text,
+      ...(attachmentIds === undefined ? {} : { attachmentIds }),
+    });
+    if (updated === null) return { status: "unavailable", reason: "not-found" };
+    control.queue = control.queue.map((candidate) => (candidate.id === id ? updated : candidate));
+    this.#publish(control);
+    return { status: "updated", entry: this.#publishedEntry(sessionId, updated) };
+  }
+
+  /**
+   * Dispatches one queued entry immediately: steers the active turn when compatible, or moves the
+   * entry to the front and starts its own turn when idle. Must be called inside the driver's
+   * mutation queue.
+   */
+  async sendQueuedNow(
+    sessionId: string,
+    driver: ChatDriver,
+    id: string,
+    capabilities: Pick<ChatDriverCapabilities, "steer">,
+  ): Promise<ChatSendQueuedNowOutput> {
+    const control = this.#control(sessionId, driver);
+    const entry = control.queue.find((candidate) => candidate.id === id);
+    if (entry === undefined) return { status: "unavailable", reason: "not-found" };
+    if (entry.status !== "queued" || control.attempt?.id === id) {
+      return { status: "unavailable", reason: "not-queued", currentStatus: entry.status };
+    }
+    if (driver.state.turn === "working") {
+      if (entry.switchTarget !== undefined) {
+        return {
+          status: "unavailable",
+          reason: "switch-cannot-steer",
+          message: "A provider switch cannot be sent as a steer.",
+          currentStatus: entry.status,
+        };
+      }
+      if (!capabilities.steer) {
+        return {
+          status: "unavailable",
+          reason: "steer-unsupported",
+          message: "This agent does not support steering a running turn.",
+          currentStatus: entry.status,
+        };
+      }
+      const entrySelection = selectionOfChoice(entry.selection);
+      if (entrySelection !== null) {
+        const active = appliedSelection(driver);
+        const activeVariant =
+          driver.state.variant === undefined
+            ? undefined
+            : driver.state.variant === null
+              ? ({ kind: "default" } as const)
+              : ({ kind: "named", name: driver.state.variant } as const);
+        const activeWithVariant =
+          active === null
+            ? null
+            : { ...active, ...(activeVariant === undefined ? {} : { variant: activeVariant }) };
+        if (
+          activeWithVariant === null ||
+          selectionKey(entrySelection) !== selectionKey(activeWithVariant)
+        ) {
+          return {
+            status: "unavailable",
+            reason: "target-mismatch",
+            message:
+              "Queued message targets a different model or reasoning level than the active turn.",
+            currentStatus: entry.status,
+          };
+        }
+      }
+      if (this.#steerBlocked(control)) {
+        return {
+          status: "unavailable",
+          reason: "blocked",
+          message: this.#sendBlocked(control)?.message ?? "Sending is currently blocked.",
+          currentStatus: entry.status,
+        };
+      }
+      const attachments =
+        entry.attachmentIds === undefined || entry.attachmentIds.length === 0
+          ? undefined
+          : this.#resolveAttachments(sessionId, entry.attachmentIds);
+      // Atomically remove from queue before steering so a concurrent boundary cannot dispatch it twice.
+      this.#removeQueued(control, id);
+      try {
+        driver.send(entry.text, "steer", entrySelection, attachments, entry.acceptedAt ?? null);
+      } catch (error) {
+        // Definite synchronous pre-dispatch failure: restore the entry at the front so nothing is lost.
+        this.#choices.enqueueFirst(sessionId, entry);
+        control.queue = [entry, ...control.queue];
+        this.#publish(control);
+        throw error;
+      }
+      return { status: "steered", entryId: entry.id };
+    }
+
+    await this.#settleFinishedTurn(control);
+    const current = control.queue.find((candidate) => candidate.id === id);
+    if (current === undefined) return { status: "unavailable", reason: "not-found" };
+    if (current.status !== "queued" || control.attempt?.id === id) {
+      return { status: "unavailable", reason: "not-queued", currentStatus: current.status };
+    }
+    if (this.#blocked(control) || driver.timeline.state.turn === "working") {
+      return {
+        status: "unavailable",
+        reason: "blocked",
+        message: this.#sendBlocked(control)?.message ?? "Sending is currently blocked.",
+        currentStatus: current.status,
+      };
+    }
+    this.#choices.moveQueuedFirst(sessionId, id);
+    control.queue = [current, ...control.queue.filter((candidate) => candidate.id !== id)];
+    this.#publish(control);
+    await this.#runQueued(control, current);
+    return { status: "sent", entryId: current.id };
   }
 
   /**
@@ -543,6 +715,7 @@ export class TurnQueue {
       }
       this.#selections.restoreInitialLevel(control);
       control.initialPending = false;
+      this.#publish(control);
       if (text === null) {
         this.#scheduleDrive(control);
         return;
@@ -641,11 +814,50 @@ export class TurnQueue {
       selection: control.selection,
       selectionIssue: control.selectionIssue,
       stagedSwitch: control.stagedSwitch,
-      queue: control.queue.filter((entry) => entry.status !== "completed"),
+      queue: control.queue
+        .filter((entry) => entry.status !== "completed")
+        .map((entry) => this.#publishedEntry(control.sessionId, entry)),
+      sendBlocked: this.#sendBlocked(control),
       followUp: control.queue
         .filter((entry) => entry.status === "queued")
         .map((entry) => entry.text),
     });
+  }
+
+  #publishedEntry(sessionId: string, entry: ChatQueuedMessage): ChatQueuedMessage {
+    const attachments = this.#resolveAttachmentRefs(sessionId, entry.attachmentIds);
+    const surfaced =
+      entry.status === "undelivered" ||
+      entry.status === "uncertain" ||
+      entry.status === "boundary-unknown" ||
+      entry.status === "boundary-unverified" ||
+      entry.status === "uncertain-idle" ||
+      entry.status === "accepted-idle";
+    return {
+      ...entry,
+      revision: entry.revision ?? 1,
+      ...(attachments === undefined ? {} : { attachments }),
+      ...(surfaced ? { itemId: `chat:queue:${entry.id}` } : {}),
+    };
+  }
+
+  #resolveAttachmentRefs(
+    sessionId: string,
+    ids: readonly string[] | undefined,
+  ): ChatAttachmentRef[] | undefined {
+    if (ids === undefined || ids.length === 0) return undefined;
+    try {
+      const resolved = this.#resolveAttachments(sessionId, ids);
+      if (resolved.length === 0) return undefined;
+      return resolved.map((attachment) => ({
+        id: attachment.id,
+        mimeType: attachment.mimeType,
+        ...(attachment.filename === undefined ? {} : { filename: attachment.filename }),
+        byteSize: attachment.byteSize,
+      }));
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -885,6 +1097,7 @@ export class TurnQueue {
       failed: false,
     };
     control.attempt = attempt;
+    this.#publish(control);
     // The guard must exist before `send`: some drivers report working synchronously.
     let receipt: ChatSendReceipt;
     try {
@@ -963,6 +1176,7 @@ export class TurnQueue {
   #settleAttempt(control: TurnControl, attempt: DispatchAttempt): boolean {
     if (control.attempt?.token !== attempt.token) return false;
     control.attempt = null;
+    this.#publish(control);
     return true;
   }
 
@@ -1021,6 +1235,75 @@ export class TurnQueue {
     );
   }
 
+  #steerBlocked(control: TurnControl): boolean {
+    return (
+      control.initialPending ||
+      this.#selections.hasUnknownModelWrite(control.sessionId, control.scope, control.server) ||
+      control.queue.some(
+        (entry) =>
+          entry.status === "uncertain" ||
+          entry.status === "boundary-unknown" ||
+          entry.status === "boundary-unverified",
+      )
+    );
+  }
+
+  /**
+   * Computes the explicit send-block state published on `ChatSessionState.sendBlocked`.
+   * Strictly mirrors `#blocked(control)` plus `selectionIssue` (`uncertain-idle` and
+   * `accepted-idle` are not blocking per scenario 014).
+   */
+  #sendBlocked(control: TurnControl): ChatSendBlock | null {
+    if (control.initialPending) {
+      return {
+        reason: "initial-pending",
+        message: "The session is still preparing its initial turn.",
+      };
+    }
+    if (control.attempt !== null) {
+      const entry = control.queue.find((candidate) => candidate.id === control.attempt?.id);
+      return {
+        reason: "dispatching",
+        message: "A message is currently being delivered.",
+        queueId: control.attempt.id,
+        ...(entry === undefined ? {} : { itemId: `chat:queue:${entry.id}` }),
+      };
+    }
+    if (this.#selections.hasUnknownModelWrite(control.sessionId, control.scope, control.server)) {
+      return {
+        reason: "model-pending",
+        message: "The outcome of a model switch is unknown.",
+      };
+    }
+    const uncertain = control.queue.find((entry) => entry.status === "uncertain");
+    if (uncertain !== undefined) {
+      return {
+        reason: "delivery-uncertain",
+        message: "A previous message may have reached the agent and its outcome is unknown.",
+        queueId: uncertain.id,
+        itemId: `chat:queue:${uncertain.id}`,
+      };
+    }
+    const boundary = control.queue.find(
+      (entry) => entry.status === "boundary-unknown" || entry.status === "boundary-unverified",
+    );
+    if (boundary !== undefined) {
+      return {
+        reason: "boundary-unknown",
+        message: "A previous turn boundary could not be confirmed.",
+        queueId: boundary.id,
+        itemId: `chat:queue:${boundary.id}`,
+      };
+    }
+    if (control.selectionIssue !== null) {
+      return {
+        reason: "selection-issue",
+        message: mentionOf(control.selectionIssue),
+      };
+    }
+    return null;
+  }
+
   /**
    * What a new prompt or queued row captures: the complete session choice, or the model the live
    * frontend confirmed with the session's agent/profile identity.
@@ -1049,6 +1332,7 @@ export class TurnQueue {
       ...(options.acceptedAt === null ? {} : { acceptedAt: options.acceptedAt ?? Date.now() }),
       text,
       ...(options.attachmentIds === undefined ? {} : { attachmentIds: [...options.attachmentIds] }),
+      revision: 1,
       selection:
         options.selection === undefined ? this.#entrySelection(control) : options.selection,
       status: options.status ?? "queued",

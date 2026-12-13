@@ -218,3 +218,69 @@ test("a queued message keeps its attachment ids across the store", () => {
     db.close();
   }
 });
+
+test("updateQueued increments revision in place and moveQueuedFirst reorders by position", () => {
+  const db = openDatabase(dataDir);
+  try {
+    const sessionId = seedSession(db);
+    const choices = new SqliteChatChoices(db);
+    const selection = {
+      kind: "pi" as const,
+      profileId: null,
+      profileRevision: null,
+      model: { provider: "anthropic", id: "claude-sonnet" },
+      level: "high",
+    };
+    choices.enqueue(sessionId, {
+      id: "queued:1",
+      acceptedAt: 100,
+      text: "first",
+      selection,
+      status: "queued",
+    });
+    choices.enqueue(sessionId, {
+      id: "queued:2",
+      acceptedAt: 200,
+      text: "second",
+      attachmentIds: ["att-1"],
+      selection,
+      status: "queued",
+    });
+    choices.enqueue(sessionId, {
+      id: "queued:3",
+      acceptedAt: 300,
+      text: "third",
+      selection,
+      status: "queued",
+    });
+
+    const updated = choices.updateQueued(sessionId, "queued:2", {
+      text: "second edited",
+      attachmentIds: ["att-1", "att-2"],
+    });
+    expect(updated).toMatchObject({
+      id: "queued:2",
+      text: "second edited",
+      attachmentIds: ["att-1", "att-2"],
+      acceptedAt: 200,
+      revision: 2,
+      selection,
+      status: "queued",
+    });
+    expect(choices.queue(sessionId).map((entry) => entry.id)).toEqual([
+      "queued:1",
+      "queued:2",
+      "queued:3",
+    ]);
+
+    expect(choices.moveQueuedFirst(sessionId, "queued:3")).toBe(true);
+    expect(choices.queue(sessionId).map((entry) => entry.id)).toEqual([
+      "queued:3",
+      "queued:1",
+      "queued:2",
+    ]);
+    expect(choices.moveQueuedFirst(sessionId, "queued:missing")).toBe(false);
+  } finally {
+    db.close();
+  }
+});

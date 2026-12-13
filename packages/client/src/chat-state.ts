@@ -1,10 +1,13 @@
 import type {
+  ChatDriverCapabilities,
   ChatEvent,
   ChatItem,
+  ChatQueuedMessage,
   ChatSessionState,
   ChatStreamMessage,
   ChatSubagentDescriptor,
   ChatTurnTiming,
+  ChatVariantChoice,
 } from "@corral/protocol/chat";
 import type { ChatHistoryOutput, ChatUnavailableReason } from "@corral/protocol/rpc";
 
@@ -246,4 +249,90 @@ function applyChatEvent(
 function replaceOrAppend(items: readonly ChatItem[], item: ChatItem): readonly ChatItem[] {
   const index = items.findIndex((existing) => existing.id === item.id);
   return index === -1 ? [...items, item] : items.with(index, item);
+}
+
+/**
+ * Strictly `status === "queued"` entries for the visible queue UI. Entries that are already
+ * `sending`, `accepted`, or `completed` never appear in the pending queue.
+ */
+export function visibleQueuedEntries(state: ChatSessionState): readonly ChatQueuedMessage[] {
+  return (state.queue ?? []).filter((entry) => entry.status === "queued");
+}
+
+/**
+ * Non-completed, non-active queue entries that require user visibility or recovery
+ * (`undelivered`, `uncertain`, `boundary-unknown`, `boundary-unverified`, `uncertain-idle`,
+ * `accepted-idle`).
+ */
+export function recoveryQueueEntries(state: ChatSessionState): readonly ChatQueuedMessage[] {
+  return (state.queue ?? []).filter(
+    (entry) =>
+      entry.status !== "queued" &&
+      entry.status !== "sending" &&
+      entry.status !== "accepted" &&
+      entry.status !== "completed",
+  );
+}
+
+export interface QueuedEntrySendNowState {
+  available: boolean;
+  mode: "steer" | "prompt" | null;
+  reason?: "blocked" | "steer-unsupported" | "target-mismatch" | "switch-cannot-steer";
+}
+
+/**
+ * Computes whether `Send now` is available for a queued entry, matching server `sendQueuedNow`
+ * invariants so tooltips and button states stay 100% consistent with server guarantees.
+ */
+export function queuedEntrySendNowState(
+  entry: ChatQueuedMessage,
+  state: ChatSessionState,
+  capabilities: Pick<ChatDriverCapabilities, "steer"> | null | undefined,
+): QueuedEntrySendNowState {
+  if (entry.status !== "queued") return { available: false, mode: null };
+
+  if (state.turn === "working") {
+    if (entry.switchTarget !== undefined) {
+      return { available: false, mode: null, reason: "switch-cannot-steer" };
+    }
+    if (!capabilities?.steer) {
+      return { available: false, mode: null, reason: "steer-unsupported" };
+    }
+    if (entry.selection !== null && entry.selection.model !== null) {
+      if (state.model === null) {
+        return { available: false, mode: null, reason: "target-mismatch" };
+      }
+      const sameModel =
+        state.model.id === entry.selection.model.id &&
+        state.model.provider === entry.selection.model.provider;
+      const sameLevel = state.reasoning === entry.selection.level;
+      const sameVariant = variantsMatch(entry.selection.variant, state.variant);
+      if (!sameModel || !sameLevel || !sameVariant) {
+        return { available: false, mode: null, reason: "target-mismatch" };
+      }
+    }
+    if (
+      state.sendBlocked !== null &&
+      state.sendBlocked !== undefined &&
+      state.sendBlocked.reason !== "dispatching" &&
+      state.sendBlocked.reason !== "selection-issue"
+    ) {
+      return { available: false, mode: null, reason: "blocked" };
+    }
+    return { available: true, mode: "steer" };
+  }
+
+  if (state.sendBlocked !== null && state.sendBlocked !== undefined) {
+    return { available: false, mode: null, reason: "blocked" };
+  }
+  return { available: true, mode: "prompt" };
+}
+
+function variantsMatch(
+  entryVariant: ChatVariantChoice | undefined,
+  activeVariant: string | null | undefined,
+): boolean {
+  if (entryVariant === undefined) return activeVariant === undefined;
+  if (entryVariant.kind === "default") return activeVariant === null;
+  return activeVariant === entryVariant.name;
 }

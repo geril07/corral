@@ -367,6 +367,15 @@ export const MIGRATIONS: readonly Migration[] = [
     dropColumn(db, "sessions", "view");
     dropColumn(db, "import_bindings", "view");
   },
+  /**
+   * Explicit queue ordering (`position`) and per-row optimistic-concurrency `revision` so
+   * `sendQueuedNow` can move a row to the front and `editQueued` can catch concurrent races.
+   */
+  (db) => {
+    addColumn(db, "chat_queue", "position", "INTEGER");
+    addColumn(db, "chat_queue", "revision", "INTEGER NOT NULL DEFAULT 1");
+    db.exec("UPDATE chat_queue SET position = rowid WHERE position IS NULL");
+  },
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */

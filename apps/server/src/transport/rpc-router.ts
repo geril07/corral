@@ -227,6 +227,8 @@ const RPC_REQUIRED_SCOPES = {
   "chat.setModel": "write",
   "chat.setReasoning": "write",
   "chat.cancelQueued": "write",
+  "chat.editQueued": "write",
+  "chat.sendQueuedNow": "write",
   "chat.retryQueuedSwitch": "write",
   "chat.refreshModels": "write",
   "chat.stageSwitch": "write",
@@ -1147,6 +1149,38 @@ export function createRpcRouter({
             const subject = sessions.chatSubject(input.sessionId);
             if (!subject) throw new SessionNotFoundError(input.sessionId);
             return chat.cancelQueued(subject, input.id);
+          },
+          (error) =>
+            error instanceof SessionNotFoundError
+              ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
+              : chatError(error, errors),
+        ),
+      ),
+      editQueued: os.chat.editQueued.handler(({ input, errors }) =>
+        translating(
+          async () => {
+            const subject = sessions.chatSubject(input.sessionId);
+            if (!subject) throw new SessionNotFoundError(input.sessionId);
+            return chat.editQueued(
+              subject,
+              input.id,
+              input.text,
+              input.attachmentIds,
+              input.expectedRevision,
+            );
+          },
+          (error) =>
+            error instanceof SessionNotFoundError
+              ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
+              : chatError(error, errors),
+        ),
+      ),
+      sendQueuedNow: os.chat.sendQueuedNow.handler(({ input, errors }) =>
+        translating(
+          async () => {
+            const subject = sessions.chatSubject(input.sessionId);
+            if (!subject) throw new SessionNotFoundError(input.sessionId);
+            return chat.sendQueuedNow(subject, input.id);
           },
           (error) =>
             error instanceof SessionNotFoundError

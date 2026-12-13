@@ -10,6 +10,11 @@ import type {
 import type { ChatHistoryOutput, ChatWatchInput } from "@corral/protocol/rpc";
 import { ORPCError } from "@orpc/client";
 import { expect, test, vi } from "vite-plus/test";
+import {
+  queuedEntrySendNowState,
+  recoveryQueueEntries,
+  visibleQueuedEntries,
+} from "./chat-state.ts";
 import { createChatStore, type ChatSource } from "./chat-store.ts";
 import type { ConnectionState } from "./connection-state.ts";
 import { Store } from "./store.ts";
@@ -652,4 +657,96 @@ test("subagent snapshot entries and events keep the descriptors current", async 
     chat.store.close();
     for (const stream of chat.streams) stream.end();
   }
+});
+
+test("queue selectors separate visible queued entries from recovery entries", () => {
+  const state: ChatSessionState = {
+    ...idle,
+    queue: [
+      { id: "q1", text: "pending", selection: null, status: "queued" },
+      { id: "q2", text: "sending", selection: null, status: "sending" },
+      { id: "q3", text: "accepted", selection: null, status: "accepted" },
+      { id: "q4", text: "failed", selection: null, status: "undelivered" },
+      { id: "q5", text: "uncertain", selection: null, status: "uncertain-idle" },
+      { id: "q6", text: "done", selection: null, status: "completed" },
+    ],
+  };
+  expect(visibleQueuedEntries(state).map((entry) => entry.id)).toEqual(["q1"]);
+  expect(recoveryQueueEntries(state).map((entry) => entry.id)).toEqual(["q4", "q5"]);
+});
+
+test("queuedEntrySendNowState matches server steer and idle-prompt rules", () => {
+  const model = { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" };
+  const entry = {
+    id: "q1",
+    text: "follow up",
+    selection: {
+      kind: "pi" as const,
+      profileId: null,
+      profileRevision: null,
+      model: { provider: "anthropic", id: "claude-sonnet" },
+      level: "high",
+    },
+    status: "queued" as const,
+  };
+  const workingState: ChatSessionState = {
+    ...idle,
+    turn: "working",
+    model,
+    reasoning: "high",
+    sendBlocked: { reason: "dispatching", message: "Delivering", queueId: "q0" },
+  };
+  expect(queuedEntrySendNowState(entry, workingState, { steer: true })).toEqual({
+    available: true,
+    mode: "steer",
+  });
+  expect(queuedEntrySendNowState(entry, workingState, { steer: false })).toEqual({
+    available: false,
+    mode: null,
+    reason: "steer-unsupported",
+  });
+  expect(
+    queuedEntrySendNowState(entry, { ...workingState, reasoning: "low" }, { steer: true }),
+  ).toEqual({
+    available: false,
+    mode: null,
+    reason: "target-mismatch",
+  });
+  expect(
+    queuedEntrySendNowState(
+      {
+        ...entry,
+        switchTarget: {
+          kind: "claude",
+          profileId: null,
+          profileRevision: null,
+          model: null,
+          level: null,
+        },
+      },
+      workingState,
+      { steer: true },
+    ),
+  ).toEqual({
+    available: false,
+    mode: null,
+    reason: "switch-cannot-steer",
+  });
+
+  // Idle mode allows prompt when unblocked, and blocks when sendBlocked is set.
+  expect(queuedEntrySendNowState(entry, { ...idle, sendBlocked: null }, { steer: false })).toEqual({
+    available: true,
+    mode: "prompt",
+  });
+  expect(
+    queuedEntrySendNowState(
+      entry,
+      { ...idle, sendBlocked: { reason: "delivery-uncertain", message: "Uncertain" } },
+      { steer: true },
+    ),
+  ).toEqual({
+    available: false,
+    mode: null,
+    reason: "blocked",
+  });
 });

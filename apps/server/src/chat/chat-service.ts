@@ -16,10 +16,13 @@ import type {
 } from "@corral/protocol/chat";
 import {
   AgentKind,
+  type ChatCancelQueuedOutput,
+  type ChatEditQueuedOutput,
   type ChatHistoryOutput,
   type ChatReloadOutput,
   type ChatSearchResult,
   type ChatSendMode,
+  type ChatSendQueuedNowOutput,
 } from "@corral/protocol/rpc";
 import { CHAT_DRIVER_REGISTRY } from "./chat-drivers.ts";
 import { toAttachmentRef, type ChatAttachmentStore } from "./chat-attachments.ts";
@@ -868,10 +871,30 @@ export class ChatService {
     return this.#attachments.clone(sourceSessionId, targetSessionId, ids);
   }
 
-  cancelQueued(subject: ChatSubject, id: string): Promise<{ text: string | null }> {
+  cancelQueued(subject: ChatSubject, id: string): Promise<ChatCancelQueuedOutput> {
     return this.#mutate(subject, async (driver) =>
       this.#turns.cancelQueued(subject.sessionId, driver, id),
     );
+  }
+
+  editQueued(
+    subject: ChatSubject,
+    id: string,
+    text: string,
+    attachmentIds?: readonly string[],
+    expectedRevision?: number,
+  ): Promise<ChatEditQueuedOutput> {
+    return this.#mutate(subject, async (driver) =>
+      this.#turns.editQueued(subject.sessionId, driver, id, text, attachmentIds, expectedRevision),
+    );
+  }
+
+  sendQueuedNow(subject: ChatSubject, id: string): Promise<ChatSendQueuedNowOutput> {
+    return this.#mutate(subject, async (driver) => {
+      const registration = subject.kind === "shell" ? undefined : this.#registry[subject.kind];
+      const capabilities = registration?.capabilities ?? { steer: false };
+      return this.#turns.sendQueuedNow(subject.sessionId, driver, id, capabilities);
+    });
   }
 
   async abort(subject: ChatSubject): Promise<void> {

@@ -3,10 +3,13 @@ import { z } from "zod";
 import { authenticated, PrincipalInfo } from "./auth.ts";
 import {
   ChatAnswer,
+  ChatAttachmentRef,
   ChatDriverCapabilities,
   ChatItemId,
   ChatModelRef,
   ChatPendingFirstTurn,
+  ChatQueuedMessage,
+  ChatQueueStatus,
   ChatRememberedChoice,
   ChatSequencedItem,
   ChatStreamMessage,
@@ -877,11 +880,63 @@ export const ChatRetryQueuedSwitchInput = z.object({
 });
 export type ChatRetryQueuedSwitchInput = z.infer<typeof ChatRetryQueuedSwitchInput>;
 
-/** The cancelled entry's text, or `null` when it had already left the queue. */
+/** The cancelled entry's text and attachments, or `null` when it had already left the queue. */
 export const ChatCancelQueuedOutput = z.object({
   text: z.string().nullable(),
+  attachments: z.array(ChatAttachmentRef).optional(),
+  status: z.enum(["canceled", "not-queued", "not-found"]).optional(),
+  currentStatus: ChatQueueStatus.optional(),
 });
 export type ChatCancelQueuedOutput = z.infer<typeof ChatCancelQueuedOutput>;
+
+export const ChatEditQueuedInput = z.object({
+  sessionId: SessionId,
+  id: ChatItemId,
+  text: z.string(),
+  attachmentIds: z.array(z.string().min(1)).optional(),
+  expectedRevision: z.number().int().positive().optional(),
+});
+export type ChatEditQueuedInput = z.infer<typeof ChatEditQueuedInput>;
+
+export const ChatEditQueuedOutput = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("updated"),
+    entry: ChatQueuedMessage,
+  }),
+  z.object({
+    status: z.literal("unavailable"),
+    reason: z.enum(["not-found", "not-queued", "stale-revision"]),
+    currentStatus: ChatQueueStatus.optional(),
+  }),
+]);
+export type ChatEditQueuedOutput = z.infer<typeof ChatEditQueuedOutput>;
+
+export const ChatSendQueuedNowInput = z.object({
+  sessionId: SessionId,
+  id: ChatItemId,
+});
+export type ChatSendQueuedNowInput = z.infer<typeof ChatSendQueuedNowInput>;
+
+export const ChatSendQueuedNowOutput = z.discriminatedUnion("status", [
+  z.object({
+    status: z.enum(["sent", "steered"]),
+    entryId: ChatItemId,
+  }),
+  z.object({
+    status: z.literal("unavailable"),
+    reason: z.enum([
+      "not-found",
+      "not-queued",
+      "blocked",
+      "steer-unsupported",
+      "target-mismatch",
+      "switch-cannot-steer",
+    ]),
+    message: z.string().optional(),
+    currentStatus: ChatQueueStatus.optional(),
+  }),
+]);
+export type ChatSendQueuedNowOutput = z.infer<typeof ChatSendQueuedNowOutput>;
 
 export const ChatRespondInput = z.object({
   sessionId: SessionId,
@@ -1566,6 +1621,32 @@ export const contract = {
       .errors({ ...sessionNotFound, ...chatUnavailable })
       .input(ChatCancelQueuedInput)
       .output(ChatCancelQueuedOutput),
+    /**
+     * Edits one queued entry in place without changing its queue order, `acceptedAt`, `selection`,
+     * or `switchTarget`. Returns `unavailable` when the row is missing, no longer `queued`, or its
+     * revision changed concurrently.
+     */
+    editQueued: authenticated
+      .errors({
+        ...sessionNotFound,
+        ...chatUnavailable,
+        ...chatAttachmentUnknown,
+        ...chatMessageEmpty,
+      })
+      .input(ChatEditQueuedInput)
+      .output(ChatEditQueuedOutput),
+    /**
+     * Dispatches one queued entry immediately: steers the running turn when compatible, or moves
+     * the entry to the front and starts its own turn when idle.
+     */
+    sendQueuedNow: authenticated
+      .errors({
+        ...sessionNotFound,
+        ...chatUnavailable,
+        ...chatAttachmentUnknown,
+      })
+      .input(ChatSendQueuedNowInput)
+      .output(ChatSendQueuedNowOutput),
     /** Explicitly retries one undelivered provider-switch row with its captured payload. */
     retryQueuedSwitch: authenticated
       .errors({ ...sessionNotFound, ...chatUnavailable })

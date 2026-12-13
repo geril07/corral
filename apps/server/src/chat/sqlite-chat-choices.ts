@@ -149,7 +149,10 @@ export class SqliteChatChoices implements ChatChoiceStore {
   queue(sessionId: string): ChatQueuedMessage[] {
     const rows = this.#db
       .prepare(
-        "SELECT id, text, selection, switch_target, attachment_ids, status, created_at FROM chat_queue WHERE session_id = ? ORDER BY rowid",
+        `SELECT id, text, selection, switch_target, attachment_ids, status, created_at, revision
+         FROM chat_queue
+         WHERE session_id = ?
+         ORDER BY COALESCE(position, rowid) ASC, rowid ASC`,
       )
       .all(sessionId);
     return rows.flatMap((row): ChatQueuedMessage[] => {
@@ -166,6 +169,8 @@ export class SqliteChatChoices implements ChatChoiceStore {
           ? parseJson(row["switch_target"], (value) => SwitchTargetSchema.safeParse(value))
           : null;
       const attachmentIds = parseAttachmentIds(row["attachment_ids"]);
+      const rawRevision = Number(row["revision"]);
+      const revision = Number.isInteger(rawRevision) && rawRevision > 0 ? rawRevision : 1;
       // An unreadable row is still a message the user wrote: keep its text visible rather than
       // dropping it. Its captured choice is not a choice any more, so a runnable row becomes one
       // the server will never send by itself instead of letting the turn run on the current model.
@@ -181,6 +186,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
             ? {}
             : { acceptedAt: Number(row["created_at"]) }),
           ...(attachmentIds === undefined ? {} : { attachmentIds }),
+          revision,
           selection,
           ...(switchTarget !== null ? { switchTarget } : {}),
           status,
@@ -192,8 +198,12 @@ export class SqliteChatChoices implements ChatChoiceStore {
   enqueue(sessionId: string, message: ChatQueuedMessage): void {
     this.#db
       .prepare(
-        `INSERT INTO chat_queue (id, session_id, text, selection, switch_target, attachment_ids, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO chat_queue (id, session_id, text, selection, switch_target, attachment_ids, status, created_at, position, revision)
+         VALUES (
+           ?, ?, ?, ?, ?, ?, ?, ?,
+           (SELECT COALESCE(MAX(COALESCE(position, rowid)), 0) + 1 FROM chat_queue WHERE session_id = ?),
+           ?
+         )`,
       )
       .run(
         message.id,
@@ -204,18 +214,24 @@ export class SqliteChatChoices implements ChatChoiceStore {
         message.attachmentIds === undefined ? null : JSON.stringify(message.attachmentIds),
         message.status,
         message.acceptedAt ?? UNKNOWN_ACCEPTANCE,
+        sessionId,
+        message.revision ?? 1,
       );
   }
 
   /**
-   * A row before every queued one. `rowid` is the queue's order, so a first prompt gets a rowid
-   * below the minimum; ids remain unique and a later `enqueue` still lands after it.
+   * A row before every queued one. `position` is the queue's order, so a first prompt gets a
+   * position below the minimum; ids remain unique and a later `enqueue` still lands after it.
    */
   enqueueFirst(sessionId: string, message: ChatQueuedMessage): void {
     this.#db
       .prepare(
-        `INSERT INTO chat_queue (rowid, id, session_id, text, selection, switch_target, attachment_ids, status, created_at)
-         VALUES ((SELECT COALESCE(MIN(rowid), 1) - 1 FROM chat_queue), ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO chat_queue (id, session_id, text, selection, switch_target, attachment_ids, status, created_at, position, revision)
+         VALUES (
+           ?, ?, ?, ?, ?, ?, ?, ?,
+           (SELECT COALESCE(MIN(COALESCE(position, rowid)), 1) - 1 FROM chat_queue WHERE session_id = ?),
+           ?
+         )`,
       )
       .run(
         message.id,
@@ -226,6 +242,8 @@ export class SqliteChatChoices implements ChatChoiceStore {
         message.attachmentIds === undefined ? null : JSON.stringify(message.attachmentIds),
         message.status,
         message.acceptedAt ?? UNKNOWN_ACCEPTANCE,
+        sessionId,
+        message.revision ?? 1,
       );
   }
 
@@ -233,6 +251,43 @@ export class SqliteChatChoices implements ChatChoiceStore {
     this.#db
       .prepare("UPDATE chat_queue SET status = ? WHERE id = ? AND session_id = ?")
       .run(status, id, sessionId);
+  }
+
+  updateQueued(
+    sessionId: string,
+    id: string,
+    patch: { text: string; attachmentIds?: readonly string[] },
+  ): ChatQueuedMessage | null {
+    const result =
+      patch.attachmentIds === undefined
+        ? this.#db
+            .prepare(
+              "UPDATE chat_queue SET text = ?, revision = revision + 1 WHERE id = ? AND session_id = ?",
+            )
+            .run(patch.text, id, sessionId)
+        : this.#db
+            .prepare(
+              "UPDATE chat_queue SET text = ?, attachment_ids = ?, revision = revision + 1 WHERE id = ? AND session_id = ?",
+            )
+            .run(
+              patch.text,
+              patch.attachmentIds.length === 0 ? null : JSON.stringify(patch.attachmentIds),
+              id,
+              sessionId,
+            );
+    if (result.changes === 0) return null;
+    return this.queue(sessionId).find((entry) => entry.id === id) ?? null;
+  }
+
+  moveQueuedFirst(sessionId: string, id: string): boolean {
+    const result = this.#db
+      .prepare(
+        `UPDATE chat_queue
+         SET position = (SELECT COALESCE(MIN(COALESCE(position, rowid)), 1) - 1 FROM chat_queue WHERE session_id = ?)
+         WHERE id = ? AND session_id = ?`,
+      )
+      .run(sessionId, id, sessionId);
+    return result.changes > 0;
   }
 
   removeQueued(sessionId: string, id: string): void {

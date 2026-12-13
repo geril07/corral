@@ -189,6 +189,12 @@ export const ChatQueuedMessage = z.object({
    * dispatch, so a queued row keeps its files across a restart without storing bytes or paths.
    */
   attachmentIds: z.array(z.string().min(1)).optional(),
+  /** Resolved attachment metadata for UI display and edit/cancel/recovery restoration. */
+  attachments: z.array(ChatAttachmentRef).optional(),
+  /** Monotonic per-row revision incremented on edits to catch concurrent edit/dispatch races. */
+  revision: z.number().int().positive().optional(),
+  /** Transcript item id (`chat:queue:<id>`) associated with this row when surfaced. */
+  itemId: ChatItemId.optional(),
   /** The complete choice captured when it was queued; `null` when nothing has been reported. */
   selection: ChatTurnChoice.nullable(),
   /** Present when this queued entry is a provider-switch boundary that cuts over before dispatching. */
@@ -207,6 +213,26 @@ export const ChatQueuedMessage = z.object({
   status: ChatQueueStatus,
 });
 export type ChatQueuedMessage = z.infer<typeof ChatQueuedMessage>;
+
+/** Why the server is currently blocking new turns/sends for this session. */
+export const ChatSendBlockReason = z.enum([
+  "initial-pending",
+  "dispatching",
+  "model-pending",
+  "delivery-uncertain",
+  "boundary-unknown",
+  "selection-issue",
+]);
+export type ChatSendBlockReason = z.infer<typeof ChatSendBlockReason>;
+
+/** Explicit server-owned send-block state, kept strictly in sync with `TurnQueue.#blocked()`. */
+export const ChatSendBlock = z.object({
+  reason: ChatSendBlockReason,
+  message: z.string().min(1),
+  queueId: ChatItemId.optional(),
+  itemId: ChatItemId.optional(),
+});
+export type ChatSendBlock = z.infer<typeof ChatSendBlock>;
 
 /**
  * The agent's answer. `streaming` is true until the agent's final text for it arrives.
@@ -447,6 +473,12 @@ export const ChatSessionState = z.object({
    * recorded before the queue became the server's.
    */
   queue: z.array(ChatQueuedMessage).optional(),
+  /**
+   * Present when server invariants block new turns/sends; `null` when sending is allowed.
+   * Kept strictly in sync with `TurnQueue.#blocked()` (`uncertain-idle` and `accepted-idle` do
+   * not block).
+   */
+  sendBlocked: ChatSendBlock.nullable().optional(),
   /**
    * The model in effect, as the driver confirmed it. It is not the composer's choice: `selection`
    * is the choice for a later turn, and this is what a running turn or an answer actually used.
