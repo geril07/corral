@@ -1,5 +1,6 @@
 import type { ChatStore } from "@corral/client/chat-store";
-import { describeError } from "@corral/client/rpc-errors";
+import { useChatFeedback } from "./chat-feedback.tsx";
+import { ChatReadStatus } from "./chat-notices.tsx";
 import type { ChatAnswer, ChatSubagentDescriptor } from "@corral/protocol/chat";
 import type { ChatSendMode } from "@corral/protocol/rpc";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -113,6 +114,10 @@ export function SubagentPill({
  * composer, Stop button, and interactive `user-request` controls.
  */
 export function ChatSubagentView({
+  connected,
+  sessionId,
+  label,
+  watching,
   subagent,
   store,
   files,
@@ -122,6 +127,10 @@ export function ChatSubagentView({
   onRespond,
   reveal,
 }: {
+  connected: boolean;
+  sessionId: string;
+  label: string | undefined;
+  watching: boolean;
   subagent: ChatSubagentDescriptor;
   store: ChatStore;
   files: ChatFiles;
@@ -137,7 +146,7 @@ export function ChatSubagentView({
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [memory] = useState(() => chatTranscriptStore());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const [failure, setFailure] = useState<string>();
+  const report = useChatFeedback();
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [aborting, setAborting] = useState(false);
@@ -178,38 +187,38 @@ export function ChatSubagentView({
   const handleSend = useCallback(
     async (mode: ChatSendMode) => {
       const text = draft.trim();
-      if (!interactive || onSend === undefined || text === "" || sending) return;
+      if (!connected || !interactive || onSend === undefined || text === "" || sending) return;
       setSending(true);
-      setFailure(undefined);
+
       try {
         await onSend(subagent.id, text, mode);
         setDraft("");
       } catch (error) {
-        setFailure(describeError(error));
+        report("send message", error, `send:${subagent.id}`);
       } finally {
         setSending(false);
       }
     },
-    [draft, interactive, onSend, sending, subagent.id],
+    [connected, report, draft, interactive, onSend, sending, subagent.id],
   );
 
   const handleAbort = useCallback(async () => {
     if (!interactive || onAbort === undefined || aborting) return;
     setAborting(true);
-    setFailure(undefined);
+
     try {
       await onAbort(subagent.id);
     } catch (error) {
-      setFailure(describeError(error));
+      report("stop turn", error, `abort:${subagent.id}`);
     } finally {
       setAborting(false);
     }
-  }, [aborting, interactive, onAbort, subagent.id]);
+  }, [report, aborting, interactive, onAbort, subagent.id]);
 
   const handleRespond = useCallback(
     async (requestId: string, value: ChatAnswer) => {
       if (!interactive || onRespond === undefined) return;
-      setFailure(undefined);
+
       await onRespond(subagent.id, requestId, value);
     },
     [interactive, onRespond, subagent.id],
@@ -236,11 +245,6 @@ export function ChatSubagentView({
             </Badge>
           )}
         </div>
-        {failure !== undefined && (
-          <p className="m-0 px-3 py-1 text-sm text-destructive" role="alert">
-            {failure}
-          </p>
-        )}
         <div className="min-h-0 min-w-0 flex-1">
           <ChatTimeline
             items={snapshot.items}
@@ -261,13 +265,21 @@ export function ChatSubagentView({
             reveal={timelineReveal}
           />
         </div>
-        {snapshot.failure !== null && (
-          <ContentLane>
-            <p className="m-0 text-sm text-destructive" role="alert">
-              {snapshot.failure.message}
-            </p>
-          </ContentLane>
-        )}
+        <ChatReadStatus
+          snapshot={snapshot}
+          store={store}
+          connected={connected}
+          sessionId={sessionId}
+          label={label}
+          onRefresh={
+            watching
+              ? () => {
+                  store.setWatching(false);
+                  store.setWatching(true);
+                }
+              : undefined
+          }
+        />
         {interactive && (
           <div className="chat-composer-dock flex justify-center pt-2 pb-3">
             <ContentLane className="gap-2">
@@ -325,7 +337,9 @@ export function ChatSubagentView({
                           type="submit"
                           size="icon-sm"
                           aria-label={working ? "Steer" : "Send"}
-                          disabled={onSend === undefined || draft.trim() === "" || sending}
+                          disabled={
+                            !connected || onSend === undefined || draft.trim() === "" || sending
+                          }
                           onMouseDown={(event) => event.preventDefault()}
                         >
                           <Icon name="up" />

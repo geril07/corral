@@ -1,5 +1,6 @@
 import type { ChatStore } from "@corral/client/chat-store";
-import { describeError } from "@corral/client/rpc-errors";
+import { chatFeedback, ChatFeedbackContext, useChatFeedback } from "./chat-feedback.tsx";
+import { ChatReadStatus } from "./chat-notices.tsx";
 import type { ChatAnswer, ChatUserMessage } from "@corral/protocol/chat";
 import type { ChatSendMode } from "@corral/protocol/rpc";
 import { useEffect, useMemo, useState, useSyncExternalStore, useCallback } from "react";
@@ -16,6 +17,11 @@ import { useQueuedEdit } from "./use-queued-edit.ts";
 
 export interface ChatViewProps extends ChatComposerProps {
   store: ChatStore;
+  sessionId?: string;
+  sessionLabel?: string;
+  connected?: boolean;
+  onRefresh?: (() => void) | undefined;
+  supportsAttachments?: boolean | undefined;
   onRespond: (requestId: string, value: ChatAnswer) => Promise<void>;
   /** Retries a failed provider switch from the inline `provider-switch` divider. */
   onRetrySwitch?: (() => Promise<void>) | undefined;
@@ -54,7 +60,21 @@ export interface ChatViewProps extends ChatComposerProps {
     | undefined;
 }
 
-export function ChatView({
+export function ChatView(props: ChatViewProps) {
+  const { sessionId = "chat", sessionLabel } = props;
+  const report = useMemo(() => chatFeedback(sessionId, sessionLabel), [sessionId, sessionLabel]);
+  return (
+    <ChatFeedbackContext value={report}>
+      <ChatSessionView {...props} />
+    </ChatFeedbackContext>
+  );
+}
+function ChatSessionView({
+  sessionId = "chat",
+  sessionLabel,
+  connected = true,
+  onRefresh,
+  supportsAttachments,
   store,
   onRespond,
   onRetrySwitch,
@@ -83,7 +103,9 @@ export function ChatView({
     composer.onDraftChange,
   );
   // Drill-in replaces the dock, but pending uploads and sends still belong to the parent session.
-  const state = useComposerState(composer.attachments);
+  const report = useChatFeedback();
+  const attachmentApi = supportsAttachments === false ? undefined : composer.attachments;
+  const state = useComposerState(attachmentApi, connected);
   const queuedRows = useMemo(() => queuedMessageRows(snapshot.state), [snapshot.state]);
   const visibleEntries = useMemo(
     () => queuedRows.flatMap((row) => (row.addressable ? [row.entry] : [])),
@@ -108,20 +130,12 @@ export function ChatView({
       try {
         const result = await dispatchQueued(id);
         if (result.status !== "unavailable") return;
-        toast.add({
-          type: "error",
-          title: "Could not send queued message",
-          ...(result.message === undefined ? {} : { description: result.message }),
-        });
+        report("send queued message", result.message ?? "Message unavailable", `queue-send:${id}`);
       } catch (error) {
-        toast.add({
-          type: "error",
-          title: "Could not send queued message",
-          description: describeError(error),
-        });
+        report("send queued message", error, `queue-send:${id}`);
       }
     },
-    [dispatchQueued],
+    [dispatchQueued, report],
   );
   /**
    * Removing a row leaves the composer alone: the ordinary draft stays where the user left it, and
@@ -136,14 +150,10 @@ export function ChatView({
           toast.add({ title: "Queued message is no longer queued" });
         }
       } catch (error) {
-        toast.add({
-          type: "error",
-          title: "Could not remove queued message",
-          description: describeError(error),
-        });
+        report("remove queued message", error, `queue-remove:${id}`);
       }
     },
-    [cancelQueuedRow],
+    [cancelQueuedRow, report],
   );
   const queuedFooter = useMemo(
     () =>
@@ -200,6 +210,10 @@ export function ChatView({
     return (
       <ChatSubagentView
         subagent={openSubagent}
+        connected={connected}
+        sessionId={`${sessionId}:${openSubagent.id}`}
+        label={sessionLabel}
+        watching={composer.stopped === undefined}
         store={subagentStore}
         files={files}
         onBack={onCloseSubagent}
@@ -220,7 +234,7 @@ export function ChatView({
       pane={pane}
       files={files}
       // A queued row is something to read and act on, so the pane is not in its empty state.
-      empty={snapshot.items.length === 0 && queuedRows.length === 0}
+      empty={snapshot.failure === null && snapshot.items.length === 0 && queuedRows.length === 0}
       transcript={
         <ChatTimeline
           {...pane.timelineProps}
@@ -238,8 +252,17 @@ export function ChatView({
       {snapshot.subagents.length > 0 && onOpenSubagent !== undefined && (
         <SubagentPill subagents={snapshot.subagents} onOpen={onOpenSubagent} />
       )}
+      <ChatReadStatus
+        store={store}
+        snapshot={snapshot}
+        connected={connected}
+        sessionId={sessionId}
+        label={sessionLabel}
+        onRefresh={onRefresh}
+      />
       <ChatComposer
         {...composer}
+        attachments={attachmentApi}
         state={state}
         snapshot={snapshot}
         composerRef={pane.composerRef}
@@ -250,10 +273,10 @@ export function ChatView({
       />
     </ChatPane>
   );
-  const attachmentApi = composer.attachments;
-  return attachmentApi === undefined ? (
+  const previewApi = composer.attachments;
+  return previewApi === undefined ? (
     view
   ) : (
-    <ChatAttachmentContext.Provider value={attachmentApi}>{view}</ChatAttachmentContext.Provider>
+    <ChatAttachmentContext.Provider value={previewApi}>{view}</ChatAttachmentContext.Provider>
   );
 }

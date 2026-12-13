@@ -5,7 +5,7 @@ import { describeError } from "@corral/client/rpc-errors";
 import type { ActionId, ResolvedKeymap } from "@corral/client/resolve-keymap";
 import { sessionLabels } from "@corral/client/session-labels";
 import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
-import type { AgentKind, Session, Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
+import type { Session, Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
 import type { ChatUserMessage } from "@corral/protocol/chat";
 import {
   useCallback,
@@ -27,6 +27,7 @@ import {
   type VisualTabItem,
 } from "../../common/ui/index.ts";
 import {
+  chatFeedback,
   chatTranscriptStore,
   reconcileTranscriptMemory,
   useChatSession,
@@ -58,7 +59,7 @@ import {
   type TaskTabGroup,
 } from "./task-tabs.ts";
 import { TaskDialogs, type DialogOrigin, type DialogState } from "./task-dialogs.tsx";
-import { TaskSessionSurface } from "./task-session-surface.tsx";
+import { type ChatDriverInfo, TaskSessionSurface } from "./task-session-surface.tsx";
 import { TaskTabStrip, terminalLabel } from "./task-tab-strip.tsx";
 
 const DEFAULT_SIZE: TerminalSize = { cols: 80, rows: 24 };
@@ -129,15 +130,7 @@ export function useTaskWorkspace({
   config: ClientConfig;
   keymap: ResolvedKeymap;
   profiles: readonly LaunchProfile[];
-  drivers: readonly {
-    kind: AgentKind;
-    steer: boolean;
-    followUp: boolean;
-    modelSwitch: boolean;
-    modelRefresh?: boolean | undefined;
-    reasoningLevels: boolean;
-    variants?: boolean | undefined;
-  }[];
+  drivers: readonly ChatDriverInfo[];
   capabilitiesReady: boolean;
   /** The latest capabilities question failed; `drivers` may then be an earlier answer. */
   capabilitiesFailed: boolean;
@@ -405,6 +398,11 @@ export function useTaskWorkspace({
     [setDialog, setFailure],
   );
 
+  const sourceLabel = useCallback(
+    (session: Session) =>
+      [task?.title, labels.get(session.id) ?? session.kind].filter(Boolean).join(" · "),
+    [task?.title, labels],
+  );
   const reloadSession = useCallback(
     async (session: Session) => {
       setFailure(undefined);
@@ -424,21 +422,21 @@ export function useTaskWorkspace({
           });
         }
       } catch (error) {
-        report(error);
+        chatFeedback(session.id, sourceLabel(session))("reload agent", error, "reload");
       }
     },
-    [client, companionChat, companionSession, mainChat, mainSession, report, setFailure],
+    [client, companionChat, companionSession, mainChat, mainSession, sourceLabel, setFailure],
   );
 
   const abort = useCallback(async () => {
-    if (focusedChat === undefined) return;
+    if (focusedChat === undefined || focusedSession === undefined) return;
     setFailure(undefined);
     try {
       await focusedChat.abort();
     } catch (error) {
-      report(error);
+      chatFeedback(focusedSession.id, sourceLabel(focusedSession))("stop turn", error);
     }
-  }, [focusedChat, report, setFailure]);
+  }, [focusedChat, focusedSession, sourceLabel, setFailure]);
 
   /**
    * The `seq` and scope epoch a message row needs for a branch. The client's timeline carries item
@@ -795,6 +793,7 @@ export function useTaskWorkspace({
         onDraftChange={(update) => chatDrafts.change(session.id, update)}
         driver={drivers.find((candidate) => candidate.kind === session.kind)}
         sessionLabel={labels.get(session.id) ?? session.kind}
+        chatLabel={sourceLabel(session)}
         canChooseAgent={canChooseAgent}
         stagedSwitch={stagedSwitches.get(session.id) ?? null}
         stagedProfiles={profiles}

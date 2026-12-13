@@ -4,6 +4,7 @@ import type { ResolvedKeymap } from "@corral/client/resolve-keymap";
 import type { ChatUserMessage } from "@corral/protocol/chat";
 import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
 import type { AgentKind, Session, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
+import { useSyncExternalStore } from "react";
 import type { Dispatch, Ref, SetStateAction } from "react";
 import { Alert, AlertDescription, Button } from "../../common/ui/index.ts";
 import {
@@ -20,6 +21,7 @@ import { TerminalView } from "../terminal/index.ts";
 /** The capabilities the composer and the choice dialogs read for the focused agent. */
 export interface ChatDriverInfo {
   kind: AgentKind;
+  attachments?: boolean | undefined;
   steer: boolean;
   followUp: boolean;
   modelSwitch: boolean;
@@ -40,6 +42,7 @@ export interface TaskSessionSurfaceProps {
   driver: ChatDriverInfo | undefined;
   /** The name the tab strip shows for this session; a stopped pane heads with it too. */
   sessionLabel: string;
+  chatLabel: string;
   canChooseAgent: boolean;
   stagedSwitch: StagedProviderSwitch | null;
   stagedProfiles: readonly LaunchProfile[];
@@ -149,6 +152,7 @@ export function TaskSessionSurface({
   onDraftChange,
   driver,
   sessionLabel,
+  chatLabel,
   canChooseAgent,
   stagedSwitch,
   stagedProfiles,
@@ -169,6 +173,10 @@ export function TaskSessionSurface({
   onForkMessage,
   onRewindMessage,
 }: TaskSessionSurfaceProps) {
+  const connection = useSyncExternalStore(
+    client.connection.state.subscribe,
+    client.connection.state.getSnapshot,
+  );
   // The exit effect closes a shell tab; render nothing for the frame before it does. A failed
   // launch keeps its stopped pane, which is where the reason is shown.
   const shellOver =
@@ -191,6 +199,11 @@ export function TaskSessionSurface({
       <ChatView
         key={session.id}
         store={chat.store}
+        sessionId={session.id}
+        sessionLabel={chatLabel}
+        connected={connection.status === "connected"}
+        onRefresh={running ? chat.refresh : undefined}
+        supportsAttachments={driver?.attachments}
         memory={memory}
         draft={draft}
         autoFocus={autoFocus}

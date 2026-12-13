@@ -1,4 +1,4 @@
-import { describeError } from "@corral/client/rpc-errors";
+import { readyAttachment, type PendingAttachment } from "./chat-attachments.tsx";
 import type { ChatQueuedMessage } from "@corral/protocol/chat";
 import type { ChatEditQueuedOutput } from "@corral/protocol/rpc";
 import {
@@ -10,7 +10,7 @@ import {
   type SetStateAction,
 } from "react";
 import { toast } from "../../common/ui/index.ts";
-import type { PendingAttachment, useComposerState } from "./chat-composer.tsx";
+import type { useComposerState } from "./chat-composer.tsx";
 
 /** A queued edit's save: the row it names, its new text, files and the revision it read. */
 export interface QueuedEditInput {
@@ -93,7 +93,7 @@ export function useQueuedEdit({
    */
   const recover = (edit: EditingQueued) => {
     const { composer: live, draft: currentDraft } = current.current;
-    const attachmentIds = live.pendingAttachments.map((attachment) => attachment.ref.id);
+    const attachmentIds = live.pendingAttachments.map((attachment) => attachment.attachment?.id);
     const untouched =
       currentDraft === edit.originalText &&
       attachmentIds.length === edit.originalAttachmentIds.length &&
@@ -124,15 +124,17 @@ export function useQueuedEdit({
   const beginEdit = useCallback((entry: ChatQueuedMessage) => {
     if (entry.status !== "queued" || entry.id === editingRef.current?.id) return;
     const { composer: live, draft: currentDraft } = current.current;
+    if (live.uploading || live.submission.pending || savingRef.current) {
+      live.report("edit queued message", "Wait for the current operation to finish.");
+      return;
+    }
     const previous = editingRef.current;
     const stash = previous?.stash ?? {
       draft: currentDraft,
       attachments: live.takePendingAttachments(),
     };
     if (previous !== null) live.releasePendingAttachments(live.pendingAttachments);
-    live.replacePendingAttachments(
-      (entry.attachments ?? []).map((ref) => ({ ref, previewUrl: undefined })),
-    );
+    live.replacePendingAttachments((entry.attachments ?? []).map(readyAttachment));
     live.setSteerChoice(null);
     setDraftRef.current(entry.text);
     const next: EditingQueued = {
@@ -158,7 +160,10 @@ export function useQueuedEdit({
     const open = editingRef.current;
     const { composer: live, draft: currentDraft, editQueued: save } = current.current;
     if (open === null || savingRef.current || save === undefined) return;
-    const attachmentIds = live.pendingAttachments.map((attachment) => attachment.ref.id);
+    if (live.attachmentIssue || !live.connected) return;
+    const attachmentIds = live.pendingAttachments.flatMap((entry) =>
+      entry.attachment ? [entry.attachment.id] : [],
+    );
     if (currentDraft.trim() === "" && attachmentIds.length === 0) return;
     savingRef.current = true;
     setSaving(true);
@@ -181,21 +186,17 @@ export function useQueuedEdit({
         setEditing((value) =>
           value === null || value.id !== open.id ? value : { ...value, revision },
         );
-        toast.add({
-          title: "Could not save the edited queued message.",
-          description: "The queued message changed. Review it and save again.",
-          type: "error",
-        });
+        live.report(
+          "save the edited queued message.",
+          "The queued message changed. Review it and save again.",
+          `queue-edit:${open.id}`,
+        );
         return;
       }
       editingRef.current = null;
       recover(open);
     } catch (error) {
-      toast.add({
-        title: "Could not save the edited queued message.",
-        description: describeError(error),
-        type: "error",
-      });
+      live.report("save the edited queued message.", error, `queue-edit:${open.id}`);
     } finally {
       savingRef.current = false;
       setSaving(false);

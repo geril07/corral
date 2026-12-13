@@ -20,7 +20,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { describeError } from "@corral/client/rpc-errors";
+import { useChatFeedback } from "./chat-feedback.tsx";
 import { useNow } from "../../common/hooks/use-now.ts";
 import {
   Button,
@@ -33,7 +33,6 @@ import {
   StatusGlyph,
   TextShimmer,
   buttonVariants,
-  toast,
   useTruncatedText,
   type IconName,
 } from "../../common/ui/index.ts";
@@ -270,16 +269,12 @@ function MessageTime({ at, model }: { at: number | undefined; model: ChatModelRe
   );
 }
 
-/** A failed copy is one toast in the window's stack; the message keeps the text it could not write. */
-function reportCopyFailure(error: unknown) {
-  toast.add({ title: `Copy failed. ${describeError(error)}`, type: "error" });
-}
-
 /**
  * `Copy message`, from T3's `MessageCopyButton`: raw text, the glyph becomes a check, no toast on
  * success. A message without text offers no copy at all, so nothing can copy an empty line.
  */
 function CopyMessageButton({ text }: { text: string }) {
+  const report = useChatFeedback();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return undefined;
@@ -296,7 +291,10 @@ function CopyMessageButton({ text }: { text: string }) {
       onClick={() => {
         void Promise.resolve()
           .then(() => navigator.clipboard.writeText(text))
-          .then(() => setCopied(true), reportCopyFailure);
+          .then(
+            () => setCopied(true),
+            (error: unknown) => report("copy message", error),
+          );
       }}
     />
   );
@@ -855,7 +853,8 @@ export function ErrorItem({ item }: { item: ChatError }) {
       data-item-id={item.id}
       tabIndex={-1}
       className="m-0 ps-0.5 py-1 text-sm text-destructive focus-visible:outline focus-visible:outline-ring"
-      role="alert"
+      role="group"
+      aria-label="Agent error"
     >
       {item.text}
     </p>

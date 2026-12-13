@@ -182,10 +182,17 @@ test("renders a recorded stream: text, reasoning, folded tools, a diff, a notice
   expect(getComputedStyle(added[0]!, "::before").content).toBe('"+"');
   expect(getComputedStyle(removed[0]!, "::before").content).toBe('"-"');
 
-  // A notice is a quiet line; an error is an alert.
+  expect(
+    page.getByRole("alert").filter({ hasText: "The retry was refused once." }).elements(),
+  ).toHaveLength(0);
+  // Replaying history must not announce an old failure as a new alert.
   await expect.element(page.getByRole("note")).toMatchTextContent(/Compacted 12 earlier messages/);
   await expect
-    .element(page.getByRole("alert").filter({ hasText: "The retry was refused once." }))
+    .element(
+      page
+        .getByRole("group", { name: "Agent error" })
+        .filter({ hasText: "The retry was refused once." }),
+    )
     .toBeVisible();
 });
 
@@ -284,11 +291,11 @@ test("a recovered idle session keeps the uncertain text visible and accepts a ne
     }),
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  await expect.element(page.getByRole("alert")).toHaveTextContent(warning);
+  await expect.element(page.getByText(warning)).toBeVisible();
   await userEvent.fill(page.getByRole("textbox"), "new words");
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(chat.sent).toEqual([{ text: "new words", mode: "prompt" }]));
-  await expect.element(page.getByRole("alert")).toHaveTextContent(warning);
+  await expect.element(page.getByText(warning)).toBeVisible();
 });
 
 test("the composer shows the next turn's choice while an answer keeps the model it ran on", async () => {
@@ -933,7 +940,7 @@ test("a rejected abort clears the stopping state and shows its sentence", async 
   await expect.poll(() => row.getAttribute("aria-busy")).toBe("true");
 
   pending.resolve();
-  await expect.element(page.getByRole("alert")).toHaveTextContent("The agent refused the abort.");
+  await expect.element(page.getByText("The agent refused the abort.")).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Stop" })).toBeEnabled();
   await expect.poll(() => row.getAttribute("aria-busy")).toBe("false");
 });
@@ -2809,12 +2816,11 @@ test.each(["missing", "denied"])(
     await userEvent.hover(page.getByRole("article", { name: "Agent message" }));
     await userEvent.click(page.getByRole("button", { name: "Copy message" }).last());
     // A one-off failure belongs to the window's toast stack, naming the operation and the cause.
+    await expect.element(page.getByText("Could not copy message")).toBeVisible();
     await expect
       .element(
         page.getByText(
-          failure === "missing"
-            ? /^Copy failed\./
-            : "Copy failed. The system denied clipboard access.",
+          failure === "denied" ? "The system denied clipboard access." : "Could not copy message",
         ),
       )
       .toBeVisible();

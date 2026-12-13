@@ -1,6 +1,7 @@
 import type { ChatAttachmentRef } from "@corral/protocol/chat";
 import { createContext, useContext, useEffect, useState } from "react";
-import { Icon, IconButton, MediaPreview } from "../../common/ui/index.ts";
+import type { DescribedChatError } from "@corral/client/rpc-errors";
+import { Button, Spinner, Icon, IconButton, MediaPreview } from "../../common/ui/index.ts";
 
 /**
  * The composer's and timeline's authenticated attachment surface. It is bound to one session by
@@ -118,35 +119,74 @@ export function AttachmentFileChip({ attachment }: { attachment: ChatAttachmentR
   );
 }
 
-/** A composer chip: a thumbnail for an image, a name row otherwise, and its remove control. */
+export interface PendingAttachment {
+  localId: string;
+  fileName: string;
+  mimeType: string;
+  previewUrl?: string | undefined;
+  sourceFile?: File;
+  status: "ready" | "pending" | "failed";
+  attachment?: ChatAttachmentRef;
+  error?: DescribedChatError | undefined;
+}
+export function readyAttachment(attachment: ChatAttachmentRef): PendingAttachment {
+  return {
+    localId: attachment.id,
+    fileName: attachment.filename ?? "Attachment",
+    mimeType: attachment.mimeType,
+    attachment,
+    status: "ready",
+  };
+}
 export function ComposerAttachmentChip({
-  attachment,
-  previewUrl,
+  entry,
+  onRetry,
   onRemove,
+  blocked,
 }: {
-  attachment: ChatAttachmentRef;
-  previewUrl: string | undefined;
+  entry: PendingAttachment;
+  onRetry?: () => void;
   onRemove: () => void;
+  blocked?: string | undefined;
 }) {
+  const { previewUrl, fileName, status, error } = entry;
   return (
     <span className="relative inline-flex max-w-56 items-center gap-1.5 rounded-md border border-border bg-layer-01 py-1 ps-1 pe-7 text-xs">
-      {isImageAttachment(attachment) && previewUrl !== undefined ? (
-        <img
-          src={previewUrl}
-          alt={attachment.filename ?? "Attached image"}
-          className="size-8 rounded-sm object-cover"
-        />
+      {previewUrl !== undefined ? (
+        <img src={previewUrl} alt={fileName} className="size-8 rounded-sm object-cover" />
       ) : (
         <span className="flex size-8 items-center justify-center rounded-sm bg-muted/40">
           <Icon name="file" size="chrome" />
         </span>
       )}
-      <span className="min-w-0 truncate" title={attachment.filename}>
-        {attachment.filename ?? "Attachment"}
+      <span className="min-w-0 truncate" title={fileName}>
+        {fileName}
       </span>
+      {status === "pending" && (
+        <span role="status" aria-label={`Preparing ${fileName}`}>
+          <Spinner />
+        </span>
+      )}
+      {status === "failed" && (
+        <>
+          <span className="text-destructive">Failed</span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={blocked !== undefined}
+            focusableWhenDisabled
+            aria-description={blocked ?? error?.description}
+            aria-label={`${entry.sourceFile ? "Retry" : "Choose again"} ${fileName}`}
+            onClick={onRetry}
+          >
+            {entry.sourceFile ? "Retry" : "Choose again"}
+          </Button>
+        </>
+      )}
       <span className="absolute end-1 top-1/2 -translate-y-1/2">
         <IconButton
-          label={`Remove ${attachment.filename ?? "attachment"}`}
+          label={`Remove ${fileName}`}
           icon="close"
           size="icon-micro"
           variant="ghost"

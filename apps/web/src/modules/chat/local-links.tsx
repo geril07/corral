@@ -1,4 +1,5 @@
-import { describeError, procedureMissing } from "@corral/client/rpc-errors";
+import { useChatFeedback } from "./chat-feedback.tsx";
+import { procedureMissing } from "@corral/client/rpc-errors";
 import { externalUrl } from "@corral/protocol/external-url";
 import type { FileBytes, FileResolution, FileTarget } from "@corral/protocol/rpc";
 import {
@@ -53,11 +54,10 @@ interface LocalLinksState {
    * refusing the call, so the lane can say why that text is not a link.
    */
   outside: ReadonlySet<string>;
-  /** Opens a file in the user's editor; a refusal becomes a visible line in the lane. */
+  /** Opens a file in the user's editor. */
   open(target: LocalTarget): void;
   /** A `blob:` URL of a previewable file's bytes, cached for the life of the lane. */
   media(path: string): Promise<string>;
-  failure: string | undefined;
 }
 
 const LocalLinksContext = createContext<LocalLinksState | undefined>(undefined);
@@ -80,7 +80,7 @@ export function LocalLinks({
   const [known, setKnown] = useState<ReadonlyMap<string, FileTarget>>(() => new Map());
   const [outside, setOutside] = useState<ReadonlySet<string>>(() => new Set());
   const [unsupported, setUnsupported] = useState(false);
-  const [failure, setFailure] = useState<string>();
+  const report = useChatFeedback();
   /**
    * True once the server said it has no `files.*`: every later ask would fail the same way, so the
    * ref stops them before the state that renders the sentence has committed.
@@ -160,17 +160,16 @@ export function LocalLinks({
 
   const open = useCallback(
     (target: LocalTarget) => {
-      setFailure(undefined);
       files.open(target.path, target.line, target.column).catch((error: unknown) => {
         if (procedureMissing(error)) {
           noFileApi.current = true;
           setUnsupported(true);
           return;
         }
-        setFailure(describeError(error));
+        report("open file", error, `open:${target.path}`, target.path);
       });
     },
-    [files],
+    [files, report],
   );
 
   const media = useCallback(
@@ -189,8 +188,8 @@ export function LocalLinks({
   );
 
   const value = useMemo<LocalLinksState>(
-    () => ({ known, outside, unsupported, open, media, failure }),
-    [known, outside, unsupported, open, media, failure],
+    () => ({ known, outside, unsupported, open, media }),
+    [known, outside, unsupported, open, media],
   );
   return <LocalLinksContext value={value}>{children}</LocalLinksContext>;
 }
@@ -210,17 +209,6 @@ export function LocalLinksUnavailable() {
   return (
     <p className="m-0 text-xs text-muted-foreground" role="note">
       This server does not offer file links; restart it after upgrading Corral.
-    </p>
-  );
-}
-
-/** The refusal of an editor launch, where the composer's own errors appear. */
-export function LocalLinkFailure() {
-  const failure = useLocalLinks()?.failure;
-  if (failure === undefined) return null;
-  return (
-    <p className="m-0 text-sm text-destructive" role="alert">
-      {failure}
     </p>
   );
 }

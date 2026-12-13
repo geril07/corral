@@ -4,7 +4,8 @@ import {
   visibleQueuedEntries,
   type ChatStoreSnapshot,
 } from "@corral/client/chat-state";
-import { describeError } from "@corral/client/rpc-errors";
+import { useAttempt } from "../../common/hooks/use-attempt.ts";
+import { useChatFeedback } from "./chat-feedback.tsx";
 import { type ChatAttachmentRef, type ChatSwitchTarget } from "@corral/protocol/chat";
 import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
 import type {
@@ -43,7 +44,12 @@ import {
   useTruncatedText,
 } from "../../common/ui/index.ts";
 import { draftLeftAfterSend } from "./chat-draft.ts";
-import { ComposerAttachmentChip, type ChatAttachmentApi } from "./chat-attachments.tsx";
+import {
+  readyAttachment,
+  type PendingAttachment,
+  ComposerAttachmentChip,
+  type ChatAttachmentApi,
+} from "./chat-attachments.tsx";
 import {
   variantChoiceKey,
   variantChoiceLabel,
@@ -52,7 +58,7 @@ import {
 import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
 import { stagedSwitchOf } from "./chat-choice-dialog.tsx";
 import { ChatContextMeter } from "./chat-context.tsx";
-import { ChatNotices, useChatSubmission } from "./chat-notices.tsx";
+import { LocalLinksUnavailable } from "./local-links.tsx";
 import { ChatPrompt } from "./chat-prompt.tsx";
 import { ChatQueueHints } from "./chat-queue-hints.tsx";
 import type { QueuedEdit } from "./use-queued-edit.ts";
@@ -64,12 +70,6 @@ export type ChatSend = (
   submitted: string,
   attachmentIds?: string[],
 ) => Promise<void>;
-
-/** A file upload in flight: the local preview is usable before its server ref exists. */
-export interface PendingAttachment {
-  readonly ref: ChatAttachmentRef;
-  readonly previewUrl: string | undefined;
-}
 
 function describeTurn(...parts: Array<string | undefined>): string {
   return parts.filter((part): part is string => part !== undefined && part !== "").join(" · ");
@@ -165,14 +165,28 @@ export interface ChatComposerProps {
   attachments?: ChatAttachmentApi | undefined;
 }
 
-export function useComposerState(attachmentApi: ChatAttachmentApi | undefined) {
-  const { submission, failure, setFailure } = useChatSubmission();
+export function useComposerState(attachmentApi: ChatAttachmentApi | undefined, connected: boolean) {
+  const submission = useAttempt();
+  const report = useChatFeedback();
+  const attachmentBlock = !connected
+    ? "Not connected to the server."
+    : submission.pending
+      ? "Wait for the message to send."
+      : undefined;
   // The bar's labels come from the live state, so a selection change cannot leave a stale promise.
   // It records the selection it was opened for; a different one hides it during render rather than
   // synchronising state from an effect.
   const [steerChoice, setSteerChoice] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
-  const [uploading, setUploading] = useState(0);
+  const uploading = pendingAttachments.some((entry) => entry.status === "pending");
+  const attachmentIssue = uploading
+    ? "Preparing attachments."
+    : pendingAttachments.some((entry) => entry.status === "failed")
+      ? "Retry or remove failed attachments."
+      : pendingAttachments.length && !attachmentApi
+        ? "Attachments are not supported."
+        : undefined;
+  const activeUploads = useRef(new Set<string>());
   /** Every live composer preview URL, so an unmount revokes the ones never sent or removed. */
   const previewUrls = useRef(new Set<string>());
   useEffect(
@@ -182,53 +196,53 @@ export function useComposerState(attachmentApi: ChatAttachmentApi | undefined) {
     },
     [],
   );
-  const addFiles = useCallback(
-    async (files: Iterable<File>) => {
-      if (attachmentApi === undefined) return;
-      const list = [...files].filter((file) => file.size > 0);
-      if (list.length === 0) return;
-      setFailure(undefined);
-      setUploading((count) => count + list.length);
-      await Promise.all(
-        list.map(async (file) => {
-          const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
-          try {
-            const ref = await attachmentApi.upload(file);
-            if (previewUrl !== undefined) previewUrls.current.add(previewUrl);
-            setPendingAttachments((current) => [...current, { ref, previewUrl }]);
-          } catch (error) {
-            if (previewUrl !== undefined) URL.revokeObjectURL(previewUrl);
-            setFailure(describeError(error));
-          } finally {
-            setUploading((count) => Math.max(0, count - 1));
-          }
-        }),
+  const upload = async (entry: PendingAttachment) => {
+    const { sourceFile, localId, fileName } = entry;
+    if (!sourceFile || !attachmentApi || attachmentBlock || activeUploads.current.has(localId))
+      return;
+    activeUploads.current.add(localId);
+    const update = (next: PendingAttachment) =>
+      setPendingAttachments((current) =>
+        current.map((item) => (item.localId === localId ? next : item)),
       );
-    },
-    [attachmentApi, setFailure],
-  );
-
-  const removePendingAttachment = useCallback((index: number) => {
-    setPendingAttachments((current) => {
-      const removed = current[index];
-      if (removed?.previewUrl !== undefined) {
-        URL.revokeObjectURL(removed.previewUrl);
-        previewUrls.current.delete(removed.previewUrl);
+    const pending = { ...entry, status: "pending" as const, error: undefined };
+    update(pending);
+    try {
+      const attachment = await attachmentApi.upload(sourceFile);
+      if (!activeUploads.current.has(localId)) return;
+      toast.close(`attachment-upload:${localId}`);
+      update({ ...pending, status: "ready", attachment });
+    } catch (error) {
+      if (!activeUploads.current.has(localId)) return;
+      const problem = report("upload file", error, `attachment-upload:${localId}`, fileName);
+      update({ ...pending, status: "failed", error: problem });
+    } finally {
+      activeUploads.current.delete(localId);
+    }
+  };
+  const addFiles = (files: Iterable<File>) => {
+    for (const file of files) {
+      const reason = !attachmentApi
+        ? "This agent does not support attachments."
+        : (attachmentBlock ?? (file.size === 0 ? "The file is empty." : undefined));
+      if (reason) {
+        report("attach file", reason, `attach:${file.name}`, file.name);
+        continue;
       }
-      return current.filter((_, candidate) => candidate !== index);
-    });
-  }, []);
-
-  const clearPendingAttachments = useCallback(() => {
-    setPendingAttachments((current) => {
-      for (const entry of current) {
-        if (entry.previewUrl === undefined) continue;
-        URL.revokeObjectURL(entry.previewUrl);
-        previewUrls.current.delete(entry.previewUrl);
-      }
-      return [];
-    });
-  }, []);
+      const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+      if (previewUrl) previewUrls.current.add(previewUrl);
+      const entry: PendingAttachment = {
+        localId: crypto.randomUUID(),
+        status: "pending",
+        fileName: file.name,
+        mimeType: file.type,
+        sourceFile: file,
+        previewUrl,
+      };
+      setPendingAttachments((current) => [...current, entry]);
+      void upload(entry);
+    }
+  };
   /**
    * The composer's attachments move as one set when a queued edit opens: the ordinary draft's own
    * files wait with that draft, and the returned live set belongs to the edit.
@@ -248,25 +262,38 @@ export function useComposerState(attachmentApi: ChatAttachmentApi | undefined) {
   const appendPendingAttachments = useCallback((refs: readonly ChatAttachmentRef[]) => {
     if (refs.length === 0) return;
     setPendingAttachments((current) => {
-      const existing = new Set(current.map((entry) => entry.ref.id));
-      const added = refs
-        .filter((ref) => !existing.has(ref.id))
-        .map((ref) => ({ ref, previewUrl: undefined }));
+      const existing = new Set(current.map((entry) => entry.attachment?.id));
+      const added = refs.filter((ref) => !existing.has(ref.id)).map(readyAttachment);
       return added.length === 0 ? current : [...current, ...added];
     });
   }, []);
   /** Drops a set the user will not send: its previews are the only owner of those object URLs. */
   const releasePendingAttachments = useCallback((attachments: readonly PendingAttachment[]) => {
     for (const entry of attachments) {
+      activeUploads.current.delete(entry.localId);
+      toast.close(`attachment-upload:${entry.localId}`);
       if (entry.previewUrl === undefined) continue;
       URL.revokeObjectURL(entry.previewUrl);
       previewUrls.current.delete(entry.previewUrl);
     }
   }, []);
+  const removePendingAttachment = (entry: PendingAttachment) => {
+    releasePendingAttachments([entry]);
+    setPendingAttachments((current) => current.filter((item) => item.localId !== entry.localId));
+  };
+  const clearPendingAttachments = () => {
+    releasePendingAttachments(pendingAttachments);
+    setPendingAttachments((current) =>
+      current.filter((entry) => !pendingAttachments.includes(entry)),
+    );
+  };
   return {
+    connected,
     submission,
-    failure,
-    setFailure,
+    report,
+    attachmentBlock,
+    attachmentIssue,
+    upload,
     steerChoice,
     setSteerChoice,
     pendingAttachments,
@@ -322,8 +349,10 @@ export function ChatComposer({
 }) {
   const {
     submission,
-    failure,
-    setFailure,
+    report,
+    attachmentBlock,
+    attachmentIssue,
+    upload,
     steerChoice,
     setSteerChoice,
     pendingAttachments,
@@ -333,6 +362,7 @@ export function ChatComposer({
     clearPendingAttachments,
     appendPendingAttachments,
   } = state;
+  const [dragging, setDragging] = useState(false);
   const sending = submission.pending;
   // The prop is this client's optimistic copy and outranks a durable target that an earlier stage
   // call left behind. The workspace clears it when its own stage call settles, so the server value
@@ -477,7 +507,7 @@ export function ChatComposer({
    */
   const restoreUndelivered = async (id: string) => {
     if (onCancelQueued === undefined) return;
-    setFailure(undefined);
+
     try {
       const result = await onCancelQueued(id);
       if (result.text !== null && result.text !== "") {
@@ -491,49 +521,39 @@ export function ChatComposer({
       }
       focusComposer();
     } catch (error) {
-      toast.add({
-        type: "error",
-        title: "Could not restore message",
-        description: describeError(error),
-      });
+      report("restore message", error, `restore message:${id}`);
     }
   };
 
   /** Dismisses an undelivered row without touching the composer's current draft. */
   const dismissUndelivered = async (id: string) => {
     if (onCancelQueued === undefined) return;
-    setFailure(undefined);
+
     try {
       await onCancelQueued(id);
     } catch (error) {
-      toast.add({
-        type: "error",
-        title: "Could not dismiss message",
-        description: describeError(error),
-      });
+      report("dismiss message", error, `dismiss message:${id}`);
     }
   };
 
   /** An undelivered switch is retried only by this explicit action, with its captured payload. */
   const retryQueuedSwitch = async (id: string) => {
     if (onRetryQueuedSwitch === undefined) return;
-    setFailure(undefined);
+
     try {
       await onRetryQueuedSwitch(id);
     } catch (error) {
-      toast.add({
-        type: "error",
-        title: "Could not retry provider switch",
-        description: describeError(error),
-      });
+      report("retry provider switch", error, `retry provider switch:${id}`);
     }
   };
 
   const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
-    if (sendBlocked !== null) return;
+    if (sendBlocked !== null || !state.connected || attachmentIssue) return;
     const text = draft.trim();
-    const attachmentIds = pendingAttachments.map((attachment) => attachment.ref.id);
-    if ((text === "" && attachmentIds.length === 0) || sending || uploading > 0) return;
+    const attachmentIds = pendingAttachments.flatMap((entry) =>
+      entry.attachment ? [entry.attachment.id] : [],
+    );
+    if ((text === "" && attachmentIds.length === 0) || sending) return;
     if (
       mode === "steer" &&
       steerDiffers &&
@@ -545,7 +565,7 @@ export function ChatComposer({
     }
     setSteerChoice(null);
     const submitted = draft;
-    setFailure(undefined);
+
     await submission.run(async () => {
       try {
         if (effectiveStaged !== null && onSwitchProvider !== undefined) {
@@ -564,21 +584,17 @@ export function ChatComposer({
         // stays. Any other in-place edit keeps the whole draft instead of losing what was written.
         setDraft((current) => draftLeftAfterSend(current, submitted) ?? current);
       } catch (error) {
-        toast.add({
-          type: "error",
-          title: "Could not send message",
-          description: describeError(error),
-        });
+        report("send message", error);
       }
     });
   };
   const abort = async () => {
     if (aborting) return;
-    setFailure(undefined);
+
     try {
       await onAbort();
     } catch (error) {
-      setFailure(describeError(error));
+      report("stop turn", error);
     }
   };
 
@@ -588,6 +604,7 @@ export function ChatComposer({
    * running turn steers or queues exactly as the button's icon and tooltip say.
    */
   const submit = () => {
+    if (attachmentIssue || !state.connected) return;
     if (editingQueued) {
       onSaveQueuedEdit?.();
       return;
@@ -622,7 +639,8 @@ export function ChatComposer({
     followUp === true && selectionIssue === null && recoveryEntries.length === 0;
   return (
     <>
-      <ChatNotices snapshot={snapshot} failure={failure} deliveryNotice={stopped?.notice} />
+      {stopped?.notice}
+      <LocalLinksUnavailable />
       <ChatQueueHints
         snapshot={snapshot}
         onRestoreUndelivered={onCancelQueued && restoreUndelivered}
@@ -690,16 +708,29 @@ export function ChatComposer({
       )}
       <form
         aria-label="Chat message"
-        className="flex flex-col gap-1.5"
+        className={
+          dragging ? "flex flex-col gap-1.5 rounded-md ring-2 ring-ring" : "flex flex-col gap-1.5"
+        }
+        onDragLeave={(event) => {
+          if (
+            !(
+              event.relatedTarget instanceof Node &&
+              event.currentTarget.contains(event.relatedTarget)
+            )
+          )
+            setDragging(false);
+        }}
         onDragOver={(event) => {
-          if (attachmentApi !== undefined && event.dataTransfer.types.includes("Files")) {
+          if (event.dataTransfer.types.includes("Files")) {
+            setDragging(true);
             event.preventDefault();
           }
         }}
         onDrop={(event) => {
-          if (attachmentApi === undefined || event.dataTransfer.files.length === 0) return;
+          setDragging(false);
+          if (event.dataTransfer.files.length === 0) return;
           event.preventDefault();
-          void addFiles(event.dataTransfer.files);
+          addFiles(event.dataTransfer.files);
         }}
         onSubmit={(event) => {
           event.preventDefault();
@@ -713,12 +744,16 @@ export function ChatComposer({
               aria-label="Attached files"
               className="flex flex-wrap gap-1.5 px-2 pt-2"
             >
-              {pendingAttachments.map((attachment, index) => (
+              {pendingAttachments.map((entry) => (
                 <ComposerAttachmentChip
-                  key={attachment.ref.id}
-                  attachment={attachment.ref}
-                  previewUrl={attachment.previewUrl}
-                  onRemove={() => removePendingAttachment(index)}
+                  key={entry.localId}
+                  entry={entry}
+                  blocked={attachmentBlock}
+                  onRetry={() => {
+                    if (entry.sourceFile) void upload(entry);
+                    else fileInputRef.current?.click();
+                  }}
+                  onRemove={() => removePendingAttachment(entry)}
                 />
               ))}
             </div>
@@ -730,7 +765,7 @@ export function ChatComposer({
               setSteerChoice(null);
               setDraft(text);
             }}
-            onFiles={attachmentApi === undefined ? undefined : addFiles}
+            onFiles={addFiles}
             onEnter={() => submit()}
             onEscape={
               steerChoiceOpen
@@ -741,7 +776,7 @@ export function ChatComposer({
                 : undefined
             }
           />
-          <ComposerToolbar busy={aborting || uploading > 0}>
+          <ComposerToolbar busy={aborting || uploading}>
             {attachmentApi !== undefined && (
               <>
                 <Input
@@ -753,7 +788,7 @@ export function ChatComposer({
                   aria-hidden="true"
                   onChange={(event) => {
                     const files = event.target.files;
-                    if (files !== null && files.length > 0) void addFiles(files);
+                    if (files !== null && files.length > 0) addFiles(files);
                     event.target.value = "";
                   }}
                 />
@@ -761,7 +796,8 @@ export function ChatComposer({
                   label="Attach files"
                   icon="attach"
                   size="icon-sm"
-                  disabled={sending}
+                  disabledReason={attachmentBlock}
+                  aria-description={attachmentBlock}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
                     keepKeyboardInComposer(event);
@@ -881,7 +917,8 @@ export function ChatComposer({
               ) : (
                 <Hint
                   content={
-                    sendBlocked !== null && !editingQueued ? sendBlocked.message : submitTooltip
+                    attachmentIssue ??
+                    (sendBlocked !== null && !editingQueued ? sendBlocked.message : submitTooltip)
                   }
                 >
                   <span className="inline-flex">
@@ -889,11 +926,14 @@ export function ChatComposer({
                       type="submit"
                       size="icon-sm"
                       aria-label={submitLabel}
+                      aria-description={attachmentIssue}
+                      focusableWhenDisabled={!!attachmentIssue}
                       aria-busy={sending || undefined}
                       disabled={
                         !hasContent ||
                         sending ||
-                        uploading > 0 ||
+                        !state.connected ||
+                        !!attachmentIssue ||
                         (sendBlocked !== null && !editingQueued)
                       }
                       onMouseDown={(event) => event.preventDefault()}

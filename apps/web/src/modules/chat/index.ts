@@ -3,10 +3,11 @@ export {
   type ChatChoiceDialogProps,
   type StagedProviderSwitch,
 } from "./chat-choice-dialog.tsx";
+export { chatFeedback } from "./chat-feedback.tsx";
 export { ChatReview } from "./chat-review.tsx";
 export { ChatRewindDialog } from "./chat-rewind-dialog.tsx";
 export { visibleUserText } from "./chat-items.tsx";
-export { ComposerAttachmentChip } from "./chat-attachments.tsx";
+export { ComposerAttachmentChip, readyAttachment } from "./chat-attachments.tsx";
 export type { ChatSend } from "./chat-composer.tsx";
 export { ChatView, type ChatViewProps } from "./chat-view.tsx";
 export {

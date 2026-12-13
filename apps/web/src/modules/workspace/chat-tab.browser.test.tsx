@@ -269,7 +269,7 @@ test("a chat session renders its tab and lane, and prefix . reaches chat.abort",
     await expect.element(page.getByRole("button", { name: "Stop" })).toBeEnabled();
     await expect.poll(() => row.getAttribute("aria-busy")).toBe("false");
 
-    // A refused button abort clears the same shared state and shows the composer's alert.
+    // A refused button abort clears the same shared state and shows a toast.
     const rejectedAbort = Promise.withResolvers<void>();
     abort.mockImplementation(async () => {
       await rejectedAbort.promise;
@@ -279,7 +279,7 @@ test("a chat session renders its tab and lane, and prefix . reaches chat.abort",
     await vi.waitFor(() => expect(abort).toHaveBeenCalledTimes(2));
     await expect.element(page.getByRole("button", { name: "Stopping…" })).toBeDisabled();
     rejectedAbort.resolve();
-    await expect.element(page.getByRole("alert")).toHaveTextContent("The agent refused the abort.");
+    await expect.element(page.getByText("The agent refused the abort.")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Stop" })).toBeEnabled();
     await expect.poll(() => row.getAttribute("aria-busy")).toBe("false");
   } finally {

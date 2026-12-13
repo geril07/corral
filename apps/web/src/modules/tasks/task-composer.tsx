@@ -36,7 +36,7 @@ import {
   variantPickerKeys,
 } from "../../common/chat-variants.ts";
 import { useModelMenu } from "../settings/index.ts";
-import { ComposerAttachmentChip } from "../chat/index.ts";
+import { ComposerAttachmentChip, readyAttachment } from "../chat/index.ts";
 import { ProjectChoiceDialog } from "../projects/index.ts";
 import {
   AgentLaunchPicker,
@@ -284,8 +284,7 @@ export function TaskComposer(props: TaskComposerProps) {
               {pendingAttachments.map((attachment, index) => (
                 <ComposerAttachmentChip
                   key={attachment.ref.id}
-                  attachment={attachment.ref}
-                  previewUrl={attachment.previewUrl}
+                  entry={{ ...readyAttachment(attachment.ref), previewUrl: attachment.previewUrl }}
                   onRemove={() => removePendingAttachment(index)}
                 />
               ))}

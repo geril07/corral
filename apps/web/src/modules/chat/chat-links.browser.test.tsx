@@ -16,6 +16,7 @@ import { writeRepoFile } from "../../../test/repo-file-command.ts";
 import { createGitRepo } from "../../../test/git-repo.ts";
 import { renderApp } from "../../../test/render-app.tsx";
 import { ChatViewHarness as ChatView } from "../../../test/chat-view-harness.tsx";
+import { ToastProvider } from "../../common/ui/index.ts";
 import type { ChatFiles } from "./local-links.tsx";
 
 const { newClient } = realServerClients();
@@ -350,9 +351,9 @@ test("bytes that do not decode become one row with the editor, not a broken fram
 });
 
 test("a refused read becomes the same row, and the row's Open still reaches the editor", async () => {
-  const open = vi.fn<(path: string, line?: number, column?: number) => Promise<void>>(
-    async () => undefined,
-  );
+  const open = vi.fn<(path: string, line?: number, column?: number) => Promise<void>>(async () => {
+    throw new Error("Editor unavailable");
+  });
   const target = {
     requested: "shot.png",
     path: "shot.png",
@@ -372,23 +373,27 @@ test("a refused read becomes the same row, and the row's Open still reaches the 
     open,
   };
   await render(
-    <div className="h-screen w-full">
-      <ChatView
-        store={chatStoreWith([assistant("Screenshot: shot.png")])}
-        agent="pi"
-        followUp={true}
-        files={files}
-        onSend={async () => {}}
-        onAbort={async () => {}}
-        onRespond={async () => {}}
-        onChangeModel={() => {}}
-        onChangeReasoning={() => {}}
-      />
-    </div>,
+    <ToastProvider>
+      <div className="h-screen w-full">
+        <ChatView
+          store={chatStoreWith([assistant("Screenshot: shot.png")])}
+          agent="pi"
+          followUp={true}
+          files={files}
+          onSend={async () => {}}
+          onAbort={async () => {}}
+          onRespond={async () => {}}
+          onChangeModel={() => {}}
+          onChangeReasoning={() => {}}
+        />
+      </div>
+    </ToastProvider>,
   );
 
   await expect.element(page.getByText(/Preview unavailable/)).toBeVisible();
   await page.getByRole("button", { name: "Open shot.png in the editor" }).click();
+  await expect.element(page.getByText("shot.png: Editor unavailable")).toBeVisible();
+  expect(page.getByRole("alert").elements()).toHaveLength(0);
   await vi.waitFor(() => expect(open).toHaveBeenCalledWith("shot.png", undefined, undefined));
 });
 
