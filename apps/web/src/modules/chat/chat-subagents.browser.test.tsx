@@ -1,7 +1,13 @@
 import type { ChatStoreSnapshot } from "@corral/client/chat-state";
 import type { ChatStore } from "@corral/client/chat-store";
 import { Store } from "@corral/client/store";
-import type { ChatItem, ChatSubagentDescriptor, ChatUserMessage } from "@corral/protocol/chat";
+import type {
+  ChatItem,
+  ChatSessionState,
+  ChatSubagentDescriptor,
+  ChatSubagentResultItem,
+  ChatUserMessage,
+} from "@corral/protocol/chat";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { useState } from "react";
@@ -44,20 +50,40 @@ const subagent: ChatSubagentDescriptor = {
   updatedAt: 1,
 };
 
-function mainSnapshot(subagents: readonly ChatSubagentDescriptor[]): ChatStoreSnapshot {
+function storeOf(state: Store<ChatStoreSnapshot>): ChatStore {
+  return {
+    subscribe: state.subscribe,
+    getSnapshot: state.getSnapshot,
+    setWatching: () => {},
+    loadOlder: async () => {},
+    loadWindow: async () => {},
+    reloadHistory: async () => {},
+    close: () => {},
+  };
+}
+
+function snapshot(
+  items: readonly ChatItem[],
+  subagents: readonly ChatSubagentDescriptor[],
+  state: ChatSessionState = IDLE_CHAT,
+): ChatStoreSnapshot {
   return {
     loaded: true,
     live: true,
     epoch: "main",
     sequence: 0,
-    state: IDLE_CHAT,
-    items: [prompt, spawnedCall],
+    state,
+    items,
     hasOlder: false,
     oldestSeq: 1,
     loadingOlder: false,
     failure: null,
     subagents,
   };
+}
+
+function emptyChild(): ChatStore {
+  return storeOf(new Store<ChatStoreSnapshot>(snapshot([], [], IDLE_CHAT)));
 }
 
 function childItems(): ChatItem[] {
@@ -68,33 +94,20 @@ function childItems(): ChatItem[] {
   }));
 }
 
-interface ChildStore {
-  store: ChatStore;
-  state: Store<ChatStoreSnapshot>;
-  loadOlder: ReturnType<typeof vi.fn>;
-}
-
-function childStore(): ChildStore {
+function pagingChild() {
   const items = childItems();
   const state = new Store<ChatStoreSnapshot>({
-    loaded: true,
-    live: true,
+    ...snapshot(items, [], IDLE_CHAT),
     epoch: "child",
-    sequence: 0,
-    state: IDLE_CHAT,
-    items,
     hasOlder: true,
     oldestSeq: 2,
-    loadingOlder: false,
-    failure: null,
-    subagents: [],
   });
   const loadOlder = vi.fn<() => Promise<void>>(async () => {
-    const snapshot = state.getSnapshot();
-    if (!snapshot.hasOlder) return;
+    const current = state.getSnapshot();
+    if (!current.hasOlder) return;
     state.set({
-      ...snapshot,
-      items: [{ kind: "notice", id: "notice-1", text: "Older child row" }, ...snapshot.items],
+      ...current,
+      items: [{ kind: "notice", id: "notice-1", text: "Older child row" }, ...current.items],
       hasOlder: false,
       oldestSeq: 1,
     });
@@ -102,33 +115,38 @@ function childStore(): ChildStore {
   return {
     state,
     loadOlder,
-    store: {
-      subscribe: state.subscribe,
-      getSnapshot: state.getSnapshot,
-      setWatching: () => {},
-      loadOlder,
-      loadWindow: async () => {},
-      reloadHistory: async () => {},
-      close: () => {},
-    },
+    store: { ...storeOf(state), loadOlder },
   };
 }
 
-function Harness({ child }: { child: ChildStore }) {
-  const [main] = useState(() => new Store<ChatStoreSnapshot>(mainSnapshot([subagent])));
+function Harness({
+  main,
+  child,
+  opened,
+  send,
+  abort,
+  respond,
+}: {
+  main: Store<ChatStoreSnapshot>;
+  child: ChatStore;
+  opened?: (id: string) => void;
+  send?: (
+    subagentId: string,
+    text: string,
+    mode: "prompt" | "steer" | "follow-up",
+  ) => Promise<void>;
+  abort?: (subagentId: string) => Promise<void>;
+  respond?: (
+    subagentId: string,
+    requestId: string,
+    value: unknown,
+  ) => Promise<{ status: "answered" }>;
+}) {
   const [memory] = useState(() => chatTranscriptStore());
   const [open, setOpen] = useState<string | null>(null);
   return (
     <ChatView
-      store={{
-        subscribe: main.subscribe,
-        getSnapshot: main.getSnapshot,
-        setWatching: () => {},
-        loadOlder: async () => {},
-        loadWindow: async () => {},
-        reloadHistory: async () => {},
-        close: () => {},
-      }}
+      store={storeOf(main)}
       memory={memory}
       draft=""
       onDraftChange={() => {}}
@@ -143,26 +161,37 @@ function Harness({ child }: { child: ChildStore }) {
       onChangeModel={() => {}}
       onChangeReasoning={() => {}}
       subagentId={open}
-      subagentStore={child.store}
-      onOpenSubagent={setOpen}
+      subagentStore={child}
+      onOpenSubagent={(id) => {
+        opened?.(id);
+        setOpen(id);
+      }}
       onCloseSubagent={() => setOpen(null)}
+      {...(send === undefined ? {} : { onSendSubagent: send })}
+      {...(abort === undefined ? {} : { onAbortSubagent: abort })}
+      {...(respond === undefined ? {} : { onRespondSubagent: respond })}
     />
   );
 }
 
-test("a running subagent shows a card and pill; its drill-in streams, pages back and closes on Escape", async () => {
-  const child = childStore();
+test("a running subagent is a launch group; its row opens the child chat, which streams and pages", async () => {
+  const child = pagingChild();
+  const main = new Store<ChatStoreSnapshot>(snapshot([prompt, spawnedCall], [subagent]));
   await render(
     <div className="h-screen w-full">
-      <Harness child={child} />
+      <Harness main={main} child={child.store} />
     </div>,
   );
 
-  const card = page.getByRole("button", { name: "Explore, Running" });
-  await expect.element(card).toBeInTheDocument();
-  await expect.element(page.getByRole("button", { name: "Subagents" })).toBeInTheDocument();
+  // No permanent `Subagents: N` bar above the composer.
+  await expect.element(page.getByText(/Subagents:/)).not.toBeInTheDocument();
+  const group = page.getByRole("button", { name: "1 subagent" });
+  await expect.element(group).toBeInTheDocument();
+  await group.click();
 
-  await card.click();
+  const row = page.getByRole("button", { name: "Explore, Running" });
+  await expect.element(row).toBeInTheDocument();
+  await row.click();
   await expect.element(page.getByRole("button", { name: "Back to main chat" })).toBeInTheDocument();
   await expect.element(page.getByText("Child row 41")).toBeInTheDocument();
   await expect.element(page.getByRole("textbox", { name: "Message" })).not.toBeInTheDocument();
@@ -183,13 +212,11 @@ test("a running subagent shows a card and pill; its drill-in streams, pages back
   timeline.element().scrollTop = 0;
   timeline.element().dispatchEvent(new Event("scroll", { bubbles: true }));
   await vi.waitFor(() => expect(child.loadOlder).toHaveBeenCalled());
-  // Once the prepended row has rendered, scroll back to the top of the child transcript to see it.
   await expect.element(page.getByText("Older child row")).toBeInTheDocument();
   timeline.element().scrollTop = 0;
   timeline.element().dispatchEvent(new Event("scroll", { bubbles: true }));
   const older = page.getByText("Older child row");
   await expect.element(older).toBeVisible();
-  // At the top of the child transcript: the page was prepended above the rows already read.
   const box = timeline.element().getBoundingClientRect();
   const rect = older.element().getBoundingClientRect();
   expect(rect.top).toBeGreaterThanOrEqual(box.top - 1);
@@ -202,51 +229,53 @@ test("a running subagent shows a card and pill; its drill-in streams, pages back
     .not.toBeInTheDocument();
 });
 
-test("a corral_managed subagent shows attention badge on pill, enables interactive composer, Stop button and user-request approval, and closes on Escape", async () => {
+test("a corral_managed subagent is one row in the group: Waiting, interactive composer, Stop and Escape", async () => {
   const managed: ChatSubagentDescriptor = {
     id: "managed-1",
     parentSubagentId: null,
     origin: "corral_managed",
     kind: "pi",
-    runId: null,
+    runId: "run-1",
     toolCallId: null,
     title: "Pi Worker",
     subtitle: "corral/subagent/managed-1",
-    status: "running",
+    status: "waiting",
+    startedAt: 1,
+    endedAt: null,
+    pendingRequestCount: 1,
     cwd: "/tmp/worktrees/subagents/managed-1",
     branch: "corral/subagent/managed-1",
-    pendingRequestCount: 1,
     createdAt: 1,
     updatedAt: 1,
   };
-
-  const main = new Store<ChatStoreSnapshot>(mainSnapshot([managed]));
+  const main = new Store<ChatStoreSnapshot>(
+    snapshot([{ ...prompt, turn: { startedAt: 1 } }, spawnedCall], [managed], {
+      ...IDLE_CHAT,
+      turn: "working",
+      turnStartedAt: 1,
+    }),
+  );
   const childState = new Store<ChatStoreSnapshot>({
-    loaded: true,
-    live: true,
+    ...snapshot(
+      [
+        { kind: "user-message", id: "u-child-1", text: "Refactor parser" },
+        {
+          kind: "user-request",
+          id: "req-1",
+          request: "confirm",
+          title: "Approve file write?",
+          body: null,
+          options: [],
+          placeholder: null,
+          prefill: null,
+          expiresAt: null,
+          status: "pending",
+        },
+      ],
+      [],
+      { ...IDLE_CHAT, turn: "working" },
+    ),
     epoch: "managed-child",
-    sequence: 0,
-    state: { ...IDLE_CHAT, turn: "working" },
-    items: [
-      { kind: "user-message", id: "u-child-1", text: "Refactor parser" },
-      {
-        kind: "user-request",
-        id: "req-1",
-        request: "confirm",
-        title: "Approve file write?",
-        body: null,
-        options: [],
-        placeholder: null,
-        prefill: null,
-        expiresAt: null,
-        status: "pending",
-      },
-    ],
-    hasOlder: false,
-    oldestSeq: 1,
-    loadingOlder: false,
-    failure: null,
-    subagents: [],
   });
 
   const onSendSubagent = vi.fn<
@@ -268,99 +297,274 @@ test("a corral_managed subagent shows attention badge on pill, enables interacti
     });
     main.set({
       ...main.getSnapshot(),
-      subagents: [{ ...managed, pendingRequestCount: 0 }],
+      subagents: [{ ...managed, status: "running", pendingRequestCount: 0 }],
     });
     return { status: "answered" };
   });
 
-  function ManagedHarness() {
-    const [memory] = useState(() => chatTranscriptStore());
-    const [open, setOpen] = useState<string | null>(null);
-    return (
-      <ChatView
-        store={{
-          subscribe: main.subscribe,
-          getSnapshot: main.getSnapshot,
-          setWatching: () => {},
-          loadOlder: async () => {},
-          loadWindow: async () => {},
-          reloadHistory: async () => {},
-          close: () => {},
-        }}
-        memory={memory}
-        draft=""
-        onDraftChange={() => {}}
-        agent="claude"
-        followUp={true}
-        canChooseAgent={false}
-        files={NO_FILES}
-        aborting={false}
-        onSend={async () => {}}
-        onAbort={async () => {}}
-        onRespond={async () => ({ status: "answered" })}
-        onChangeModel={() => {}}
-        onChangeReasoning={() => {}}
-        subagentId={open}
-        subagentStore={{
-          subscribe: childState.subscribe,
-          getSnapshot: childState.getSnapshot,
-          setWatching: () => {},
-          loadOlder: async () => {},
-          loadWindow: async () => {},
-          reloadHistory: async () => {},
-          close: () => {},
-        }}
-        onOpenSubagent={setOpen}
-        onCloseSubagent={() => setOpen(null)}
-        onSendSubagent={onSendSubagent}
-        onAbortSubagent={onAbortSubagent}
-        onRespondSubagent={onRespondSubagent}
-      />
-    );
-  }
-
   await render(
     <div className="h-screen w-full">
-      <ManagedHarness />
+      <Harness
+        main={main}
+        child={storeOf(childState)}
+        send={onSendSubagent}
+        abort={onAbortSubagent}
+        respond={onRespondSubagent}
+      />
     </div>,
   );
 
-  // Floating pill shows the waiting attention badge.
-  const pill = page.getByRole("button", { name: "Subagents, 1 waiting" });
-  await expect.element(pill).toBeInTheDocument();
-  await expect.element(page.getByText("1 waiting")).toBeInTheDocument();
+  const group = page.getByRole("button", { name: "1 subagent" });
+  await expect.element(group).toBeInTheDocument();
+  await group.click();
+  const row = page.getByRole("button", { name: "Pi Worker, Waiting" });
+  await expect.element(row).toBeInTheDocument();
+  await row.click();
 
-  // Open the corral_managed subagent from the pill popover.
-  await pill.click();
-  await page.getByRole("button", { name: "Pi Worker, Blocked" }).click();
-
-  // Header shows branch badge; composer, Stop button, and interactive user-request are visible.
   await expect.element(page.getByText("corral/subagent/managed-1")).toBeInTheDocument();
   await expect.element(page.getByText("Approve file write?")).toBeInTheDocument();
   const composer = page.getByRole("textbox", { name: "Message" });
   await expect.element(composer).toBeInTheDocument();
 
-  // Answer the pending user-request.
   await page.getByRole("radio", { name: "Yes" }).click();
   await vi.waitFor(() =>
     expect(onRespondSubagent).toHaveBeenCalledWith("managed-1", "req-1", true),
   );
 
-  // Send a corrective prompt via the composer.
   await composer.fill("Keep strict types");
   await page.getByRole("button", { name: "Steer" }).click();
   await vi.waitFor(() =>
     expect(onSendSubagent).toHaveBeenCalledWith("managed-1", "Keep strict types", "steer"),
   );
 
-  // With empty draft while running, Stop button calls onAbortSubagent.
+  // With the draft empty while running, the composer's Stop stops this child only.
   const stopButton = page.getByRole("button", { name: "Stop" });
   await expect.element(stopButton).toBeInTheDocument();
   await stopButton.click();
   await vi.waitFor(() => expect(onAbortSubagent).toHaveBeenCalledWith("managed-1"));
 
-  // Escape returns to main chat and the attention badge on the pill is cleared.
+  // Escape returns to the main chat; the answered request is no longer a waiting state.
   await userEvent.keyboard("{Escape}");
-  await expect.element(page.getByRole("button", { name: "Subagents" })).toBeInTheDocument();
-  await expect.element(page.getByText("1 waiting")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "1 subagent" })).toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: "Pi Worker, Running" }))
+    .toBeInTheDocument();
+});
+
+test("subagents after the parent's answer: one card between the fold and the answer, with its own disclosure", async () => {
+  const now = Date.now();
+  const firstEnd = now - 30_000;
+  const firstStart = firstEnd - 148_000;
+  const secondStart = now - 20_000;
+  const items: ChatItem[] = [
+    {
+      kind: "user-message",
+      id: "u1",
+      text: "Ship both checks",
+      turn: { startedAt: firstStart },
+    },
+    {
+      kind: "tool-call",
+      id: "tool:t1",
+      name: "Task",
+      arguments: '{"task":"Launching researcher"}',
+      status: "done",
+      output: null,
+      diff: null,
+    },
+    {
+      kind: "tool-call",
+      id: "tool:t2",
+      name: "Task",
+      arguments: '{"task":"Launching reviewer"}',
+      status: "done",
+      output: null,
+      diff: null,
+    },
+    { kind: "assistant-message", id: "a1", text: "Both launched.", streaming: false },
+  ];
+  const first: ChatSubagentDescriptor = {
+    ...subagent,
+    id: "d1",
+    toolCallId: "t1",
+    title: "Researcher",
+    status: "completed",
+    startedAt: firstStart,
+    endedAt: firstEnd,
+    resultPreview: "Found the failing suite.",
+    model: "claude-sonnet-4",
+  };
+  const second: ChatSubagentDescriptor = {
+    ...subagent,
+    id: "d2",
+    toolCallId: "t2",
+    title: "Reviewer",
+    status: "waiting",
+    startedAt: secondStart,
+    endedAt: null,
+    model: "claude-sonnet-4",
+  };
+  const main = new Store<ChatStoreSnapshot>(
+    snapshot(items, [first, second], {
+      ...IDLE_CHAT,
+      turn: "settled",
+      turnStartedAt: firstStart,
+      turnEndedAt: firstEnd,
+    }),
+  );
+  await render(
+    <div className="h-screen w-full">
+      <Harness main={main} child={emptyChild()} />
+    </div>,
+  );
+
+  // Strict order: the collapsed `Worked` fold, the launch card, then the parent's answer.
+  const timeline = page.getByTestId("chat-timeline").element();
+  const top = (key: string) => {
+    const row = timeline.querySelector(`[data-row-key="${key}"]`);
+    if (row === null) throw new Error(`row ${key} is missing`);
+    return row.getBoundingClientRect().top;
+  };
+  expect(top("turn:u1")).toBeLessThan(top("subagent-group:u1"));
+  expect(top("subagent-group:u1")).toBeLessThan(top("a1"));
+
+  const group = page.getByRole("button", { name: "2 subagents" });
+  await expect.element(group).toBeInTheDocument();
+  await expect.element(page.getByText("1 waiting · 1 done")).toBeInTheDocument();
+
+  // Expanding the card shows both members; the finished one's clock has stopped at its duration.
+  await group.click();
+  const researcher = page.getByRole("button", { name: "Researcher, Completed" });
+  const reviewer = page.getByRole("button", { name: "Reviewer, Waiting" });
+  await expect.element(researcher).toBeInTheDocument();
+  await expect.element(reviewer).toBeInTheDocument();
+  expect(researcher.element().querySelector("[data-subagent-trace]")?.textContent).toBe("2m 28s");
+
+  // The group's own clock keeps running while anyone is still waiting.
+  const timer = group.element().querySelector("[data-subagent-group-timer]");
+  if (timer === null) throw new Error("the group has no timer");
+  const ticking = timer.textContent;
+  await vi.waitFor(() => expect(timer.textContent).not.toBe(ticking), { timeout: 3000 });
+
+  // The known model is in the row's tooltip on keyboard focus.
+  await userEvent.keyboard("{Tab}");
+  reviewer.element().focus();
+  await expect.element(page.getByText("Waiting · claude-sonnet-4")).toBeInTheDocument();
+
+  // Expanding the fold shows the delegation call, keeps the card open, and never duplicates it.
+  await page.getByRole("button", { name: /^Worked/ }).click();
+  await expect.element(page.getByText("Launching researcher")).toBeInTheDocument();
+  await expect.element(researcher).toBeInTheDocument();
+  expect(page.getByRole("button", { name: "2 subagents" }).elements()).toHaveLength(1);
+
+  // Collapsing the card leaves the fold open: the two disclosures are independent.
+  await page.getByRole("button", { name: "2 subagents" }).click();
+  await expect.element(researcher).not.toBeInTheDocument();
+  await expect.element(page.getByText("Launching researcher")).toBeInTheDocument();
+
+  // The last member finishes: the summary and the stopped clock follow the store.
+  main.set({
+    ...main.getSnapshot(),
+    subagents: [{ ...first }, { ...second, status: "completed", endedAt: now }],
+  });
+  await expect.element(page.getByText("2 done")).toBeInTheDocument();
+  await page.getByRole("button", { name: "2 subagents" }).click();
+  const stopped = group.element().querySelector("[data-subagent-group-timer]")?.textContent;
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  expect(group.element().querySelector("[data-subagent-group-timer]")?.textContent).toBe(stopped);
+});
+
+test("one finished subagent reads the same in the group and in its result row, and both open its chat", async () => {
+  const endedAt = new Date();
+  endedAt.setHours(11, 50, 0, 0);
+  const finishedAt = endedAt.getTime();
+  const startedAt = finishedAt - 148_000;
+  const report = (id: string, title: string, status: ChatSubagentResultItem["status"]) => {
+    const item: ChatSubagentResultItem = {
+      kind: "subagent-result",
+      id,
+      subagentId: "d1",
+      origin: "provider_native",
+      agentKind: "claude",
+      title,
+      model: "claude-sonnet-4",
+      status,
+      endedAt: status === "completed" ? finishedAt : finishedAt - 1_000,
+      resultPreview:
+        status === "completed"
+          ? "**Done:** the parser fix"
+          : status === "failed"
+            ? "The build broke"
+            : null,
+    };
+    return item;
+  };
+  const descriptor: ChatSubagentDescriptor = {
+    ...subagent,
+    id: "d1",
+    toolCallId: "t1",
+    title: "Explore",
+    status: "completed",
+    startedAt,
+    endedAt: finishedAt,
+    resultPreview: "**Done:** the parser fix",
+    model: "claude-sonnet-4",
+  };
+  const items: ChatItem[] = [
+    prompt,
+    {
+      kind: "tool-call",
+      id: "tool:t1",
+      name: "Task",
+      arguments: '{"task":"Launching helpers"}',
+      status: "done",
+      output: null,
+      diff: null,
+    },
+    { kind: "assistant-message", id: "a1", text: "Done.", streaming: false },
+    report("r1", "Explore", "completed"),
+    report("r2", "Boom", "failed"),
+    report("r3", "Quiet", "canceled"),
+  ];
+  const opened: string[] = [];
+  await render(
+    <div className="h-screen w-full">
+      <Harness
+        main={new Store<ChatStoreSnapshot>(snapshot(items, [descriptor]))}
+        child={emptyChild()}
+        opened={(id) => opened.push(id)}
+      />
+    </div>,
+  );
+
+  await page.getByRole("button", { name: "1 subagent" }).click();
+  const groupRow = page.getByRole("button", { name: "Explore, Completed" });
+  await expect.element(groupRow).toBeInTheDocument();
+  // The row's own duration, the result's outcome and local completion time.
+  expect(groupRow.element().querySelector("[data-subagent-trace]")?.textContent).toBe("2m 28s");
+  const finished = page.getByRole("button", { name: "Explore, Finished" });
+  await expect.element(finished).toBeInTheDocument();
+  const localTime = new Intl.DateTimeFormat(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(endedAt);
+  expect(finished.element().querySelector("[data-subagent-trace]")?.textContent).toBe(
+    `Finished ${localTime}`,
+  );
+  // The same plain preview in both places, with no raw Markdown.
+  expect(page.getByText("Done: the parser fix").elements()).toHaveLength(2);
+  expect(document.body.textContent).not.toContain("**");
+
+  await finished.click();
+  await expect.element(page.getByRole("button", { name: "Back to main chat" })).toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await groupRow.click();
+  await expect.element(page.getByRole("button", { name: "Back to main chat" })).toBeInTheDocument();
+  expect(opened).toEqual(["d1", "d1"]);
+  await userEvent.keyboard("{Escape}");
+
+  // Failure and cancel each keep their own status in colour-independent words.
+  await expect.element(page.getByRole("button", { name: "Boom, Failed" })).toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Quiet, Canceled" })).toBeInTheDocument();
+  await expect.element(page.getByText("The build broke")).toBeInTheDocument();
 });

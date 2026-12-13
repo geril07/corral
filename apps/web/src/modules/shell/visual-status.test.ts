@@ -378,3 +378,28 @@ describe("the snoozed shelf", () => {
     expect(deferred?.canSnooze).toBe(true);
   });
 });
+
+test("a task's counter sums its sessions' active subagents and is absent at zero", () => {
+  const primary = session("primary", { activeSubagentCount: 2 });
+  const auxiliary = session("auxiliary", { activeSubagentCount: 1 });
+  const row = task("task-1", { primarySessionId: primary.id });
+  expect(buildTaskRows([PROJECT], [row], [primary, auxiliary], NOW)[0]?.activeSubagents).toBe(3);
+
+  const quiet = buildTaskRows(
+    [PROJECT],
+    [row],
+    [
+      { ...primary, activeSubagentCount: 0 },
+      { ...auxiliary, activeSubagentCount: undefined },
+    ],
+    NOW,
+  );
+  expect(quiet[0]?.activeSubagents).toBeUndefined();
+
+  // A session of another task never counts toward this row.
+  const elsewhere = session("elsewhere", { taskId: "task-2", activeSubagentCount: 4 });
+  expect(
+    buildTaskRows([PROJECT], [row], [{ ...primary, activeSubagentCount: 0 }, elsewhere], NOW)[0]
+      ?.activeSubagents,
+  ).toBeUndefined();
+});

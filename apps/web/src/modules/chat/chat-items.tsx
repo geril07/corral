@@ -39,6 +39,7 @@ import { formatTurnDuration } from "./chat-duration.ts";
 import { formatMessageTime, formatMessageTimeTooltip } from "./chat-timestamp.ts";
 import { AttachmentFileChip, AttachmentPreview, isImageAttachment } from "./chat-attachments.tsx";
 import { RequestOutcome } from "./chat-request.tsx";
+import { SubagentGroupCard, SubagentResultRow } from "./subagent-row.tsx";
 import {
   toolAction,
   toolTarget,
@@ -973,6 +974,8 @@ export interface TranscriptRowProps {
   onForkMessage?: ((item: ChatAssistantMessage) => Promise<void>) | undefined;
   /** Opens the rewind confirmation for this user message. */
   onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
+  /** Opens a subagent's child chat from its result row or launch group. */
+  onOpenSubagent?: ((id: string) => void) | undefined;
 }
 
 /**
@@ -988,9 +991,21 @@ export function TranscriptRow({
   onRetrySwitch,
   onForkMessage,
   onRewindMessage,
+  onOpenSubagent,
 }: TranscriptRowProps) {
   if (row.kind === "working") {
     return <WorkingItem startedAt={row.startedAt} waiting={waiting} />;
+  }
+  if (row.kind === "subagent-group") {
+    return (
+      <SubagentGroupCard
+        groupKey={row.key}
+        members={row.members}
+        expanded={expanded.has(row.key)}
+        onToggle={() => onToggleFold(row.key)}
+        {...(onOpenSubagent === undefined ? {} : { onOpen: onOpenSubagent })}
+      />
+    );
   }
   if (row.kind === "turn") {
     const open = expanded.has(row.key);
@@ -1019,6 +1034,7 @@ export function TranscriptRow({
                 onRetrySwitch={onRetrySwitch}
                 onForkMessage={onForkMessage}
                 onRewindMessage={onRewindMessage}
+                onOpenSubagent={onOpenSubagent}
               />
             </div>
           ) : null,
@@ -1075,7 +1091,12 @@ export function TranscriptRow({
     case "error":
       return <ErrorItem item={item} />;
     case "subagent-result":
-      return null;
+      return (
+        <SubagentResultRow
+          item={item}
+          {...(onOpenSubagent === undefined ? {} : { onOpen: onOpenSubagent })}
+        />
+      );
     case "provider-switch":
       return (
         <ProviderSwitchItem

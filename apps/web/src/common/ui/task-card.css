@@ -102,6 +102,18 @@
     white-space: nowrap;
   }
 
+  /* The count of agents still working for a task: vanishes at zero, so the row keeps its height. */
+  .visual-task-subagents {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 2px;
+    color: var(--icon-muted);
+    font-size: 11px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+  }
+
   .visual-task-card[data-selected="true"] .visual-task-title {
     color: var(--foreground);
   }

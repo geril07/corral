@@ -14,7 +14,7 @@ import { EditBlockContext } from "./chat-items.tsx";
 import { ChatTimeline } from "./chat-timeline.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 import type { ChatFiles } from "./local-links.tsx";
-import { ChatSubagentView, SubagentPill } from "./chat-subagents.tsx";
+import { ChatSubagentView } from "./chat-subagents.tsx";
 import { useQueuedEdit } from "./use-queued-edit.ts";
 
 export interface ChatViewProps extends ChatComposerProps {
@@ -228,7 +228,7 @@ function ChatSessionView({
         }
       : snapshot.state.turn === "working" ||
           snapshot.subagents.some(
-            (entry) => entry.status === "running" || (entry.pendingRequestCount ?? 0) > 0,
+            (entry) => entry.status === "running" || entry.status === "waiting",
           )
         ? { reason: "A turn or delegate is working." }
         : undefined;
@@ -258,9 +258,6 @@ function ChatSessionView({
         </EditBlockContext>
       }
     >
-      {snapshot.subagents.length > 0 && onOpenSubagent !== undefined && (
-        <SubagentPill subagents={snapshot.subagents} onOpen={onOpenSubagent} />
-      )}
       <ChatReadStatus
         store={store}
         snapshot={snapshot}

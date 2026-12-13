@@ -1,4 +1,9 @@
-import type { ChatItem, ChatToolCall } from "@corral/protocol/chat";
+import type {
+  ChatItem,
+  ChatSubagentDescriptor,
+  ChatSubagentResultItem,
+  ChatToolCall,
+} from "@corral/protocol/chat";
 import { expect, test } from "vite-plus/test";
 import {
   chatRows,
@@ -642,4 +647,144 @@ test("the last pending request is the one the view answers", () => {
   };
   expect(pendingRequest([answered])).toBeUndefined();
   expect(pendingRequest([answered, pending])?.id).toBe("q2");
+});
+
+const subagent = (
+  id: string,
+  overrides: Partial<ChatSubagentDescriptor> = {},
+): ChatSubagentDescriptor => ({
+  id,
+  parentSubagentId: null,
+  origin: "provider_native",
+  kind: "claude",
+  runId: null,
+  toolCallId: id,
+  title: id,
+  subtitle: null,
+  status: "running",
+  startedAt: null,
+  endedAt: null,
+  resultPreview: null,
+  createdAt: 1,
+  updatedAt: 1,
+  ...overrides,
+});
+
+const result = (
+  id: string,
+  subagentId: string,
+  overrides: Partial<ChatSubagentResultItem> = {},
+): ChatSubagentResultItem => ({
+  kind: "subagent-result",
+  id,
+  subagentId,
+  origin: "provider_native",
+  agentKind: "claude",
+  title: subagentId,
+  model: null,
+  status: "completed",
+  endedAt: 500,
+  resultPreview: "Done.",
+  ...overrides,
+});
+
+test("a turn's subagents are one card between its folded work and its answer", () => {
+  const items: ChatItem[] = [
+    user("u1"),
+    call("tool:t1", "done", { arguments: '{"task":"Explore"}' }),
+    call("tool:t2", "done", { arguments: '{"task":"Review"}' }),
+    message("a1", "Both launched."),
+  ];
+  const rows = chatRows({ items, ...settled, subagents: [subagent("t1"), subagent("t2")] });
+  expect(rows.map((row) => row.key)).toEqual(["u1", "turn:u1", "subagent-group:u1", "a1"]);
+  const fold = rows[1];
+  if (fold?.kind !== "turn") throw new Error("the turn did not fold");
+  // The card is the turn's sibling: expanding the fold never shows a second copy inside it.
+  expect(fold.rows.map((row) => row.key)).toEqual(["tool:t1", "tool:t2"]);
+  const group = rows[2];
+  if (group?.kind !== "subagent-group") throw new Error("the group is missing");
+  expect(group.members.map((member) => member.id)).toEqual(["t1", "t2"]);
+});
+
+test("a result row stays outside every fold and its parent's reaction folds after it", () => {
+  const items: ChatItem[] = [
+    user("u1"),
+    call("tool:t1", "done"),
+    message("a1", "Launched."),
+    result("r1", "t1"),
+    call("t2", "done", { arguments: '{"path":"src/a.ts"}' }),
+    message("a2", "Read the result."),
+  ];
+  const rows = chatRows({ items, ...settled, subagents: [subagent("t1")] });
+  expect(rows.map((row) => row.key)).toEqual([
+    "u1",
+    "turn:u1",
+    "subagent-group:u1",
+    "a1",
+    "r1",
+    "turn:r1",
+    "a2",
+  ]);
+  // The reaction's fold carries its own key, so either disclosure moves alone.
+  const reaction = rows[5];
+  if (reaction?.kind !== "turn") throw new Error("the reaction did not fold");
+  expect(reaction.rows.map((row) => row.key)).toEqual(["t2"]);
+  expect([...reaction.hidden]).toEqual(["t2"]);
+});
+
+test("a result row with no parent reaction stays a row of its own", () => {
+  const items: ChatItem[] = [user("u1"), call("tool:t1", "done"), result("r1", "t1")];
+  expect(
+    chatRows({ items, ...settled, subagents: [subagent("t1")] }).map((row) => row.key),
+  ).toEqual(["u1", "turn:u1", "subagent-group:u1", "r1"]);
+});
+
+test("a Corral-managed subagent is placed by when it started", () => {
+  const items: ChatItem[] = [
+    {
+      kind: "user-message",
+      id: "u1",
+      text: "Delegate",
+      turn: { startedAt: 100, endedAt: 900, outcome: "settled" },
+    },
+    call("tool:t1", "done"),
+    {
+      kind: "user-message",
+      id: "u2",
+      text: "Again",
+      turn: { startedAt: 1_000, endedAt: 2_000, outcome: "settled" },
+    },
+    call("tool:t2", "done"),
+  ];
+  const managed = subagent("managed", {
+    origin: "corral_managed",
+    toolCallId: null,
+    startedAt: 1_500,
+  });
+  const rows = chatRows({ items, ...settled, subagents: [managed] });
+  const groups = rows.filter((row) => row.kind === "subagent-group");
+  expect(groups).toHaveLength(1);
+  expect(groups[0]?.key).toBe("subagent-group:u2");
+});
+
+test("a nested subagent belongs to its parent's chat, not to the parent turn's card", () => {
+  const items: ChatItem[] = [user("u1"), call("tool:t1", "done")];
+  const rows = chatRows({
+    items,
+    ...settled,
+    subagents: [subagent("t1"), subagent("nested", { parentSubagentId: "t1" })],
+  });
+  const group = rows.find((row) => row.kind === "subagent-group");
+  if (group?.kind !== "subagent-group") throw new Error("the group is missing");
+  expect(group.members.map((member) => member.id)).toEqual(["t1"]);
+});
+
+test("a subagent whose turn is not in the page is not drawn as a card", () => {
+  const items: ChatItem[] = [user("u1"), readCall("t1")];
+  const rows = chatRows({
+    items,
+    ...settled,
+    subagents: [subagent("gone", { toolCallId: "elsewhere" })],
+  });
+  expect(rows.some((row) => row.kind === "subagent-group")).toBe(false);
 });

@@ -13,11 +13,6 @@ import {
   ComposerToolbar,
   ContentLane,
   Icon,
-  Popover,
-  PopoverButton,
-  PopoverContent,
-  PopoverTitle,
-  StatusGlyph,
   Textarea,
 } from "../../common/ui/index.ts";
 import { useRequestDock } from "./chat-request.tsx";
@@ -25,92 +20,7 @@ import { pendingRequest } from "./chat-rows.ts";
 import { ChatTimeline } from "./chat-timeline.tsx";
 import { chatTranscriptStore } from "./chat-transcript.ts";
 import { LocalLinks, type ChatFiles } from "./local-links.tsx";
-import { subagentTitle } from "./subagent-card.tsx";
-
-const STATUS_LABEL: Readonly<Record<ChatSubagentDescriptor["status"], string>> = {
-  running: "Running",
-  waiting: "Waiting",
-  completed: "Completed",
-  failed: "Failed",
-  canceled: "Canceled",
-};
-
-const STATUS_STATE = {
-  running: "working",
-  waiting: "blocked",
-  completed: "done",
-  failed: "error",
-  canceled: "idle",
-} as const;
-
-function runningCount(subagents: readonly ChatSubagentDescriptor[]): number {
-  return subagents.filter((entry) => entry.status === "running").length;
-}
-
-function pendingRequestTotal(subagents: readonly ChatSubagentDescriptor[]): number {
-  return subagents.reduce((sum, entry) => sum + (entry.pendingRequestCount ?? 0), 0);
-}
-
-/** The compact count above the composer; its popover is the whole child list. */
-export function SubagentPill({
-  subagents,
-  onOpen,
-}: {
-  subagents: readonly ChatSubagentDescriptor[];
-  onOpen: (id: string) => void;
-}) {
-  const running = runningCount(subagents);
-  const waiting = pendingRequestTotal(subagents);
-  return (
-    <div className="w-fit self-start">
-      <Popover>
-        <PopoverButton aria-label={waiting > 0 ? `Subagents, ${waiting} waiting` : "Subagents"}>
-          <Icon name="agent" />
-          <Badge variant="secondary" size="compact">
-            Subagents: {subagents.length}
-            {running > 0 ? ` · ${running} running` : ""}
-          </Badge>
-          {waiting > 0 && (
-            <Badge variant="destructive" size="compact">
-              <StatusGlyph state="blocked" size="row" />
-              {waiting} waiting
-            </Badge>
-          )}
-        </PopoverButton>
-        <PopoverContent align="start">
-          <PopoverTitle>Subagents</PopoverTitle>
-          <div className="flex flex-col gap-1 pt-2">
-            {subagents.map((subagent) => {
-              const needsInput = (subagent.pendingRequestCount ?? 0) > 0;
-              return (
-                <Button
-                  key={subagent.id}
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  layout="navigation"
-                  aria-label={`${subagentTitle(subagent)}, ${needsInput ? "Blocked" : STATUS_LABEL[subagent.status]}`}
-                  onClick={() => onOpen(subagent.id)}
-                >
-                  <StatusGlyph
-                    state={needsInput ? "blocked" : STATUS_STATE[subagent.status]}
-                    size="row"
-                  />
-                  <span className="min-w-0 flex-1 truncate text-left">
-                    {subagentTitle(subagent)}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {needsInput ? "Waiting" : STATUS_LABEL[subagent.status]}
-                  </span>
-                </Button>
-              );
-            })}
-          </div>
-        </PopoverContent>
-      </Popover>
-    </div>
-  );
-}
+import { subagentTitle } from "./subagent-row.tsx";
 
 /**
  * One child conversation in the main chat pane: the same renderer as the session transcript, with

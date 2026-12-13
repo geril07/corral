@@ -21,7 +21,6 @@ import {
 } from "react";
 import { chatRows, terminalAssistantIds, type ChatRow } from "./chat-rows.ts";
 import { TranscriptRow } from "./chat-items.tsx";
-import { SubagentCard } from "./subagent-card.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 
 export interface ChatTimelineProps {
@@ -59,7 +58,7 @@ export interface ChatTimelineProps {
   onLoadOlder?: (() => Promise<void> | void) | undefined;
   /** Retries a failed provider switch inline from its divider. */
   onRetrySwitch?: (() => Promise<void>) | undefined;
-  /** The main session's child conversations, drawn as cards beside their spawning call. */
+  /** The main session's child conversations, one launch card per delegating turn. */
   subagents?: readonly ChatSubagentDescriptor[] | undefined;
   onOpenSubagent?: ((id: string) => void) | undefined;
   /** A search or delivery jump. A new nonce can revisit the same item. */
@@ -101,25 +100,6 @@ export interface ChatTimelineScroll {
   scrollToEnd: () => HTMLElement | null;
 }
 
-/** A tool row's item id is the driver's form; a descriptor names the provider's own tool id. */
-function isCallRow(row: TimelineRow, toolCallId: string): boolean {
-  if (row.kind === "tool") {
-    return (
-      row.call.id === toolCallId ||
-      row.call.id === `tool:${toolCallId}` ||
-      row.call.id.endsWith(`:${toolCallId}`)
-    );
-  }
-  if (row.kind === "item" && row.item.kind === "tool-call") {
-    return (
-      row.item.id === toolCallId ||
-      row.item.id === `tool:${toolCallId}` ||
-      row.item.id.endsWith(`:${toolCallId}`)
-    );
-  }
-  return false;
-}
-
 function atEnd(node: HTMLElement): boolean {
   return node.scrollTop + node.clientHeight >= node.scrollHeight - 2;
 }
@@ -138,6 +118,7 @@ function rowHasItem(row: TimelineRow, itemId: string): boolean {
     case "turn":
       return row.rows.some((inner) => rowHasItem(inner, itemId));
     case "working":
+    case "subagent-group":
       return false;
   }
   return false;
@@ -178,32 +159,16 @@ export function ChatTimeline({
   footer,
 }: ChatTimelineProps) {
   const rows = useMemo((): TimelineRow[] => {
-    const base: TimelineRow[] = [
-      ...chatRows({ items, turn, turnStartedAt, turnEndedAt }),
+    const merged: TimelineRow[] = [
+      ...chatRows({ items, turn, turnStartedAt, turnEndedAt, subagents }),
       ...(localRows ?? []).map((row): TimelineRow => ({ kind: "local", ...row })),
     ];
-    const merged = [...base];
-    if (subagents.length > 0 && onOpenSubagent !== undefined) {
-      for (const subagent of subagents) {
-        const row: TimelineRow = {
-          kind: "local",
-          key: `subagent:${subagent.id}`,
-          content: <SubagentCard subagent={subagent} onOpen={onOpenSubagent} />,
-        };
-        const anchor =
-          subagent.toolCallId === null
-            ? -1
-            : merged.findIndex((entry) => isCallRow(entry, subagent.toolCallId!));
-        if (anchor === -1) merged.push(row);
-        else merged.splice(anchor + 1, 0, row);
-      }
-    }
     // The footer is the feed's end, after every row and card: the present and the queued turns.
     if (footer !== undefined && footer !== null) {
       merged.push({ kind: "local", key: "timeline-footer", content: footer });
     }
     return merged;
-  }, [items, localRows, turn, turnStartedAt, turnEndedAt, subagents, onOpenSubagent, footer]);
+  }, [items, localRows, turn, turnStartedAt, turnEndedAt, subagents, footer]);
   // The actions row belongs to each turn's answer; the projection's rows put it under the last
   // assistant message the same way (`hiddenKeys`).
   const actionsFor = useMemo(() => terminalAssistantIds(items), [items]);
@@ -556,6 +521,7 @@ export function ChatTimeline({
               onRetrySwitch={onRetrySwitch}
               onForkMessage={onForkMessage}
               onRewindMessage={onRewindMessage}
+              onOpenSubagent={onOpenSubagent}
             />
           )}
         </div>
@@ -567,9 +533,9 @@ export function ChatTimeline({
       waiting,
       actionsFor,
       onRetrySwitch,
-
       onForkMessage,
       onRewindMessage,
+      onOpenSubagent,
     ],
   );
 

@@ -400,6 +400,41 @@ test("a host with no task store keeps the status instead of offering a settle ac
   await unmount();
 });
 
+test("a task row shows its active subagents and keeps no slot when there are none", async () => {
+  const working: VisualTaskRow = { ...FIRST, activeSubagents: 2 };
+  const busy = await render(
+    <VisualShellView
+      rows={[working]}
+      selectedId={working.id}
+      projectsLoaded
+      tasksLoaded
+      failure={undefined}
+      shortcut={SHORTCUT}
+      onSelectTask={() => undefined}
+    />,
+  );
+  const badge = busy.container.querySelector(".visual-task-subagents");
+  expect(badge?.getAttribute("role")).toBe("img");
+  expect(badge?.getAttribute("aria-label")).toBe("2 active subagents");
+  expect(badge?.textContent).toBe("2");
+  await busy.unmount();
+
+  const idle: VisualTaskRow = { ...FIRST, activeSubagents: undefined };
+  const quiet = await render(
+    <VisualShellView
+      rows={[idle]}
+      selectedId={idle.id}
+      projectsLoaded
+      tasksLoaded
+      failure={undefined}
+      shortcut={SHORTCUT}
+      onSelectTask={() => undefined}
+    />,
+  );
+  expect(quiet.container.querySelector(".visual-task-subagents")).toBeNull();
+  await quiet.unmount();
+});
+
 test("the metadata tooltip opens on hover after the 300 ms cold delay without taking focus", async () => {
   const { container, unmount } = await render(<Harness />);
   const hit = container.querySelector<HTMLElement>('[data-task-id="fixture-blocked"]');

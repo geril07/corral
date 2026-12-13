@@ -75,6 +75,8 @@ export interface VisualTaskRow {
   canSnooze?: boolean | undefined;
   /** A snooze ended after the user last looked: the row says `Woke` until it is dismissed or visited. */
   woke?: boolean | undefined;
+  /** Subagents still working in this task's sessions; absent at zero, so no slot is reserved. */
+  activeSubagents?: number | undefined;
   status?: VisualCardStatus | undefined;
   /** When the row last moved: its primary status report, else the task's creation. */
   activityAt?: number | undefined;
@@ -360,6 +362,14 @@ function metadataFacts(row: VisualTaskRow): TooltipMetadataFact[] {
             truncate: true,
           },
         ]),
+    ...(row.activeSubagents === undefined
+      ? []
+      : [
+          {
+            icon: "agent" as const,
+            value: subagentCountLabel(row.activeSubagents),
+          },
+        ]),
     ...(row.snoozed === true && row.snoozeAt !== undefined
       ? [{ icon: "clock" as const, value: `Wakes at ${row.snoozeAt}` }]
       : []),
@@ -367,6 +377,10 @@ function metadataFacts(row: VisualTaskRow): TooltipMetadataFact[] {
       ? []
       : [{ icon: "status-error" as const, value: error, tone: "error" as const }]),
   ];
+}
+
+function subagentCountLabel(count: number): string {
+  return `${count} active ${count === 1 ? "subagent" : "subagents"}`;
 }
 
 function TaskMetadataTooltip({
@@ -556,6 +570,16 @@ export function VisualTaskCard({
           {row.projectInitial}
         </span>
         <span className="visual-task-project">{row.project}</span>
+        {row.activeSubagents !== undefined && (
+          <span
+            role="img"
+            aria-label={subagentCountLabel(row.activeSubagents)}
+            className="visual-task-subagents"
+          >
+            <Icon name="agent" size="row" />
+            {row.activeSubagents}
+          </span>
+        )}
       </span>
       <span className="visual-task-title">{row.title}</span>
     </button>

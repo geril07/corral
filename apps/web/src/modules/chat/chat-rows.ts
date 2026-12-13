@@ -1,4 +1,10 @@
-import type { ChatItem, ChatToolCall, ChatTurnState } from "@corral/protocol/chat";
+import type {
+  ChatItem,
+  ChatSubagentDescriptor,
+  ChatToolCall,
+  ChatTurnState,
+  ChatUserMessage,
+} from "@corral/protocol/chat";
 
 /**
  * One timeline row. A turn folds into one line: the action it is running while live, `Worked`
@@ -6,6 +12,9 @@ import type { ChatItem, ChatToolCall, ChatTurnState } from "@corral/protocol/cha
  * block keeps its own row, even identical calls in a row — so the first disclosure shows what
  * happened and the second a chosen call's result. The projection is T3's
  * (`MessagesTimeline.logic.ts`) without its verb groups.
+ *
+ * A subagent result breaks the feed into stretches of its own: it is a row no fold may hide, and
+ * the parent's reaction after it folds like a turn even though no prompt starts it.
  */
 export type ChatRow =
   | { kind: "item"; key: string; item: ChatItem }
@@ -44,7 +53,16 @@ export type ChatRow =
       endedAt: number | null;
     }
   /** The live tail while the turn runs; it becomes the turn's fold when the turn ends. */
-  | { kind: "working"; key: string; startedAt: number | null };
+  | { kind: "working"; key: string; startedAt: number | null }
+  /**
+   * Every subagent one turn delegated, shown as one card between the turn's fold and its answer.
+   * The card is not part of the fold: its key is its own, so either disclosure moves alone.
+   */
+  | {
+      kind: "subagent-group";
+      key: string;
+      members: readonly ChatSubagentDescriptor[];
+    };
 
 export interface ChatRowInput {
   readonly items: readonly ChatItem[];
@@ -54,7 +72,19 @@ export interface ChatRowInput {
   readonly turnStartedAt?: number | null;
   /** When it left `working`; `null` while it runs and before the first turn. */
   readonly turnEndedAt?: number | null;
+  /** The session's child agents, placed in the turn whose call started them. */
+  readonly subagents?: readonly ChatSubagentDescriptor[];
 }
+
+/** One stretch of the feed: a prompt and its work, a result row, or a headless continuation. */
+interface ChatSegment {
+  readonly prompt?: ChatUserMessage;
+  readonly work: readonly ChatItem[];
+  /** The result row this segment reacts to; its fold keeps a key of its own. */
+  readonly afterResult?: string;
+}
+
+const GROUP_PREFIX = "subagent-group:";
 
 /** What one row of the transcript is. */
 export function chatRows({
@@ -62,31 +92,21 @@ export function chatRows({
   turn,
   turnStartedAt = null,
   turnEndedAt = null,
+  subagents = [],
 }: ChatRowInput): ChatRow[] {
   const rows: ChatRow[] = [];
   const terminals = terminalAssistantIds(items);
-  let index = 0;
+  const segments = splitSegments(items);
+  const groups = subagentGroups(segments, subagents, { turn, turnStartedAt, turnEndedAt });
   let liveTurn = false;
-  while (index < items.length) {
-    const item = items[index];
-    if (item === undefined) {
-      index += 1;
-      continue;
-    }
-    const end = nextTurnStart(items, index + 1);
-    const prompt = item.kind === "user-message" && !item.steer ? item : undefined;
-    const work = items.slice(prompt ? index + 1 : index, end);
+  for (const [index, segment] of segments.entries()) {
+    const { prompt, work } = segment;
+    if (prompt !== undefined) rows.push({ kind: "item", key: prompt.id, item: prompt });
     // A page can begin mid-turn. Keep decisions folded even before the prompt loads.
     const hasDecision = work.some(
       (entry) => entry.kind === "user-request" && entry.status !== "pending",
     );
-    if (!prompt && !hasDecision) {
-      rows.push(...projectRows(work));
-      index = end;
-      continue;
-    }
-    if (prompt) rows.push({ kind: "item", key: prompt.id, item: prompt });
-    const lastSegment = end === items.length;
+    const lastSegment = index === segments.length - 1;
     const timing = prompt?.turn;
     // State can advance before the next prompt arrives. Never restart a completed turn
     // or combine timestamps from different working intervals.
@@ -97,7 +117,15 @@ export function chatRows({
       lastSegment && turn !== "idle" && sameStart && !(turn === "working" && finished);
     const state = timing?.outcome ?? (current ? turn : "settled");
     const live = state === "working";
-    if (live || hasDecision || folds(work, state)) {
+    const members = groups.get(index) ?? [];
+    const anchor = prompt?.id ?? segment.afterResult ?? work[0]?.id ?? "segment";
+    // A turn's work folds; so does a parent's continuation after a result, which has no prompt.
+    const foldable = prompt !== undefined || hasDecision || segment.afterResult !== undefined;
+    const group: ChatRow[] =
+      members.length === 0
+        ? []
+        : [{ kind: "subagent-group", key: `${GROUP_PREFIX}${anchor}`, members }];
+    if (foldable && (live || hasDecision || folds(work, state))) {
       const turnRows = projectRows(work);
       // The turn's answer is not part of its work: it stays a row of its own after the fold, so
       // the fold's header does not pin over it and closing the fold does not take it away. Only a
@@ -107,7 +135,7 @@ export function chatRows({
       const foldedRows = answer === undefined ? turnRows : turnRows.slice(0, -1);
       rows.push({
         kind: "turn",
-        key: `turn:${item.id}`,
+        key: `turn:${anchor}`,
         rows: foldedRows,
         hidden: hiddenKeys(foldedRows, terminals),
         live,
@@ -117,12 +145,18 @@ export function chatRows({
         endedAt:
           timing?.endedAt ?? (current && !live && turnStartedAt !== null ? turnEndedAt : null),
       });
+      rows.push(...group);
       if (answer !== undefined) rows.push(answer);
       liveTurn ||= live;
     } else {
-      rows.push(...projectRows(work));
+      const projected = projectRows(work);
+      const last = projected.at(-1);
+      if (group.length > 0 && last !== undefined && terminals.has(last.key)) {
+        rows.push(...projected.slice(0, -1), ...group, last);
+      } else {
+        rows.push(...projected, ...group);
+      }
     }
-    index = end;
   }
   // A working session with no prompt yet has no segment to fold; the row still says it is live.
   if (turn === "working" && !liveTurn) {
@@ -131,16 +165,129 @@ export function chatRows({
   return rows;
 }
 
-function nextTurnStart(items: readonly ChatItem[], from: number): number {
-  for (let index = from; index < items.length; index += 1) {
-    const item = items[index];
-    if (item && isBoundary(item)) return index;
+/**
+ * The feed cut at every boundary that starts a new stretch of work. A `subagent-result` is one:
+ * its row has to stay outside any fold, and the parent's reaction to it arrives without a prompt,
+ * so the items after it are a continuation that still folds like a turn.
+ */
+function splitSegments(items: readonly ChatItem[]): ChatSegment[] {
+  const segments: ChatSegment[] = [];
+  let current: { prompt?: ChatUserMessage; work: ChatItem[]; afterResult?: string } | undefined;
+  let reaction: string | undefined;
+  const flush = () => {
+    if (current === undefined) return;
+    if (current.prompt !== undefined || current.work.length > 0) segments.push(current);
+    current = undefined;
+  };
+  const open = (): { work: ChatItem[]; afterResult?: string } => {
+    const segment = { work: [], ...(reaction === undefined ? {} : { afterResult: reaction }) };
+    reaction = undefined;
+    return segment;
+  };
+  for (const item of items) {
+    if (item.kind === "user-message" && !item.steer) {
+      flush();
+      // A prompt starts its own turn; a result before it is not this turn's continuation.
+      reaction = undefined;
+      current = { prompt: item, work: [] };
+      continue;
+    }
+    if (isBoundary(item)) {
+      flush();
+      segments.push({ work: [item] });
+      reaction = item.kind === "subagent-result" ? item.id : undefined;
+      continue;
+    }
+    current ??= open();
+    current.work.push(item);
   }
-  return items.length;
+  flush();
+  return segments;
 }
 
+/**
+ * Which subagents belong to which segment. The spawning call is the anchor; a descriptor that
+ * names no call (a Corral-managed run) is placed by when it started. A subagent whose turn is not
+ * in the loaded page is not drawn as a card: its result row already carries it.
+ */
+function subagentGroups(
+  segments: readonly ChatSegment[],
+  subagents: readonly ChatSubagentDescriptor[],
+  input: { turn: ChatTurnState; turnStartedAt: number | null; turnEndedAt: number | null },
+): ReadonlyMap<number, readonly ChatSubagentDescriptor[]> {
+  const groups = new Map<number, ChatSubagentDescriptor[]>();
+  const calls = new Map<string, number>();
+  for (const [index, segment] of segments.entries()) {
+    for (const item of segment.work) {
+      if (item.kind === "tool-call") calls.set(item.id, index);
+    }
+  }
+  const add = (index: number, subagent: ChatSubagentDescriptor) => {
+    const group = groups.get(index);
+    if (group === undefined) groups.set(index, [subagent]);
+    else group.push(subagent);
+  };
+  const windows = segments.map((segment, index) =>
+    segmentWindow(segment, index, segments.length, input),
+  );
+  for (const subagent of subagents) {
+    // A nested agent belongs to its parent's chat, not to the parent turn's card.
+    if (subagent.parentSubagentId !== null) continue;
+    const call = subagent.toolCallId;
+    if (call !== null) {
+      const index = [...calls.entries()].find(([id]) => callMatches(id, call))?.[1];
+      if (index !== undefined) {
+        add(index, subagent);
+        continue;
+      }
+    }
+    if (subagent.startedAt === null || subagent.startedAt === undefined) continue;
+    const startedAt = subagent.startedAt;
+    const index = windows.findIndex((window) => inWindow(window, startedAt));
+    if (index >= 0) add(index, subagent);
+  }
+  return groups;
+}
+
+function callMatches(callId: string, toolCallId: string): boolean {
+  return (
+    callId === toolCallId || callId === `tool:${toolCallId}` || callId.endsWith(`:${toolCallId}`)
+  );
+}
+
+/** The interval a segment's work ran in, as far as the record goes: `null` is unknown. */
+function segmentWindow(
+  segment: ChatSegment,
+  index: number,
+  count: number,
+  input: { turn: ChatTurnState; turnStartedAt: number | null; turnEndedAt: number | null },
+): { start: number | null; end: number | null } {
+  // Only a prompt records a turn interval; a continuation has none, and its agents are placed by
+  // the call that spawned them instead.
+  const timing = segment.prompt?.turn;
+  const last = index === count - 1;
+  const start = timing?.startedAt ?? (last ? input.turnStartedAt : null);
+  const end =
+    timing?.endedAt ?? (last ? (input.turn === "working" ? null : input.turnEndedAt) : null);
+  return { start, end };
+}
+
+function inWindow(window: { start: number | null; end: number | null }, at: number): boolean {
+  if (window.start === null) return false;
+  if (at < window.start) return false;
+  return window.end === null || at <= window.end;
+}
+
+/**
+ * A row that ends the stretch before it: a new prompt starts a turn, a provider switch starts a
+ * handoff, and a result row has to stand outside every fold.
+ */
 function isBoundary(item: ChatItem): boolean {
-  return item.kind === "provider-switch" || (item.kind === "user-message" && !item.steer);
+  return (
+    item.kind === "provider-switch" ||
+    item.kind === "subagent-result" ||
+    (item.kind === "user-message" && !item.steer)
+  );
 }
 
 function folds(segment: readonly ChatItem[], turn: ChatTurnState): boolean {

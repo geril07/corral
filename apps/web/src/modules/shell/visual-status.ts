@@ -148,6 +148,7 @@ function rowOf(
   const agent = visualAgent(primary);
   const activity = primaryStatus?.updatedAt ?? task.createdAt;
   const own = sessions.filter((session) => session.taskId === task.id);
+  const activeSubagents = own.reduce((sum, session) => sum + (session.activeSubagentCount ?? 0), 0);
   const snoozed = isTaskSnoozed(task, own, now);
   const woke = isSnoozeWokeUnseen(task, own, now);
   return {
@@ -176,6 +177,7 @@ function rowOf(
         : {}),
       canSnooze: canSnoozeTask(own),
       ...(woke ? { woke: true } : {}),
+      ...(activeSubagents > 0 ? { activeSubagents } : {}),
       status: cardStatus(task, primaryStatus, now),
       activityAt: activity,
       activityAge: formatCompactAge(now, activity),

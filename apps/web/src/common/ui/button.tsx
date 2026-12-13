@@ -38,6 +38,8 @@ const buttonVariants = cva(
         // A transcript activity row keeps its icon in a 24 px slot and takes 4 px of air above and
         // below, so consecutive rows read as a list rather than a stack of bands.
         activity: "min-h-6 gap-1.5 px-0.5 py-1 text-sm leading-relaxed",
+        // A two-line subagent row: a 24 px provider mark, the title and what it is doing.
+        subagent: "min-h-9 gap-2.5 px-2 py-1.5",
         icon: "size-8",
         "icon-micro": "size-5 rounded-sm p-0 [&_svg:not([class*='size-'])]:size-3",
         "icon-xs": "size-6 [&_svg:not([class*='size-'])]:size-3",

@@ -34,7 +34,7 @@ export { FormField } from "./form-field.tsx";
 export { Hint } from "./hint.tsx";
 export { SegmentedControl, SegmentedOption } from "./segmented-control.tsx";
 export { SelectionAction } from "./selection-action.tsx";
-export { TooltipProvider } from "./tooltip.tsx";
+export { CompactTooltip, TooltipProvider } from "./tooltip.tsx";
 export { DisclosureIcon, Icon, type IconName, type IconSize } from "./icon.tsx";
 export { IconButton } from "./icon-button.tsx";
 export { Input } from "./input.tsx";
