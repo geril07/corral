@@ -56,6 +56,7 @@ export interface TaskSessionSurfaceProps {
   reasoningAnchor?: Ref<HTMLButtonElement> | undefined;
   onChangeModel: () => void;
   onChangeReasoning: () => void;
+  onChooseLevel: (level: string) => void;
   /** A search hit to reveal in this session, when the hit names this one. */
   reveal?:
     | {
@@ -162,6 +163,7 @@ export function TaskSessionSurface({
   reasoningAnchor,
   onChangeModel,
   onChangeReasoning,
+  onChooseLevel,
   reveal,
   onForkMessage,
   onRewindMessage,
@@ -207,6 +209,7 @@ export function TaskSessionSurface({
         onRespond={chat.respond}
         onChangeModel={onChangeModel}
         onChangeReasoning={onChangeReasoning}
+        onChooseLevel={onChooseLevel}
         stagedSwitch={stagedSwitch}
         stagedProfiles={stagedProfiles}
         stagedAcpAgents={stagedAcpAgents}

@@ -209,7 +209,8 @@ test("both chat picker chords apply on a running chat, and the picker closes whe
   // The reasoning chord opens it too; an exact option commits and closes.
   await prefixShifted("m");
   await expect.element(reasoningDialog()).toBeVisible();
-  await reasoningDialog().getByRole("button", { name: "high" }).click();
+  // The level list is the highlighted row's portaled submenu, not part of the card.
+  await page.getByRole("button", { name: "high", exact: true }).click();
   await expect.element(reasoningDialog()).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Reasoning high" })).toBeVisible();
 

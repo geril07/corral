@@ -15,13 +15,27 @@ import {
   ComboboxItem,
   ComboboxList,
   ComposerSurface,
+  DropdownMenu,
+  DropdownMenuButton,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   Hint,
   Icon,
   IconButton,
   Input,
   ModelPickerButton,
   Textarea,
+  type ModelPickerHandle,
 } from "../../common/ui/index.ts";
+import type { ModelContext } from "@corral/protocol/models";
+import {
+  variantChoiceKey,
+  variantChoiceLabel,
+  variantChoiceOf,
+  variantPickerKeys,
+} from "../../common/chat-variants.ts";
+import { useModelMenu } from "../settings/index.ts";
 import { ComposerAttachmentChip } from "../chat/index.ts";
 import { ProjectChoiceDialog } from "../projects/index.ts";
 import {
@@ -31,11 +45,14 @@ import {
   ChatSupportNotice,
   chatSupportFor,
   defaultLaunch,
+  launchCatalogRow,
   launchChoice,
   launchModelLabel,
   launchName,
   launchProblem,
+  launchScope,
   type LaunchSelection,
+  type LaunchThinking,
 } from "../sessions/index.ts";
 import { NEW_WORKTREE } from "./new-task-defaults.ts";
 import { BranchControl } from "./project-base-refs.tsx";
@@ -104,7 +121,7 @@ export function TaskComposer(props: TaskComposerProps) {
   const [uploading, setUploading] = useState(0);
   const [uploadFailure, setUploadFailure] = useState<string>();
   const agentAnchor = useRef<HTMLButtonElement>(null);
-  const [pickingReasoning, setPickingReasoning] = useState(false);
+  const agentPicker = useRef<ModelPickerHandle>(null);
   const guard = useEnterGuard();
   const {
     project,
@@ -357,12 +374,11 @@ export function TaskComposer(props: TaskComposerProps) {
                 <ModelPickerButton
                   ref={agentAnchor}
                   kind={agent.kind}
-                  label={[launchName(agent), launchModelLabel(agent)].filter(Boolean).join(" · ")}
-                  aria-label={`Agent ${[launchName(agent), launchModelLabel(agent)].filter(Boolean).join(" · ")}`}
-                  onClick={() => {
-                    setPickingReasoning(false);
-                    onPickerChange("agent")(true);
-                  }}
+                  label={launchModelLabel(agent) ?? launchName(agent)}
+                  aria-label={`Agent ${[launchName(agent), launchModelLabel(agent)]
+                    .filter(Boolean)
+                    .join(" · ")}`}
+                  onClick={() => onPickerChange("agent")(true)}
                 />
               ) : (
                 <Hint content="Every agent is disabled in the config file, so this task starts no agent.">
@@ -377,25 +393,15 @@ export function TaskComposer(props: TaskComposerProps) {
                   </Button>
                 </Hint>
               )}
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label={
-                  agent?.thinking
-                    ? `${agent.kind === "opencode" ? "Variant" : "Reasoning"} ${launchThinkingLabel(agent)}`
-                    : agent?.kind === "opencode"
-                      ? "Variant"
-                      : "Reasoning"
-                }
-                onClick={() => {
-                  setPickingReasoning(true);
-                  onPickerChange("agent")(true);
-                }}
-              >
-                {launchThinkingLabel(agent) ??
-                  (agent?.kind === "opencode" ? "Variant" : "Reasoning")}
-              </Button>
+              {agent !== undefined && (
+                <TaskLevelMenu
+                  agent={agent}
+                  context={draft.projectId === null ? {} : { projectId: draft.projectId }}
+                  onChoose={(thinking) =>
+                    onDraftChange({ ...draft, agent: { ...agent, thinking } })
+                  }
+                />
+              )}
             </div>
             <div className="flex flex-none items-center ml-auto">
               <Button
@@ -570,15 +576,16 @@ export function TaskComposer(props: TaskComposerProps) {
           acpAgents={config.acpAgents}
           selection={agent}
           thinkingEnabled
-          focus={pickingReasoning ? "thinking" : "search"}
           excludedKinds={agentAvailability
             .filter((availability) => !availability.chatDriver)
             .map((availability) => availability.kind)}
           defaultSelection={defaultLaunch(settings, profiles, config.agents)}
           onChange={(next) => onDraftChange({ ...draft, agent: next })}
+          ref={agentPicker}
           onCommit={(target) => {
+            // The picker owns its exit animation; it calls onClose once the card is gone.
             if (launchProblem(target, profiles, config.agents, config.acpAgents) === undefined)
-              onPickerChange("agent")(false);
+              agentPicker.current?.close();
           }}
           onClose={() => onPickerChange("agent")(false)}
           error={agentProblem}
@@ -599,6 +606,65 @@ export function TaskComposer(props: TaskComposerProps) {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * The draft's level menu: the chosen model's own variants or reasoning levels, applied to the
+ * draft. It shares the composer's dropdown shape with a running chat, but reads the launch
+ * catalog, which is the only place those levels exist before a session starts.
+ */
+function TaskLevelMenu({
+  agent,
+  context,
+  onChoose,
+}: {
+  agent: LaunchSelection;
+  context: ModelContext;
+  onChoose: (thinking: LaunchThinking) => void;
+}) {
+  const menu = useModelMenu({ scope: launchScope(agent), context });
+  // OpenCode keeps the model in `expectedModel` rather than the launch flag, so the catalog row
+  // is found by that ref; `launchCatalogRow` only matches the flag string.
+  const expected = agent.expectedModel;
+  const row =
+    expected === undefined
+      ? launchCatalogRow(agent, menu.all)
+      : menu.all.find((model) => model.provider === expected.provider && model.id === expected.id);
+  const variants = agent.kind === "opencode";
+  const options = variants ? variantPickerKeys(row?.variants) : (row?.reasoningLevels ?? []);
+  const model = row === undefined ? agent.expectedModel : { provider: row.provider, id: row.id };
+  const value = variants
+    ? agent.thinking?.variant === undefined
+      ? undefined
+      : variantChoiceKey(agent.thinking.variant)
+    : agent.thinking?.level;
+  const label = launchThinkingLabel(agent) ?? "Default";
+  return (
+    <DropdownMenu>
+      <DropdownMenuButton
+        aria-label={`${variants ? "Variant" : "Reasoning"} ${label}`}
+        disabled={options.length === 0 || model === undefined}
+      >
+        <span className="min-w-0 truncate">{label}</span>
+        <Icon name="collapse" size="chrome" />
+      </DropdownMenuButton>
+      <DropdownMenuContent side="top" align="start" sideOffset={6}>
+        <DropdownMenuRadioGroup
+          value={value ?? ""}
+          onValueChange={(next) => {
+            if (model === undefined) return;
+            onChoose(variants ? { model, variant: variantChoiceOf(next) } : { model, level: next });
+          }}
+        >
+          {options.map((option) => (
+            <DropdownMenuRadioItem key={option} value={option} closeOnClick>
+              {variants ? variantChoiceLabel(option) : option}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

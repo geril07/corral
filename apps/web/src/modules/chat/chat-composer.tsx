@@ -20,6 +20,11 @@ import {
   Button,
   ComposerSurface,
   ComposerToolbar,
+  DropdownMenu,
+  DropdownMenuButton,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   Icon,
   IconButton,
   Input,
@@ -28,7 +33,11 @@ import {
 } from "../../common/ui/index.ts";
 import { draftLeftAfterSend } from "./chat-draft.ts";
 import { ComposerAttachmentChip, type ChatAttachmentApi } from "./chat-attachments.tsx";
-import { variantChoiceKey, variantChoiceLabel } from "../../common/chat-variants.ts";
+import {
+  variantChoiceKey,
+  variantChoiceLabel,
+  variantPickerKeys,
+} from "../../common/chat-variants.ts";
 import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
 import { stagedSwitchOf } from "./chat-choice-dialog.tsx";
 import { ChatContextMeter } from "./chat-context.tsx";
@@ -81,8 +90,10 @@ export interface ChatComposerProps {
   onAbort: () => Promise<void>;
   /** Opens the model chooser; the workspace owns the dialog so the palette can open it too. */
   onChangeModel: () => void;
-  /** Opens the reasoning-level chooser, likewise. */
+  /** Opens the reasoning-level chooser; the fallback when the host cannot apply a level directly. */
   onChangeReasoning: () => void;
+  /** Applies one level or variant from the composer's own dropdown. */
+  onChooseLevel?: ((level: string) => void) | undefined;
   /** Provider switch staged for the next message in this composer, if any. */
   stagedSwitch?: StagedProviderSwitch | null | undefined;
   /** Configured names for a server-restored staged target. */
@@ -202,6 +213,7 @@ export function ChatComposer({
   onAbort,
   onChangeModel,
   onChangeReasoning,
+  onChooseLevel,
   stagedSwitch = null,
   stagedProfiles,
   stagedAcpAgents,
@@ -268,18 +280,30 @@ export function ChatComposer({
     if (nextChoice === null || sameModel) return variantChoiceKey(snapshot.state.variant);
     return undefined;
   })();
+  // The menu's value is the key the picker uses, so OpenCode's native Default stays distinct from
+  // a variant whose name is literally Default.
+  const levelValue = variants
+    ? variant
+    : selectionIssue === null
+      ? nextChoice === null
+        ? snapshot.state.reasoning
+        : (nextChoice.level ?? (sameModel ? snapshot.state.reasoning : null))
+      : sameModel
+        ? snapshot.state.reasoning
+        : null;
   const reasoning =
-    (variants
-      ? variant === undefined
-        ? undefined
-        : variantChoiceLabel(variant)
-      : selectionIssue === null
-        ? nextChoice === null
-          ? snapshot.state.reasoning
-          : (nextChoice.level ?? (sameModel ? snapshot.state.reasoning : null))
-        : sameModel
-          ? snapshot.state.reasoning
-          : null) ?? (variants ? "Variant" : "Thinking");
+    (variants ? (levelValue == null ? undefined : variantChoiceLabel(levelValue)) : levelValue) ??
+    (variants ? "Variant" : "Thinking");
+  const levelOptions = variants
+    ? variantPickerKeys(
+        chosen === null
+          ? undefined
+          : snapshot.state.models.find(
+              (model) => model.id === chosen.id && model.provider === chosen.provider,
+            )?.variants,
+      ).map((key) => ({ value: key, label: variantChoiceLabel(key) }))
+    : snapshot.state.reasoningLevels.map((level) => ({ value: level, label: level }));
+  const levelsLoading = !variants && snapshot.state.reasoningStatus === "loading";
   const { observe: observeReasoning, clipped: clippedReasoning } = useTruncatedText(reasoning);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const working = snapshot.state.turn === "working";
@@ -605,27 +629,49 @@ export function ChatComposer({
                   disabled={!canChooseAgent && snapshot.state.models.length === 0}
                   onClick={onChangeModel}
                 />
-                <Button
-                  ref={reasoningPickerAnchor}
-                  variant="ghost"
-                  size="sm"
-                  aria-label={
-                    variants
-                      ? `Variant ${reasoning}`
-                      : reasoning === "Thinking"
-                        ? reasoning
-                        : `Reasoning ${reasoning}`
-                  }
-                  onClick={onChangeReasoning}
-                >
-                  <span
-                    ref={observeReasoning}
-                    className="min-w-0 truncate"
-                    title={clippedReasoning ? reasoning : undefined}
+                <DropdownMenu>
+                  <DropdownMenuButton
+                    buttonRef={reasoningPickerAnchor}
+                    aria-label={
+                      variants
+                        ? `Variant ${reasoning}`
+                        : reasoning === "Thinking"
+                          ? reasoning
+                          : `Reasoning ${reasoning}`
+                    }
+                    aria-busy={levelsLoading || undefined}
+                    disabled={levelOptions.length === 0}
                   >
-                    {reasoning}
-                  </span>
-                </Button>
+                    <span
+                      ref={observeReasoning}
+                      className="min-w-0 truncate"
+                      title={clippedReasoning ? reasoning : undefined}
+                    >
+                      {reasoning}
+                    </span>
+                    <Icon name="collapse" size="chrome" />
+                  </DropdownMenuButton>
+                  <DropdownMenuContent side="top" align="start" sideOffset={6}>
+                    <DropdownMenuRadioGroup
+                      value={levelValue ?? ""}
+                      onValueChange={(value) => {
+                        if (onChooseLevel === undefined) {
+                          onChangeReasoning();
+                          return;
+                        }
+                        onChooseLevel(value);
+                        // The menu hands focus back to its trigger; the user was typing.
+                        window.setTimeout(focusComposer, 0);
+                      }}
+                    >
+                      {levelOptions.map((option) => (
+                        <DropdownMenuRadioItem key={option.value} value={option.value} closeOnClick>
+                          {option.label}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </>
             )}
             <span className="ml-auto flex items-center gap-1">

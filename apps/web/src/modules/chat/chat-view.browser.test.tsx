@@ -551,8 +551,8 @@ test("a deferred keyboard send returns the keyboard to the composer", async () =
   await expect.element(composer).toHaveFocus();
   await userEvent.keyboard("Fix the test");
 
-  // The disabled model row is skipped; Thinking is enabled and comes before Send.
-  await userEvent.keyboard("{Tab}{Tab}");
+  // The disabled model and level controls are skipped, so one Tab reaches Send.
+  await userEvent.keyboard("{Tab}");
   await expect.element(send).toHaveFocus();
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(chat.sent).toEqual([{ text: "Fix the test", mode: "prompt" }]));
@@ -579,8 +579,8 @@ test("a deferred send does not pull focus back from where the user moved it", as
   await expect.element(composer).toHaveFocus();
   await userEvent.keyboard("Fix the test");
 
-  // The disabled model row is skipped; Thinking is enabled and comes before Send.
-  await userEvent.keyboard("{Tab}{Tab}");
+  // The disabled model and level controls are skipped, so one Tab reaches Send.
+  await userEvent.keyboard("{Tab}");
   await expect.element(send).toHaveFocus();
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(chat.sent).toEqual([{ text: "Fix the test", mode: "prompt" }]));
@@ -821,8 +821,8 @@ test("a deferred keyboard abort returns the keyboard to the composer", async () 
   const stop = page.getByRole("button", { name: "Stop" });
   await expect.element(composer).toHaveFocus();
 
-  // Nothing is typed, so the toolbar's last control is Stop.
-  await userEvent.keyboard("{Tab}{Tab}");
+  // Nothing is typed, so the disabled controls and Send are skipped and one Tab reaches Stop.
+  await userEvent.keyboard("{Tab}");
   await expect.element(stop).toHaveFocus();
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(chat.aborts).toHaveLength(1));
@@ -2869,19 +2869,23 @@ test("the composer row shows the driver's model and reasoning and opens their ch
   await expect.element(reasoning).toBeEnabled();
 
   await userEvent.click(model);
-  await userEvent.click(reasoning);
   expect(openModel).toHaveBeenCalledTimes(1);
-  expect(openReasoning).toHaveBeenCalledTimes(1);
+  // The level control is its own menu now; the chooser is the chord's path.
+  await userEvent.click(reasoning);
+  await expect.element(page.getByRole("menu", { name: /^Reasoning/ })).toBeVisible();
+  await expect
+    .element(page.getByRole("menuitemradio", { name: "high", exact: true }))
+    .toBeVisible();
+  expect(openReasoning).not.toHaveBeenCalled();
 });
 
-test("without a driver list the model control is disabled and Thinking still opens its picker", async () => {
+test("without a driver list both composer controls are disabled", async () => {
   const chat = await renderChat(recorded([], { state: IDLE_CHAT }));
 
   await expect.element(page.getByRole("button", { name: "Model none" })).toBeDisabled();
   const thinking = page.getByRole("button", { name: "Thinking" });
-  await expect.element(thinking).toBeEnabled();
+  await expect.element(thinking).toBeDisabled();
   await expect.element(thinking).toHaveTextContent("Thinking");
-  await userEvent.click(thinking);
-  expect(chat.openReasoning).toHaveBeenCalledTimes(1);
+  expect(chat.openReasoning).not.toHaveBeenCalled();
   expect(chat.openModel).not.toHaveBeenCalled();
 });

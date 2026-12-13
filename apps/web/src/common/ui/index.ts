@@ -62,12 +62,16 @@ export { AgentIcon } from "./agent-icon.tsx";
 export {
   ModelPicker,
   ModelPickerButton,
+  type ModelPickerHandle,
   type PickerInstance,
   type PickerModel,
 } from "./model-picker.tsx";
 export {
   DropdownIconButton,
   DropdownMenu,
+  DropdownMenuButton,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuItem,

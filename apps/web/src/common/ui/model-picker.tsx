@@ -1,8 +1,18 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
+import { Popover } from "@base-ui/react/popover";
 import { Toolbar } from "@base-ui/react/toolbar";
 import { CheckIcon, ChevronRightIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { useEnterGuard } from "../hooks/use-enter-guard.ts";
-import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useCallback,
+  useImperativeHandle,
+  type Ref,
+  type RefObject,
+} from "react";
 import type { AgentKind } from "@corral/protocol/rpc";
 import { AgentIcon } from "./agent-icon.tsx";
 import { Button, railButtonClass } from "./button.tsx";
@@ -157,7 +167,18 @@ function composerNear(anchor: HTMLElement | null): HTMLElement | null {
 }
 
 /** One modal regardless of whether the opener has an anchor. */
-export function ModelPicker({ title, anchor, onClose, ...props }: ModelPickerProps) {
+export interface ModelPickerHandle {
+  /** Closes through the exit animation, so a caller's confirmed choice does not vanish the card. */
+  close: () => void;
+}
+
+export function ModelPicker({
+  title,
+  anchor,
+  onClose,
+  ref,
+  ...props
+}: ModelPickerProps & { ref?: Ref<ModelPickerHandle> | undefined }) {
   const search = useRef<HTMLInputElement>(null);
   const instance = useRef<HTMLDivElement>(null);
   const thinking = useRef<HTMLButtonElement>(null);
@@ -169,11 +190,19 @@ export function ModelPicker({ title, anchor, onClose, ...props }: ModelPickerPro
       : null,
   );
   const [query, setQuery] = useState("");
+  // The host unmounts the picker when the choice lands. Holding the dialog open until Base UI has
+  // played its exit transition keeps that unmount after the animation instead of on the click.
+  const [open, setOpen] = useState(true);
+  const close = useCallback(() => setOpen(false), []);
+  useImperativeHandle(ref, () => ({ close }), [close]);
   return (
     <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !props.busy) onClose();
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !props.busy) setOpen(false);
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) onClose();
       }}
     >
       <DialogContent
@@ -197,6 +226,8 @@ export function ModelPicker({ title, anchor, onClose, ...props }: ModelPickerPro
           {...props}
           title={title}
           onClose={onClose}
+          onDismiss={close}
+          closing={!open}
           searchRef={search}
           instanceRef={instance}
           thinkingRef={thinking}
@@ -238,6 +269,9 @@ function PickerContent({
   busy,
   footer,
   onQuickChoice,
+  focus,
+  onDismiss,
+  closing,
   searchRef,
   instanceRef,
   thinkingRef,
@@ -246,6 +280,10 @@ function PickerContent({
 }: ModelPickerProps & {
   query: string;
   onQuery: (query: string) => void;
+  /** Closes through the exit animation; the host unmounts only after that ends. */
+  onDismiss: () => void;
+  /** The exit animation is running, so the anchored submenu fades with the card. */
+  closing: boolean;
   searchRef: RefObject<HTMLInputElement | null>;
   instanceRef: RefObject<HTMLDivElement | null>;
   thinkingRef: RefObject<HTMLButtonElement | null>;
@@ -255,6 +293,9 @@ function PickerContent({
   const instanceList = useRef<LegendListRef>(null);
   const levelsRoot = useRef<HTMLDivElement>(null);
   const levelsPanel = useRef<HTMLDivElement>(null);
+  // The anchored submenu has to sit beside the row it belongs to, so the row's element is the
+  // submenu's anchor; the list keeps one entry per rendered model and drops it on unmount.
+  const rowElements = useRef(new Map<string, HTMLDivElement>());
   const pointerAnchor = useRef<{ x: number; y: number } | null>(null);
   const wantedLevel = useRef<string | undefined>(undefined);
   const id = useId();
@@ -296,6 +337,12 @@ function PickerContent({
   });
   const highlight = highlightState.instance === instance ? highlightState.key : null;
   const setHighlight = (key: string | null) => setHighlightState({ instance, key });
+  // A scrolled-out row unmounts, and an anchored submenu left behind would float over the page
+  // with no row beside it. The scroll handler records the row it hid; a different row no longer
+  // matches, so a new selection shows its submenu again without an effect.
+  const [levelPanelClip, setLevelPanelClip] = useState<{ key: string; clipped: boolean } | null>(
+    null,
+  );
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const visible = models.filter((model) => {
     const text =
@@ -335,6 +382,20 @@ function PickerContent({
       ? previewLevel.level
       : undefined;
   const selectedIndex = selected ? visible.indexOf(selected) : -1;
+  // The level submenu hangs off its row's element, so the row the picker opens on has to be in
+  // the mounted range: scroll the highlighted model into view once, before any hover moves it.
+  const initialScroll = useRef(false);
+  useEffect(() => {
+    if (initialScroll.current || selectedIndex < 0 || modelList.current === null) return;
+    // Only the committed model is worth revealing on open; without one the list starts at the top,
+    // and scrolling to an arbitrary first row would move under the pointer.
+    if (!selected?.current) return;
+    const row = rows.findIndex((item) => item.type === "model" && item.index === selectedIndex);
+    if (row < 0) return;
+    initialScroll.current = true;
+    // Keep the row below the sticky provider heading instead of under it.
+    void modelList.current.scrollToIndex({ index: row, animated: false, viewOffset: 32 });
+  });
   // The caller resolves a candidate's remembered level from the highlighted row. Report the key
   // only when it changes, so a re-render with the same row does not repeat a targeted read.
   const reportedHighlight = useRef<string | null | undefined>(undefined);
@@ -352,6 +413,18 @@ function PickerContent({
   // The same sentence in the list status and the reasons column reads as two problems; the list
   // status already carries it when both name the same failure.
   const levelStatus = reasoningStatus === modelStatus ? undefined : reasoningStatus;
+  // Levels are a submenu of the highlighted row, not a column: the popover exists only when that
+  // row has something to say, so a model without levels never opens an empty card.
+  const levelPanelClipped =
+    levelPanelClip !== null && levelPanelClip.key === selected?.key && levelPanelClip.clipped;
+  const levelPanelOpen =
+    !loading &&
+    selected !== undefined &&
+    (selectedLevels.length > 0 ||
+      pendingLevels ||
+      levelStatus !== undefined ||
+      levelError !== undefined ||
+      (focus === "thinking" && !!selected.current));
   // A chosen level keeps the picker open: focus stays there, and returns to it once an in-flight
   // apply has stopped disabling the column.
   useEffect(() => {
@@ -364,6 +437,44 @@ function PickerContent({
     wantedLevel.current = undefined;
     button.focus();
   }, [busy]);
+  // Opened for reasoning, the keyboard starts on the highlighted model's level. The submenu is
+  // portaled after the dialog's own initial focus has run, so this retries until it is mounted.
+  const focusLevelOnOpen = useRef(focus === "thinking");
+  useEffect(() => {
+    if (!focusLevelOnOpen.current) return undefined;
+    let frame = 0;
+    let attempt = 0;
+    const focusLevel = () => {
+      if (!focusLevelOnOpen.current) return;
+      const button =
+        levelsRoot.current?.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? null;
+      if (button === null) {
+        if (attempt++ < 20) frame = requestAnimationFrame(focusLevel);
+        return;
+      }
+      focusLevelOnOpen.current = false;
+      button.focus();
+    };
+    focusLevel();
+    return () => cancelAnimationFrame(frame);
+  });
+  function syncLevelPanel() {
+    // Nothing to hide when the highlighted row has no submenu; keeping the scroll handler inert
+    // also keeps the virtualized list from re-rendering on every scroll frame.
+    if (!levelPanelOpen || selected === undefined) return;
+    const scroller = modelList.current?.getScrollableNode() ?? null;
+    const row = rowElements.current.get(selected.key);
+    if (scroller === null || row === undefined) {
+      setLevelPanelClip({ key: selected.key, clipped: true });
+      return;
+    }
+    const rowRect = row.getBoundingClientRect();
+    const listRect = scroller.getBoundingClientRect();
+    setLevelPanelClip({
+      key: selected.key,
+      clipped: rowRect.bottom <= listRect.top || rowRect.top >= listRect.bottom,
+    });
+  }
   function moveModel(direction: number) {
     if (!visible.length) return;
     pointerAnchor.current = null;
@@ -396,7 +507,20 @@ function PickerContent({
     void instanceList.current?.scrollToIndex({ index, animated: false });
   }
   return (
-    <div className="model-picker-body" aria-busy={busy || pendingLevels || loading || undefined}>
+    <div
+      className="model-picker-body"
+      aria-busy={busy || pendingLevels || loading || undefined}
+      onKeyDown={(event) => {
+        // One Escape closes the picker wherever the keyboard is: the card, the search field or
+        // the level submenu. Base UI's own dismissal can treat the portaled submenu as a layer
+        // of its own, which reads as a second Escape being required.
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing)
+          return;
+        if (busy) return;
+        event.preventDefault();
+        onDismiss();
+      }}
+    >
       <div className="model-picker-columns">
         <div
           ref={instanceRef}
@@ -569,6 +693,7 @@ function PickerContent({
             role="listbox"
             id={`${id}-model-list`}
             aria-label="Models"
+            onScroll={syncLevelPanel}
             renderItem={({ item }: { item: PickerRow }) =>
               item.type === "group" ? (
                 <div role="presentation" className="model-picker-provider">
@@ -594,6 +719,10 @@ function PickerContent({
                   aria-current={item.model.current ? "true" : undefined}
                   className="model-picker-option"
                   data-active={item.model.key === selected?.key || undefined}
+                  ref={(node: HTMLDivElement | null) => {
+                    if (node === null) rowElements.current.delete(item.model.key);
+                    else rowElements.current.set(item.model.key, node);
+                  }}
                   onKeyDown={(event) => {
                     if (event.key !== "ArrowRight" || busy) return;
                     const button =
@@ -704,92 +833,114 @@ function PickerContent({
             </div>
           )}
         </div>
-        <div
-          ref={levelsRoot}
-          className="model-picker-thinking"
-          role="group"
-          aria-label={levelTitle === "Thinking" ? "Thinking levels" : `${levelTitle} options`}
-          aria-busy={pendingLevels || pendingLevel !== undefined || undefined}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowLeft") {
-              event.preventDefault();
-              searchRef.current?.focus();
-            }
-          }}
-        >
-          <div ref={levelsPanel} className="model-picker-thinking-panel">
-            <div className="model-picker-thinking-head">
-              <span className="model-picker-thinking-title">{levelTitle}</span>
-            </div>
-            {loading ? null : pendingLevels ? (
-              <div className="model-picker-level-skeletons" aria-hidden="true">
-                {SKELETON_ROWS.map((row) => (
-                  <div key={row} className="model-picker-level-skeleton" />
-                ))}
-              </div>
-            ) : selectedLevels.length > 0 ? (
-              <>
-                <Toolbar.Root
-                  orientation="vertical"
-                  aria-label={levelTitle}
-                  className="model-picker-levels"
-                >
-                  {selectedLevels.map((value, index) => (
-                    <Toolbar.Button
-                      key={value}
-                      ref={value === level || (!level && index === 0) ? thinkingRef : undefined}
-                      type="button"
-                      data-level={value}
-                      data-pending={value === pendingLevel || undefined}
-                      className="model-picker-level"
-                      aria-pressed={canChangeLevel && value === level}
-                      aria-busy={value === pendingLevel || undefined}
-                      disabled={busy || (canChangeLevel ? !onLevel : !canChooseCandidateLevel)}
-                      onClick={(event) => {
-                        wantedLevel.current = value;
-                        event.currentTarget.focus();
-                        if (canChangeLevel) onLevel?.(value);
-                        else if (selected && canChooseCandidateLevel)
-                          onModelLevel?.(selected.key, value);
-                      }}
-                    >
-                      <span className="model-picker-level-name">
-                        {levelLabel?.(value) ?? value}
-                      </span>
-                      {canChangeLevel && value === level && (
-                        <CheckIcon aria-hidden="true" className="model-picker-level-check" />
-                      )}
-                      {value === previewedLevel && (
-                        <span className="model-picker-level-remembered">Remembered</span>
-                      )}
-                    </Toolbar.Button>
-                  ))}
-                </Toolbar.Root>
-                {/* A reason the levels cannot be trusted still applies when the last report left
-                    some: the list alone would look selectable without it. */}
-                {levelStatus !== undefined && (
-                  <div className="model-picker-levels-empty" role="status">
-                    {levelStatus}
-                  </div>
-                )}
-                {levelError !== undefined && (
-                  <div className="model-picker-levels-empty" role="alert">
-                    {levelError}
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="model-picker-levels-empty" role={levelError ? "alert" : undefined}>
-                {levelError ??
-                  levelStatus ??
-                  (selected?.levels === undefined
-                    ? "Reasoning levels are unavailable."
-                    : "This model has no reasoning levels.")}
-              </div>
-            )}
-          </div>
-        </div>
       </div>
+      {levelPanelOpen && !levelPanelClipped && selected && (
+        // The level list is the highlighted row's submenu: it hangs off that row's own element,
+        // so the choice stays next to the model it belongs to while the list scrolls under it.
+        <Popover.Root key={selected.key} open modal={false} onOpenChange={() => {}}>
+          <Popover.Portal>
+            <Popover.Positioner
+              anchor={() => rowElements.current.get(selected.key) ?? null}
+              side="right"
+              align="start"
+              sideOffset={6}
+              collisionPadding={8}
+              // Keep the panel beside the row and nudge it just enough to stay on screen; flipping
+              // it to the row's bottom edge would throw it hundreds of pixels away from the row.
+              collisionAvoidance={{ side: "shift", align: "shift", fallbackAxisSide: "none" }}
+              className="model-picker-levels-positioner"
+            >
+              <div
+                ref={(node) => {
+                  levelsRoot.current = node;
+                  levelsPanel.current = node;
+                }}
+                className="model-picker-levels-popover"
+                data-closing={closing || undefined}
+                role="group"
+                aria-label={levelTitle === "Thinking" ? "Thinking levels" : `${levelTitle} options`}
+                aria-busy={pendingLevels || pendingLevel !== undefined || undefined}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowLeft") {
+                    event.preventDefault();
+                    searchRef.current?.focus();
+                  }
+                }}
+              >
+                {pendingLevels ? (
+                  <div className="model-picker-level-skeletons" aria-hidden="true">
+                    {SKELETON_ROWS.map((row) => (
+                      <div key={row} className="model-picker-level-skeleton" />
+                    ))}
+                  </div>
+                ) : selectedLevels.length > 0 ? (
+                  <>
+                    <Toolbar.Root
+                      orientation="vertical"
+                      aria-label={levelTitle}
+                      className="model-picker-levels"
+                    >
+                      {selectedLevels.map((value, index) => (
+                        <Toolbar.Button
+                          key={value}
+                          ref={value === level || (!level && index === 0) ? thinkingRef : undefined}
+                          type="button"
+                          data-level={value}
+                          data-pending={value === pendingLevel || undefined}
+                          className="model-picker-level"
+                          aria-pressed={canChangeLevel && value === level}
+                          aria-busy={value === pendingLevel || undefined}
+                          disabled={busy || (canChangeLevel ? !onLevel : !canChooseCandidateLevel)}
+                          onClick={(event) => {
+                            wantedLevel.current = value;
+                            event.currentTarget.focus();
+                            if (canChangeLevel) onLevel?.(value);
+                            else if (selected && canChooseCandidateLevel)
+                              onModelLevel?.(selected.key, value);
+                          }}
+                        >
+                          <span className="model-picker-level-name">
+                            {levelLabel?.(value) ?? value}
+                          </span>
+                          {canChangeLevel && value === level && (
+                            <CheckIcon aria-hidden="true" className="model-picker-level-check" />
+                          )}
+                          {value === previewedLevel && (
+                            <span className="model-picker-level-remembered">Remembered</span>
+                          )}
+                        </Toolbar.Button>
+                      ))}
+                    </Toolbar.Root>
+                    {/* A reason the levels cannot be trusted still applies when the last report left
+                        some: the list alone would look selectable without it. */}
+                    {levelStatus !== undefined && (
+                      <div className="model-picker-levels-empty" role="status">
+                        {levelStatus}
+                      </div>
+                    )}
+                    {levelError !== undefined && (
+                      <div className="model-picker-levels-empty" role="alert">
+                        {levelError}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div
+                    className="model-picker-levels-empty"
+                    role={levelError ? "alert" : undefined}
+                  >
+                    {levelError ??
+                      levelStatus ??
+                      (selected?.levels === undefined
+                        ? "Reasoning levels are unavailable."
+                        : "This model has no reasoning levels.")}
+                  </div>
+                )}
+              </div>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
+      )}
       {footer && <div className="model-picker-footer">{footer}</div>}
     </div>
   );

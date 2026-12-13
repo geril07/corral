@@ -29,6 +29,7 @@ export {
   CURRENT_ROW_KEY,
   type ChatSupport,
   type LaunchSelection,
+  type LaunchThinking,
   type AgentLaunchChoice,
 } from "./launch-choice.ts";
 export { describeLaunchError } from "./launch-error.ts";

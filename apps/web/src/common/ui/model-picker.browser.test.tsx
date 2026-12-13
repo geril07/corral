@@ -143,7 +143,7 @@ test("provider headings stick to the scrolling group and follow filtered results
   expect(page.getByText("Alpha", { exact: true }).elements()).toHaveLength(0);
 });
 
-test("the thinking column keeps its place while the highlighted model changes", async () => {
+test("the level submenu follows the highlighted row", async () => {
   const onModel = vi.fn<(key: string) => void>();
   await render(
     <ModelPicker
@@ -164,79 +164,21 @@ test("the thinking column keeps its place while the highlighted model changes", 
       onClose={() => {}}
     />,
   );
-  await settledGeometry();
-  const anchored = [
-    document.querySelector(".model-picker-thinking")!,
-    document.querySelector(".model-picker-levels")!,
-  ];
-  const before = anchored.map((element) => rectOf(element));
-  // The preview changes in the column; its controls must not move under the pointer.
-  const expectAnchored = () => {
-    for (const [index, element] of anchored.entries()) {
-      const after = rectOf(element);
-      expect(Math.abs(after.left - before[index]!.left)).toBeLessThan(0.5);
-      expect(Math.abs(after.top - before[index]!.top)).toBeLessThan(0.5);
-    }
-  };
+  const submenuTop = () =>
+    Math.round(document.querySelector(".model-picker-levels-popover")!.getBoundingClientRect().top);
 
   await page.getByRole("option", { name: /Beta/ }).hover();
   await expect.element(page.getByRole("button", { name: "high" })).toBeVisible();
-  expectAnchored();
+  // The submenu hangs off the row's own top edge, so the choice stays beside the model.
+  expect(Math.abs(submenuTop() - rowTop(/Beta/))).toBeLessThan(12);
 
   await page.getByRole("option", { name: /Gamma/ }).hover();
   await expect.element(page.getByRole("button", { name: "low" })).toBeVisible();
-  expectAnchored();
+  expect(Math.abs(submenuTop() - rowTop(/Gamma/))).toBeLessThan(12);
   expect(onModel).not.toHaveBeenCalled();
 });
 
-test("the provider heading and the first level start on one line", async () => {
-  await render(
-    <ModelPicker
-      title="Models"
-      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
-      instance="pi"
-      onInstance={() => {}}
-      models={[
-        { key: "a", name: "Alpha", provider: "Alpha", current: true },
-        { key: "b", name: "Beta", provider: "Alpha" },
-        { key: "c", name: "Gamma", provider: "Beta" },
-      ]}
-      levels={["off", "low"]}
-      level="off"
-      onLevel={() => {}}
-      onModel={() => {}}
-      onClose={() => {}}
-    />,
-  );
-  await settledGeometry();
-  // The list and the levels may not share a top inset, but their first lines must: a provider
-  // heading is a label, and an uneven inset makes the levels look pushed down.
-  expect(
-    Math.abs(
-      firstLineTop(document.querySelector(".model-picker-provider")!) -
-        firstLineTop(document.querySelector(".model-picker-level")!),
-    ),
-  ).toBeLessThan(2);
-  expect(
-    Math.abs(
-      document.querySelector(".model-picker-list")!.getBoundingClientRect().top -
-        document.querySelector(".model-picker-levels")!.getBoundingClientRect().top,
-    ),
-  ).toBeLessThan(1);
-  // The first group gets the same air above it as a later group does after the previous group's
-  // last model, so the provider runs scan as one rhythm instead of a tight top and a wide break.
-  const headings = [...document.querySelectorAll(".model-picker-provider")];
-  const lastAlpha = document.querySelectorAll(".model-picker-option-name")[1]!;
-  expect(
-    Math.abs(
-      firstLineTop(headings[0]!) -
-        document.querySelector(".model-picker-list")!.getBoundingClientRect().top -
-        (firstLineTop(headings[1]!) - firstLineBottom(lastAlpha)),
-    ),
-  ).toBeLessThan(2);
-});
-
-test("an empty levels column keeps the provider heading's first line", async () => {
+test("a model without levels opens no submenu", async () => {
   await render(
     <ModelPicker
       title="Models"
@@ -250,59 +192,10 @@ test("an empty levels column keeps the provider heading's first line", async () 
       onClose={() => {}}
     />,
   );
-  await settledGeometry();
-  expect(
-    Math.abs(
-      firstLineTop(document.querySelector(".model-picker-provider")!) -
-        firstLineTop(document.querySelector(".model-picker-levels-empty")!),
-    ),
-  ).toBeLessThan(2);
+  await expect
+    .element(page.getByRole("group", { name: "Thinking levels" }))
+    .not.toBeInTheDocument();
 });
-
-function firstLineTop(element: Element): number {
-  return firstLine(element).top;
-}
-
-function firstLineBottom(element: Element): number {
-  return firstLine(element).bottom;
-}
-
-function firstLine(element: Element): DOMRect {
-  const range = document.createRange();
-  range.selectNodeContents(element);
-  return range.getBoundingClientRect();
-}
-
-test("the arrow marks only a highlighted model that offers levels", async () => {
-  await render(
-    <ModelPicker
-      title="Models"
-      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
-      instance="pi"
-      onInstance={() => {}}
-      models={[
-        { key: "a", name: "Alpha", provider: "stub", current: true },
-        { key: "b", name: "Beta", provider: "stub", levels: ["high"] },
-        { key: "c", name: "Gamma", provider: "stub" },
-      ]}
-      levels={["medium"]}
-      onLevel={() => {}}
-      onModelLevel={() => {}}
-      onModel={() => {}}
-      onClose={() => {}}
-    />,
-  );
-  await page.getByRole("option", { name: /Beta/ }).hover();
-  expect(arrowIn(/Beta/)).not.toBeNull();
-  expect(arrowIn(/Alpha/)).toBeNull();
-  await page.getByRole("option", { name: /Gamma/ }).hover();
-  expect(arrowIn(/Gamma/)).toBeNull();
-  expect(arrowIn(/Beta/)).toBeNull();
-});
-
-function arrowIn(name: RegExp) {
-  return page.getByRole("option", { name }).element().querySelector(".model-picker-arrow");
-}
 
 test("duplicate model names show one label each while their ids stay searchable", async () => {
   const name = "A very long model name ".repeat(8).trim();
@@ -710,12 +603,15 @@ function rectOf(element: Element) {
   return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
 }
 
+function rowTop(name: RegExp) {
+  return Math.round(page.getByRole("option", { name }).element().getBoundingClientRect().top);
+}
+
 function geometry() {
   return {
     dialog: rectOf(page.getByRole("dialog", { name: "Models" }).element()),
     rail: rectOf(document.querySelector(".model-picker-rail")!),
     models: rectOf(document.querySelector(".model-picker-models")!),
-    thinking: rectOf(document.querySelector(".model-picker-thinking")!),
   };
 }
 
@@ -723,7 +619,7 @@ function expectSameGeometry(
   before: ReturnType<typeof geometry>,
   after: ReturnType<typeof geometry>,
 ) {
-  for (const region of ["dialog", "rail", "models", "thinking"] as const) {
+  for (const region of ["dialog", "rail", "models"] as const) {
     expect(
       Math.abs(after[region].width - before[region].width),
       `${region}.width ${before[region].width} -> ${after[region].width}`,
@@ -818,7 +714,8 @@ test("loading, empty and unsupported states are distinguishable", async () => {
   );
   const dialog = page.getByRole("dialog", { name: "Models" });
   await expect.element(page.getByText("No models found.")).toBeVisible();
-  expect(document.querySelector(".model-picker-levels-empty")).not.toBeNull();
+  // With no model to hang a submenu on there is nothing to explain in a second card.
+  expect(document.querySelector(".model-picker-levels-popover")).toBeNull();
   await page.getByRole("combobox", { name: "Search models" }).fill("nothing");
   await expect.element(page.getByText("No models match your search.")).toBeVisible();
 
@@ -853,7 +750,7 @@ test("loading, empty and unsupported states are distinguishable", async () => {
   expect(document.querySelector(".model-picker-body")?.getAttribute("aria-busy")).toBe("true");
 });
 
-test("the three columns remain within supported viewports, including enlarged text", async () => {
+test("the picker and its submenu stay within supported viewports, including enlarged text", async () => {
   const original = { width: window.innerWidth, height: window.innerHeight };
   const fontSize = document.documentElement.style.fontSize;
   try {
@@ -883,6 +780,9 @@ test("the three columns remain within supported viewports, including enlarged te
 
 async function assertPickerViewport(width: number, height: number) {
   await page.viewport(width, height);
+  // The iframe viewport change does not reach a window resize listener on its own, and the
+  // portaled submenu only re-positions from that signal.
+  window.dispatchEvent(new Event("resize"));
   await vi.waitFor(() => {
     const box = page.getByRole("dialog", { name: "Models" }).element().getBoundingClientRect();
     expect(box.left).toBeGreaterThanOrEqual(0);
@@ -894,7 +794,6 @@ async function assertPickerViewport(width: number, height: number) {
   for (const element of [
     page.getByRole("radiogroup", { name: "Instances" }),
     page.getByRole("combobox", { name: "Search models" }),
-    page.getByRole("button", { name: "High" }),
   ]) {
     const box = element.element().getBoundingClientRect();
     expect(box.left).toBeGreaterThanOrEqual(dialog.left - 1);
@@ -903,6 +802,16 @@ async function assertPickerViewport(width: number, height: number) {
   }
   expect(dialog.left).toBeGreaterThanOrEqual(0);
   expect(dialog.right).toBeLessThanOrEqual(width);
+  // The submenu is portaled beside the row, so it must stay inside the viewport instead.
+  const submenu = document.querySelector(".model-picker-levels-popover");
+  expect(submenu).not.toBeNull();
+  await vi.waitFor(() => {
+    const submenuBox = submenu!.getBoundingClientRect();
+    expect(submenuBox.left).toBeGreaterThanOrEqual(0);
+    expect(submenuBox.right).toBeLessThanOrEqual(width);
+    expect(submenuBox.top).toBeGreaterThanOrEqual(0);
+    expect(submenuBox.bottom).toBeLessThanOrEqual(height);
+  });
 }
 
 test("composition Enter does not choose a model", async () => {

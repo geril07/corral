@@ -137,9 +137,10 @@ test("a reloaded OpenCode draft sends the same model and named variant to the fi
   await firstPicker.getByRole("option", { name: /Stub Model/ }).click();
   await expect.element(firstPicker).not.toBeInTheDocument();
 
-  await page.getByRole("button", { name: /^Agent / }).click();
-  const secondPicker = page.getByRole("dialog", { name: "Agent and model" });
-  await secondPicker.getByRole("button", { name: "high", exact: true }).click();
+  const variantButton = page.getByRole("button", { name: /^Variant/ });
+  await expect.element(variantButton).toBeEnabled();
+  await variantButton.click();
+  await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
   await expect.element(page.getByRole("button", { name: "Variant high" })).toBeVisible();
   await promptField().fill(prompt);
   await expect.element(page.getByRole("button", { name: /Agent OpenCode/ })).toBeVisible();

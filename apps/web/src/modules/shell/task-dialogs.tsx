@@ -1,8 +1,8 @@
 import type { CorralClient } from "@corral/client/corral-client";
 import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
 import type { Session } from "@corral/protocol/rpc";
-import type { RefObject } from "react";
-import { firstFocusable } from "../../common/ui/index.ts";
+import { useRef, type RefObject } from "react";
+import { firstFocusable, type ModelPickerHandle } from "../../common/ui/index.ts";
 import {
   ChatChoiceDialog,
   ChatRewindDialog,
@@ -99,6 +99,8 @@ export function TaskDialogs({
   layout: TaskTabLayout | undefined;
   focusGroup: TaskTabGroup;
 }) {
+  // A committed launch closes the picker through its exit animation before the host unmounts it.
+  const firstTurnPicker = useRef<ModelPickerHandle>(null);
   if (!taskOpen) return null;
 
   const tabFocus = (sessionId: string): HTMLElement | null => {
@@ -200,6 +202,7 @@ export function TaskDialogs({
             : undefined;
           return (
             <AgentLaunchPicker
+              ref={firstTurnPicker}
               title="Agent and model"
               context={{ taskId: live.taskId }}
               restoreFocus="dialog"
@@ -215,7 +218,7 @@ export function TaskDialogs({
               excludedKinds={excludedKinds}
               onChange={() => undefined}
               onCommit={(next) => {
-                setDialog(undefined);
+                firstTurnPicker.current?.close();
                 setFailure(undefined);
                 void chat
                   .retryFirstTurn(retryTargetOf(next))

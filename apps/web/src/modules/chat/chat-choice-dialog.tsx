@@ -14,7 +14,7 @@ import type { AcpAgentDefinition, AgentSettings, LaunchProfile } from "@corral/p
 import type { AgentKind, LaunchSnapshot } from "@corral/protocol/rpc";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useCorralClient } from "../connection/index.ts";
-import { ModelPicker, type PickerModel } from "../../common/ui/index.ts";
+import { ModelPicker, type ModelPickerHandle, type PickerModel } from "../../common/ui/index.ts";
 import {
   CHAT_SUPPORT_CHECK_FAILED,
   CHAT_SUPPORT_CHECK_PENDING,
@@ -238,6 +238,13 @@ export function ChatChoiceDialog({
   } | null>(null);
   const previewSequence = useRef(0);
   const mounted = useRef(false);
+  // A confirmed choice closes the card through its exit animation; unmounting the host here would
+  // drop the dialog the moment the click lands.
+  const picker = useRef<ModelPickerHandle>(null);
+  const closePicker = () => {
+    if (picker.current) picker.current.close();
+    else onClose();
+  };
   useLayoutEffect(() => {
     mounted.current = true;
     return () => {
@@ -506,7 +513,7 @@ export function ChatChoiceDialog({
     apply(async () => {
       connected();
       await onStageSwitch?.(stagedSwitchFor(model, level, variant));
-      if (mounted.current) onClose();
+      if (mounted.current) closePicker();
     }, at);
   const commitRunning = (
     model: ChatModelRef,
@@ -521,7 +528,7 @@ export function ChatChoiceDialog({
       // The write is confirmed before the staged switch is retired: a refusal leaves the target
       // exactly as it was so the next message cannot silently go to the running agent.
       if (effectiveStaged !== null) await onStageSwitch?.(null);
-      if (mounted.current) onClose();
+      if (mounted.current) closePicker();
     }, at);
   const chosenMemory = (
     model: { provider: string | null; id: string },
@@ -556,14 +563,14 @@ export function ChatChoiceDialog({
     if (busy) return;
     if (key === NATIVE_CHOICE_KEY) {
       if (!browsingRunning) void commitStaged(null, null);
-      else onClose();
+      else closePicker();
       return;
     }
     const model = menu.all.find((candidate) => chatModelKey(candidate) === key);
     if (!model || model.stale === true) return;
     // Confirming the identical committed choice closes without a redundant write.
     if (browsingCommitted && key === reported) {
-      onClose();
+      closePicker();
       return;
     }
     const ref = { provider: model.provider, id: model.id };
@@ -587,7 +594,7 @@ export function ChatChoiceDialog({
     if (!browsingCommitted) return;
     // Re-confirming the option already in effect is a close, not another write.
     if (level === selectedLevel) {
-      onClose();
+      closePicker();
       return;
     }
     const model = effectiveStaged !== null ? stagedModel : (currentEntry ?? null);
@@ -606,14 +613,14 @@ export function ChatChoiceDialog({
       if (browsingVariants) await onSetModel(ref, undefined, variant);
       else await onSetReasoning(level);
       if (effectiveStaged !== null) await onStageSwitch?.(null);
-      if (mounted.current) onClose();
+      if (mounted.current) closePicker();
     }, "level").finally(() => setPendingOption(undefined));
   };
   const chooseModelLevel = (key: string, level: string) => {
     const model = menu.all.find((candidate) => chatModelKey(candidate) === key);
     if (!model || model.stale === true) return;
     if (browsingCommitted && key === reported && level === selectedLevel) {
-      onClose();
+      closePicker();
       return;
     }
     const ref = { provider: model.provider, id: model.id };
@@ -646,6 +653,7 @@ export function ChatChoiceDialog({
     state.modelsStatus !== "error" && state.modelsStatus !== "loading";
   return (
     <ModelPicker
+      ref={picker}
       title={
         kind === "model" ? "Chat model" : variantsSupported ? "Model variant" : "Reasoning level"
       }

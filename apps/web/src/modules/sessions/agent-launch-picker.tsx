@@ -1,6 +1,6 @@
 import type { AcpAgentDefinition, AgentSettings, LaunchProfile } from "@corral/protocol/config";
 import { CHAT_MODEL_UNCONFIRMED } from "@corral/protocol/chat";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type Ref, type RefObject } from "react";
 import type { ModelContext } from "@corral/protocol/models";
 import { modelKey } from "@corral/protocol/models";
 import {
@@ -13,6 +13,7 @@ import { useModelMenu } from "../settings/index.ts";
 import {
   Button,
   ModelPicker,
+  type ModelPickerHandle,
   type PickerInstance,
   type PickerModel,
 } from "../../common/ui/index.ts";
@@ -103,6 +104,7 @@ export function AgentLaunchPicker({
   thinkingEnabled = false,
   focus = "search",
   excludedKinds,
+  ref,
 }: {
   title: string;
   context?: ModelContext | undefined;
@@ -127,6 +129,8 @@ export function AgentLaunchPicker({
   focus?: "search" | "thinking";
   /** Agent kinds this build has no structured chat driver for; their PTY flow is separate. */
   excludedKinds?: readonly string[] | undefined;
+  /** Closes the picker through its exit animation once a commit has landed. */
+  ref?: Ref<ModelPickerHandle> | undefined;
 }) {
   const [browsedKey, setBrowsedKey] = useState(() => launchKey(selection));
   const mounted = useRef(true);
@@ -342,6 +346,7 @@ export function AgentLaunchPicker({
   };
   return (
     <ModelPicker
+      ref={ref}
       focus={focus}
       title={title}
       anchor={anchor}

@@ -80,12 +80,11 @@ test("the first pi chat message uses the model and thinking selected before crea
   await vi.waitFor(() => expect(models.element().textContent).toContain("Stub Two"));
   await models.getByRole("option", { name: /Stub Two/ }).click();
   await expect.element(models).not.toBeInTheDocument();
-  await composer()
-    .getByRole("button", { name: /^Reasoning/ })
-    .click();
-  await models.getByRole("button", { name: "high", exact: true }).click();
-  await expect.element(models).not.toBeInTheDocument();
-  await expect.element(composer().getByRole("button", { name: "Reasoning high" })).toBeVisible();
+  const levelButton = composer().getByRole("button", { name: /^Reasoning/ });
+  await expect.element(levelButton).toBeEnabled();
+  await levelButton.click();
+  await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
+  await expect.element(levelButton).toHaveAccessibleName("Reasoning high");
   const sessionsBefore = client.sessions.getSnapshot().sessions.length;
   await picker(/^Agent /).click();
   await models.getByRole("option", { name: /Stub One/ }).click();
@@ -95,11 +94,10 @@ test("the first pi chat message uses the model and thinking selected before crea
   // The level was a draft choice, not shared memory: switching models before the launch starts
   // clears it instead of reading a preference this picker never wrote.
   await expect.element(composer().getByRole("button", { name: /^Reasoning/ })).toBeVisible();
-  await composer()
-    .getByRole("button", { name: /^Reasoning/ })
-    .click();
-  await models.getByRole("button", { name: "high", exact: true }).click();
-  await expect.element(composer().getByRole("button", { name: "Reasoning high" })).toBeVisible();
+  await expect.element(levelButton).toBeEnabled();
+  await levelButton.click();
+  await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
+  await expect.element(levelButton).toHaveAccessibleName("Reasoning high");
   expect(client.sessions.getSnapshot().sessions).toHaveLength(sessionsBefore);
   await promptField().fill("First selected turn");
   await userEvent.keyboard("{Enter}");
@@ -129,11 +127,11 @@ test("a new Claude task offers its discovered model and effort before the first 
   await vi.waitFor(() => expect(models.element().textContent).toContain("Sonnet"));
   await models.getByRole("option", { name: /Sonnet/ }).click();
   await expect.element(models).not.toBeInTheDocument();
-  await composer()
-    .getByRole("button", { name: /^Reasoning/ })
-    .click();
-  await models.getByRole("button", { name: "high", exact: true }).click();
-  await expect.element(composer().getByRole("button", { name: "Reasoning high" })).toBeVisible();
+  const levelButton = composer().getByRole("button", { name: /^Reasoning/ });
+  await expect.element(levelButton).toBeEnabled();
+  await levelButton.click();
+  await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
+  await expect.element(levelButton).toHaveAccessibleName("Reasoning high");
   expect(client.sessions.getSnapshot().sessions).toHaveLength(sessionsBefore);
 });
 
@@ -358,7 +356,8 @@ test("the rail, arrows and 1-9 only browse the catalog; the draft changes on a m
   await expect.element(model).toBeVisible();
   await model.click();
   await expect.element(committed).not.toBeInTheDocument();
-  expect(label().element().textContent).toContain("Claude");
+  // The composer names the committed model; the agent is the icon.
+  expect(label().element().textContent?.toLowerCase()).toContain("default");
 });
 
 type Catalog = ReturnType<typeof newClient>["connection"]["api"]["models"]["catalog"];
@@ -415,31 +414,32 @@ test("warm rail visits and reopening keep the inventory and options while RPCs a
   const dialog = page.getByRole("dialog", { name: "Agent and model" });
   const rail = (name: string) => dialog.getByRole("radio", { name, exact: true });
   const option = (name: string) => dialog.getByRole("button", { name, exact: true });
+  const level = (name: string) => page.getByRole("button", { name, exact: true });
   const list = () => dialog.getByRole("listbox", { name: "Models" }).element();
   const search = dialog.getByRole("combobox", { name: "Search models" });
   const refresh = option("Refresh");
-  await expect.element(option("level-0")).toBeVisible();
+  await expect.element(level("level-0")).toBeVisible();
   await rail("OpenCode").click();
-  await expect.element(option("variant-0")).toBeVisible();
+  await expect.element(level("variant-0")).toBeVisible();
   try {
     await search.fill("model");
     await userEvent.keyboard("{ArrowDown}");
-    await expect.element(option("variant-1")).toBeVisible();
+    await expect.element(level("variant-1")).toBeVisible();
     await refresh.click();
     await expect.element(refresh).toHaveAttribute("aria-busy", "true");
     // A refresh RPC for the browsed instance leaves its rows and highlighted option usable.
-    await expect.element(option("variant-1")).toBeVisible();
+    await expect.element(level("variant-1")).toBeVisible();
     manual.resolve();
     await expect.element(refresh).not.toHaveAttribute("aria-busy");
-    await expect.element(option("variant-1")).toBeVisible();
+    await expect.element(level("variant-1")).toBeVisible();
     await rail("Pi").click();
-    expect(option("level-0").element()).toBeVisible();
+    expect(level("level-0").element()).toBeVisible();
     await rail("OpenCode").click();
-    expect(option("variant-0").element()).toBeVisible();
+    expect(level("variant-0").element()).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
     await picker(/^Agent /).click();
-    expect(option("level-0").element()).toBeVisible();
+    expect(level("level-0").element()).toBeVisible();
     expect(list().textContent).toContain("pi model");
     // One manual probe; a warm revisit must not force another refresh.
     expect(reads.filter((read) => read.endsWith(":refresh"))).toHaveLength(1);
@@ -512,7 +512,7 @@ test("a candidate's thinking option launches its model and level while the saved
     .toHaveAttribute("aria-busy", "true");
   expect(dialog.element()).not.toHaveTextContent("Loading models…");
   await candidate.hover();
-  const high = dialog.getByRole("button", { name: /^high/ });
+  const high = page.getByRole("button", { name: /^high/ });
   await expect.element(high).toBeVisible();
   // No prior model click: the option is the whole choice.
   await high.click();

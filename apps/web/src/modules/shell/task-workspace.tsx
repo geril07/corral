@@ -16,6 +16,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { variantChoiceOf } from "../../common/chat-variants.ts";
 import { ADD_SESSION_SELECTOR, requestAreaFocus } from "../../common/focus/index.ts";
 import {
   DropdownMenuItem,
@@ -550,6 +551,39 @@ export function useTaskWorkspace({
     [companionChat, companionSession?.id, mainChat, mainSession?.id, setDialog, setFailure],
   );
 
+  // The composer's level menu applies one level or variant directly; the picker stays the path
+  // for browsing another model's levels.
+  const chooseSessionLevel = useCallback(
+    (session: Session | undefined, level: string) => {
+      const chat =
+        session === undefined
+          ? undefined
+          : session.id === mainSession?.id
+            ? mainChat
+            : session.id === companionSession?.id
+              ? companionChat
+              : undefined;
+      if (session === undefined || chat === undefined) {
+        setFailure("Only a running chat session has a reasoning control.");
+        return;
+      }
+      const state = chat.store.getSnapshot().state;
+      const model = state.selection?.model ?? state.model;
+      if (model === null) return;
+      const variants = drivers.find((driver) => driver.kind === session.kind)?.variants === true;
+      void (
+        variants
+          ? chat.setModel(
+              { provider: model.provider, id: model.id },
+              undefined,
+              variantChoiceOf(level),
+            )
+          : chat.setReasoning(level)
+      ).catch(report);
+    },
+    [companionChat, companionSession?.id, drivers, mainChat, mainSession?.id, report, setFailure],
+  );
+
   const renameSession = useCallback(
     (session: Session, origin: DialogOrigin) => {
       setDialog({
@@ -786,6 +820,7 @@ export function useTaskWorkspace({
         reasoningAnchor={group === "main" ? mainReasoningAnchor : companionReasoningAnchor}
         onChangeModel={() => openModelPicker(session)}
         onChangeReasoning={() => openReasoningPicker(session)}
+        onChooseLevel={(level) => chooseSessionLevel(session, level)}
         reveal={revealForTask?.sessionId === session.id ? revealForTask : undefined}
         onForkMessage={(item) => {
           if (chat !== undefined) void forkMessage(session, chat, item);

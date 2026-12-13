@@ -231,14 +231,14 @@ test("the live picker follows model-specific thinking and refuses another agent"
   await expect.element(models).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Model Stub Two" })).toBeVisible();
   await page.getByRole("button", { name: /^Reasoning/ }).click();
-  const levels = page.getByRole("dialog", { name: "Reasoning level" });
+  const levels = page.getByRole("menu", { name: /^Reasoning/ });
   await expect.element(levels).toBeVisible();
-  await expect.element(levels.getByRole("button", { name: "max", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("menuitemradio", { name: "max", exact: true })).toBeVisible();
   await expect
-    .element(levels.getByRole("button", { name: "low", exact: true }))
+    .element(page.getByRole("menuitemradio", { name: "low", exact: true }))
     .not.toBeInTheDocument();
-  await levels.getByRole("button", { name: "max", exact: true }).click();
-  // The exact option commits with its model and closes, returning focus to the composer.
+  await page.getByRole("menuitemradio", { name: "max", exact: true }).click();
+  // The exact option commits and closes, returning focus to the composer.
   await expect.element(levels).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Reasoning max" })).toBeVisible();
   await expect.element(message).toHaveValue("Keep the original chat draft");
