@@ -8,22 +8,31 @@ import type {
   ChatSwitchTarget,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
-import type { ChatForkOutput, ChatRewindOutput, ChatSendMode, Session } from "@corral/protocol/rpc";
+import type {
+  ChatForkOutput,
+  ChatRewindOutput,
+  ChatSendMode,
+  ChatSendQueuedNowOutput,
+  ChatCancelQueuedOutput,
+  Session,
+} from "@corral/protocol/rpc";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatAttachmentApi } from "./chat-attachments.tsx";
+import type { QueuedEdit, QueuedEditInput } from "./use-queued-edit.ts";
 
 /** What the workspace needs to show one session's chat and act on it. */
 export interface ChatSessionHandle {
   store: ChatStore;
   send: (text: string, mode: ChatSendMode) => Promise<void>;
-  /** Removes one not-yet-sent queue row and returns its text, or `null` if it had left the queue. */
-  cancelQueued: (
-    id: string,
-  ) => Promise<
-    string | null
-  > /** True while this session's abort RPC is pending, from the button, prefix or palette. */;
+  /** Removes one not-yet-sent queue row; the answer says whether it could still be removed. */
+  cancelQueued: (id: string) => Promise<ChatCancelQueuedOutput>;
+  /** Replaces one queued row in place, keeping its order, target and accepted time. */
+  editQueued: QueuedEdit;
+  /** Dispatches one queued row now, steering or starting its own turn. */
+  sendQueuedNow: (id: string) => Promise<ChatSendQueuedNowOutput>;
   /** Explicitly retries an undelivered provider-switch row with its captured payload. */
   retryQueuedSwitch: (id: string) => Promise<void>;
+  /** True while this session's abort RPC is pending, from the button, prefix or palette. */
   aborting: boolean;
   abort: () => Promise<void>;
   /** Restarts the live watch after `chat.reload` replaced the server's frontend under it. */
@@ -142,10 +151,23 @@ export function useChatSession(
     [client, sessionId],
   );
   const cancelQueued = useCallback(
+    async (id: string): Promise<ChatCancelQueuedOutput> => {
+      if (sessionId === undefined) return { text: null };
+      return client.connection.api.chat.cancelQueued({ sessionId, id });
+    },
+    [client, sessionId],
+  );
+  const editQueued = useCallback<QueuedEdit>(
+    async (input: QueuedEditInput) => {
+      if (sessionId === undefined) throw new Error("no chat session");
+      return client.connection.api.chat.editQueued({ sessionId, ...input });
+    },
+    [client, sessionId],
+  );
+  const sendQueuedNow = useCallback(
     async (id: string) => {
-      if (sessionId === undefined) return null;
-      const { text } = await client.connection.api.chat.cancelQueued({ sessionId, id });
-      return text;
+      if (sessionId === undefined) throw new Error("no chat session");
+      return client.connection.api.chat.sendQueuedNow({ sessionId, id });
     },
     [client, sessionId],
   );
@@ -300,6 +322,8 @@ export function useChatSession(
         store,
         send,
         cancelQueued,
+        editQueued,
+        sendQueuedNow,
         retryQueuedSwitch,
         abort,
         aborting,

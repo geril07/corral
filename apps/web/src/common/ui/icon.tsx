@@ -18,6 +18,7 @@ import {
   Check,
   Command,
   Copy,
+  CornerUpRight,
   Ellipsis,
   Eye,
   File,
@@ -30,6 +31,7 @@ import {
   Import,
   Keyboard,
   LayoutDashboard,
+  ListPlus,
   MessagesSquare,
   MessageSquareDashed,
   Maximize2,
@@ -107,8 +109,12 @@ const ICONS = {
   naming: Sparkles,
   palette: Command,
   pin: Pin,
+  // A queued message: its glyph in the composer's primary action and its row's action.
+  queue: ListPlus,
   quote: Quote,
   read: Eye,
+  // Enter's action while a turn runs: steer the turn that is working.
+  steer: CornerUpRight,
   thinking: Brain,
   unpin: PinOff,
   profiles: UserRound,

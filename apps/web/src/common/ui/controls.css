@@ -296,3 +296,25 @@
     opacity: 0.5;
   }
 }
+
+@layer components {
+  /*
+   * The composer's pending action (T3's `Spinner`). It spins only for the request in flight, and a
+   * reader who asked for reduced motion sees the same ring at rest.
+   */
+  [data-slot="spinner"] {
+    animation: composer-spinner 800ms linear infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    [data-slot="spinner"] {
+      animation: none;
+    }
+  }
+
+  @keyframes composer-spinner {
+    to {
+      rotate: 360deg;
+    }
+  }
+}

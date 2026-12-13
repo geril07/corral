@@ -23,7 +23,7 @@ export function isImageAttachment(attachment: ChatAttachmentRef): boolean {
  * One image attached to a user message. The bytes are fetched from the authenticated endpoint on
  * mount — never read from `chat_items` — and the object URL is revoked with the row.
  */
-export function AttachmentPreview({ attachment }: { attachment: ChatAttachmentRef }) {
+function useAttachmentPreviewUrl(attachment: ChatAttachmentRef) {
   const api = useContext(ChatAttachmentContext);
   const [src, setSrc] = useState<string>();
   const [failed, setFailed] = useState(false);
@@ -51,6 +51,12 @@ export function AttachmentPreview({ attachment }: { attachment: ChatAttachmentRe
     };
   }, [api, attachment]);
 
+  return { src, failed, setFailed };
+}
+
+export function AttachmentPreview({ attachment }: { attachment: ChatAttachmentRef }) {
+  const { src, failed, setFailed } = useAttachmentPreviewUrl(attachment);
+
   if (!isImageAttachment(attachment) || failed) {
     return <AttachmentFileChip attachment={attachment} />;
   }
@@ -71,6 +77,30 @@ export function AttachmentPreview({ attachment }: { attachment: ChatAttachmentRe
         lazy
         onError={() => setFailed(true)}
       />
+    </span>
+  );
+}
+
+/**
+ * A sent or queued message's attachment in one small chip: T3's queued bubble shows a 32 px
+ * thumbnail (`QueuedRunsControl`) and a file's name beside it, never only a count.
+ */
+export function AttachmentThumbnail({ attachment }: { attachment: ChatAttachmentRef }) {
+  const { src, failed } = useAttachmentPreviewUrl(attachment);
+  if (!isImageAttachment(attachment) || failed) {
+    return <AttachmentFileChip attachment={attachment} />;
+  }
+  return (
+    <span
+      role="img"
+      aria-label={attachment.filename ?? "Attached image"}
+      className="size-8 overflow-hidden rounded-md border border-border bg-layer-01"
+    >
+      {src === undefined ? (
+        <span className="block size-full bg-muted/60" />
+      ) : (
+        <img src={src} alt="" className="size-full object-cover" />
+      )}
     </span>
   );
 }

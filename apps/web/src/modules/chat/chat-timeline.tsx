@@ -71,6 +71,11 @@ export interface ChatTimelineProps {
   onForkMessage?: ((item: ChatUserMessage) => void) | undefined;
   /** Opens the rewind confirmation for this user message. */
   onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
+  /**
+   * The thread's present and next turns at the end of the feed (T3's timeline footer): the queued
+   * messages sit above the composer without taking a row of their own.
+   */
+  footer?: ReactNode | null | undefined;
 }
 
 export interface ChatTimelineLocalRow {
@@ -172,29 +177,35 @@ export function ChatTimeline({
   reveal,
   onForkMessage,
   onRewindMessage,
+  footer,
 }: ChatTimelineProps) {
   const rows = useMemo((): TimelineRow[] => {
     const base: TimelineRow[] = [
       ...chatRows({ items, turn, turnStartedAt, turnEndedAt }),
       ...(localRows ?? []).map((row): TimelineRow => ({ kind: "local", ...row })),
     ];
-    if (subagents.length === 0 || onOpenSubagent === undefined) return base;
     const merged = [...base];
-    for (const subagent of subagents) {
-      const row: TimelineRow = {
-        kind: "local",
-        key: `subagent:${subagent.id}`,
-        content: <SubagentCard subagent={subagent} onOpen={onOpenSubagent} />,
-      };
-      const anchor =
-        subagent.toolCallId === null
-          ? -1
-          : merged.findIndex((entry) => isCallRow(entry, subagent.toolCallId!));
-      if (anchor === -1) merged.push(row);
-      else merged.splice(anchor + 1, 0, row);
+    if (subagents.length > 0 && onOpenSubagent !== undefined) {
+      for (const subagent of subagents) {
+        const row: TimelineRow = {
+          kind: "local",
+          key: `subagent:${subagent.id}`,
+          content: <SubagentCard subagent={subagent} onOpen={onOpenSubagent} />,
+        };
+        const anchor =
+          subagent.toolCallId === null
+            ? -1
+            : merged.findIndex((entry) => isCallRow(entry, subagent.toolCallId!));
+        if (anchor === -1) merged.push(row);
+        else merged.splice(anchor + 1, 0, row);
+      }
+    }
+    // The footer is the feed's end, after every row and card: the present and the queued turns.
+    if (footer !== undefined && footer !== null) {
+      merged.push({ kind: "local", key: "timeline-footer", content: footer });
     }
     return merged;
-  }, [items, localRows, turn, turnStartedAt, turnEndedAt, subagents, onOpenSubagent]);
+  }, [items, localRows, turn, turnStartedAt, turnEndedAt, subagents, onOpenSubagent, footer]);
   // The actions row belongs to each turn's answer; the projection's rows put it under the last
   // assistant message the same way (`hiddenKeys`).
   const actionsFor = useMemo(() => terminalAssistantIds(items), [items]);

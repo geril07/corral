@@ -49,7 +49,11 @@ export function IconButton({
   );
   return size === "chrome" || unavailable || shortcut !== undefined ? (
     <CompactTooltip label={label} reason={disabledReason} shortcut={shortcut}>
-      {button}
+      {/*
+       * A disabled button takes no pointer events, so the tooltip's trigger is the span around it
+       * (T3's `SharedTooltipTrigger` does the same). The button keeps the accessible name.
+       */}
+      {unavailable ? <span className="inline-flex">{button}</span> : button}
     </CompactTooltip>
   ) : (
     <Hint content={tooltip ?? label}>{button}</Hint>

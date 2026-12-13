@@ -20,6 +20,7 @@ import { TerminalView } from "../terminal/index.ts";
 /** The capabilities the composer and the choice dialogs read for the focused agent. */
 export interface ChatDriverInfo {
   kind: AgentKind;
+  steer: boolean;
   followUp: boolean;
   modelSwitch: boolean;
   modelRefresh?: boolean | undefined;
@@ -197,6 +198,7 @@ export function TaskSessionSurface({
         files={files}
         agent={session.kind}
         followUp={driver?.followUp}
+        steer={driver?.steer}
         variants={driver?.variants ?? false}
         stopped={running ? undefined : { notice: stoppedNotice }}
         modelPickerAnchor={modelAnchor}
@@ -205,6 +207,8 @@ export function TaskSessionSurface({
         aborting={chat.aborting}
         onSend={chat.send}
         onCancelQueued={chat.cancelQueued}
+        onEditQueued={chat.editQueued}
+        onSendQueuedNow={chat.sendQueuedNow}
         onAbort={chat.abort}
         onRespond={chat.respond}
         onChangeModel={onChangeModel}

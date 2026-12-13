@@ -1,9 +1,14 @@
 import { ConfirmedModel } from "./confirmed-model.tsx";
-import type { ChatStoreSnapshot } from "@corral/client/chat-state";
+import { recoveryQueueEntries, type ChatStoreSnapshot } from "@corral/client/chat-state";
 import { describeError } from "@corral/client/rpc-errors";
 import { type ChatAttachmentRef, type ChatSwitchTarget } from "@corral/protocol/chat";
 import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
-import type { AgentKind, ChatSendMode } from "@corral/protocol/rpc";
+import type {
+  AgentKind,
+  ChatCancelQueuedOutput,
+  ChatSendMode,
+  ChatSendQueuedNowOutput,
+} from "@corral/protocol/rpc";
 import {
   useCallback,
   useEffect,
@@ -25,10 +30,12 @@ import {
   DropdownMenuContent,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  Hint,
   Icon,
   IconButton,
   Input,
   ModelPickerButton,
+  Spinner,
   useTruncatedText,
 } from "../../common/ui/index.ts";
 import { draftLeftAfterSend } from "./chat-draft.ts";
@@ -43,7 +50,9 @@ import { stagedSwitchOf } from "./chat-choice-dialog.tsx";
 import { ChatContextMeter } from "./chat-context.tsx";
 import { ChatNotices, useChatSubmission } from "./chat-notices.tsx";
 import { ChatPrompt } from "./chat-prompt.tsx";
-import { ChatQueueHints, chatQueueEntries } from "./chat-queue-hints.tsx";
+import { ChatQueueHints } from "./chat-queue-hints.tsx";
+import type { QueuedEdit } from "./use-queued-edit.ts";
+import { modifierPlatform } from "../keymap/index.ts";
 /** How the composer turns its text into a `chat.send` while a turn runs. */
 export type ChatSend = (
   text: string,
@@ -53,13 +62,40 @@ export type ChatSend = (
 ) => Promise<void>;
 
 /** A file upload in flight: the local preview is usable before its server ref exists. */
-interface PendingAttachment {
+export interface PendingAttachment {
   readonly ref: ChatAttachmentRef;
   readonly previewUrl: string | undefined;
 }
 
 function describeTurn(...parts: Array<string | undefined>): string {
   return parts.filter((part): part is string => part !== undefined && part !== "").join(" · ");
+}
+
+/**
+ * T3's `useShortcutModifierState`: the primary action follows the modifier that is held right now,
+ * so Ctrl/Cmd-Enter and a modifier-click both queue without a setting. Losing the window or hiding
+ * the page clears it, because a keyup that never arrives would leave the button stuck on Queue.
+ */
+function useComposerModifierHeld(enabled: boolean): boolean {
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const update = (event: KeyboardEvent) => {
+      setHeld(/mac|iphone|ipad|ipod/i.test(navigator.platform) ? event.metaKey : event.ctrlKey);
+    };
+    const clear = () => setHeld(false);
+    window.addEventListener("keydown", update);
+    window.addEventListener("keyup", update);
+    window.addEventListener("blur", clear);
+    document.addEventListener("visibilitychange", clear);
+    return () => {
+      window.removeEventListener("keydown", update);
+      window.removeEventListener("keyup", update);
+      window.removeEventListener("blur", clear);
+      document.removeEventListener("visibilitychange", clear);
+    };
+  }, [enabled]);
+  return held;
 }
 
 export interface ChatComposerProps {
@@ -74,17 +110,27 @@ export interface ChatComposerProps {
    * when this build has no record for the agent, keeps today's offer instead of stripping it.
    */
   followUp: boolean | undefined;
+  /**
+   * The matched driver's `steer` declaration. `undefined` keeps the offer; `false` makes a running
+   * turn's Enter queue instead.
+   */
+  steer?: boolean | undefined;
   /** This agent's model control is a named variant instead of a thinking level. */
   variants?: boolean | undefined;
   canChooseAgent: boolean;
   modelPickerAnchor?: Ref<HTMLButtonElement> | undefined;
   reasoningPickerAnchor?: Ref<HTMLButtonElement> | undefined;
   onSend: ChatSend;
-  /**
-   * Removes one queued message that has not started, returning its text for the composer, or
-   * `null` when it had already left the queue. Absent only in harnesses that do not exercise it.
-   */
-  onCancelQueued?: ((id: string) => Promise<string | null>) | undefined;
+  /** Removes one queue row; the answer says whether it was still there. */
+  onCancelQueued?: ((id: string) => Promise<ChatCancelQueuedOutput>) | undefined;
+  /** Replaces one queued row in place, keeping its order, target and accepted time. */
+  onEditQueued?: QueuedEdit | undefined;
+  /** Dispatches one queued row now, steering or starting its own turn. */
+  onSendQueuedNow?: ((id: string) => Promise<ChatSendQueuedNowOutput>) | undefined;
+  /** Whether the composer currently holds a queued row's text and files rather than the draft. */
+  editingQueued?: boolean | undefined;
+  /** Saves the open queued edit; the composer's primary action and Enter call it. */
+  onSaveQueuedEdit?: (() => void) | undefined;
   /** Shared by the button, prefix and palette; true while the abort RPC is pending. */
   aborting: boolean;
   onAbort: () => Promise<void>;
@@ -179,6 +225,30 @@ export function useComposerState(attachmentApi: ChatAttachmentApi | undefined) {
       return [];
     });
   }, []);
+  /**
+   * The composer's attachments move as one set when a queued edit opens: the ordinary draft's own
+   * files wait with that draft, and the returned live set belongs to the edit.
+   */
+  const pendingRef = useRef(pendingAttachments);
+  useEffect(() => {
+    pendingRef.current = pendingAttachments;
+  }, [pendingAttachments]);
+  const takePendingAttachments = useCallback(() => {
+    const taken = pendingRef.current;
+    setPendingAttachments([]);
+    return taken;
+  }, []);
+  const replacePendingAttachments = useCallback((next: PendingAttachment[]) => {
+    setPendingAttachments(next);
+  }, []);
+  /** Drops a set the user will not send: its previews are the only owner of those object URLs. */
+  const releasePendingAttachments = useCallback((attachments: readonly PendingAttachment[]) => {
+    for (const entry of attachments) {
+      if (entry.previewUrl === undefined) continue;
+      URL.revokeObjectURL(entry.previewUrl);
+      previewUrls.current.delete(entry.previewUrl);
+    }
+  }, []);
   return {
     submission,
     failure,
@@ -190,6 +260,9 @@ export function useComposerState(attachmentApi: ChatAttachmentApi | undefined) {
     addFiles,
     removePendingAttachment,
     clearPendingAttachments,
+    takePendingAttachments,
+    replacePendingAttachments,
+    releasePendingAttachments,
   };
 }
 
@@ -202,6 +275,7 @@ export function ChatComposer({
   onDraftChange: setDraft,
   agent,
   followUp,
+  steer,
   stopped,
   variants = false,
   canChooseAgent,
@@ -209,6 +283,8 @@ export function ChatComposer({
   reasoningPickerAnchor,
   onSend,
   onCancelQueued,
+  editingQueued = false,
+  onSaveQueuedEdit,
   aborting,
   onAbort,
   onChangeModel,
@@ -308,11 +384,16 @@ export function ChatComposer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const working = snapshot.state.turn === "working";
   // OpenCode's submit control: a running turn with nothing typed (and nothing attached) offers
-  // Stop instead of Send.
-  const stopping = working && draft.trim() === "" && pendingAttachments.length === 0;
+  // Stop instead of Send. An open queued edit owns the action instead.
+  const stopping =
+    working && !editingQueued && draft.trim() === "" && pendingAttachments.length === 0;
   // A driver that does not declare follow-ups gets steer from both Enter and the chord; the chord
   // reaches follow-up only for the drivers that do (`chat.capabilities`, protocol 10).
   const followUpOffered = followUp !== false;
+  // Enter queues while a turn runs when the agent cannot steer; Ctrl/Cmd shows the same offer
+  // without changing any setting, and releasing it returns Enter to steer.
+  const alternateHeld = useComposerModifierHeld(working && followUpOffered);
+  const isQueuing = working && followUpOffered && (steer === false || alternateHeld);
   // A keyboard activation has the button focused; move the keyboard back before the action
   // disables it, because Chromium drops a disabled button's focus to <body>. A pointer press
   // never focuses the button (`onMouseDown` below), so focus stays where the user left it.
@@ -373,7 +454,7 @@ export function ChatComposer({
     if (onCancelQueued === undefined) return;
     setFailure(undefined);
     try {
-      const text = await onCancelQueued(id);
+      const { text } = await onCancelQueued(id);
       if (text === null) return;
       setDraft((current) => (current === "" ? text : current));
       focusComposer();
@@ -437,25 +518,49 @@ export function ChatComposer({
     }
   };
 
-  const queueEntries = chatQueueEntries(snapshot);
+  const hasContent = draft.trim() !== "" || pendingAttachments.length > 0;
+  /**
+   * The primary action's one decision: an open queued edit saves, an idle turn starts, and a
+   * running turn steers or queues exactly as the button's icon and tooltip say.
+   */
+  const submit = () => {
+    if (editingQueued) {
+      onSaveQueuedEdit?.();
+      return;
+    }
+    void send(working ? (isQueuing ? "follow-up" : "steer") : "prompt");
+  };
+  const modifier = modifierPlatform() === "mac" ? "⌘" : "Ctrl";
+  // The name stays the action while the request is in flight; `aria-busy` and the spinner say
+  // that it is running, so a repeated Enter or click finds the same control.
+  const submitLabel = editingQueued
+    ? "Update queued message"
+    : working
+      ? isQueuing
+        ? "Queue"
+        : "Steer"
+      : "Send";
+  const submitTooltip =
+    sending || !hasContent
+      ? submitLabel
+      : editingQueued
+        ? "Update queued message (Enter)"
+        : !working
+          ? "Send message (Enter)"
+          : isQueuing
+            ? "Queue message (Enter)"
+            : followUpOffered
+              ? `Enter to steer · ${modifier}+Enter to queue`
+              : "Steer (Enter)";
+
+  const recoveryEntries = recoveryQueueEntries(snapshot.state);
   const queueActionAvailable =
-    followUp === true &&
-    selectionIssue === null &&
-    !queueEntries.some((entry) =>
-      [
-        "uncertain",
-        "uncertain-idle",
-        "boundary-unknown",
-        "boundary-unverified",
-        "accepted-idle",
-      ].includes(entry.status),
-    );
+    followUp === true && selectionIssue === null && recoveryEntries.length === 0;
   return (
     <>
       <ChatNotices snapshot={snapshot} failure={failure} deliveryNotice={stopped?.notice} />
       <ChatQueueHints
         snapshot={snapshot}
-        queueEntries={queueEntries}
         onCancelQueued={onCancelQueued && cancelQueued}
         onRetryQueuedSwitch={onRetryQueuedSwitch && retryQueuedSwitch}
         keepKeyboardInComposer={keepKeyboardInComposer}
@@ -554,7 +659,7 @@ export function ChatComposer({
         }}
         onSubmit={(event) => {
           event.preventDefault();
-          void send(working ? "steer" : "prompt");
+          submit();
         }}
       >
         <ComposerSurface>
@@ -582,11 +687,7 @@ export function ChatComposer({
               setDraft(text);
             }}
             onFiles={attachmentApi === undefined ? undefined : addFiles}
-            onEnter={(chord) => {
-              if (!working) void send("prompt");
-              else if (followUpOffered && chord) void send("follow-up");
-              else void send("steer");
-            }}
+            onEnter={() => submit()}
           />
           <ComposerToolbar busy={aborting || uploading > 0}>
             {attachmentApi !== undefined && (
@@ -681,34 +782,49 @@ export function ChatComposer({
               {/* One control with two states, as OpenCode's composer submit: a stop square
                         while a turn runs and nothing is typed, the send arrow once there is text. */}
               {stopping && !stopped ? (
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  aria-label={aborting ? "Stopping…" : "Stop"}
-                  disabled={aborting}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={(event) => {
-                    keepKeyboardInComposer(event);
-                    void abort();
-                  }}
-                >
-                  <Icon name="stop" />
-                </Button>
+                <Hint content="Stop">
+                  <span className="inline-flex">
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      aria-label={aborting ? "Stopping…" : "Stop"}
+                      disabled={aborting}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={(event) => {
+                        keepKeyboardInComposer(event);
+                        void abort();
+                      }}
+                    >
+                      <Icon name="stop" />
+                    </Button>
+                  </span>
+                </Hint>
               ) : (
-                <Button
-                  type="submit"
-                  size="icon-sm"
-                  aria-label={working ? "Steer" : "Send"}
-                  disabled={
-                    (draft.trim() === "" && pendingAttachments.length === 0) ||
-                    sending ||
-                    uploading > 0
-                  }
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={keepKeyboardInComposer}
-                >
-                  <Icon name="up" />
-                </Button>
+                <Hint content={submitTooltip}>
+                  <span className="inline-flex">
+                    <Button
+                      type="submit"
+                      size="icon-sm"
+                      aria-label={submitLabel}
+                      aria-busy={sending || undefined}
+                      disabled={!hasContent || sending || uploading > 0}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={keepKeyboardInComposer}
+                    >
+                      {sending ? (
+                        <Spinner />
+                      ) : editingQueued ? (
+                        <Icon name="status-done" />
+                      ) : working && isQueuing ? (
+                        <Icon name="queue" />
+                      ) : working ? (
+                        <Icon name="steer" />
+                      ) : (
+                        <Icon name="up" />
+                      )}
+                    </Button>
+                  </span>
+                </Hint>
               )}
             </span>
           </ComposerToolbar>

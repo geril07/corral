@@ -1,6 +1,10 @@
 import type { ChatAnswer, ChatItem, ChatStreamMessage, ChatToolCall } from "@corral/protocol/chat";
 import { resolveKeymap } from "@corral/client/resolve-keymap";
-import type { ChatSendMode } from "@corral/protocol/rpc";
+import type {
+  ChatCancelQueuedOutput,
+  ChatSendMode,
+  ChatSendQueuedNowOutput,
+} from "@corral/protocol/rpc";
 import { createConfigKeymap } from "@corral/client/prefix-keymap";
 import { useCallback, useMemo, useState } from "react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
@@ -16,6 +20,7 @@ import { chatRows, type ChatRow } from "./chat-rows.ts";
 import { AssistantMessageItem, TranscriptRow, UserMessageItem } from "./chat-items.tsx";
 import { usePrefixMode } from "../keymap/index.ts";
 import { prefixThen } from "../../../test/real-client.ts";
+import type { QueuedEdit } from "./use-queued-edit.ts";
 import {
   IDLE_CHAT,
   RECORDED_CHAT,
@@ -58,13 +63,19 @@ interface Sent {
 interface ChatActionHooks {
   onSend?: (text: string, mode: ChatSendMode) => Promise<void>;
   onAbort?: () => Promise<void>;
-  onCancelQueued?: (id: string) => Promise<string | null>;
+  onCancelQueued?: (id: string) => Promise<ChatCancelQueuedOutput>;
+  onEditQueued?: QueuedEdit;
+  onSendQueuedNow?: (id: string) => Promise<ChatSendQueuedNowOutput>;
 }
 
 async function renderChat(
   messages: readonly ChatStreamMessage[] = RECORDED_CHAT,
   hooks: ChatActionHooks = {},
-  options: { followUp?: boolean | undefined; memory?: ChatTranscriptStore } = { followUp: true },
+  options: {
+    followUp?: boolean | undefined;
+    steer?: boolean | undefined;
+    memory?: ChatTranscriptStore;
+  } = { followUp: true },
 ) {
   const script = scriptedChat(messages);
   chats.push(script);
@@ -80,6 +91,7 @@ async function renderChat(
           store={script.store}
           agent="pi"
           followUp={options.followUp}
+          steer={options.steer}
           files={NO_FILES}
           {...(options.memory === undefined ? {} : { memory: options.memory })}
           onSend={async (text, mode) => {
@@ -96,6 +108,10 @@ async function renderChat(
           onChangeModel={openModel}
           onChangeReasoning={openReasoning}
           {...(hooks.onCancelQueued === undefined ? {} : { onCancelQueued: hooks.onCancelQueued })}
+          {...(hooks.onEditQueued === undefined ? {} : { onEditQueued: hooks.onEditQueued })}
+          {...(hooks.onSendQueuedNow === undefined
+            ? {}
+            : { onSendQueuedNow: hooks.onSendQueuedNow })}
         />
       </div>
     </ToastProvider>,
@@ -236,7 +252,7 @@ test("an answer offers its own model on request, while a selection change is not
   expect(page.getByText("gamma/c-3").elements()).toHaveLength(0);
 });
 
-test("an unconfirmed turn is visible before a delayed working event", async () => {
+test("an accepted turn is one transcript message, never a receipt row", async () => {
   const chat = await renderChat(
     recorded([], {
       state: {
@@ -247,12 +263,12 @@ test("an unconfirmed turn is visible before a delayed working event", async () =
     }),
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  await expect
-    .element(page.getByRole("status"))
-    .toMatchTextContent(
-      "Waiting for the previous message and turn to be confirmed. Later turns are paused.",
-    );
+  // The sending row is the transcript's user message; the composer adds no caption or row.
   await expect.element(page.getByText("my message")).toBeVisible();
+  await expect.element(page.getByText(/^Sending:/)).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("region", { name: /queued message/ }))
+    .not.toBeInTheDocument();
 });
 
 test("a recovered idle session keeps the uncertain text visible and accepts a new draft", async () => {
@@ -1092,73 +1108,50 @@ test("an unknown running model does not offer queue while the chosen level is un
   expect(chat.sent).toEqual([]);
 });
 
-test("queue rows name their delivery state and only an addressable queued row can be cancelled", async () => {
-  const statuses = [
-    ["queued", "Queued"],
-    ["sending", "Sending"],
-    ["accepted", "Accepted"],
-    ["undelivered", "Not sent"],
-    ["uncertain", "Delivery unknown"],
-    ["uncertain-idle", "Delivery unknown"],
-    ["boundary-unknown", "Turn outcome unknown"],
-    ["boundary-unverified", "Turn outcome unknown"],
-    ["accepted-idle", "Turn outcome unknown"],
-  ] as const;
-  const cancelled: string[] = [];
+test("only delivery recoveries get a caption; a pending row is the queue's own bubble", async () => {
+  const thinkModel = { provider: "stub", id: "stub", name: "Stub" };
   const chat = await renderChat(
     recorded([], {
       state: workingChat({
-        queue: statuses.map(([status]) => ({
-          id: status,
-          text: `message ${status}`,
-          selection: null,
-          status,
-        })),
+        steering: ["Tighten the assertion"],
+        queue: [
+          { id: "queued", text: "waiting words", selection: null, status: "queued", acceptedAt: 1 },
+          { id: "sending", text: "already leaving", selection: null, status: "sending" },
+          { id: "accepted", text: "already accepted", selection: null, status: "accepted" },
+          { id: "completed", text: "already ran", selection: null, status: "completed" },
+          { id: "undelivered", text: "lost words", selection: null, status: "undelivered" },
+          { id: "uncertain", text: "maybe words", selection: null, status: "uncertain" },
+        ],
+        model: thinkModel,
       }),
     }),
-    {
-      onCancelQueued: async (id) => {
-        cancelled.push(id);
-        return "message queued";
-      },
-    },
+    { onCancelQueued: async () => ({ text: null, status: "not-queued" }) },
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  for (const [status, label] of statuses) {
-    // oxlint-disable-next-line no-await-in-loop -- each row is checked in display order
-    await expect.element(page.getByText(`${label}: message ${status}`)).toBeVisible();
-  }
-  const buttons = page.getByRole("button", { name: "Cancel this queued message" });
-  await expect.element(buttons.first()).toBeEnabled();
-  // A definitely unsent ordinary row is recoverable: cancel returns its text instead of stranding it.
-  await expect.element(buttons.nth(3)).toBeEnabled();
-  for (let index = 1; index < statuses.length; index++) {
-    if (index === 3) continue;
-    // oxlint-disable-next-line no-await-in-loop -- check every non-cancellable status
-    await expect.element(buttons.nth(index)).toHaveAttribute("aria-disabled", "true");
-  }
-  buttons.first().element().focus();
-  await expect.element(buttons.first()).toHaveFocus();
-  await userEvent.keyboard("{Tab}");
-  await expect.element(buttons.nth(1)).toHaveFocus();
-  await expect.element(page.getByRole("tooltip")).toHaveTextContent("Sending");
-  await userEvent.keyboard("{Enter} ");
-  page.getByRole("textbox", { name: "Message" }).element().focus();
-  await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
-  await userEvent.hover(buttons.nth(1));
-  await expect.element(page.getByRole("tooltip", { name: "Sending" })).toBeVisible();
-  buttons
-    .nth(1)
-    .element()
-    .dispatchEvent(new MouseEvent("click", { bubbles: true }));
-  expect(getComputedStyle(buttons.nth(1).element()).opacity).toBe("0.5");
-  expect(cancelled).toEqual([]);
-  buttons.first().element().focus();
-  await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() => expect(cancelled).toEqual(["queued"]));
+
+  // A normal send leaves no receipt row and no steering caption.
   await expect
-    .element(page.getByRole("textbox", { name: "Message" }))
-    .toHaveValue("message queued");
+    .element(page.getByText(/^(Queued|Sending|Accepted|Steering):/))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByText("Tighten the assertion")).not.toBeInTheDocument();
+  // The accepted and completed rows are the transcript's business, not this list's.
+  await expect.element(page.getByText("already accepted")).not.toBeInTheDocument();
+  await expect.element(page.getByText("already ran")).not.toBeInTheDocument();
+  await expect.element(page.getByText("already leaving")).not.toBeInTheDocument();
+
+  // Exactly the row that has not started is the queue's bubble, with its own actions.
+  const queue = page.getByRole("region", { name: "1 queued message" });
+  await expect.element(queue.getByText("waiting words")).toBeVisible();
+  await expect.element(queue.getByRole("button", { name: "Send now" })).toBeVisible();
+  await expect.element(queue.getByRole("button", { name: "Edit queued message" })).toBeVisible();
+
+  // The recoveries keep their captions until Stage 2C redesigns them.
+  await expect.element(page.getByText("Not sent: lost words")).toBeVisible();
+  await expect.element(page.getByText("Delivery unknown: maybe words")).toBeVisible();
+  const cancels = page.getByRole("button", { name: "Cancel this queued message" });
+  await expect.element(cancels).toHaveLength(2);
+  await expect.element(cancels.first()).toBeEnabled();
+  await expect.element(cancels.nth(1)).toHaveAttribute("aria-disabled", "true");
 });
 
 test.each(["unconfirmed", "unavailable"] as const)(
@@ -1220,65 +1213,296 @@ test.each(["unconfirmed", "unavailable"] as const)(
   },
 );
 
-test("a queued row cancels only before delivery and returns its text to an empty composer", async () => {
-  const cancelled: string[] = [];
+test("the queue shows one to three rows as they are and collapses four or more", async () => {
+  const entries = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `q${index}`,
+      text: `queued ${index}`,
+      selection: null,
+      status: "queued" as const,
+    }));
+  const chat = await renderChat(recorded([], { state: workingChat({ queue: entries(3) }) }));
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  await expect.element(page.getByText("queued 2")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Show all/ })).not.toBeInTheDocument();
+
+  chat.script.push({
+    type: "event",
+    sequence: 1,
+    event: {
+      type: "state",
+      state: workingChat({ queue: entries(5) }),
+    },
+  });
+  await expect.element(page.getByText("queued 3")).not.toBeInTheDocument();
+  const toggle = page.getByRole("button", { name: "Show all 5 queued" });
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect.element(page.getByText("queued 4")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Show fewer" }))
+    .toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("button", { name: "Show fewer" }).click();
+  await expect.element(page.getByText("queued 4")).not.toBeInTheDocument();
+});
+
+test("a queued row shows its attachments, its captured target and its time", async () => {
+  const chat = await renderChat(
+    recorded([], {
+      state: workingChat({
+        model: { provider: "stub", id: "a", name: "A" },
+        models: [
+          { provider: "stub", id: "a", name: "A" },
+          { provider: "stub", id: "b", name: "B" },
+        ],
+        reasoning: null,
+        queue: [
+          {
+            id: "q1",
+            text: "run it on B",
+            acceptedAt: Date.now(),
+            selection: {
+              kind: "pi",
+              profileId: null,
+              profileRevision: null,
+              model: { provider: "stub", id: "b" },
+              level: null,
+            },
+            attachments: [
+              {
+                id: "a1",
+                mimeType: "text/plain",
+                filename: "notes.txt",
+                byteSize: 12,
+              },
+            ],
+            status: "queued",
+          },
+        ],
+      }),
+    }),
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  const queued = page.getByRole("listitem", { name: /Queued message 1 of 1/ });
+  await expect.element(queued.getByText("run it on B")).toBeVisible();
+  await expect.element(queued.getByText("notes.txt")).toBeVisible();
+  // The row's own model is shown because the composer's next turn is on A.
+  await expect.element(queued.getByText(/^B$/)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Send now" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Edit queued message" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Remove from queue" })).toBeVisible();
+});
+
+test("editing a queued row keeps the ordinary draft and saves in place", async () => {
+  const edits: Array<{ id: string; text: string; expectedRevision?: number | undefined }> = [];
   const chat = await renderChat(
     recorded([], {
       state: workingChat({
         queue: [
-          { id: "q-queued", text: "fix the test", selection: null, status: "queued" },
-          { id: "q-sending", text: "already leaving", selection: null, status: "sending" },
+          {
+            id: "q1",
+            text: "first words",
+            revision: 3,
+            selection: null,
+            status: "queued",
+          },
         ],
-        followUp: ["fix the test"],
       }),
     }),
     {
-      onCancelQueued: async (id) => {
-        cancelled.push(id);
-        return id === "q-queued" ? "fix the test" : null;
+      onEditQueued: async (input) => {
+        edits.push(input);
+        return {
+          status: "updated",
+          entry: {
+            id: input.id,
+            text: input.text,
+            revision: 4,
+            selection: null,
+            status: "queued",
+          },
+        };
       },
     },
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
   const composer = page.getByRole("textbox", { name: "Message" });
-  const controls = page.getByRole("button", { name: "Cancel this queued message" });
-  await expect.element(controls.first()).toBeEnabled();
-  await expect.element(controls.nth(1)).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("my own draft");
 
-  await controls.first().click();
-  await vi.waitFor(() => expect(cancelled).toEqual(["q-queued"]));
-  await expect.element(composer).toHaveValue("fix the test");
+  await page.getByRole("button", { name: "Edit queued message" }).click();
+  await expect.element(composer).toHaveValue("first words");
   await expect.element(composer).toHaveFocus();
+  await expect.element(page.getByText("Editing in the composer")).toBeVisible();
+  await userEvent.keyboard(" again{Enter}");
+
+  await vi.waitFor(() =>
+    expect(edits).toEqual([{ id: "q1", text: "first words again", expectedRevision: 3 }]),
+  );
+  // Saving replaces the row; the ordinary draft comes back where it was.
+  await expect.element(composer).toHaveValue("my own draft");
+  await expect.element(page.getByText("Editing in the composer")).not.toBeInTheDocument();
+  expect(chat.sent).toEqual([]);
 });
 
-test("a cancelled row does not overwrite text already in the composer", async () => {
+test("cancelling a queued edit restores the ordinary draft untouched", async () => {
+  const edited = vi.fn<() => Promise<never>>();
   const chat = await renderChat(
     recorded([], {
       state: workingChat({
-        queue: [{ id: "q-queued", text: "cancelled words", selection: null, status: "queued" }],
-        followUp: ["cancelled words"],
+        queue: [{ id: "q1", text: "first words", selection: null, status: "queued" }],
       }),
     }),
-    { onCancelQueued: async () => "cancelled words" },
+    { onEditQueued: edited },
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  const composer = page.getByRole("textbox", { name: "Message" });
+  await userEvent.keyboard("my own draft");
+  await page.getByRole("button", { name: "Edit queued message" }).click();
+  await expect.element(composer).toHaveValue("first words");
+
+  await page.getByRole("button", { name: "Cancel editing queued message" }).click();
+  await expect.element(composer).toHaveValue("my own draft");
+  await expect.element(page.getByText("Editing in the composer")).not.toBeInTheDocument();
+  expect(edited).not.toHaveBeenCalled();
+  expect(chat.sent).toEqual([]);
+});
+
+test("an edited row that leaves the queue keeps the edit without sending it", async () => {
+  const chat = await renderChat(
+    recorded([], {
+      state: workingChat({
+        queue: [{ id: "q1", text: "first words", selection: null, status: "queued" }],
+      }),
+    }),
+    {
+      onEditQueued: async () => ({
+        status: "unavailable",
+        reason: "not-queued",
+      }),
+    },
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  const composer = page.getByRole("textbox", { name: "Message" });
+  await page.getByRole("button", { name: "Edit queued message" }).click();
+  await userEvent.keyboard(" edited");
+  await expect.element(composer).toHaveValue("first words edited");
+
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByText("Queued message is no longer queued")).toBeVisible();
+  await expect.element(composer).toHaveValue("first words edited");
+  expect(chat.sent).toEqual([]);
+});
+
+test("a queued row sends now through the queue contract", async () => {
+  const sentNow: string[] = [];
+  const chat = await renderChat(
+    recorded([], {
+      state: workingChat({
+        queue: [{ id: "q1", text: "send me", selection: null, status: "queued" }],
+      }),
+    }),
+    {
+      onSendQueuedNow: async (id) => {
+        sentNow.push(id);
+        return { status: "steered", entryId: id };
+      },
+    },
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  await page.getByRole("button", { name: "Send now" }).click();
+  await vi.waitFor(() => expect(sentNow).toEqual(["q1"]));
+});
+
+test("a switch row explains why it cannot send now", async () => {
+  const sentNow: string[] = [];
+  const chat = await renderChat(
+    recorded([], {
+      state: workingChat({
+        queue: [
+          {
+            id: "q-switch",
+            text: "after the switch",
+            selection: null,
+            switchTarget: {
+              kind: "pi",
+              profileId: null,
+              profileRevision: null,
+              model: null,
+              level: null,
+            },
+            status: "queued",
+          },
+        ],
+      }),
+    }),
+    {
+      onSendQueuedNow: async (id) => {
+        sentNow.push(id);
+        return { status: "steered", entryId: id };
+      },
+    },
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  const sendNow = page.getByRole("button", { name: "Send now" });
+  await expect.element(sendNow).toHaveAttribute("aria-disabled", "true");
+  await userEvent.hover(sendNow);
+  const tooltip = page.getByRole("tooltip");
+  await vi.waitFor(() =>
+    expect(tooltip.element().textContent).toContain("cannot be sent as a steer"),
+  );
+  expect(sentNow).toEqual([]);
+});
+
+test("removing a queued row leaves the composer's draft alone", async () => {
+  const cancelled: string[] = [];
+  const chat = await renderChat(
+    recorded([], {
+      state: workingChat({
+        queue: [{ id: "q1", text: "queued words", selection: null, status: "queued" }],
+      }),
+    }),
+    {
+      onCancelQueued: async (id) => {
+        cancelled.push(id);
+        return { text: "queued words", status: "canceled" };
+      },
+    },
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
   const composer = page.getByRole("textbox", { name: "Message" });
   await userEvent.keyboard("newer words");
-
-  await page.getByRole("button", { name: "Cancel this queued message" }).click();
+  await page.getByRole("button", { name: "Remove from queue" }).click();
+  await vi.waitFor(() => expect(cancelled).toEqual(["q1"]));
   await expect.element(composer).toHaveValue("newer words");
 });
 
-test("a legacy follow-up without an id is visible but cannot be cancelled", async () => {
-  const cancelled = vi.fn<() => Promise<string>>(async () => "legacy");
+test("a row whose delivery already started reports that it is still queued", async () => {
+  const chat = await renderChat(
+    recorded([], {
+      state: workingChat({
+        queue: [{ id: "q1", text: "leaving now", selection: null, status: "queued" }],
+      }),
+    }),
+    { onCancelQueued: async () => ({ text: null, status: "not-queued" }) },
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  await page.getByRole("button", { name: "Remove from queue" }).click();
+  await expect.element(page.getByText("Queued message is no longer queued")).toBeVisible();
+});
+
+test("a legacy follow-up without an id is shown as queued but cannot be changed", async () => {
+  const cancelled = vi.fn<() => Promise<ChatCancelQueuedOutput>>(async () => ({
+    text: "legacy",
+    status: "canceled",
+  }));
   const chat = await renderChat(recorded([], { state: workingChat({ followUp: ["legacy"] }) }), {
     onCancelQueued: cancelled,
   });
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  await expect.element(page.getByText("Queued: legacy")).toBeVisible();
+  await expect.element(page.getByText("legacy")).toBeVisible();
   await expect
-    .element(page.getByRole("button", { name: "Cancel this queued message" }))
-    .toHaveAttribute("aria-disabled", "true");
+    .element(page.getByRole("button", { name: "Remove from queue" }))
+    .not.toBeInTheDocument();
   expect(cancelled).not.toHaveBeenCalled();
 });
 
@@ -1295,18 +1519,23 @@ test.each(["single", "multiple"] as const)(
           : [
               { id: "one", text: longText, selection: null, status: "undelivered" as const },
               { id: "two", text: longText, selection: null, status: "uncertain" as const },
-              { id: "three", text: longText, selection: null, status: "queued" as const },
+              {
+                id: "three",
+                text: longText,
+                selection: null,
+                status: "boundary-unknown" as const,
+              },
             ];
       const chat = await renderChat(
         recorded([], {
           state: { ...IDLE_CHAT, queue },
           items: [{ kind: "user-message", id: "history", text: "Earlier message" }],
         }),
-        { onCancelQueued: async () => null },
+        { onCancelQueued: async () => ({ text: null, status: "canceled" }) },
       );
       await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
       const region = page.getByRole("region", {
-        name: shape === "single" ? "Not sent" : "Not sent, Delivery unknown, Queued",
+        name: shape === "single" ? "Not sent" : "Not sent, Delivery unknown, Turn outcome unknown",
       });
       const scroller = region.element();
       const composer = page.getByRole("textbox", { name: "Message" }).element();
@@ -1333,6 +1562,58 @@ test.each(["single", "multiple"] as const)(
     }
   },
 );
+
+test("the running turn's action follows Ctrl between Steer and Queue", async () => {
+  const chat = await renderChat(recorded([], { state: workingChat() }), {}, { followUp: true });
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  await userEvent.keyboard("Tighten it");
+  await expect.element(page.getByRole("button", { name: "Steer" })).toBeVisible();
+
+  await userEvent.keyboard("{Control>}");
+  const queue = page.getByRole("button", { name: "Queue" });
+  await expect.element(queue).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Steer" })).not.toBeInTheDocument();
+  await userEvent.keyboard("{/Control}");
+  await expect.element(page.getByRole("button", { name: "Steer" })).toBeVisible();
+
+  // The held modifier changes the action, not only its label.
+  await userEvent.keyboard("{Control>}");
+  await queue.click();
+  await userEvent.keyboard("{/Control}");
+  await vi.waitFor(() => expect(chat.sent).toEqual([{ text: "Tighten it", mode: "follow-up" }]));
+});
+
+test("an agent without steering queues the running turn from Enter", async () => {
+  const chat = await renderChat(
+    recorded([], { state: workingChat() }),
+    {},
+    { followUp: true, steer: false },
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  await userEvent.keyboard("Queue this{Enter}");
+  await vi.waitFor(() => expect(chat.sent).toEqual([{ text: "Queue this", mode: "follow-up" }]));
+});
+
+test("Send now reports the server's refusal instead of moving the row", async () => {
+  const chat = await renderChat(
+    recorded([], {
+      state: workingChat({
+        queue: [{ id: "q1", text: "send me", selection: null, status: "queued" }],
+      }),
+    }),
+    {
+      onSendQueuedNow: async () => ({
+        status: "unavailable",
+        reason: "blocked",
+        message: "Sending is currently blocked.",
+      }),
+    },
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  await page.getByRole("button", { name: "Send now" }).click();
+  await expect.element(page.getByText("Could not send queued message")).toBeVisible();
+  await expect.element(page.getByText("Sending is currently blocked.")).toBeVisible();
+});
 
 test("an unanswered driver capability still queues a follow-up", async () => {
   // `undefined` is the store before its answer, or an agent without a record: not a refusal.
@@ -1383,17 +1664,22 @@ test("send, steer and queue a follow-up from the keyboard; Shift+Enter is a newl
     expect(chat.sent[2]).toEqual({ text: "Then run lint", mode: "follow-up" }),
   );
 
-  // Steering and queued messages are the session's state, so the composer shows them.
+  // A steer and a queued follow-up are the session's state; only the queue's own bubble shows them.
   chat.script.push({
     type: "event",
     sequence: 3,
     event: {
       type: "state",
-      state: workingChat({ steering: ["Tighten the assertion"], followUp: ["Then run lint"] }),
+      state: workingChat({
+        steering: ["Tighten the assertion"],
+        followUp: ["Then run lint"],
+        queue: [{ id: "q-lint", text: "Then run lint", selection: null, status: "queued" }],
+      }),
     },
   });
-  await expect.element(page.getByText("Steering: Tighten the assertion")).toBeVisible();
-  await expect.element(page.getByText("Queued: Then run lint")).toBeVisible();
+  await expect.element(page.getByText("Then run lint")).toBeVisible();
+  await expect.element(page.getByText(/^Steering:/)).not.toBeInTheDocument();
+  await expect.element(page.getByText(/^Queued:/)).not.toBeInTheDocument();
 
   await userEvent.keyboard("line one{Shift>}{Enter}{/Shift}line two");
   await expect.element(composer).toHaveValue("line one\nline two");

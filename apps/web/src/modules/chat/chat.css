@@ -43,6 +43,13 @@
   overflow-wrap: anywhere;
 }
 
+/* A queued turn is the bubble its sent form will be, so it takes the same bound and radius. */
+.chat-queued-bubble {
+  max-width: 80%;
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-xl);
+}
+
 .chat-user-actions {
   flex: none;
   max-width: 45%;

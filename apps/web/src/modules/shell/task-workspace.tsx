@@ -131,6 +131,7 @@ export function useTaskWorkspace({
   profiles: readonly LaunchProfile[];
   drivers: readonly {
     kind: AgentKind;
+    steer: boolean;
     followUp: boolean;
     modelSwitch: boolean;
     modelRefresh?: boolean | undefined;

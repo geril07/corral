@@ -1,14 +1,18 @@
 import type { ChatStore } from "@corral/client/chat-store";
+import { describeError } from "@corral/client/rpc-errors";
 import type { ChatAnswer, ChatUserMessage } from "@corral/protocol/chat";
 import type { ChatSendMode } from "@corral/protocol/rpc";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, useCallback } from "react";
+import { toast } from "../../common/ui/index.ts";
 import { ChatAttachmentContext } from "./chat-attachments.tsx";
 import { ChatComposer, useComposerState, type ChatComposerProps } from "./chat-composer.tsx";
 import { ChatPane, useChatPane } from "./chat-pane.tsx";
+import { ChatQueuedMessages, queuedMessageRows } from "./chat-queued-messages.tsx";
 import { ChatTimeline } from "./chat-timeline.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 import type { ChatFiles } from "./local-links.tsx";
 import { ChatSubagentView, SubagentPill } from "./chat-subagents.tsx";
+import { useQueuedEdit } from "./use-queued-edit.ts";
 
 export interface ChatViewProps extends ChatComposerProps {
   store: ChatStore;
@@ -80,6 +84,92 @@ export function ChatView({
   );
   // Drill-in replaces the dock, but pending uploads and sends still belong to the parent session.
   const state = useComposerState(composer.attachments);
+  const queuedRows = useMemo(() => queuedMessageRows(snapshot.state), [snapshot.state]);
+  const visibleEntries = useMemo(
+    () => queuedRows.flatMap((row) => (row.addressable ? [row.entry] : [])),
+    [queuedRows],
+  );
+  const queuedEdit = useQueuedEdit({
+    entries: visibleEntries,
+    draft: composer.draft,
+    setDraft: composer.onDraftChange,
+    composer: state,
+    focusComposer: pane.focusComposer,
+    editQueued: composer.onEditQueued,
+  });
+  /**
+   * `Send now` is the server's decision, so a refusal is reported in its own words instead of
+   * pretending the row moved.
+   */
+  const { onSendQueuedNow: dispatchQueued, onCancelQueued: cancelQueuedRow } = composer;
+  const sendQueuedNow = useCallback(
+    async (id: string) => {
+      if (dispatchQueued === undefined) return;
+      try {
+        const result = await dispatchQueued(id);
+        if (result.status !== "unavailable") return;
+        toast.add({
+          type: "error",
+          title: "Could not send queued message",
+          ...(result.message === undefined ? {} : { description: result.message }),
+        });
+      } catch (error) {
+        toast.add({
+          type: "error",
+          title: "Could not send queued message",
+          description: describeError(error),
+        });
+      }
+    },
+    [dispatchQueued],
+  );
+  /**
+   * Removing a row leaves the composer alone: the ordinary draft stays where the user left it, and
+   * a row that had already started is reported as still queued rather than cancelled.
+   */
+  const removeQueued = useCallback(
+    async (id: string) => {
+      if (cancelQueuedRow === undefined) return;
+      try {
+        const result = await cancelQueuedRow(id);
+        if (result.status === "not-queued" || result.status === "not-found") {
+          toast.add({ title: "Queued message is no longer queued" });
+        }
+      } catch (error) {
+        toast.add({
+          type: "error",
+          title: "Could not remove queued message",
+          description: describeError(error),
+        });
+      }
+    },
+    [cancelQueuedRow],
+  );
+  const queuedFooter = useMemo(
+    () =>
+      queuedRows.length === 0 ? undefined : (
+        <ChatQueuedMessages
+          rows={queuedRows}
+          state={snapshot.state}
+          steer={composer.steer}
+          editingId={queuedEdit.editingId}
+          onSendNow={sendQueuedNow}
+          onEdit={queuedEdit.beginEdit}
+          onCancelEdit={queuedEdit.cancelEdit}
+          onRemove={removeQueued}
+        />
+      ),
+    [
+      queuedRows,
+      snapshot.state,
+      composer.steer,
+      queuedEdit.editingId,
+      queuedEdit.beginEdit,
+      queuedEdit.cancelEdit,
+      sendQueuedNow,
+      removeQueued,
+    ],
+  );
   /**
    * A search jump first loads the page that holds the hit, then hands the timeline an item to
    * reveal; doing the two in order keeps the scroll target in `rows` when it runs.
@@ -122,7 +212,8 @@ export function ChatView({
     <ChatPane
       pane={pane}
       files={files}
-      empty={snapshot.items.length === 0}
+      // A queued row is something to read and act on, so the pane is not in its empty state.
+      empty={snapshot.items.length === 0 && queuedRows.length === 0}
       transcript={
         <ChatTimeline
           {...pane.timelineProps}
@@ -133,6 +224,7 @@ export function ChatView({
           reveal={timelineReveal}
           onForkMessage={onForkMessage}
           onRewindMessage={onRewindMessage}
+          footer={queuedFooter}
         />
       }
     >
@@ -145,6 +237,8 @@ export function ChatView({
         snapshot={snapshot}
         composerRef={pane.composerRef}
         focusComposer={pane.focusComposer}
+        editingQueued={queuedEdit.editingId !== null}
+        onSaveQueuedEdit={() => void queuedEdit.saveEdit()}
       />
     </ChatPane>
   );

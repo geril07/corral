@@ -70,10 +70,16 @@ function ToastRegion() {
                   <Icon name={icon} />
                 </span>
               )}
-              <ToastPrimitive.Title
-                data-slot="toast-title"
-                className="min-w-0 flex-1 font-medium break-words"
-              />
+              <div className="min-w-0 flex-1">
+                <ToastPrimitive.Title
+                  data-slot="toast-title"
+                  className="min-w-0 font-medium break-words"
+                />
+                <ToastPrimitive.Description
+                  data-slot="toast-description"
+                  className="min-w-0 text-xs break-words text-muted-foreground"
+                />
+              </div>
               {item.transitionStatus !== "ending" && (
                 <ToastPrimitive.Action
                   data-slot="toast-action"
