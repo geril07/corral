@@ -106,7 +106,11 @@ export class OpenCodeSubagentTracker {
     clearTimeout(pending.timer);
     const item = this.#mainTimeline.item(itemId);
     if (item?.kind === "user-request") {
-      this.#mainTimeline.put({ ...item, status: "answered", answer: value ?? null });
+      this.#mainTimeline.put({
+        ...item,
+        status: value === null ? "dismissed" : "answered",
+        answer: value ?? null,
+      });
     }
     void this.#api
       .reply(pending.childId, pending.requestId, openCodePermissionDecision(value))

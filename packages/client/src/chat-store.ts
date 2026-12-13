@@ -125,7 +125,11 @@ export function createChatStore(
     const snap = store.getSnapshot();
     const beforeSeq = windowSeq === undefined ? snap.oldestSeq : windowSeq + 1;
     if (beforeSeq === null || (windowSeq === undefined && !snap.hasOlder)) return;
-    if (windowSeq === undefined) store.set({ ...snap, loadingOlder: true });
+    if (windowSeq === undefined) {
+      store.set({ ...snap, loadingOlder: true, olderFailure: null });
+    } else if (snap.olderFailure !== null) {
+      store.set({ ...snap, olderFailure: null });
+    }
     // The server may have read an opener before its live settlement reached this store.
     const turns = new Map<string, ChatTurnTiming>();
     pendingTurns = turns;
@@ -146,8 +150,13 @@ export function createChatStore(
         store.set(applyChatHistoryPage(current, page, "older", turns));
       } catch (error) {
         if (closed) return;
-        console.error("chat.history (older) failed", error);
-        if (windowSeq === undefined) store.set({ ...store.getSnapshot(), loadingOlder: false });
+        const olderFailure = failureOf(error);
+        console.error("chat.history (older) failed", olderFailure);
+        store.set({
+          ...store.getSnapshot(),
+          ...(windowSeq === undefined ? { loadingOlder: false } : {}),
+          olderFailure,
+        });
       } finally {
         pendingTurns = undefined;
         if (olderLoadInFlight === run) olderLoadInFlight = undefined;

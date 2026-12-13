@@ -36,6 +36,8 @@ export interface ChatStoreSnapshot {
   oldestSeq: number | null;
   /** True while a backward `chat.history` fetch is in flight. */
   loadingOlder: boolean;
+  /** Why the last backward `chat.history` page failed, if it did; cleared on retry or success. */
+  olderFailure?: ChatFailure | null;
   /** Why the last watch stopped, so a frozen view can say so; cleared when a watch is accepted or a message applies. */
   failure: ChatFailure | null;
   /** True only after a message from the current watch attempt arrived; a reconnecting or cold view is not live. */
@@ -66,6 +68,7 @@ export const initialChatSnapshot: ChatStoreSnapshot = {
   hasOlder: false,
   oldestSeq: null,
   loadingOlder: false,
+  olderFailure: null,
   failure: null,
   live: false,
   subagents: [],
@@ -99,6 +102,7 @@ export function applyChatHistoryPage(
       hasOlder: page.hasOlder,
       oldestSeq: page.oldestSeq,
       loadingOlder: false,
+      olderFailure: null,
       failure: null,
       // Child descriptors are not part of a history page; a cold main view keeps what
       // `chat.subagents` already loaded instead of dropping the pill and cards.
@@ -121,6 +125,7 @@ export function applyChatHistoryPage(
     hasOlder: page.hasOlder,
     oldestSeq: nextOldest,
     loadingOlder: false,
+    olderFailure: null,
     failure: null,
   };
 }
@@ -164,6 +169,7 @@ export function applyChatMessage(
         hasOlder,
         oldestSeq,
         loadingOlder: current.loadingOlder,
+        olderFailure: current.olderFailure ?? null,
         failure: null,
         live: current.live,
         subagents: snap.subagents,

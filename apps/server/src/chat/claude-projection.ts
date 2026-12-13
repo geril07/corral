@@ -178,22 +178,36 @@ export class ClaudeProjection {
       resolve,
     });
     const options: ChatRequestOption[] = [
-      { value: CLAUDE_ALLOW, label: "Allow", description: "Run this tool call once." },
+      {
+        value: CLAUDE_ALLOW,
+        label: "Allow",
+        description: "Run this tool call once.",
+        role: "primary",
+      },
       ...(ask.suggestions !== undefined && ask.suggestions.length > 0
         ? [
             {
               value: CLAUDE_ALLOW_ALWAYS,
-              label: "Always allow",
+              label: "Allow for session",
               description: "Run it and stop asking for this tool in this session.",
+              role: "session" as const,
             },
           ]
         : []),
-      { value: CLAUDE_DENY, label: "Deny", description: "Do not run this tool call." },
+      {
+        value: CLAUDE_DENY,
+        label: "Deny",
+        description: "Do not run this tool call.",
+        role: "destructive",
+      },
     ];
     this.#timeline.put({
       kind: "user-request",
       id: itemId,
       request: "select",
+      category: "permission",
+      target: ask.name,
+      scope: "session",
       title: ask.title ?? titleOf(ask),
       body: ask.description ?? bodyOf(ask),
       options,
@@ -215,7 +229,7 @@ export class ClaudeProjection {
     this.#pending.delete(itemId);
     const result = resultOf(value, pending);
     pending.resolve(result);
-    this.#replaceRequest(pending.itemId, "answered", value);
+    this.#replaceRequest(pending.itemId, value === null ? "dismissed" : "answered", value);
     return true;
   }
 
@@ -236,7 +250,11 @@ export class ClaudeProjection {
     return ids;
   }
 
-  #replaceRequest(itemId: string, status: "answered" | "expired", answer: ChatAnswer): void {
+  #replaceRequest(
+    itemId: string,
+    status: "answered" | "dismissed" | "expired",
+    answer: ChatAnswer,
+  ): void {
     const item = this.#timeline.item(itemId);
     if (item === undefined || item.kind !== "user-request") return;
     this.#timeline.put(

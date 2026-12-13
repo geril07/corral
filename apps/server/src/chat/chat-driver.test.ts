@@ -473,10 +473,10 @@ test("a driver is one registry entry: it answers chat.capabilities and starts th
     // The record is the driver's declaration, the kind is the registry's key.
     expect(recordsOf(chat.capabilities())).toEqual([
       "claude:modelSwitch,reasoningLevels",
-      "pi:steer,followUp,approvals,modelSwitch,reasoningLevels",
-      "opencode:steer,followUp,approvals,modelSwitch,modelRefresh,variants",
+      "pi:steer,followUp,approvals,modelSwitch,reasoningLevels,attachments",
+      "opencode:steer,followUp,approvals,modelSwitch,modelRefresh,variants,attachments",
       "antigravity:followUp,approvals,modelSwitch,reasoningLevels",
-      "acp:followUp,approvals,modelSwitch,reasoningLevels",
+      "acp:followUp,approvals,modelSwitch,reasoningLevels,attachments",
     ]);
     expect(chat.hasDriver("claude")).toBe(true);
 
@@ -1617,11 +1617,11 @@ test("the registry refuses an agent kind this build has no driver for", async ()
     // The build's own registry ships claude, pi, opencode, antigravity and acp; the seam added
     // claude.
     expect(recordsOf(chatService().capabilities())).toEqual([
-      "claude:steer,followUp,approvals,modelSwitch,reasoningLevels",
-      "pi:steer,followUp,approvals,modelSwitch,reasoningLevels",
-      "opencode:steer,followUp,approvals,modelSwitch,modelRefresh,variants",
+      "claude:steer,followUp,approvals,modelSwitch,reasoningLevels,attachments",
+      "pi:steer,followUp,approvals,modelSwitch,reasoningLevels,attachments",
+      "opencode:steer,followUp,approvals,modelSwitch,modelRefresh,variants,attachments",
       "antigravity:followUp,approvals,modelSwitch,reasoningLevels",
-      "acp:followUp,approvals,modelSwitch,reasoningLevels",
+      "acp:followUp,approvals,modelSwitch,reasoningLevels,attachments",
     ]);
   } finally {
     await chat.closeAll();

@@ -11,6 +11,7 @@ import {
   ChatQueuedMessage,
   ChatQueueStatus,
   ChatRememberedChoice,
+  ChatRequestStatus,
   ChatSequencedItem,
   ChatStreamMessage,
   ChatSubagentDescriptor,
@@ -949,6 +950,36 @@ export const ChatRespondInput = z.object({
 });
 export type ChatRespondInput = z.infer<typeof ChatRespondInput>;
 
+export const ChatRespondStatus = z.enum([
+  "answered",
+  "dismissed",
+  "already-resolved",
+  "expired",
+  "not-found",
+]);
+export type ChatRespondStatus = z.infer<typeof ChatRespondStatus>;
+
+export const ChatRespondOutput = z.object({
+  status: ChatRespondStatus,
+  currentStatus: ChatRequestStatus.optional(),
+});
+export type ChatRespondOutput = z.infer<typeof ChatRespondOutput>;
+
+export const ChatDeclinePermissionsInput = z.object({
+  sessionId: SessionId,
+  /** Permission request item ids currently shown to the user. */
+  requestIds: z.array(ChatItemId),
+});
+export type ChatDeclinePermissionsInput = z.infer<typeof ChatDeclinePermissionsInput>;
+
+export const ChatDeclinePermissionsOutput = z.object({
+  declinedIds: z.array(ChatItemId),
+  newPendingPermissionIds: z.array(ChatItemId),
+  alreadyResolvedIds: z.array(ChatItemId),
+  failedIds: z.array(z.object({ id: ChatItemId, message: z.string() })),
+});
+export type ChatDeclinePermissionsOutput = z.infer<typeof ChatDeclinePermissionsOutput>;
+
 export const ChatSetModelInput = z.object({
   sessionId: SessionId,
   /** One of the session's `models`. */
@@ -1690,7 +1721,15 @@ export const contract = {
         CHAT_REQUEST_UNKNOWN: { data: z.object({ requestId: ChatItemId }) },
       })
       .input(ChatRespondInput)
-      .output(z.void()),
+      .output(ChatRespondOutput),
+    /**
+     * Atomically declines only the shown pending permission requests on a session, without
+     * touching questions or any newly arrived permission requests.
+     */
+    declinePermissions: authenticated
+      .errors({ ...sessionNotFound, ...chatUnavailable })
+      .input(ChatDeclinePermissionsInput)
+      .output(ChatDeclinePermissionsOutput),
     /**
      * Chooses the model, and optionally its reasoning level, for the session's later turns. While a
      * turn runs the driver is not touched; the choice is persisted and applied at the boundary.

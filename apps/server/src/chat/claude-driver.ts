@@ -1071,6 +1071,7 @@ export const claudeChatDriver: ChatDriverRegistration = {
     approvals: true,
     modelSwitch: true,
     reasoningLevels: true,
+    attachments: true,
   },
   args: claudeChatArgs,
   create: (launch) => new ClaudeDriver(launch),

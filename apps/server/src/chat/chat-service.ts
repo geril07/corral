@@ -12,14 +12,17 @@ import type {
   ChatSubagentDescriptor,
   ChatSwitchTarget,
   ChatTurnState,
+  ChatUserRequest,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import {
   AgentKind,
   type ChatCancelQueuedOutput,
+  type ChatDeclinePermissionsOutput,
   type ChatEditQueuedOutput,
   type ChatHistoryOutput,
   type ChatReloadOutput,
+  type ChatRespondOutput,
   type ChatSearchResult,
   type ChatSendMode,
   type ChatSendQueuedNowOutput,
@@ -40,6 +43,7 @@ import {
   ChatAttachmentUnknownError,
   ChatLaunchError,
   ChatMessageEmptyError,
+  ChatRequestUnknownError,
   ChatTurnActiveError,
   ChatUnavailableError,
   messageOf,
@@ -903,8 +907,81 @@ export class ChatService {
     await driver.abort();
   }
 
-  respond(subject: ChatSubject, requestId: string, value: ChatAnswer): void {
-    this.#frontend(subject).respond(requestId, value);
+  respond(subject: ChatSubject, requestId: string, value: ChatAnswer): ChatRespondOutput {
+    const driver = this.#frontend(subject);
+    try {
+      driver.respond(requestId, value);
+      const status = value === null ? "dismissed" : "answered";
+      return { status, currentStatus: status };
+    } catch (error) {
+      if (!(error instanceof ChatRequestUnknownError)) throw error;
+      const item = this.#timelines
+        .allActiveItems(subject.sessionId)
+        .find((entry) => entry.item.id === requestId)?.item;
+      if (item?.kind === "user-request") {
+        if (item.status === "expired") {
+          return { status: "expired", currentStatus: "expired" };
+        }
+        if (item.status === "answered" || item.status === "dismissed") {
+          return { status: "already-resolved", currentStatus: item.status };
+        }
+        return { status: "not-found", currentStatus: item.status };
+      }
+      return { status: "not-found" };
+    }
+  }
+
+  declinePermissions(
+    subject: ChatSubject,
+    requestIds: readonly string[],
+  ): Promise<ChatDeclinePermissionsOutput> {
+    return this.#mutate(subject, async (driver) => {
+      const activeItems = this.#timelines.allActiveItems(subject.sessionId);
+      const requestedSet = new Set(requestIds);
+      const newPendingPermissionIds: string[] = [];
+
+      for (const { item } of activeItems) {
+        if (
+          item.kind === "user-request" &&
+          item.status === "pending" &&
+          item.category === "permission" &&
+          !requestedSet.has(item.id)
+        ) {
+          newPendingPermissionIds.push(item.id);
+        }
+      }
+
+      const declinedIds: string[] = [];
+      const alreadyResolvedIds: string[] = [];
+      const failedIds: { id: string; message: string }[] = [];
+
+      for (const id of requestIds) {
+        const item = activeItems.find((entry) => entry.item.id === id)?.item;
+        if (item === undefined) {
+          alreadyResolvedIds.push(id);
+          continue;
+        }
+        // A question was never eligible; only a permission still waiting can be declined.
+        if (item.kind !== "user-request" || item.category !== "permission") continue;
+        if (item.status !== "pending") {
+          alreadyResolvedIds.push(id);
+          continue;
+        }
+        const denyValue = denyAnswerFor(item);
+        try {
+          driver.respond(id, denyValue);
+          declinedIds.push(id);
+        } catch (error) {
+          if (error instanceof ChatRequestUnknownError) {
+            alreadyResolvedIds.push(id);
+          } else {
+            failedIds.push({ id, message: messageOf(error) });
+          }
+        }
+      }
+
+      return { declinedIds, newPendingPermissionIds, alreadyResolvedIds, failedIds };
+    });
   }
 
   async setModel(
@@ -1014,6 +1091,17 @@ export class ChatService {
       subject.state === "running" ? "exited" : "not-started",
     );
   }
+}
+
+/** Picks the driver's real deny/reject option for a permission request, falling back to `null`. */
+function denyAnswerFor(item: ChatUserRequest): ChatAnswer {
+  const destructive = item.options.find((option) => option.role === "destructive");
+  if (destructive !== undefined) return destructive.value;
+  const named = item.options.find((option) => {
+    const normalized = option.value.toLowerCase();
+    return normalized === "deny" || normalized === "reject" || normalized.startsWith("reject");
+  });
+  return named !== undefined ? named.value : null;
 }
 
 /** A timer that cannot keep the process alive on its own; the work it bounds can. */

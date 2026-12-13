@@ -1,10 +1,13 @@
 import { ORPCError } from "@orpc/client";
 import { expect, test } from "vite-plus/test";
+import { AttachmentUploadError } from "./chat-attachments.ts";
 import {
   authFailure,
   chatUnavailableReason,
+  describeChatError,
   describeError,
   dirtyWorktreeFiles,
+  formatByteLimit,
   procedureMissing,
 } from "./rpc-errors.ts";
 
@@ -233,6 +236,121 @@ test("a device or domain NOT_FOUND keeps its sentence, a terminal keeps the defa
   ).toBe("This domain is not configured.");
   // A terminal's NOT_FOUND carries only an id; the terminal sentence stays the fallback.
   expect(describeError(defined("NOT_FOUND", { id: "t1" }))).toBe("This terminal no longer exists.");
+});
+
+test("an attachment upload failure carries its file, status and byte limit", () => {
+  const tooLarge = new AttachmentUploadError({
+    code: "too-large",
+    fileName: "clip.mov",
+    details: "upload failed (HTTP 413, attachment_too_large)",
+    status: 413,
+    limitBytes: 25 * 1024 * 1024,
+  });
+  expect(tooLarge).toMatchObject({
+    name: "AttachmentUploadError",
+    code: "too-large",
+    fileName: "clip.mov",
+    status: 413,
+    limitBytes: 26_214_400,
+  });
+  expect(describeError(tooLarge)).toBe("Could not upload clip.mov. Maximum size is 25 MiB.");
+  expect(describeChatError(tooLarge)).toMatchObject({
+    title: "File is too large",
+    code: "attachment_too_large",
+    retryable: false,
+  });
+
+  const unsupported = new AttachmentUploadError({
+    code: "unsupported-type",
+    fileName: "notes.bin",
+    details: "upload failed (HTTP 415, unsupported_media_type)",
+    status: 415,
+  });
+  expect(describeError(unsupported)).toBe(
+    "Could not upload notes.bin: this file type is not supported.",
+  );
+  expect(describeChatError(unsupported)).toMatchObject({
+    title: "Unsupported file type",
+    code: "unsupported_media_type",
+  });
+
+  const network = new AttachmentUploadError({
+    code: "network",
+    fileName: "photo.png",
+    details: "Failed to fetch",
+  });
+  expect(describeChatError(network)).toMatchObject({
+    title: "Upload failed",
+    code: "NETWORK_ERROR",
+    retryable: true,
+  });
+});
+
+test("formatByteLimit keeps whole units and rounds fractional ones", () => {
+  expect(formatByteLimit(512)).toBe("512 bytes");
+  expect(formatByteLimit(2048)).toBe("2 KiB");
+  expect(formatByteLimit(1536)).toBe("1.5 KiB");
+  expect(formatByteLimit(25 * 1024 * 1024)).toBe("25 MiB");
+});
+
+test("a raw browser network failure never reaches the user as 'Failed to fetch'", () => {
+  expect(describeError(new TypeError("Failed to fetch"))).toBe("The request did not complete.");
+  expect(
+    describeChatError(new TypeError("Failed to fetch"), { operation: "send message" }),
+  ).toEqual({
+    title: "Could not send message",
+    description: "Could not send message.",
+    details: "Failed to fetch",
+    code: "NETWORK_ERROR",
+    retryable: true,
+  });
+});
+
+test("a resolved request is not reported as a failed action", () => {
+  const unknown = defined("CHAT_REQUEST_UNKNOWN", { requestId: "request-1" });
+  expect(describeError(unknown)).toBe("This request is no longer waiting for an answer.");
+  expect(describeChatError(unknown)).toEqual({
+    title: "Request no longer open",
+    description: "This request was already resolved or expired.",
+    code: "CHAT_REQUEST_UNKNOWN",
+    retryable: false,
+  });
+});
+
+test("rate limits, quota exhaustion and context limits are named as such", () => {
+  expect(describeChatError(new Error("429 Too Many Requests"))).toMatchObject({
+    title: "Rate limit reached",
+    code: "RATE_LIMITED",
+    limitKind: "rate-limit",
+    retryable: true,
+  });
+  expect(
+    describeChatError(new Error("insufficient_quota: your credit balance is too low")),
+  ).toMatchObject({
+    title: "Usage quota reached",
+    code: "QUOTA_EXCEEDED",
+    limitKind: "quota",
+    retryable: false,
+  });
+  expect(
+    describeChatError(new Error("this prompt is too long: maximum context length exceeded")),
+  ).toMatchObject({
+    title: "Context limit reached",
+    code: "CONTEXT_LIMIT",
+    limitKind: "context",
+    retryable: false,
+  });
+
+  // A typed refusal keeps its contract code but still reports which limit it hit.
+  const refusal = defined("CHAT_UNAVAILABLE", {
+    message: "400 maximum context length exceeded",
+    reason: "exited",
+  });
+  expect(describeChatError(refusal)).toMatchObject({
+    code: "CHAT_UNAVAILABLE",
+    limitKind: "context",
+    retryable: false,
+  });
 });
 
 test("an unknown procedure is the daemon's age, not a failed write", () => {

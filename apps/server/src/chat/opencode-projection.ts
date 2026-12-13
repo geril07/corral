@@ -52,13 +52,14 @@ interface PendingRequest {
 }
 
 export const OPENCODE_PERMISSION_OPTIONS: ChatRequestOption[] = [
-  { value: "once", label: "Allow once" },
+  { value: "once", label: "Allow once", role: "primary" },
   {
     value: "always",
-    label: "Allow always",
+    label: "Allow for session",
     description: "Answers this request and remembers it for the session",
+    role: "session",
   },
-  { value: "reject", label: "Reject" },
+  { value: "reject", label: "Reject", role: "destructive" },
 ] as const;
 
 /** The decision a `chat.respond` answer sends to OpenCode's permission reply. */
@@ -89,6 +90,9 @@ export function openCodePermissionItem(
     kind: "user-request",
     id: itemId,
     request: "select",
+    category: "permission",
+    target: action,
+    scope: "session",
     title: childTitle === null ? base : `${childTitle}: ${base}`,
     body: resources.length === 0 ? null : resources.join(", "),
     options: [...OPENCODE_PERMISSION_OPTIONS],
@@ -374,7 +378,11 @@ export class OpenCodeProjection {
       return undefined;
     const decision = openCodePermissionDecision(value);
     this.#requests.delete(itemId);
-    this.#timeline.put({ ...item, status: "answered", answer: value });
+    this.#timeline.put({
+      ...item,
+      status: value === null ? "dismissed" : "answered",
+      answer: value,
+    });
     return { requestId: pending.requestId, decision };
   }
 

@@ -114,7 +114,12 @@ class FakeWatch implements AsyncIterable<ChatStreamMessage> {
  * makes every watch call fail, which is how a refusal (`CHAT_UNAVAILABLE`) is exercised.
  */
 function fakeChat(
-  options: { reject?: Error; refusals?: number; history?: ChatSource["history"] } = {},
+  options: {
+    reject?: Error;
+    refusals?: number;
+    history?: ChatSource["history"];
+    watch?: boolean;
+  } = {},
 ) {
   const state = new Store<ConnectionState>({ status: "connected" });
   const calls: ChatWatchInput[] = [];
@@ -134,7 +139,7 @@ function fakeChat(
       return Promise.resolve(stream);
     },
   };
-  const store = createChatStore(source, SESSION);
+  const store = createChatStore(source, SESSION, { watch: options.watch ?? true });
   const stop = () => {
     store.close();
     for (const stream of streams) stream.end();
@@ -289,6 +294,55 @@ test("settling a paged-out prompt patches the pending page without inserting a t
     chat.streams[0]!.push(snapshot(3, idle, [reply], { hasOlder: true, oldestSeq: 3 }));
     await waitFor(() => expect(chat.store.getSnapshot().sequence).toBe(3));
     expect(chat.store.getSnapshot().items).toEqual([legacy, { ...user, turn }, reply]);
+  } finally {
+    chat.stop();
+  }
+});
+
+test("a failed older page is surfaced and cleared before the next attempt", async () => {
+  let fail = true;
+  const chat = fakeChat({
+    watch: false,
+    history: async (input) => {
+      if (input.beforeSeq === undefined) {
+        return {
+          epoch: "epoch-1",
+          items: [{ seq: 3, item: assistant("Done", false) }],
+          hasOlder: true,
+          oldestSeq: 3,
+          newestSeq: 3,
+        };
+      }
+      if (fail)
+        throw new ORPCError("CHAT_UNAVAILABLE", {
+          defined: true,
+          data: { message: REFUSAL, reason: "exited" },
+        });
+      return {
+        epoch: "epoch-1",
+        items: [{ seq: 1, item: user }],
+        hasOlder: false,
+        oldestSeq: 1,
+        newestSeq: 1,
+      };
+    },
+  });
+  try {
+    await waitFor(() => expect(chat.store.getSnapshot().loaded).toBe(true));
+    await chat.store.loadOlder();
+
+    expect(chat.store.getSnapshot()).toMatchObject({
+      loadingOlder: false,
+      olderFailure: { code: "CHAT_UNAVAILABLE", message: REFUSAL, reason: "exited" },
+    });
+    expect(chat.store.getSnapshot().items).toHaveLength(1);
+
+    fail = false;
+    const retry = chat.store.loadOlder();
+    expect(chat.store.getSnapshot().olderFailure).toBeNull();
+    await retry;
+    expect(chat.store.getSnapshot().olderFailure).toBeNull();
+    expect(chat.store.getSnapshot().items.map((item) => item.id)).toEqual(["u1", "a1"]);
   } finally {
     chat.stop();
   }

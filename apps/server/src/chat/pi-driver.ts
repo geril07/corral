@@ -940,6 +940,7 @@ export const piChatDriver: ChatDriverRegistration = {
     approvals: true,
     modelSwitch: true,
     reasoningLevels: true,
+    attachments: true,
   },
   args: piChatArgs,
   create: (launch) => new PiDriver(launch),

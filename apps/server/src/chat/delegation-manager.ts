@@ -9,7 +9,7 @@ import type {
 } from "@corral/protocol/chat";
 import { AgentKind, agentCommand, type EnvEntry } from "@corral/protocol/config";
 import { modelVisible, orderModels } from "@corral/protocol/models";
-import type { ChatSendMode } from "@corral/protocol/rpc";
+import type { ChatRespondOutput, ChatSendMode } from "@corral/protocol/rpc";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENTS } from "../agents/agents.ts";
@@ -34,7 +34,7 @@ import { newId } from "../storage/ids.ts";
 import type { TaskSettings } from "../tasks/task-settings.ts";
 import type { TaskStore } from "../tasks/task-store.ts";
 import type { ChatDriver, ChatWriterClaim } from "./chat-driver.ts";
-import { ChatUnavailableError, messageOf } from "./chat-errors.ts";
+import { ChatRequestUnknownError, ChatUnavailableError, messageOf } from "./chat-errors.ts";
 import { redactHandoffText } from "./chat-handoff.ts";
 import type { ChatService } from "./chat-service.ts";
 import type { OpenCodeServers } from "./opencode-server.ts";
@@ -502,15 +502,37 @@ export class DelegationManager {
   }
 
   /** Answers a pending `user-request` on a live Corral-managed subagent (`chat.respond`). */
-  respond(sessionId: string, subagentId: string, requestId: string, value: ChatAnswer): void {
+  respond(
+    sessionId: string,
+    subagentId: string,
+    requestId: string,
+    value: ChatAnswer,
+  ): ChatRespondOutput {
     this.#ownedRunForRpc(sessionId, subagentId);
     const live = this.#live.get(subagentId);
     if (live === undefined || live.driver.closed) {
       throw new ChatUnavailableError("subagent is not running", "exited");
     }
-    live.driver.respond(requestId, value);
-    // Re-sync pending count immediately in case the driver mutates synchronously.
-    this.#syncPendingRequests(live);
+    try {
+      live.driver.respond(requestId, value);
+      // Re-sync pending count immediately in case the driver mutates synchronously.
+      this.#syncPendingRequests(live);
+      const status = value === null ? "dismissed" : "answered";
+      return { status, currentStatus: status };
+    } catch (error) {
+      if (!(error instanceof ChatRequestUnknownError)) throw error;
+      const item = live.driver.timeline.item(requestId);
+      if (item?.kind === "user-request") {
+        if (item.status === "expired") {
+          return { status: "expired", currentStatus: "expired" };
+        }
+        if (item.status === "answered" || item.status === "dismissed") {
+          return { status: "already-resolved", currentStatus: item.status };
+        }
+        return { status: "not-found", currentStatus: item.status };
+      }
+      return { status: "not-found" };
+    }
   }
 
   /**

@@ -470,9 +470,24 @@ export class AcpProjection {
       kind: "user-request",
       id: itemId,
       request: requestKind(),
+      category: "permission",
+      target: title,
+      scope: "session",
       title,
       body: null,
-      options: options.map((option) => ({ value: option.optionId, label: option.name })),
+      options: options.map((option) => {
+        const role =
+          option.kind === "allow_once"
+            ? ("primary" as const)
+            : option.kind === "allow_always"
+              ? ("session" as const)
+              : option.kind === "reject_once" || option.kind === "reject_always"
+                ? ("destructive" as const)
+                : undefined;
+        return role === undefined
+          ? { value: option.optionId, label: option.name }
+          : { value: option.optionId, label: option.name, role };
+      }),
       placeholder: null,
       prefill: null,
       expiresAt,
@@ -488,7 +503,11 @@ export class AcpProjection {
     const item = this.#timeline.item(itemId);
     if (pending === undefined || item === undefined || item.kind !== "user-request") return false;
     this.#permissions.delete(itemId);
-    this.#timeline.put({ ...item, status: "answered", answer: value });
+    this.#timeline.put({
+      ...item,
+      status: value === null ? "dismissed" : "answered",
+      answer: value,
+    });
     const optionId = this.#optionFor(pending, value);
     pending.resolve(
       optionId === undefined ? CANCELLED : { outcome: { outcome: "selected", optionId } },

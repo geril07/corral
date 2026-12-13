@@ -173,13 +173,16 @@ test("a permission request is a select request whose answer is the JSON-RPC resp
   const asked = item(timeline, "user-request");
   expect(asked).toMatchObject({
     request: "select",
+    category: "permission",
+    target: "Run a command",
+    scope: "session",
     title: "Run a command",
     status: "pending",
     expiresAt: 6_000,
   });
   expect(asked?.options).toEqual([
-    { value: "allow-once", label: "Allow once" },
-    { value: "deny-once", label: "Deny" },
+    { value: "allow-once", label: "Allow once", role: "primary" },
+    { value: "deny-once", label: "Deny", role: "destructive" },
   ]);
   expect(target.respond(asked!.id, "allow-once")).toBe(true);
   await expect(request!.response).resolves.toEqual({
@@ -189,6 +192,22 @@ test("a permission request is a select request whose answer is the JSON-RPC resp
     status: "answered",
     answer: "allow-once",
   });
+});
+
+test("dismissing a permission request answers cancelled and records dismissal", async () => {
+  const { timeline, projection: target } = projection();
+  const request = target.permissionRequest("p3", {
+    sessionId: "s",
+    toolCall: { toolCallId: "perm-3", title: "Run a command" },
+    options: [
+      { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+      { optionId: "deny-once", name: "Deny", kind: "reject_once" },
+    ],
+  });
+  const asked = item(timeline, "user-request");
+  expect(target.respond(asked!.id, null)).toBe(true);
+  await expect(request!.response).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+  expect(item(timeline, "user-request")).toMatchObject({ status: "dismissed", answer: null });
 });
 
 test("expiring a permission request answers the agent with cancelled", async () => {

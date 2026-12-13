@@ -307,15 +307,21 @@ export type ChatRequestKind = z.infer<typeof ChatRequestKind>;
 export const ChatAnswer = z.union([z.string(), z.boolean(), z.null()]);
 export type ChatAnswer = z.infer<typeof ChatAnswer>;
 
-/** `pending` until the user answers or the server stops waiting; then the item is replaced. */
-export const ChatRequestStatus = z.enum(["pending", "answered", "expired"]);
+/** `pending` until the user answers, dismisses, or the server stops waiting; then the item is replaced. */
+export const ChatRequestStatus = z.enum(["pending", "answered", "dismissed", "expired"]);
 export type ChatRequestStatus = z.infer<typeof ChatRequestStatus>;
+
+/** Distinguishes permission prompts from general agent questions. */
+export const ChatRequestCategory = z.enum(["permission", "question"]);
+export type ChatRequestCategory = z.infer<typeof ChatRequestCategory>;
 
 /** One answer a `select` offers. */
 export const ChatRequestOption = z.object({
   value: z.string(),
   label: z.string(),
   description: z.string().optional(),
+  /** Semantic role for composer presentation (e.g. primary allow, session-scoped allow, or deny). */
+  role: z.enum(["primary", "session", "destructive", "secondary"]).optional(),
 });
 export type ChatRequestOption = z.infer<typeof ChatRequestOption>;
 
@@ -328,6 +334,12 @@ export const ChatUserRequest = z.object({
   id: ChatItemId,
   /** The kind of answer the agent waits for. */
   request: ChatRequestKind,
+  /** Whether this request asks for a permission or is a general question. */
+  category: ChatRequestCategory.optional(),
+  /** Optional target object (tool, file, or resource) for a permission request. */
+  target: z.string().optional(),
+  /** Optional scope label (e.g. session-scoped) for a permission request. */
+  scope: z.string().optional(),
   /** The short question, shown as the request's heading. */
   title: z.string(),
   /** The longer explanation the agent gave (`confirm`'s message, an `input`'s prompt); `null` if none. */
@@ -346,7 +358,7 @@ export const ChatUserRequest = z.object({
   status: ChatRequestStatus,
   /**
    * What the user answered, recorded for a client that watches later; absent until `status` is
-   * `answered`, where `null` means the user dismissed the request. `chat.respond` returns void.
+   * `answered` or `dismissed`, where `null` means the user dismissed the request.
    */
   answer: ChatAnswer.optional(),
 });
@@ -661,5 +673,7 @@ export const ChatDriverCapabilities = z.object({
   reasoningLevels: z.boolean(),
   /** Whether the model control is OpenCode's named variant or `Default`, not a thinking level. */
   variants: z.boolean().optional(),
+  /** Whether this driver accepts chat attachments. */
+  attachments: z.boolean().optional(),
 });
 export type ChatDriverCapabilities = z.infer<typeof ChatDriverCapabilities>;

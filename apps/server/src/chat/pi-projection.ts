@@ -237,7 +237,11 @@ export class PiProjection {
     if (pending === undefined || item === undefined || item.kind !== "user-request")
       return undefined;
     this.#dialogs.delete(itemId);
-    this.#timeline.put({ ...item, status: "answered", answer: value });
+    this.#timeline.put({
+      ...item,
+      status: value === null ? "dismissed" : "answered",
+      answer: value,
+    });
     const response: Record<string, unknown> = {
       type: "extension_ui_response",
       id: pending.piRequestId,
@@ -589,6 +593,7 @@ export class PiProjection {
       kind: "user-request",
       id,
       request,
+      category: "question",
       title,
       body: stringField(record, "message") ?? null,
       options: stringsField(record, "options").map((option) => ({ value: option, label: option })),

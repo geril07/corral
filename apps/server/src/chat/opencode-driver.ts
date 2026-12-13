@@ -1358,6 +1358,7 @@ export const openCodeChatDriver: ChatDriverRegistration = {
     modelRefresh: true,
     reasoningLevels: false,
     variants: true,
+    attachments: true,
   },
   args: openCodeChatArgs,
   create: (launch) => new OpenCodeDriver(launch),

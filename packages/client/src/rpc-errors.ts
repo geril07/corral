@@ -109,6 +109,12 @@ export function describeError(error: unknown): string {
         return String(field(data, "message"));
       case "CHAT_ATTACHMENT_UNKNOWN":
         return "An attached file is no longer available. Attach it again.";
+      case "CHAT_REQUEST_UNKNOWN":
+        return "This request is no longer waiting for an answer.";
+      case "UNAUTHORIZED":
+        return "Your session is no longer authorized. Sign in again.";
+      case "FORBIDDEN":
+        return "You do not have permission to perform this action.";
       case "IMPORT_UNSUPPORTED":
       case "IMPORT_SOURCE_READ_FAILED":
       case "IMPORT_SESSION_UNRESUMABLE":
@@ -223,5 +229,292 @@ export function describeError(error: unknown): string {
         return `The ${providerName(data)} CLI returned something Corral could not read.`;
     }
   }
+  const attachment = attachmentUploadErrorOf(error);
+  if (attachment !== undefined) {
+    return describeAttachmentUploadError(attachment).description;
+  }
+  const raw = rawMessageOf(error);
+  if (isRawNetworkError(raw)) {
+    return "The request did not complete.";
+  }
+  return raw;
+}
+
+export type ChatErrorLimitKind = "rate-limit" | "quota" | "context";
+
+export interface DescribedChatError {
+  readonly title: string;
+  readonly description: string;
+  readonly details?: string;
+  readonly code?: string;
+  readonly retryable?: boolean;
+  readonly limitKind?: ChatErrorLimitKind;
+}
+
+export interface DescribeChatErrorContext {
+  /** Short verb phrase describing what was attempted, e.g. `"upload"`, `"send message"`. */
+  readonly operation?: string;
+  /** Target object of the operation, e.g. a filename or task title. */
+  readonly subject?: string;
+}
+
+interface AttachmentUploadErrorShape {
+  readonly code:
+    | "network"
+    | "too-large"
+    | "unsupported-type"
+    | "unauthorized"
+    | "forbidden"
+    | "server";
+  readonly fileName: string;
+  readonly details: string;
+  readonly status?: number;
+  readonly limitBytes?: number;
+}
+
+function isAttachmentErrorCode(code: unknown): code is AttachmentUploadErrorShape["code"] {
+  return (
+    code === "network" ||
+    code === "too-large" ||
+    code === "unsupported-type" ||
+    code === "unauthorized" ||
+    code === "forbidden" ||
+    code === "server"
+  );
+}
+
+function attachmentUploadErrorOf(error: unknown): AttachmentUploadErrorShape | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const code = Reflect.get(error, "code");
+  const fileName = Reflect.get(error, "fileName");
+  const details = Reflect.get(error, "details");
+  if (!isAttachmentErrorCode(code) || typeof fileName !== "string" || typeof details !== "string") {
+    return undefined;
+  }
+  const status = Reflect.get(error, "status");
+  const limitBytes = Reflect.get(error, "limitBytes");
+  return {
+    code,
+    fileName,
+    details,
+    ...(typeof status === "number" ? { status } : {}),
+    ...(typeof limitBytes === "number" ? { limitBytes } : {}),
+  };
+}
+
+/** Formats a byte cap in human-readable units (MiB, KiB, or bytes). */
+export function formatByteLimit(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    const mib = bytes / (1024 * 1024);
+    return `${Number.isInteger(mib) ? String(mib) : mib.toFixed(1)} MiB`;
+  }
+  if (bytes >= 1024) {
+    const kib = bytes / 1024;
+    return `${Number.isInteger(kib) ? String(kib) : kib.toFixed(1)} KiB`;
+  }
+  return `${bytes} bytes`;
+}
+
+function describeAttachmentUploadError(error: AttachmentUploadErrorShape): DescribedChatError {
+  switch (error.code) {
+    case "too-large": {
+      const limit =
+        error.limitBytes === undefined
+          ? ""
+          : ` Maximum size is ${formatByteLimit(error.limitBytes)}.`;
+      return {
+        title: "File is too large",
+        description: `Could not upload ${error.fileName}.${limit}`,
+        details: error.details,
+        code: "attachment_too_large",
+        retryable: false,
+      };
+    }
+    case "unsupported-type":
+      return {
+        title: "Unsupported file type",
+        description: `Could not upload ${error.fileName}: this file type is not supported.`,
+        details: error.details,
+        code: "unsupported_media_type",
+        retryable: false,
+      };
+    case "unauthorized":
+      return {
+        title: "Sign-in required",
+        description: `Your session is no longer authorized. Sign in again to upload ${error.fileName}.`,
+        details: error.details,
+        code: "UNAUTHORIZED",
+        retryable: false,
+      };
+    case "forbidden":
+      return {
+        title: "Permission denied",
+        description: `You do not have permission to upload ${error.fileName}.`,
+        details: error.details,
+        code: "FORBIDDEN",
+        retryable: false,
+      };
+    case "network":
+      return {
+        title: "Upload failed",
+        description: `Could not upload ${error.fileName}.`,
+        details: error.details,
+        code: "NETWORK_ERROR",
+        retryable: true,
+      };
+    case "server":
+      return {
+        title: "Upload failed",
+        description: `Could not upload ${error.fileName}.`,
+        details: error.details,
+        code: "SERVER_ERROR",
+        retryable: true,
+      };
+    default:
+      return {
+        title: "Upload failed",
+        description: `Could not upload ${error.fileName}.`,
+        details: error.details,
+        code: "SERVER_ERROR",
+        retryable: true,
+      };
+  }
+}
+
+const RAW_NETWORK_ERROR_PATTERN =
+  /^(?:TypeError:\s*)?(?:Failed to fetch|NetworkError\b|Load failed|fetch failed|The Internet connection appears to be offline)/i;
+
+function isRawNetworkError(message: string): boolean {
+  return RAW_NETWORK_ERROR_PATTERN.test(message.trim());
+}
+
+const CONTEXT_LIMIT_PATTERN =
+  /\b(context[ _-]?(length|window|limit)|maximum context|too many tokens|prompt is too long|exceeds.*context|context_length_exceeded)\b/i;
+
+const QUOTA_LIMIT_PATTERN =
+  /\b(insufficient_quota|quota[ _-]?exceeded|billing|credit balance|out of credits|usage limit)\b/i;
+
+const RATE_LIMIT_PATTERN = /\b(rate[ _-]?limit|too many requests|429|overloaded_error)\b/i;
+
+function classifyLimitError(message: string): DescribedChatError | undefined {
+  if (CONTEXT_LIMIT_PATTERN.test(message)) {
+    return {
+      title: "Context limit reached",
+      description:
+        "This conversation exceeded the model's context window. Start a new chat or shorten the input.",
+      details: message,
+      code: "CONTEXT_LIMIT",
+      retryable: false,
+      limitKind: "context",
+    };
+  }
+  if (QUOTA_LIMIT_PATTERN.test(message)) {
+    return {
+      title: "Usage quota reached",
+      description: "The provider reported that your usage quota is exhausted.",
+      details: message,
+      code: "QUOTA_EXCEEDED",
+      retryable: false,
+      limitKind: "quota",
+    };
+  }
+  if (RATE_LIMIT_PATTERN.test(message)) {
+    return {
+      title: "Rate limit reached",
+      description: "The provider is temporarily rate-limiting requests.",
+      details: message,
+      code: "RATE_LIMITED",
+      retryable: true,
+      limitKind: "rate-limit",
+    };
+  }
+  return undefined;
+}
+
+function rawMessageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function operationSummary(context?: DescribeChatErrorContext): string {
+  const op = context?.operation?.trim();
+  const subject = context?.subject?.trim();
+  if (op && subject) return `Could not ${op} ${subject}.`;
+  if (op) return `Could not ${op}.`;
+  if (subject) return `The action for ${subject} did not complete.`;
+  return "The request did not complete.";
+}
+
+/**
+ * Produces a structured, user-safe error description for chat UI surfaces (toasts, inline errors,
+ * and notices). Raw technical strings such as `"Failed to fetch"` are placed in `details` rather
+ * than shown as the sole user-facing message.
+ */
+export function describeChatError(
+  error: unknown,
+  context?: DescribeChatErrorContext,
+): DescribedChatError {
+  const attachment = attachmentUploadErrorOf(error);
+  if (attachment !== undefined) {
+    return describeAttachmentUploadError(attachment);
+  }
+
+  const defined = definedError(error);
+  if (defined !== undefined) {
+    const { code } = defined;
+    if (code === "CHAT_REQUEST_UNKNOWN") {
+      return {
+        title: "Request no longer open",
+        description: "This request was already resolved or expired.",
+        code,
+        retryable: false,
+      };
+    }
+    if (code === "UNAUTHORIZED") {
+      return {
+        title: "Sign-in required",
+        description: "Your session is no longer authorized. Sign in again.",
+        code,
+        retryable: false,
+      };
+    }
+    if (code === "FORBIDDEN") {
+      return {
+        title: "Permission denied",
+        description: "You do not have permission to perform this action.",
+        code,
+        retryable: false,
+      };
+    }
+    const description = describeError(error);
+    const limit = classifyLimitError(description);
+    if (limit !== undefined) {
+      return { ...limit, code };
+    }
+    return {
+      title: context?.operation ? `Could not ${context.operation}` : "Action failed",
+      description,
+      code,
+    };
+  }
+
+  const raw = rawMessageOf(error);
+  if (isRawNetworkError(raw)) {
+    return {
+      title: context?.operation ? `Could not ${context.operation}` : "Request failed",
+      description: operationSummary(context),
+      details: raw,
+      code: "NETWORK_ERROR",
+      retryable: true,
+    };
+  }
+
+  const limit = classifyLimitError(raw);
+  if (limit !== undefined) {
+    return limit;
+  }
+
+  return {
+    title: context?.operation ? `Could not ${context.operation}` : "Action failed",
+    description: raw.length > 0 ? raw : operationSummary(context),
+  };
 }

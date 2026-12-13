@@ -656,6 +656,7 @@ export const acpChatDriver: ChatDriverRegistration = {
     approvals: true,
     modelSwitch: true,
     reasoningLevels: true,
+    attachments: true,
   },
   args: acpChatArgs,
   create: (launch) => new AcpDriver(launch, launch.acpAgentId ?? "acp"),

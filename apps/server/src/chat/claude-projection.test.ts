@@ -135,6 +135,28 @@ test("an 'always allow' answer carries the CLI's own permission rules", async ()
   expect(timeline.item(itemId)).toMatchObject({ status: "answered", answer: "allow-always" });
 });
 
+test("a permission request carries its category and roles, and dismissal is not an answer", async () => {
+  const { projection: map, timeline } = projection();
+  const { itemId, result } = map.openPermission({
+    toolUseID: "toolu_dismiss",
+    name: "Bash",
+    input: { command: "ls" },
+  });
+  expect(timeline.item(itemId)).toMatchObject({
+    category: "permission",
+    target: "Bash",
+    scope: "session",
+    options: [
+      { value: "allow", role: "primary" },
+      { value: "deny", role: "destructive" },
+    ],
+  });
+
+  expect(map.answer(itemId, null)).toBe(true);
+  await expect(result).resolves.toMatchObject({ behavior: "deny" });
+  expect(timeline.item(itemId)).toMatchObject({ status: "dismissed", answer: null });
+});
+
 test("the context reading is the request's prompt plus its answer, against the window on the result", () => {
   const { projection: map, timeline } = projection();
   map.apply(

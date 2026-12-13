@@ -351,6 +351,7 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
         approvals: true,
         modelSwitch: true,
         reasoningLevels: true,
+        attachments: true,
       },
       {
         kind: "pi",
@@ -359,6 +360,7 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
         approvals: true,
         modelSwitch: true,
         reasoningLevels: true,
+        attachments: true,
       },
       {
         kind: "opencode",
@@ -369,6 +371,7 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
         modelRefresh: true,
         reasoningLevels: false,
         variants: true,
+        attachments: true,
       },
       {
         kind: "antigravity",
@@ -385,6 +388,7 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
         approvals: true,
         modelSwitch: true,
         reasoningLevels: true,
+        attachments: true,
       },
     ],
   });

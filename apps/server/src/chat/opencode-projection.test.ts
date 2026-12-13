@@ -187,6 +187,42 @@ test("a rebuilt transcript keeps a model per answer and leaves an unknown one ab
   expect(assistantAt(timeline, "text:msg_h1:0")?.model).toEqual({ provider: "alpha", id: "a-1" });
 });
 
+test("a permission request is categorised with its roles, and dismissal rejects it", () => {
+  const { timeline, projection: view } = projection();
+  view.applyEvent({
+    type: "permission.asked",
+    data: {
+      id: "per_1",
+      sessionID: "ses_test",
+      action: "edit",
+      resources: ["src/app.ts"],
+      message: "Allow editing src/app.ts?",
+    },
+  });
+  expect(timeline.item("permission:per_1")).toMatchObject({
+    category: "permission",
+    target: "edit",
+    scope: "session",
+    title: "Allow editing src/app.ts?",
+    status: "pending",
+    options: [
+      { value: "once", role: "primary" },
+      { value: "always", role: "session" },
+      { value: "reject", role: "destructive" },
+    ],
+  });
+
+  expect(view.answer("permission:per_1", null)).toEqual({
+    requestId: "per_1",
+    decision: "reject",
+  });
+  expect(timeline.item("permission:per_1")).toMatchObject({
+    status: "dismissed",
+    answer: null,
+  });
+  expect(view.answer("permission:per_1", "once")).toBeUndefined();
+});
+
 test("message tokens become the context reading against the catalogued model window", () => {
   const { timeline, projection: view } = projection();
   view.setModelWindows(new Map([["stub/stub-1", 200_000]]));

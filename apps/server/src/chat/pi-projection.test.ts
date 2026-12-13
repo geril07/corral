@@ -302,6 +302,7 @@ test("a dialog request is an item the client answers with the record pi expects"
   expect(timeline.item("request-ui-1")).toMatchObject({
     kind: "user-request",
     request: "confirm",
+    category: "question",
     title: "Apply the edit?",
     body: "notes.txt will change.",
     options: [],
@@ -332,7 +333,7 @@ test("dismissing a dialog cancels it, and expiring it sends a cancel and marks t
     id: "ui-2",
     cancelled: true,
   });
-  expect(timeline.item("request-ui-2")).toMatchObject({ status: "answered", answer: null });
+  expect(timeline.item("request-ui-2")).toMatchObject({ status: "dismissed", answer: null });
 
   apply({
     type: "extension_ui_request",

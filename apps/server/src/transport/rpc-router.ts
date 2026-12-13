@@ -224,6 +224,7 @@ const RPC_REQUIRED_SCOPES = {
   "chat.send": "write",
   "chat.abort": "write",
   "chat.respond": "write",
+  "chat.declinePermissions": "write",
   "chat.setModel": "write",
   "chat.setReasoning": "write",
   "chat.cancelQueued": "write",
@@ -1227,15 +1228,42 @@ export function createRpcRouter({
           async () => {
             const subject = sessions.chatSubject(input.sessionId);
             if (!subject) throw new SessionNotFoundError(input.sessionId);
-            if (input.subagentId !== undefined) {
-              if (delegation === undefined) {
-                throw new ChatUnavailableError("subagent delegation is unavailable", "no-driver");
-              }
-              delegation.respond(input.sessionId, input.subagentId, input.requestId, input.value);
-            } else {
-              chat.respond(subject, input.requestId, input.value);
-            }
+            const outcome =
+              input.subagentId !== undefined
+                ? (() => {
+                    if (delegation === undefined) {
+                      throw new ChatUnavailableError(
+                        "subagent delegation is unavailable",
+                        "no-driver",
+                      );
+                    }
+                    return delegation.respond(
+                      input.sessionId,
+                      input.subagentId,
+                      input.requestId,
+                      input.value,
+                    );
+                  })()
+                : chat.respond(subject, input.requestId, input.value);
             await wakeTaskForSession(input.sessionId);
+            return outcome;
+          },
+          (error) =>
+            error instanceof SessionNotFoundError
+              ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
+              : chatError(error, errors),
+        ),
+      ),
+      declinePermissions: os.chat.declinePermissions.handler(({ input, errors }) =>
+        translating(
+          async () => {
+            const subject = sessions.chatSubject(input.sessionId);
+            if (!subject) throw new SessionNotFoundError(input.sessionId);
+            const outcome = await chat.declinePermissions(subject, input.requestIds);
+            if (outcome.declinedIds.length > 0) {
+              await wakeTaskForSession(input.sessionId);
+            }
+            return outcome;
           },
           (error) =>
             error instanceof SessionNotFoundError

@@ -3,6 +3,66 @@ import { ChatAttachmentRef } from "@corral/protocol/chat";
 import { CHAT_ATTACHMENTS_PATH, chatAttachmentDownloadPath } from "@corral/protocol/rpc";
 import { isTicketServerTarget, type ClientServerTarget } from "./auth-client.ts";
 
+export type AttachmentUploadErrorCode =
+  | "network"
+  | "too-large"
+  | "unsupported-type"
+  | "unauthorized"
+  | "forbidden"
+  | "server";
+
+export interface AttachmentUploadErrorOptions {
+  readonly code: AttachmentUploadErrorCode;
+  readonly fileName: string;
+  readonly details: string;
+  readonly status?: number | undefined;
+  readonly limitBytes?: number | undefined;
+  readonly cause?: unknown;
+}
+
+/**
+ * Typed failure from an attachment HTTP upload or preview. Carries structured metadata so the UI
+ * never falls back to a raw browser exception such as `"Failed to fetch"`.
+ */
+export class AttachmentUploadError extends Error {
+  readonly code: AttachmentUploadErrorCode;
+  readonly fileName: string;
+  readonly status?: number;
+  readonly limitBytes?: number;
+  readonly details: string;
+
+  constructor(options: AttachmentUploadErrorOptions) {
+    super(
+      uploadSummary(options),
+      options.cause === undefined ? undefined : { cause: options.cause },
+    );
+    this.name = "AttachmentUploadError";
+    this.code = options.code;
+    this.fileName = options.fileName;
+    if (options.status !== undefined) this.status = options.status;
+    if (options.limitBytes !== undefined) this.limitBytes = options.limitBytes;
+    this.details = options.details;
+  }
+}
+
+function uploadSummary(options: AttachmentUploadErrorOptions): string {
+  switch (options.code) {
+    case "too-large":
+      return `${options.fileName} is too large to upload.`;
+    case "unsupported-type":
+      return `${options.fileName} has an unsupported file type.`;
+    case "unauthorized":
+      return `Sign in again to upload ${options.fileName}.`;
+    case "forbidden":
+      return `Permission denied while uploading ${options.fileName}.`;
+    case "network":
+    case "server":
+      return `Could not upload ${options.fileName}.`;
+    default:
+      return `Could not upload ${options.fileName}.`;
+  }
+}
+
 /** Authenticated upload and preview for one server's chat attachments. */
 export interface ChatAttachmentClient {
   /** Uploads `file` to `sessionId`; the returned ref is what `chat.send` names. */
@@ -46,12 +106,23 @@ export function createChatAttachmentClient(
     async preview(sessionId, attachment) {
       const url = new URL(chatAttachmentDownloadPath(attachment.id), origin);
       url.searchParams.set("sessionId", sessionId);
-      const response = await request(url.toString(), {
-        method: "GET",
-        headers,
-        credentials: "same-origin",
-      });
-      if (!response.ok) throw attachmentFailure(response, "download");
+      const fileName = attachment.filename ?? attachment.id;
+      let response: Response;
+      try {
+        response = await request(url.toString(), {
+          method: "GET",
+          headers,
+          credentials: "same-origin",
+        });
+      } catch (error) {
+        throw new AttachmentUploadError({
+          code: "network",
+          fileName,
+          details: error instanceof Error ? error.message : String(error),
+          cause: error,
+        });
+      }
+      if (!response.ok) throw await attachmentFailure(response, "download", fileName);
       return URL.createObjectURL(await response.blob());
     },
   };
@@ -64,16 +135,27 @@ async function postAttachment(
   request: typeof fetch,
   headers: Record<string, string>,
 ): Promise<ChatAttachmentRef> {
-  const response = await request(url.toString(), {
-    method: "POST",
-    headers: {
-      ...headers,
-      "content-type": file.type.length > 0 ? file.type : "application/octet-stream",
-    },
-    body: file,
-    credentials: "same-origin",
-  });
-  if (!response.ok) throw attachmentFailure(response, "upload");
+  const fileName = file.name.length > 0 ? file.name : "attachment";
+  let response: Response;
+  try {
+    response = await request(url.toString(), {
+      method: "POST",
+      headers: {
+        ...headers,
+        "content-type": file.type.length > 0 ? file.type : "application/octet-stream",
+      },
+      body: file,
+      credentials: "same-origin",
+    });
+  } catch (error) {
+    throw new AttachmentUploadError({
+      code: "network",
+      fileName,
+      details: error instanceof Error ? error.message : String(error),
+      cause: error,
+    });
+  }
+  if (!response.ok) throw await attachmentFailure(response, "upload", fileName);
   const body: unknown = await response.json();
   return ChatAttachmentRef.parse(readAttachment(body));
 }
@@ -93,17 +175,41 @@ function readAttachment(body: unknown): unknown {
   return body.attachment;
 }
 
-async function attachmentFailure(response: Response, action: string): Promise<Error> {
-  let code = "";
+async function attachmentFailure(
+  response: Response,
+  action: string,
+  fileName: string,
+): Promise<AttachmentUploadError> {
+  let serverCode = "";
+  let limitBytes: number | undefined;
   try {
     const body: unknown = await response.json();
-    if (typeof body === "object" && body !== null && "error" in body) {
-      code = String(body.error);
+    if (typeof body === "object" && body !== null) {
+      if ("error" in body && typeof body.error === "string") {
+        serverCode = body.error;
+      }
+      if ("limitBytes" in body && typeof body.limitBytes === "number" && body.limitBytes > 0) {
+        limitBytes = body.limitBytes;
+      }
     }
   } catch {
     // A non-JSON refusal is still a refusal; the status is enough to name it.
   }
-  return new Error(
-    `${action} failed (HTTP ${response.status}${code.length === 0 ? "" : `, ${code}`})`,
-  );
+  const code = classifyAttachmentStatus(response.status, serverCode);
+  const details = `${action} failed (HTTP ${response.status}${serverCode.length === 0 ? "" : `, ${serverCode}`})`;
+  return new AttachmentUploadError({
+    code,
+    fileName,
+    status: response.status,
+    limitBytes,
+    details,
+  });
+}
+
+function classifyAttachmentStatus(status: number, serverCode: string): AttachmentUploadErrorCode {
+  if (status === 413 || serverCode === "attachment_too_large") return "too-large";
+  if (status === 415 || serverCode === "unsupported_media_type") return "unsupported-type";
+  if (status === 401 || serverCode === "unauthorized") return "unauthorized";
+  if (status === 403 || serverCode === "forbidden") return "forbidden";
+  return "server";
 }
