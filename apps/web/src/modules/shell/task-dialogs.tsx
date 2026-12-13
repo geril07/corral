@@ -24,7 +24,7 @@ export type DialogState =
   | { kind: "chat-model"; session: Session }
   | { kind: "chat-reasoning"; session: Session }
   | { kind: "first-turn-target"; session: Session }
-  | { kind: "chat-rewind"; session: Session; keepUpToSeq: number; epoch: string; prompt: string }
+  | { kind: "chat-rewind"; session: Session; itemId: string; epoch: string; prompt: string }
   | { kind: "rename"; target: RenameTarget; origin: DialogOrigin };
 
 export interface TaskDialogAnchors {
@@ -94,7 +94,7 @@ export function TaskDialogs({
   setStagedSwitch: (sessionId: string, next: StagedProviderSwitch | null) => void;
   companionSessionId: string | undefined;
   onRetriedFirstTurn: (session: Session) => void;
-  onRewindConfirmed: (session: Session, keepUpToSeq: number, epoch: string, prompt: string) => void;
+  onRewindConfirmed: (session: Session, itemId: string, epoch: string, prompt: string) => void;
   anchors: TaskDialogAnchors;
   layout: TaskTabLayout | undefined;
   focusGroup: TaskTabGroup;
@@ -233,7 +233,7 @@ export function TaskDialogs({
         <ChatRewindDialog
           message={dialog.prompt}
           onConfirm={() =>
-            onRewindConfirmed(dialog.session, dialog.keepUpToSeq, dialog.epoch, dialog.prompt)
+            onRewindConfirmed(dialog.session, dialog.itemId, dialog.epoch, dialog.prompt)
           }
           onClose={() => setDialog(undefined)}
         />

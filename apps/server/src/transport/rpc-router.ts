@@ -30,6 +30,7 @@ import {
   ChatNativeSessionNotFoundError,
   ChatReasoningUnsupportedError,
   ChatRequestUnknownError,
+  ChatBranchError,
   ChatStaleEpochError,
   ChatTurnActiveError,
   ChatUnavailableError,
@@ -482,6 +483,9 @@ function chatError(
     }) => Error;
     CHAT_CHOICE_CHANGED?: () => Error;
     TURN_ACTIVE?: (options: { data: { message: string } }) => Error;
+    CHAT_INVALID_BOUNDARY?: (options: { data: { message: string } }) => Error;
+    CHAT_REWIND_QUEUE_PENDING?: (options: { data: { message: string } }) => Error;
+    CHAT_REWIND_DELIVERY_BLOCKED?: (options: { data: { message: string } }) => Error;
     STALE_EPOCH?: (options: { data: { message: string } }) => Error;
     CHAT_ATTACHMENT_UNKNOWN?: (options: { data: { id: string } }) => Error;
     CHAT_MESSAGE_EMPTY?: () => Error;
@@ -504,6 +508,8 @@ function chatError(
     return errors.CHAT_UNAVAILABLE?.({ data: { message: error.message, reason: "exited" } });
   if (error instanceof ChatTurnActiveError)
     return errors.TURN_ACTIVE?.({ data: { message: error.message } });
+  if (error instanceof ChatBranchError)
+    return errors[error.code]?.({ data: { message: error.message } });
   if (error instanceof ChatStaleEpochError)
     return errors.STALE_EPOCH?.({ data: { message: error.message } });
   if (error instanceof ChatAttachmentUnknownError)

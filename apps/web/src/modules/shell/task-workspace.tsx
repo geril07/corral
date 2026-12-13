@@ -438,32 +438,15 @@ export function useTaskWorkspace({
     }
   }, [focusedChat, focusedSession, sourceLabel, setFailure]);
 
-  /**
-   * The `seq` and scope epoch a message row needs for a branch. The client's timeline carries item
-   * ids but not sequence numbers, and both procedures take the number the server assigned.
-   */
-  const branchPosition = useCallback(
-    async (sessionId: string, itemId: string) => {
-      const page = await client.connection.api.chat.history({ sessionId, limit: 100 });
-      const index = page.items.findIndex((entry) => entry.item.id === itemId);
-      if (index === -1) throw new Error("This message is no longer part of the conversation.");
-      return {
-        seq: page.items[index]!.seq,
-        previousSeq: page.items[index - 1]?.seq ?? 0,
-        epoch: page.epoch,
-      };
-    },
-    [client],
-  );
-
   const forkMessage = useCallback(
-    async (session: Session, chat: ChatSessionHandle, item: ChatUserMessage) => {
+    async (chat: ChatSessionHandle, item: ChatUserMessage) => {
       setFailure(undefined);
       try {
-        const branch = await branchPosition(session.id, item.id);
+        const { epoch } = chat.store.getSnapshot();
+        if (epoch === null) return;
         const output = await chat.fork(
-          branch.seq,
-          branch.epoch,
+          item.id,
+          epoch,
           task === undefined ? undefined : `${task.title} (fork)`,
         );
         onForkedTask?.(output.task);
@@ -471,39 +454,28 @@ export function useTaskWorkspace({
         report(error);
       }
     },
-    [branchPosition, onForkedTask, report, setFailure, task],
+    [onForkedTask, report, setFailure, task],
   );
 
-  const requestRewind = useCallback(
-    async (session: Session, item: ChatUserMessage) => {
-      setFailure(undefined);
-      try {
-        const branch = await branchPosition(session.id, item.id);
-        setDialog({
-          kind: "chat-rewind",
-          session,
-          keepUpToSeq: branch.previousSeq,
-          epoch: branch.epoch,
-          prompt: visibleUserText(item.text),
-        });
-      } catch (error) {
-        report(error);
-      }
-    },
-    [branchPosition, report, setDialog, setFailure],
-  );
+  const requestRewind = (session: Session, item: ChatUserMessage) => {
+    const epoch = chatFor(session)?.store.getSnapshot().epoch;
+    if (epoch == null) return;
+    setFailure(undefined);
+    setDialog({
+      kind: "chat-rewind",
+      session,
+      itemId: item.id,
+      epoch,
+      prompt: visibleUserText(item.text),
+    });
+  };
 
-  const confirmRewind = async (
-    session: Session,
-    keepUpToSeq: number,
-    epoch: string,
-    prompt: string,
-  ) => {
+  const confirmRewind = async (session: Session, itemId: string, epoch: string, prompt: string) => {
     const chat = chatFor(session);
     setDialog(undefined);
     setFailure(undefined);
     try {
-      await chat?.rewind(keepUpToSeq, epoch);
+      await chat?.rewind(itemId, epoch);
       await chat?.reloadTranscript();
       // The rolled-back prompt is offered for editing only into an empty composer, never over a
       // draft the user wrote after the message was sent.
@@ -823,9 +795,9 @@ export function useTaskWorkspace({
         onChooseLevel={(level) => chooseSessionLevel(session, level)}
         reveal={revealForTask?.sessionId === session.id ? revealForTask : undefined}
         onForkMessage={(item) => {
-          if (chat !== undefined) void forkMessage(session, chat, item);
+          if (chat !== undefined) void forkMessage(chat, item);
         }}
-        onRewindMessage={(item) => void requestRewind(session, item)}
+        onRewindMessage={(item) => requestRewind(session, item)}
       />
     );
   };

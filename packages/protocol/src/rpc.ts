@@ -788,14 +788,14 @@ export const ChatSearchOutput = z.object({ results: z.array(ChatSearchResult) })
 export type ChatSearchOutput = z.infer<typeof ChatSearchOutput>;
 
 /**
- * Forks a conversation up to and including `upToSeq` into a new task on the same workspace.
+ * Forks a conversation up to and including `itemId` into a new task on the same workspace.
  * `epoch` is the source scope generation the client saw; a moved scope is refused as stale rather
  * than copying rows the user did not see. `target` runs the fork on another provider while keeping
  * the copied history as its first handoff.
  */
 export const ChatForkInput = z.object({
   sessionId: SessionId,
-  upToSeq: z.number().int().positive(),
+  itemId: ChatItemId,
   epoch: z.string().min(1),
   target: ChatSwitchTarget.optional(),
   title: z.string().trim().min(1).optional(),
@@ -806,12 +806,12 @@ export const ChatForkOutput = z.object({ task: Task, session: Session });
 export type ChatForkOutput = z.infer<typeof ChatForkOutput>;
 
 /**
- * Removes every active item after `keepUpToSeq` from one scope generation. `epoch` guards against
- * a client rewinding a scope that already moved. A working turn is refused rather than aborted.
+ * Rewinds to just before the selected user message in the generation the client saw.
+ * A working turn is refused rather than aborted.
  */
 export const ChatRewindInput = z.object({
   sessionId: SessionId,
-  keepUpToSeq: z.number().int().nonnegative(),
+  itemId: ChatItemId,
   epoch: z.string().min(1),
 });
 export type ChatRewindInput = z.infer<typeof ChatRewindInput>;
@@ -820,6 +820,7 @@ export const ChatRewindOutput = z.object({
   /** The new scope generation the client must watch. */
   epoch: z.string().min(1),
   keepUpToSeq: z.number().int().nonnegative(),
+  restored: z.object({ text: z.string(), attachments: z.array(ChatAttachmentRef) }),
   retiredCount: z.number().int().nonnegative(),
 });
 export type ChatRewindOutput = z.infer<typeof ChatRewindOutput>;
@@ -1233,8 +1234,9 @@ const chatUnavailable = {
 const chatTurnActive = {
   TURN_ACTIVE: { data: z.object({ message: z.string() }) },
 };
-/** The client's scope generation is not the server's; it must resnapshot before branching. */
-const chatStaleEpoch = {
+/** A branch requires both the observed generation and an active target in that generation. */
+const chatBranchErrors = {
+  CHAT_INVALID_BOUNDARY: { data: z.object({ message: z.string() }) },
   STALE_EPOCH: { data: z.object({ message: z.string() }) },
 };
 /**
@@ -1836,7 +1838,7 @@ export const contract = {
      */
     search: authenticated.input(ChatSearchInput).output(ChatSearchOutput),
     /**
-     * Copies the active conversation up to `upToSeq` into a new task on the same workspace. The
+     * Copies the active conversation up to `itemId` into a new task on the same workspace. The
      * source task and its timeline are untouched; the new task references the worktree externally
      * (`ownsWorktree = false`) and never removes it. The forked session is staged, so its first
      * prompt launches a fresh run carrying a budgeted `<chat-history-summary>` of the copied items.
@@ -1845,19 +1847,27 @@ export const contract = {
       .errors({
         ...sessionNotFound,
         ...chatUnavailable,
-        ...chatStaleEpoch,
+        ...chatBranchErrors,
         AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
         ...launchRefused,
       })
       .input(ChatForkInput)
       .output(ChatForkOutput),
     /**
-     * Retires the active items after `keepUpToSeq` from the conversation only. Workspace files and
-     * Git state are never touched. The session's next prompt starts a fresh run whose handoff is
+     * Retires the selected user message and everything after it without changing files or Git.
+     * The session's next prompt starts a fresh run whose handoff is
      * built strictly from the items that were kept.
      */
     rewind: authenticated
-      .errors({ ...sessionNotFound, ...chatUnavailable, ...chatTurnActive, ...chatStaleEpoch })
+      .errors({
+        ...sessionNotFound,
+        ...chatUnavailable,
+        ...chatTurnActive,
+        ...chatBranchErrors,
+        ...chatAttachmentUnknown,
+        CHAT_REWIND_QUEUE_PENDING: { data: z.object({ message: z.string() }) },
+        CHAT_REWIND_DELIVERY_BLOCKED: { data: z.object({ message: z.string() }) },
+      })
       .input(ChatRewindInput)
       .output(ChatRewindOutput),
   },

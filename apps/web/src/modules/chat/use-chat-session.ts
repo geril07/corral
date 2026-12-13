@@ -75,10 +75,10 @@ export interface ChatSessionHandle {
     requestId: string,
     value: ChatAnswer,
   ) => Promise<ChatRespondOutput>;
-  /** Copies this conversation up to `seq` into a new task and returns it. */
-  fork: (upToSeq: number, epoch: string, title?: string) => Promise<ChatForkOutput>;
-  /** Removes this conversation after `keepUpToSeq`; the server rotates the epoch. */
-  rewind: (keepUpToSeq: number, epoch: string) => Promise<ChatRewindOutput>;
+  /** Copies this conversation through `itemId` into a new task and returns it. */
+  fork: (itemId: string, epoch: string, title?: string) => Promise<ChatForkOutput>;
+  /** Removes this conversation starting at `itemId`; the server rotates the epoch. */
+  rewind: (itemId: string, epoch: string) => Promise<ChatRewindOutput>;
   /** Reloads the visible transcript from the server after a rewind. */
   reloadTranscript: () => Promise<void>;
 }
@@ -309,11 +309,11 @@ export function useChatSession(
     [client, refresh, sessionId],
   );
   const fork = useCallback(
-    async (upToSeq: number, epoch: string, title?: string) => {
+    async (itemId: string, epoch: string, title?: string) => {
       if (sessionId === undefined) throw new Error("no chat session");
       return client.connection.api.chat.fork({
         sessionId,
-        upToSeq,
+        itemId,
         epoch,
         ...(title === undefined ? {} : { title }),
       });
@@ -321,9 +321,9 @@ export function useChatSession(
     [client, sessionId],
   );
   const rewind = useCallback(
-    async (keepUpToSeq: number, epoch: string) => {
+    async (itemId: string, epoch: string) => {
       if (sessionId === undefined) throw new Error("no chat session");
-      return client.connection.api.chat.rewind({ sessionId, keepUpToSeq, epoch });
+      return client.connection.api.chat.rewind({ sessionId, itemId, epoch });
     },
     [client, sessionId],
   );

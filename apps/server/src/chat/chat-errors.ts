@@ -58,6 +58,18 @@ export class ChatStaleEpochError extends Error {
   }
 }
 
+export class ChatBranchError extends Error {
+  readonly code:
+    | "CHAT_INVALID_BOUNDARY"
+    | "CHAT_REWIND_QUEUE_PENDING"
+    | "CHAT_REWIND_DELIVERY_BLOCKED";
+  constructor(code: ChatBranchError["code"], message: string) {
+    super(message);
+    this.name = "ChatBranchError";
+    this.code = code;
+  }
+}
+
 /** `chat.respond` named an item that is not a request still waiting for an answer. */
 export class ChatRequestUnknownError extends Error {
   readonly requestId: string;

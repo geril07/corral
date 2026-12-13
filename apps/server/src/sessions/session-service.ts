@@ -417,7 +417,7 @@ export class SessionService {
     return this.#runtime.queue.run(() => forkChat(this.#runtime, input));
   }
 
-  /** Ends the conversation after `keepUpToSeq` without touching Git or workspace files. */
+  /** Ends the conversation before the selected user message without touching Git or workspace files. */
   rewindChat(input: ChatRewindInput): Promise<ChatRewindOutput> {
     return this.#runtime.queue.run(() => rewindChat(this.#runtime, input));
   }

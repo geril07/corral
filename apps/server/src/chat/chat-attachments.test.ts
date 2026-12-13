@@ -1,10 +1,10 @@
 import { ChatAttachmentRef } from "@corral/protocol/chat";
 import { ACCESS_TOKEN_HEADER } from "@corral/protocol/handshake";
 import { CHAT_ATTACHMENTS_PATH, chatAttachmentDownloadPath } from "@corral/protocol/rpc";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { expect, test } from "vite-plus/test";
+import { expect, test, vi } from "vite-plus/test";
 import { z } from "zod";
 import { createAdmissionService } from "../auth/admission.ts";
 import { openDatabase } from "../storage/database.ts";
@@ -319,6 +319,7 @@ test("write-only and read-only principals see opposite halves of the route", asy
 });
 
 test("a fork clones attachment rows so its images survive deleting the source session", async () => {
+  vi.stubEnv("FAKE_PI_RPC_DIALOG", "none");
   const { sessionId } = await chatSession();
   const uploaded = await upload(sessionId, Buffer.from("forked-image"), {
     filename: "fork.png",
@@ -350,13 +351,15 @@ test("a fork clones attachment rows so its images survive deleting the source se
     .toBe(true);
 
   await expect
-    .poll(async () => (await api.chat.history({ sessionId, limit: 20 })).items.length, {
-      timeout: 10_000,
-    })
-    .toBeGreaterThan(1);
+    .poll(async () =>
+      (await api.chat.history({ sessionId })).items.some(
+        ({ item }) => item.kind === "user-message" && item.turn?.outcome === "settled",
+      ),
+    )
+    .toBe(true);
   const source = await api.chat.history({ sessionId, limit: 20 });
-  const upToSeq = source.items.at(-1)!.seq;
-  const fork = await api.chat.fork({ sessionId, upToSeq, epoch: source.epoch });
+  const itemId = source.items.findLast(({ item }) => item.kind === "assistant-message")!.item.id;
+  const fork = await api.chat.fork({ sessionId, itemId, epoch: source.epoch });
 
   const forked = await api.chat.history({ sessionId: fork.session.id, limit: 20 });
   const user = forked.items.find((entry) => entry.item.kind === "user-message")?.item;
@@ -374,13 +377,33 @@ test("a fork clones attachment rows so its images survive deleting the source se
   const cloned = user?.kind === "user-message" ? user.attachments![0]! : undefined;
   expect(cloned?.id).not.toBe(ref.id);
 
-  const download = async (targetSessionId: string) => {
-    const url = new URL(chatAttachmentDownloadPath(cloned!.id), httpOrigin());
+  const download = async (targetSessionId: string, id = cloned!.id) => {
+    const url = new URL(chatAttachmentDownloadPath(id), httpOrigin());
     url.searchParams.set("sessionId", targetSessionId);
     return fetch(url, { headers: { [ACCESS_TOKEN_HEADER]: server.accessToken } });
   };
   expect((await download(fork.session.id)).status).toBe(200);
 
+  const input = { sessionId, epoch: source.epoch, itemId: user!.id };
+  const db = database();
+  try {
+    const row = db.prepare("SELECT rel_path FROM chat_attachments WHERE id = ?").get(ref.id)!;
+    const path = attachmentPath(String(row["rel_path"]));
+    renameSync(path, `${path}.missing`);
+    try {
+      await expect(api.chat.rewind(input)).rejects.toMatchObject({
+        code: "CHAT_ATTACHMENT_UNKNOWN",
+      });
+      expect(await api.chat.history({ sessionId, limit: 20 })).toEqual(source);
+    } finally {
+      renameSync(`${path}.missing`, path);
+    }
+  } finally {
+    db.close();
+  }
+  const rewind = await api.chat.rewind(input);
+  expect(rewind.restored).toEqual({ text: "fork me", attachments: [ref] });
+  expect((await download(sessionId, ref.id)).status).toBe(200);
   await api.sessions.remove({ id: sessionId });
   const afterSourceDeletion = await download(fork.session.id);
   expect(afterSourceDeletion.status).toBe(200);

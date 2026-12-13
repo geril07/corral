@@ -9,11 +9,7 @@ import type {
 import type { AgentKind } from "@corral/protocol/config";
 import { AGENTS } from "../agents/agents.ts";
 import { buildChatHandoff } from "../chat/chat-handoff.ts";
-import {
-  ChatStaleEpochError,
-  ChatTurnActiveError,
-  ChatUnavailableError,
-} from "../chat/chat-errors.ts";
+import { ChatTurnActiveError, ChatUnavailableError } from "../chat/chat-errors.ts";
 import { newId } from "../storage/ids.ts";
 import { SessionNotFoundError } from "./errors.ts";
 import { preflightSwitchTarget, type PreflightSwitchResult } from "./chat-switch-coordinator.ts";
@@ -73,7 +69,7 @@ function requireAgentKind(kind: StoredSession["kind"]): AgentKind {
 }
 
 /**
- * Copies the active root-scope conversation at or before `upToSeq` into a new task bound to the
+ * Copies the active root-scope conversation at or before the selected item into a new task bound to the
  * same workspace path as an external reference (`ownsWorktree = false`). The source task, session
  * and timeline are read only; deleting the fork can therefore never remove the source worktree.
  * The staged run's first prompt carries a budgeted handoff of exactly the copied items.
@@ -87,16 +83,11 @@ export async function forkChat(
   if (source.kind === "shell") {
     throw new ChatUnavailableError("this session does not run as chat", "no-driver");
   }
-  const scope = runtime.chat.rootScope(source.id);
-  if (scope === undefined || scope.epoch !== input.epoch) throw new ChatStaleEpochError();
-  const items = runtime.chat.activeItemsUpTo(source.id, input.upToSeq);
-  if (items.at(-1)?.seq !== input.upToSeq) {
-    throw new ChatStaleEpochError("This message is no longer in the conversation.");
-  }
   const sourceTask = runtime.task(source.taskId);
   const { target, selection: requestedSelection } = forkTarget(runtime, source, input.target);
   const preflight: PreflightSwitchResult | undefined =
     input.target === undefined ? undefined : await preflightSwitchTarget(runtime, source, target);
+  const { items, upToSeq } = runtime.chat.forkItems(input);
   const launch = preflight?.launch ?? source.launch;
   const privateLaunch = preflight?.privateLaunch ?? runtime.launchSpec(source);
   if (privateLaunch === null) {
@@ -202,7 +193,7 @@ export async function forkChat(
     status: "active",
     handoffMeta: {
       ...handoff.stats,
-      forkFromSeq: input.upToSeq,
+      forkFromSeq: upToSeq,
       ...(handoff.text === null ? {} : { pendingHandoff: handoff.text }),
     },
   });
@@ -215,7 +206,7 @@ export async function forkChat(
 }
 
 /**
- * Removes the conversation after `keepUpToSeq` without touching Git or workspace files. A working
+ * Removes the conversation starting at the selected user message without touching Git or workspace files. A working
  * turn is refused rather than aborted; the live frontend resyncs before it is stopped, so watchers
  * see the kept tail under the new epoch, and the next prompt starts a fresh run whose handoff is
  * built from the kept rows only.
@@ -235,11 +226,11 @@ export async function rewindChat(
   ) {
     throw new ChatTurnActiveError("The agent is still working; rewind it after the turn ends.");
   }
-  const scope = runtime.chat.rootScope(stored.id);
-  if (scope === undefined || scope.epoch !== input.epoch) throw new ChatStaleEpochError();
-
-  const { epoch, retiredCount } = runtime.chat.rewindTimeline(stored.id, input.keepUpToSeq);
-  runtime.chat.clearQueue(stored.id);
+  const privateLaunch = runtime.launchSpec(stored);
+  if (privateLaunch === null) {
+    throw new ChatUnavailableError("this session does not run as chat", "no-driver");
+  }
+  const result = runtime.chat.rewindTimeline(input);
   await runtime.chat.stop(stored.id);
   // The stopped frontend's credential dies with it; the next run gets its own lease at launch.
   runtime.tools?.revoke(stored.id);
@@ -247,7 +238,7 @@ export async function rewindChat(
 
   const priorRun = runtime.chat.runs.active(stored.id);
   if (priorRun !== undefined) runtime.chat.runs.markEnded(priorRun.id);
-  const items = runtime.chat.activeItemsUpTo(stored.id, input.keepUpToSeq);
+  const items = runtime.chat.allActiveItems(stored.id);
   const task = runtime.tasks.get(stored.taskId);
   const kind = requireAgentKind(stored.kind);
   const handoff = buildChatHandoff({
@@ -257,10 +248,6 @@ export async function rewindChat(
     taskPrompt: task?.prompt ?? null,
     workspacePath: stored.launchCwd,
   });
-  const privateLaunch = runtime.launchSpec(stored);
-  if (privateLaunch === null) {
-    throw new ChatUnavailableError("this session does not run as chat", "no-driver");
-  }
   const agentSessionId = AGENTS[kind].newSessionId();
   runtime.chat.runs.create({
     sessionId: stored.id,
@@ -280,5 +267,5 @@ export async function rewindChat(
   runtime.store.setAgentSessionId(stored.id, agentSessionId);
   runtime.store.setState(stored.id, "stopped");
   runtime.changes.notify();
-  return { epoch, keepUpToSeq: input.keepUpToSeq, retiredCount };
+  return result;
 }

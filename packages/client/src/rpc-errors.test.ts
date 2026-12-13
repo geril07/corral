@@ -361,3 +361,16 @@ test("an unknown procedure is the daemon's age, not a failed write", () => {
   expect(procedureMissing(defined("NOT_FOUND", { id: "t1" }))).toBe(false);
   expect(procedureMissing(undefined)).toBe(false);
 });
+
+test.each([
+  "TURN_ACTIVE",
+  "STALE_EPOCH",
+  "CHAT_INVALID_BOUNDARY",
+  "CHAT_REWIND_QUEUE_PENDING",
+  "CHAT_REWIND_DELIVERY_BLOCKED",
+])("branch refusal %s preserves the server reason", (code) => {
+  const message = "Resolve the pending message first.";
+  const error = defined(code, { message });
+  expect(describeError(error)).toBe(message);
+  expect(describeChatError(error)).toMatchObject({ code, description: message });
+});

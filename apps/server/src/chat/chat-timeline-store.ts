@@ -7,9 +7,51 @@ import {
   CHAT_HISTORY_DEFAULT_LIMIT,
   CHAT_HISTORY_MAX_LIMIT,
   type ChatHistoryOutput,
+  type ChatRewindInput,
+  type ChatRewindOutput,
   type ChatSearchResult,
 } from "@corral/protocol/rpc";
+import { ChatBranchError, ChatStaleEpochError } from "./chat-errors.ts";
 import { enforceItemBudget } from "./chat-budget.ts";
+
+export function branchTarget(
+  store: ChatTimelineStore,
+  { sessionId, epoch, itemId }: ChatRewindInput,
+) {
+  const scope = store.getScope(sessionId);
+  if (scope === undefined || scope.epoch !== epoch) throw new ChatStaleEpochError();
+  const target = store.readActiveItems(sessionId, { itemId }).items[0];
+  if (target === undefined)
+    throw new ChatBranchError(
+      "CHAT_INVALID_BOUNDARY",
+      "This message is no longer in the conversation.",
+    );
+  return { scope, target };
+}
+
+type CheckAttachments = (ids: string[]) => void;
+
+function rewindBefore(
+  store: ChatTimelineStore,
+  input: ChatRewindInput,
+  checkAttachments: CheckAttachments,
+): ChatRewindOutput {
+  const { scope, target } = branchTarget(store, input);
+  const { item, seq } = target;
+  if (item.kind !== "user-message")
+    throw new ChatBranchError("CHAT_INVALID_BOUNDARY", "Select a user message to edit.");
+  if (item.attachments?.length) checkAttachments(item.attachments.map((ref) => ref.id));
+  // An empty backward query over the entire active scope proves this is its first row.
+  const previous = store.history(input.sessionId, { beforeSeq: seq, limit: 1 });
+  const keepUpToSeq = previous.newestSeq ?? 0;
+  const retiredCount = store.retireAfter(scope.id, keepUpToSeq);
+  return {
+    epoch: store.rotateEpoch(scope.id),
+    keepUpToSeq,
+    retiredCount,
+    restored: { text: item.text, attachments: item.attachments ?? [] },
+  };
+}
 
 /** One scope row in `chat_scopes` (root chat when `subagentId` is `null`). */
 export interface ChatScopeRecord {
@@ -131,6 +173,7 @@ export interface ChatTimelineStore {
    * append-only: the rows stay for an audit but leave `chat.history`, the history tool and FTS.
    */
   retireAfter(scopeId: number, keepUpToSeq: number): number;
+  rewindBefore(input: ChatRewindInput, checkAttachments: CheckAttachments): ChatRewindOutput;
   /** Retires one active row by item id; returns whether it moved. */
   retireItem(scopeId: number, itemId: string): boolean;
   /** Starts a new scope generation after a rewind and returns it. */
@@ -620,19 +663,31 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
     return this.#selectActiveSeq.get(scopeId, seq) !== undefined;
   }
 
+  rewindBefore(input: ChatRewindInput, checkAttachments: CheckAttachments): ChatRewindOutput {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const output = rewindBefore(this, input, checkAttachments);
+      this.#db.exec("COMMIT");
+      return output;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   retireAfter(scopeId: number, keepUpToSeq: number): number {
     const now = this.#now();
     const row = this.#selectRetirementSeq.get(scopeId);
     if (row === undefined) return 0;
     const retirementSeq = Number(row["next_seq"]);
-    this.#db.exec("BEGIN");
+    this.#db.exec("SAVEPOINT retire_tail");
     try {
       const result = this.#retireAfter.run(retirementSeq, now, scopeId, keepUpToSeq);
       this.#bumpScopeSeq.run(retirementSeq + 1, now, scopeId);
-      this.#db.exec("COMMIT");
+      this.#db.exec("RELEASE retire_tail");
       return Number(result.changes);
     } catch (error) {
-      this.#db.exec("ROLLBACK");
+      this.#db.exec("ROLLBACK TO retire_tail; RELEASE retire_tail");
       throw error;
     }
   }
@@ -959,6 +1014,10 @@ export class MemoryChatTimelineStore implements ChatTimelineStore {
       scope !== undefined &&
       scope.items.some((entry) => entry.seq === seq && entry.retiredBy === null)
     );
+  }
+
+  rewindBefore(input: ChatRewindInput, checkAttachments: CheckAttachments): ChatRewindOutput {
+    return rewindBefore(this, input, checkAttachments);
   }
 
   retireAfter(scopeId: number, keepUpToSeq: number): number {

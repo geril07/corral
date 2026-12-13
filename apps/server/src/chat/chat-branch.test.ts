@@ -1,3 +1,6 @@
+import { DatabaseSync } from "node:sqlite";
+import { DATABASE_FILE } from "../storage/database.ts";
+import { DelegationManager } from "./delegation-manager.ts";
 import type { ChatSessionState, ChatStreamMessage, ChatSwitchTarget } from "@corral/protocol/chat";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -226,7 +229,7 @@ test("chat.search covers live and stopped sessions, scopes to project and task, 
   const page = await history(api, session.id);
   const rewind = await api.chat.rewind({
     sessionId: session.id,
-    keepUpToSeq: 0,
+    itemId: page.items[0]!.item.id,
     epoch: page.epoch,
   });
   expect(rewind.retiredCount).toBe(2);
@@ -241,10 +244,9 @@ test("chat.fork copies only the conversation up to the message and leaves the so
   await send(api, session.id, "first message");
   await send(api, session.id, "second message");
   const source = await waitForItems(api, session.id, 4);
-  const firstTurnEnd = source.items[1]!.seq;
   const fork = await api.chat.fork({
     sessionId: session.id,
-    upToSeq: firstTurnEnd,
+    itemId: source.items[1]!.item.id,
     epoch: source.epoch,
     title: "Release plan fork",
   });
@@ -292,7 +294,7 @@ test("chat.fork can start the copy on another provider and its first prompt carr
   };
   const fork = await api.chat.fork({
     sessionId: session.id,
-    upToSeq: source.items[1]!.seq,
+    itemId: source.items[1]!.item.id,
     epoch: source.epoch,
     target,
   });
@@ -323,7 +325,7 @@ test("deleting a forked task keeps the source worktree on disk", async () => {
   const source = await waitForItems(api, session.id, 2);
   const fork = await api.chat.fork({
     sessionId: session.id,
-    upToSeq: source.items[1]!.seq,
+    itemId: source.items[1]!.item.id,
     epoch: source.epoch,
   });
   expect(task.ownsWorktree).toBe(true);
@@ -339,13 +341,12 @@ test("chat.rewind retires later turns, rotates the epoch, clears search and hand
   await send(api, session.id, "first kept turn");
   await send(api, session.id, "second rolled back turn");
   const before = await waitForItems(api, session.id, 4);
-  const keep = before.items[1]!.seq;
   const workspaceFile = join(task.workspacePath, "work-in-progress.txt");
   writeFileSync(workspaceFile, "untouched\n");
 
   const rewind = await api.chat.rewind({
     sessionId: session.id,
-    keepUpToSeq: keep,
+    itemId: before.items[2]!.item.id,
     epoch: before.epoch,
   });
   expect(rewind.retiredCount).toBe(2);
@@ -379,7 +380,7 @@ test("chat.rewind refuses a working turn and both branch procedures reject a sta
   await expect(
     api.chat.rewind({
       sessionId: session.id,
-      keepUpToSeq: source.items[1]!.seq,
+      itemId: source.items[0]!.item.id,
       epoch: source.epoch,
     }),
   ).rejects.toMatchObject({ code: "TURN_ACTIVE" });
@@ -395,14 +396,18 @@ test("chat.rewind refuses a working turn and both branch procedures reject a sta
   const current = await history(api, session.id);
   await api.chat.rewind({
     sessionId: session.id,
-    keepUpToSeq: current.items.at(-1)!.seq,
+    itemId: current.items[2]!.item.id,
     epoch: current.epoch,
   });
   await expect(
-    api.chat.fork({ sessionId: session.id, upToSeq: 1, epoch: source.epoch }),
+    api.chat.fork({ sessionId: session.id, itemId: source.items[0]!.item.id, epoch: source.epoch }),
   ).rejects.toMatchObject({ code: "STALE_EPOCH" });
   await expect(
-    api.chat.rewind({ sessionId: session.id, keepUpToSeq: 1, epoch: source.epoch }),
+    api.chat.rewind({
+      sessionId: session.id,
+      itemId: source.items[0]!.item.id,
+      epoch: source.epoch,
+    }),
   ).rejects.toMatchObject({ code: "STALE_EPOCH" });
 });
 
@@ -419,7 +424,7 @@ test("chat.rewind resyncs an open watch with the rotated epoch before the fronte
 
   const rewind = api.chat.rewind({
     sessionId: session.id,
-    keepUpToSeq: source.items[0]!.seq,
+    itemId: source.items[0]!.item.id,
     epoch: source.epoch,
   });
   let resynced: string | undefined;
@@ -435,4 +440,129 @@ test("chat.rewind resyncs an open watch with the rotated epoch before the fronte
   const result = await rewind;
   expect(resynced).toBe(result.epoch);
   await iterator.return?.();
+});
+
+test("rewind resolves the first visible and older messages across a gap and provider switch", async () => {
+  const { api, session } = await chatTask();
+  const sessionId = session.id;
+  await send(api, sessionId, "first");
+  const timeline = harness.launches.at(-1)!.launch.timeline;
+  for (let n = 3; n <= 150; n++)
+    timeline.put({ kind: "user-message", id: `row-${n}`, text: `prompt ${n}` });
+  const page = await api.chat.history({ sessionId, limit: 100 });
+  expect(page.oldestSeq).toBe(51);
+  const olderFork = await api.chat.fork({ sessionId, epoch: page.epoch, itemId: "pi-a-1" });
+  expect((await history(api, olderFork.session.id)).items).toHaveLength(2);
+  const input = { sessionId, epoch: page.epoch, itemId: page.items[0]!.item.id };
+  const rewind = await api.chat.rewind(input);
+  expect(rewind).toMatchObject({
+    keepUpToSeq: 50,
+    retiredCount: 100,
+    restored: { text: "prompt 51", attachments: [] },
+  });
+  const kept = await api.chat.history({ sessionId, limit: 100 });
+  expect(kept.items.map((row) => row.seq)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
+  await expect(api.chat.rewind({ ...input, epoch: rewind.epoch })).rejects.toMatchObject({
+    code: "CHAT_INVALID_BOUNDARY",
+  });
+  await expect(api.chat.fork({ ...input, epoch: rewind.epoch })).rejects.toMatchObject({
+    code: "CHAT_INVALID_BOUNDARY",
+  });
+  await expect(
+    api.chat.rewind({ ...input, epoch: rewind.epoch, itemId: kept.items[1]!.item.id }),
+  ).rejects.toMatchObject({ code: "CHAT_INVALID_BOUNDARY" });
+  expect(await api.chat.history({ sessionId, limit: 100 })).toEqual(kept);
+  await api.chat.switchProvider({ sessionId, target: { kind: "claude" }, text: "after gap" });
+  await expect.poll(async () => (await history(api, sessionId)).newestSeq).toBeGreaterThan(153);
+  const switched = await history(api, sessionId);
+  const divider = switched.items.find((row) => row.item.kind === "provider-switch")!;
+  expect(divider.seq).toBeGreaterThan(150);
+  const later = await api.chat.rewind({
+    sessionId,
+    epoch: switched.epoch,
+    itemId: switched.items.at(-2)!.item.id,
+  });
+  expect(later.keepUpToSeq).toBe(divider.seq);
+  const first = await api.chat.rewind({
+    sessionId,
+    epoch: later.epoch,
+    itemId: kept.items[0]!.item.id,
+  });
+  expect(first.keepUpToSeq).toBe(0);
+  expect((await history(api, sessionId)).items).toEqual([]);
+});
+
+test.each([
+  "queued",
+  "uncertain",
+  "boundary-unknown",
+  "sending",
+  "accepted",
+  "boundary-unverified",
+])("rewind preserves history and a %s row added after confirmation opened", async (status) => {
+  const { api, session } = await chatTask();
+  const sessionId = session.id;
+  await send(api, sessionId, "keep me");
+  const before = await history(api, sessionId);
+  const db = new DatabaseSync(join(server.dataDir, DATABASE_FILE));
+  try {
+    db.prepare(
+      "INSERT INTO chat_queue(id,session_id,text,status,created_at) VALUES ('late',?,'do not lose',?,1)",
+    ).run(sessionId, status);
+    const queue = () => db.prepare("SELECT * FROM chat_queue WHERE session_id=?").all(sessionId);
+    const pending = queue();
+    await expect(
+      api.chat.rewind({ sessionId, epoch: before.epoch, itemId: before.items[0]!.item.id }),
+    ).rejects.toMatchObject({
+      code: status === "queued" ? "CHAT_REWIND_QUEUE_PENDING" : "CHAT_REWIND_DELIVERY_BLOCKED",
+    });
+    expect(queue()).toEqual(pending);
+    expect(await history(api, sessionId)).toEqual(before);
+  } finally {
+    db.close();
+  }
+});
+
+test.each([
+  [1, 0],
+  [0, 1],
+])(
+  "rewind refuses delegate activity (running %i, waiting %i)",
+  async (runningCount, pendingRequestCount) => {
+    const { api, session } = await chatTask();
+    await send(api, session.id, "keep me");
+    const before = await history(api, session.id);
+    const activity = vi
+      .spyOn(DelegationManager.prototype, "sessionActivity")
+      .mockReturnValue({ runningCount, pendingRequestCount, pendingRequestAt: 1 });
+    try {
+      await expect(
+        api.chat.rewind({
+          sessionId: session.id,
+          epoch: before.epoch,
+          itemId: before.items[0]!.item.id,
+        }),
+      ).rejects.toMatchObject({ code: "TURN_ACTIVE" });
+      expect(await history(api, session.id)).toEqual(before);
+    } finally {
+      activity.mockRestore();
+    }
+  },
+);
+
+test("rewind respects a live send block even without a queued message", async () => {
+  const { api, session } = await chatTask();
+  await send(api, session.id, "keep me");
+  const before = await history(api, session.id);
+  harness.launches.at(-1)!.launch.timeline.setState({
+    sendBlocked: { reason: "boundary-unknown", message: "Unconfirmed" },
+  });
+  await expect(
+    api.chat.rewind({
+      sessionId: session.id,
+      epoch: before.epoch,
+      itemId: before.items[0]!.item.id,
+    }),
+  ).rejects.toMatchObject({ code: "CHAT_REWIND_DELIVERY_BLOCKED" });
+  expect(await history(api, session.id)).toEqual(before);
 });

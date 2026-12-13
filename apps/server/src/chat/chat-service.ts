@@ -21,6 +21,9 @@ import {
   type ChatDeclinePermissionsOutput,
   type ChatEditQueuedOutput,
   type ChatHistoryOutput,
+  type ChatForkInput,
+  type ChatRewindInput,
+  type ChatRewindOutput,
   type ChatReloadOutput,
   type ChatRespondOutput,
   type ChatSearchResult,
@@ -40,6 +43,7 @@ import type {
   ChatWriterClaim,
 } from "./chat-driver.ts";
 import {
+  ChatBranchError,
   ChatAttachmentUnknownError,
   ChatLaunchError,
   ChatMessageEmptyError,
@@ -55,6 +59,7 @@ import { MemoryChatRunStore, type ChatRunStore } from "./chat-runs.ts";
 import { ChatSelectionManager } from "./chat-selection.ts";
 import { SqliteChatSubagentHost, type ChatSubagentHost } from "./subagent-host.ts";
 import {
+  branchTarget,
   MemoryChatTimelineStore,
   type ChatHistoryQuery,
   type ChatHistoryReadQuery,
@@ -552,9 +557,16 @@ export class ChatService {
     this.#timelines.setPublished(sessionId, false);
   }
 
-  /** Every active item a branch at `upToSeq` would copy, oldest first. */
-  activeItemsUpTo(sessionId: string, upToSeq: number): ChatSequencedItem[] {
-    return this.allActiveItems(sessionId).filter((entry) => entry.seq <= upToSeq);
+  forkItems(input: ChatForkInput) {
+    const live = this.#drivers.get(input.sessionId);
+    if (live !== undefined && !live.closed) live.timeline.flush();
+    const { target } = branchTarget(this.#timelines, input);
+    return {
+      upToSeq: target.seq,
+      items: this.#timelines
+        .allActiveItems(input.sessionId)
+        .filter((entry) => entry.seq <= target.seq),
+    };
   }
 
   /** Writes one item straight into a session's root scope, creating it when absent. */
@@ -573,23 +585,36 @@ export class ChatService {
     return this.#choices.selection(sessionId);
   }
 
-  /** Drops this session's queued turns; a rewind invalidates what they were written against. */
-  clearQueue(sessionId: string): void {
-    this.#choices.clearQueue(sessionId);
-  }
-
-  /**
-   * Retires every active item after `keepUpToSeq` and starts a new scope generation. A live
-   * frontend resyncs its watchers in place; the caller stops it afterwards.
-   */
-  rewindTimeline(sessionId: string, keepUpToSeq: number): { epoch: string; retiredCount: number } {
+  rewindTimeline(input: ChatRewindInput): ChatRewindOutput {
+    const { sessionId } = input;
     const live = this.#drivers.get(sessionId);
+    const queue = this.#choices.queue(sessionId);
+    if (queue.some((entry) => entry.status === "queued"))
+      throw new ChatBranchError(
+        "CHAT_REWIND_QUEUE_PENDING",
+        "Resolve queued messages before editing this conversation.",
+      );
+    if (
+      (live !== undefined && !live.closed && live.state.sendBlocked != null) ||
+      queue.some(
+        ({ status }) =>
+          status === "sending" ||
+          status === "accepted" ||
+          status === "uncertain" ||
+          status === "boundary-unknown" ||
+          status === "boundary-unverified",
+      )
+    )
+      throw new ChatBranchError(
+        "CHAT_REWIND_DELIVERY_BLOCKED",
+        "Resolve the send block before editing this conversation.",
+      );
     if (live !== undefined && !live.closed) live.timeline.flush();
-    const scope = this.#timelines.getOrCreateRootScope(sessionId);
-    const retiredCount = this.#timelines.retireAfter(scope.id, keepUpToSeq);
-    const epoch = this.#timelines.rotateEpoch(scope.id);
-    if (live !== undefined && !live.closed) live.timeline.resetForRewind(epoch);
-    return { epoch, retiredCount };
+    const result = this.#timelines.rewindBefore(input, (ids) => {
+      this.resolveAttachments(sessionId, ids);
+    });
+    if (live !== undefined && !live.closed) live.timeline.resetForRewind(result.epoch);
+    return result;
   }
 
   /**

@@ -293,10 +293,6 @@ export class SqliteChatChoices implements ChatChoiceStore {
   removeQueued(sessionId: string, id: string): void {
     this.#db.prepare("DELETE FROM chat_queue WHERE id = ? AND session_id = ?").run(id, sessionId);
   }
-
-  clearQueue(sessionId: string): void {
-    this.#db.prepare("DELETE FROM chat_queue WHERE session_id = ?").run(sessionId);
-  }
 }
 
 /**

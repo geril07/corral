@@ -90,6 +90,11 @@ export function describeError(error: unknown): string {
         return "Could not read model preferences. Check models.json before saving.";
       case "MODEL_PREFERENCES_CHANGED":
         return "Model preferences changed. Reload them before saving.";
+      case "CHAT_INVALID_BOUNDARY":
+      case "CHAT_REWIND_QUEUE_PENDING":
+      case "CHAT_REWIND_DELIVERY_BLOCKED":
+      case "STALE_EPOCH":
+      case "TURN_ACTIVE":
       case "GIT_FAILED":
       case "DIRECTORY_UNREADABLE":
         return String(field(data, "message"));
