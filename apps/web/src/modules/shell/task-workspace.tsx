@@ -52,6 +52,7 @@ import { useTaskShortcuts } from "./use-task-shortcuts.ts";
 import { useTaskTabActions } from "./use-task-tab-actions.ts";
 import {
   activeTab,
+  selectTab,
   addTab,
   tabId,
   tabNumber,
@@ -263,19 +264,26 @@ export function useTaskWorkspace({
       }),
     );
   }, [changeFor, layout, revealForTask, task]);
-  // A hit inside a provider-native or Corral-managed child opens that conversation; the reveal
-  // then loads its own window, because the child has a separate `chat_scopes` generation. A root
-  // hit closes an open child so the item it names is actually on screen.
+  const handledHit = useRef<typeof reveal>(undefined);
+  const listSession = useRef<string>(undefined);
   useEffect(() => {
-    if (revealForTask === undefined) return;
+    const hit = revealForTask !== handledHit.current ? revealForTask : undefined;
+    const target = hit?.sessionId ?? listSession.current;
+    if (target === undefined) return;
     const chat =
-      revealForTask.sessionId === mainSession?.id
+      target === mainSession?.id
         ? mainChat
-        : revealForTask.sessionId === companionSession?.id
+        : target === companionSession?.id
           ? companionChat
           : undefined;
-    if (revealForTask.subagentId === null) chat?.closeSubagent();
-    else chat?.openSubagent(revealForTask.subagentId);
+    if (!chat) return;
+    if (hit) {
+      handledHit.current = hit;
+      chat.setPanel(hit.subagentId === null ? "closed" : { subagentId: hit.subagentId });
+    } else {
+      chat.setPanel("list");
+      listSession.current = undefined;
+    }
   }, [companionChat, companionSession?.id, mainChat, mainSession?.id, revealForTask]);
 
   const chatFor = (session: Session | undefined) =>
@@ -701,6 +709,23 @@ export function useTaskWorkspace({
             paneId,
             menu: (
               <>
+                {session.kind !== "shell" && (
+                  <DropdownMenuItem
+                    onClick={() => {
+                      change((current) => selectTab(current, id));
+                      const chat = chatFor(session);
+                      if (chat) chat.setPanel("list");
+                      else listSession.current = session.id;
+                      requestAreaFocus({
+                        area: group,
+                        tab: id,
+                        selector: "[data-subagents-panel]",
+                      });
+                    }}
+                  >
+                    Subagents
+                  </DropdownMenuItem>
+                )}
                 {session.kind !== "shell" && session.pendingFirstTurn == null && (
                   <DropdownMenuItem
                     availability={availabilityOf(

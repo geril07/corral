@@ -498,6 +498,7 @@ export function ChatTimeline({
     return markSearch(node, reveal);
   }, [reveal, scrollNode]);
 
+  const openable = useMemo(() => new Set(subagents.map((agent) => agent.id)), [subagents]);
   const renderItem = useCallback(
     ({ item }: { item: TimelineRow }) => (
       // The list spans the pane for its scrollbar, so each row carries the session lane itself.
@@ -521,7 +522,13 @@ export function ChatTimeline({
               onRetrySwitch={onRetrySwitch}
               onForkMessage={onForkMessage}
               onRewindMessage={onRewindMessage}
-              onOpenSubagent={onOpenSubagent}
+              onOpenSubagent={
+                item.kind === "item" &&
+                item.item.kind === "subagent-result" &&
+                !openable.has(item.item.subagentId)
+                  ? undefined
+                  : onOpenSubagent
+              }
             />
           )}
         </div>
@@ -536,6 +543,7 @@ export function ChatTimeline({
       onForkMessage,
       onRewindMessage,
       onOpenSubagent,
+      openable,
     ],
   );
 

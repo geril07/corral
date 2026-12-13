@@ -1,3 +1,5 @@
+import { Store } from "@corral/client/store";
+import type { ChatStoreSnapshot } from "@corral/client/chat-state";
 import type { CorralClient } from "@corral/client/corral-client";
 import type { Session, Task } from "@corral/protocol/rpc";
 import { expect, test, vi } from "vite-plus/test";
@@ -786,6 +788,45 @@ test("closing the last companion tab collapses it but leaves the main strip alon
   );
   await expect.element(companionTabs()).not.toBeInTheDocument();
   expect(sessionTabs().getByRole("tab").elements()).toHaveLength(mainCount);
+});
+
+test("the session menu opens subagents even with no active agents", async () => {
+  const seeded = await seed();
+  await seeded.client.connection.api.sessions.stop({ id: seeded.primary.id });
+  const client = newClient();
+  const openChat = client.openChat.bind(client);
+  client.openChat = (id, options) => {
+    const chat = openChat(id, options);
+    const state = new Store<ChatStoreSnapshot>({
+      ...chat.getSnapshot(),
+      loaded: true,
+      subagents: [
+        {
+          id: "past",
+          title: "Earlier check",
+          kind: "pi",
+          origin: "corral_managed",
+          status: "completed",
+          parentSubagentId: null,
+          toolCallId: null,
+          runId: null,
+          subtitle: null,
+          createdAt: 1,
+          updatedAt: 2,
+        },
+      ],
+    });
+    return { ...chat, getSnapshot: state.getSnapshot, subscribe: state.subscribe };
+  };
+  await renderApp(client, [seeded.href]);
+  await userEvent.click(sessionTab(/^pi/), { button: "right" });
+  await page.getByRole("menuitem", { name: "Subagents" }).click();
+  const panel = page.getByRole("complementary", { name: "Subagents" });
+  await expect.element(panel.getByText("Earlier check")).toBeVisible();
+  await expect.element(panel).toHaveFocus();
+  await expect.element(panel.getByText("Completed")).toBeVisible();
+  await panel.getByRole("button", { name: "Close subagents" }).click();
+  await expect.element(panel).not.toBeInTheDocument();
 });
 
 test("the session menu reloads a chat agent and leaves no notice when nothing diverged", async () => {

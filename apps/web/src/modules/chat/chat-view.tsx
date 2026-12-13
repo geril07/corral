@@ -4,7 +4,14 @@ import { chatFeedback, ChatFeedbackContext, useChatFeedback } from "./chat-feedb
 import { ChatReadStatus } from "./chat-notices.tsx";
 import type { ChatAnswer, ChatAssistantMessage, ChatUserMessage } from "@corral/protocol/chat";
 import type { ChatSendMode, ChatRespondOutput } from "@corral/protocol/rpc";
-import { useMemo, useState, useSyncExternalStore, useCallback } from "react";
+import {
+  useRef,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  useCallback,
+} from "react";
 import { toast } from "../../common/ui/index.ts";
 import { ChatAttachmentContext } from "./chat-attachments.tsx";
 import { ChatComposer, useComposerState, type ChatComposerProps } from "./chat-composer.tsx";
@@ -14,7 +21,8 @@ import { EditBlockContext } from "./chat-items.tsx";
 import { ChatTimeline } from "./chat-timeline.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 import type { ChatFiles } from "./local-links.tsx";
-import { ChatSubagentView } from "./chat-subagents.tsx";
+import type { SubagentPanel } from "./use-chat-session.ts";
+import { ChatSubagentView, WaitingCard, SubagentsPanel } from "./chat-subagents.tsx";
 import { useQueuedEdit } from "./use-queued-edit.ts";
 
 export interface ChatViewProps extends ChatComposerProps {
@@ -40,11 +48,9 @@ export interface ChatViewProps extends ChatComposerProps {
    */
   memory: ChatTranscriptStore;
   autoFocus?: boolean | undefined;
-  /** The child conversation shown instead of the main timeline, when the user drilled in. */
-  subagentId?: string | null | undefined;
+  panel?: SubagentPanel;
+  onPanelChange?: (panel: SubagentPanel) => void;
   subagentStore?: ChatStore | undefined;
-  onOpenSubagent?: ((id: string) => void) | undefined;
-  onCloseSubagent?: (() => void) | undefined;
   onSendSubagent?:
     | ((subagentId: string, text: string, mode: ChatSendMode) => Promise<void>)
     | undefined;
@@ -78,10 +84,9 @@ function ChatSessionView({
   onRewindMessage,
   memory,
   autoFocus = true,
-  subagentId = null,
+  panel = "closed",
+  onPanelChange,
   subagentStore,
-  onOpenSubagent,
-  onCloseSubagent,
   onSendSubagent,
   onAbortSubagent,
   onRespondSubagent,
@@ -97,7 +102,6 @@ function ChatSessionView({
     composer.draft,
     composer.onDraftChange,
   );
-  // Drill-in replaces the dock, but pending uploads and sends still belong to the parent session.
   const report = useChatFeedback();
   const attachmentApi = supportsAttachments === false ? undefined : composer.attachments;
   const state = useComposerState(attachmentApi, connected, persistentId);
@@ -189,29 +193,45 @@ function ChatSessionView({
       ? reveal
       : deliveryJump;
   useSearchWindow(store, snapshot, reveal?.subagentId === null ? reveal : undefined);
+  const trigger = useRef<HTMLElement | null>(null);
+  const side = useRef<HTMLElement>(null);
+  const parent = useRef<HTMLDivElement>(null);
+  const visible = panel !== "closed";
+  useLayoutEffect(() => {
+    if (panel !== "closed") {
+      if (!trigger.current && document.activeElement instanceof HTMLElement)
+        trigger.current = document.activeElement;
+      side.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (!trigger.current) return;
+    trigger.current.focus({ preventScroll: true });
+    if (document.activeElement !== trigger.current || trigger.current === document.body) {
+      pane.composerRef.current?.focus({ preventScroll: true });
+      if (!parent.current?.contains(document.activeElement))
+        parent.current?.focus({ preventScroll: true });
+    }
+    trigger.current = null;
+  }, [panel, pane.composerRef]);
+  const onOpenSubagent = useCallback(
+    (subagentId: string) => onPanelChange?.({ subagentId }),
+    [onPanelChange],
+  );
   const openSubagent =
-    subagentId === null || subagentId === undefined
-      ? undefined
-      : snapshot.subagents.find((entry) => entry.id === subagentId);
-  if (openSubagent !== undefined && subagentStore !== undefined && onCloseSubagent !== undefined) {
-    return (
-      <ChatSubagentView
-        subagent={openSubagent}
-        connected={connected}
-        sessionId={`${sessionId}:${openSubagent.id}`}
-        label={sessionLabel}
-        watching={composer.stopped === undefined}
-        store={subagentStore}
-        files={files}
-        onBack={onCloseSubagent}
-        onSend={onSendSubagent}
-        onAbort={onAbortSubagent}
-        onRespond={onRespondSubagent}
-        reveal={reveal?.subagentId === openSubagent.id ? reveal : undefined}
-      />
-    );
-  }
-
+    typeof panel === "object"
+      ? snapshot.subagents.find((agent) => agent.id === panel.subagentId)
+      : undefined;
+  const wait =
+    snapshot.state.turn !== "working" && !pane.timelineProps.waiting
+      ? snapshot.state.waitingOnSubagents
+      : null;
+  const waited = wait
+    ? snapshot.subagents.filter(
+        (agent) =>
+          (agent.status === "running" || agent.status === "waiting") &&
+          wait.subagentIds.includes(agent.id),
+      )
+    : [];
   const delivery = snapshot.state.sendBlocked;
   const blockedId =
     delivery?.itemId ?? (delivery?.queueId ? `chat:queue:${delivery.queueId}` : undefined);
@@ -233,54 +253,95 @@ function ChatSessionView({
         ? { reason: "A turn or delegate is working." }
         : undefined;
   const view = (
-    <ChatPane
-      pane={pane}
-      files={files}
-      // A queued row is something to read and act on, so the pane is not in its empty state.
-      empty={
-        snapshot.loaded &&
-        snapshot.failure === null &&
-        snapshot.items.length === 0 &&
-        queuedRows.length === 0
-      }
-      transcript={
-        <EditBlockContext value={editBlock}>
-          <ChatTimeline
-            {...pane.timelineProps}
-            onRetrySwitch={onRetrySwitch}
-            subagents={snapshot.subagents}
-            onOpenSubagent={onOpenSubagent}
-            reveal={timelineReveal}
-            onForkMessage={onForkMessage}
-            onRewindMessage={onRewindMessage}
-            footer={queuedFooter}
+    <div className="flex h-full min-h-0 min-w-0">
+      <div ref={parent} tabIndex={-1} className="min-w-0 flex-1">
+        <ChatPane
+          pane={pane}
+          files={files}
+          // A queued row is something to read and act on, so the pane is not in its empty state.
+          empty={
+            snapshot.loaded &&
+            snapshot.failure === null &&
+            snapshot.items.length === 0 &&
+            queuedRows.length === 0
+          }
+          transcript={
+            <EditBlockContext value={editBlock}>
+              <ChatTimeline
+                {...pane.timelineProps}
+                onRetrySwitch={onRetrySwitch}
+                subagents={snapshot.subagents}
+                onOpenSubagent={onPanelChange && onOpenSubagent}
+                reveal={timelineReveal}
+                onForkMessage={onForkMessage}
+                onRewindMessage={onRewindMessage}
+                footer={queuedFooter}
+              />
+            </EditBlockContext>
+          }
+        >
+          <ChatReadStatus
+            store={store}
+            snapshot={snapshot}
+            connected={connected}
+            sessionId={sessionId}
+            label={sessionLabel}
+            onRefresh={onRefresh}
           />
-        </EditBlockContext>
-      }
-    >
-      <ChatReadStatus
-        store={store}
-        snapshot={snapshot}
-        connected={connected}
-        sessionId={sessionId}
-        label={sessionLabel}
-        onRefresh={onRefresh}
-      />
-      <ChatComposer
-        {...composer}
-        onRespond={onRespond}
-        refreshRequests={onRefresh}
-        sessionId={sessionId}
-        attachments={attachmentApi}
-        state={state}
-        snapshot={snapshot}
-        composerRef={pane.composerRef}
-        focusComposer={pane.focusComposer}
-        editingQueued={queuedEdit.editingId !== null}
-        onSaveQueuedEdit={() => void queuedEdit.saveEdit()}
-        onRevealItem={revealItem}
-      />
-    </ChatPane>
+          {wait && waited.length > 0 && (
+            <WaitingCard
+              key={wait.startedAt}
+              startedAt={wait.startedAt}
+              members={waited}
+              onOpen={onPanelChange && onOpenSubagent}
+              onAbort={onAbortSubagent}
+            />
+          )}
+          <ChatComposer
+            {...composer}
+            onRespond={onRespond}
+            refreshRequests={onRefresh}
+            sessionId={sessionId}
+            attachments={attachmentApi}
+            state={state}
+            snapshot={snapshot}
+            composerRef={pane.composerRef}
+            focusComposer={pane.focusComposer}
+            editingQueued={queuedEdit.editingId !== null}
+            onSaveQueuedEdit={() => void queuedEdit.saveEdit()}
+            onRevealItem={revealItem}
+          />
+        </ChatPane>
+      </div>
+      {visible && onPanelChange && (
+        <SubagentsPanel
+          panel={side}
+          agents={snapshot.subagents}
+          selected={openSubagent}
+          detail={typeof panel === "object"}
+          onOpen={onOpenSubagent}
+          onBack={() => onPanelChange("list")}
+          onClose={() => onPanelChange("closed")}
+        >
+          {openSubagent && subagentStore ? (
+            <ChatSubagentView
+              subagent={openSubagent}
+              connected={connected}
+              sessionId={`${sessionId}:${openSubagent.id}`}
+              label={sessionLabel}
+              watching={composer.stopped === undefined}
+              store={subagentStore}
+              files={files}
+              key={openSubagent.id}
+              onSend={onSendSubagent}
+              onAbort={onAbortSubagent}
+              onRespond={onRespondSubagent}
+              reveal={reveal?.subagentId === openSubagent.id ? reveal : undefined}
+            />
+          ) : null}
+        </SubagentsPanel>
+      )}
+    </div>
   );
   const previewApi = composer.attachments;
   return previewApi === undefined ? (

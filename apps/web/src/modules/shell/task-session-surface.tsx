@@ -236,10 +236,9 @@ export function TaskSessionSurface({
         onRetryQueuedSwitch={chat.retryQueuedSwitch}
         onSwitchProvider={chat.switchProvider}
         onRetrySwitch={chat.retrySwitch}
-        subagentId={chat.subagentId}
+        panel={chat.panel}
         subagentStore={chat.subagentStore}
-        onOpenSubagent={chat.openSubagent}
-        onCloseSubagent={chat.closeSubagent}
+        onPanelChange={chat.setPanel}
         onSendSubagent={chat.sendSubagent}
         onAbortSubagent={chat.abortSubagent}
         onRespondSubagent={chat.respondSubagent}

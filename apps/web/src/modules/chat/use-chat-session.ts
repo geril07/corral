@@ -22,7 +22,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { ChatAttachmentApi } from "./chat-attachments.tsx";
 import type { QueuedEdit, QueuedEditInput } from "./use-queued-edit.ts";
 
-/** What the workspace needs to show one session's chat and act on it. */
+export type SubagentPanel = "closed" | "list" | { subagentId: string };
+
 export interface ChatSessionHandle {
   store: ChatStore;
   send: (text: string, mode: ChatSendMode) => Promise<void>;
@@ -63,11 +64,9 @@ export interface ChatSessionHandle {
   retrySwitch: () => Promise<void>;
   /** Sends the first turn a definite pre-dispatch failure kept, on the same or a new target. */
   retryFirstTurn: (target?: ChatSwitchTarget) => Promise<void>;
-  /** The child conversation whose timeline replaces the main one, if any. */
-  subagentId: string | null;
+  panel: SubagentPanel;
   subagentStore: ChatStore | undefined;
-  openSubagent: (id: string) => void;
-  closeSubagent: () => void;
+  setPanel: (panel: SubagentPanel) => void;
   sendSubagent: (subagentId: string, text: string, mode: ChatSendMode) => Promise<void>;
   abortSubagent: (subagentId: string) => Promise<void>;
   respondSubagent: (
@@ -108,17 +107,23 @@ export function useChatSession(
     store?.setWatching(running);
   }, [store, running]);
   useEffect(() => () => store?.close(), [store]);
-  const [subagentId, setSubagentId] = useState<string | null>(null);
-  useEffect(() => {
-    setSubagentId(null);
-  }, [sessionId]);
-  const runningRef = useRef(running);
-  runningRef.current = running;
+  // A tab switch must not even briefly subscribe to the old child under the new session.
+  const [selection, setSelection] = useState<{
+    sessionId: string | undefined;
+    panel: SubagentPanel;
+  }>({ sessionId, panel: "closed" });
+  const panel = selection.sessionId === sessionId ? selection.panel : "closed";
+  if (selection.sessionId !== sessionId) setSelection({ sessionId, panel: "closed" });
+  const setPanel = useCallback(
+    (next: SubagentPanel) => setSelection({ sessionId, panel: next }),
+    [sessionId],
+  );
+  const subagentId = typeof panel === "object" ? panel.subagentId : null;
   const subagentStore = useMemo(
     () =>
       sessionId === undefined || subagentId === null
         ? undefined
-        : client.openChat(sessionId, { watch: runningRef.current, subagentId }),
+        : client.openChat(sessionId, { watch: initialRunning.current, subagentId }),
     [client, sessionId, subagentId],
   );
   useEffect(() => {
@@ -350,10 +355,9 @@ export function useChatSession(
         attachments,
         retrySwitch,
         retryFirstTurn,
-        subagentId,
+        panel,
         subagentStore,
-        openSubagent: setSubagentId,
-        closeSubagent: () => setSubagentId(null),
+        setPanel,
         sendSubagent,
         abortSubagent,
         respondSubagent,

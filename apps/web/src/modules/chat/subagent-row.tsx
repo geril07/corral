@@ -109,7 +109,7 @@ export function summarizeSubagentStatuses(statuses: readonly SubagentStatus[]): 
   return parts.join(" · ");
 }
 
-function LiveDuration({ startedAt }: { startedAt: number }) {
+export function LiveDuration({ startedAt }: { startedAt: number }) {
   const now = useNow(1000);
   return <>{formatTurnDuration(now - startedAt)}</>;
 }
@@ -118,6 +118,15 @@ function LiveDuration({ startedAt }: { startedAt: number }) {
 function DurationText({ startedAt, endedAt }: { startedAt: number; endedAt: number | null }) {
   if (endedAt === null) return <LiveDuration startedAt={startedAt} />;
   return <>{formatTurnDuration(endedAt - startedAt)}</>;
+}
+
+export function StatusLabel({ status }: { status: SubagentStatus }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+      <span className={`size-2 rounded-full ${STATUS_DOT[status]}`} />
+      {STATUS_LABEL[status]}
+    </span>
+  );
 }
 
 function StatusAvatar({ kind, status }: { kind: AgentKind; status: SubagentStatus }) {
@@ -154,7 +163,7 @@ export interface SubagentRowProps {
 }
 
 /**
- * The one subagent row: group member, standalone result and (later) the expanded waiting card.
+ * The one subagent row: group member, standalone result and the expanded waiting card.
  * T3's `SubagentTimelineLink` is the reference — provider mark with a status dot, title kept
  * whole, one line under it, a trailing time, and a chevron only when there is a chat to open.
  */
@@ -192,7 +201,6 @@ export function SubagentRow({
           {detail}
         </span>
       </span>
-      {action}
       {variant === "result" ? (
         <span data-subagent-trace className="shrink-0 text-xs text-muted-foreground tabular-nums">
           {settledEnd === null ? statusLabel : `${statusLabel} ${formatMessageTime(settledEnd)}`}
@@ -206,7 +214,7 @@ export function SubagentRow({
     </>
   );
   const className = "flex w-full min-w-0 items-center gap-2.5 px-2 py-1.5 text-left";
-  return (
+  const row = (
     <CompactTooltip label={title} reason={reason}>
       {onOpen === undefined ? (
         <div role="group" aria-label={`${title}, ${statusLabel}`} className={className}>
@@ -225,6 +233,14 @@ export function SubagentRow({
         </Button>
       )}
     </CompactTooltip>
+  );
+  return action == null ? (
+    row
+  ) : (
+    <div className="flex min-w-0 items-center gap-1">
+      <div className="min-w-0 flex-1">{row}</div>
+      {action}
+    </div>
   );
 }
 
