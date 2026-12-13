@@ -199,16 +199,27 @@ function ChatSessionView({
   const delivery = snapshot.state.sendBlocked;
   const blockedId =
     delivery?.itemId ?? (delivery?.queueId ? `chat:queue:${delivery.queueId}` : undefined);
+  /**
+   * `dispatching` is a send on its way through, not a block the user can act on, and it names no
+   * row to jump to yet. Treating it as a block flashed a jump control under every prompt for the
+   * moment the message was being delivered.
+   */
+  const blockedDelivery =
+    delivery !== null && delivery !== undefined && delivery.reason !== "dispatching";
   const jumpToEnd = () => pane.timeline.current?.scrollToEnd()?.focus({ preventScroll: true });
   const editBlock = visibleEntries.length
     ? { reason: "Pending messages in the queue.", jump: { label: "Go to queue", run: jumpToEnd } }
-    : delivery
+    : blockedDelivery
       ? {
-          reason: "Unconfirmed delivery.",
-          jump: {
-            label: "Go to message",
-            run: () => (blockedId ? revealItem(blockedId) : jumpToEnd()),
-          },
+          reason: delivery.message,
+          ...(blockedId === undefined
+            ? {}
+            : {
+                jump: {
+                  label: "Go to message",
+                  run: () => revealItem(blockedId),
+                },
+              }),
         }
       : snapshot.state.turn === "working" ||
           snapshot.subagents.some(

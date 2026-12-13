@@ -522,7 +522,10 @@ export function ChatComposer({
 
   const sendBlocked = snapshot.state.sendBlocked ?? null;
   const hasVisibleQueue = visibleQueuedEntries(snapshot.state).length > 0;
-  const showBlockedMarker = sendBlocked !== null && !hasVisibleQueue;
+  // `dispatching` is the normal state of a send in flight. Its marker would flash on every send
+  // and offer a jump to a row that does not exist yet; only a state the user can act on marks.
+  const showBlockedMarker =
+    sendBlocked !== null && sendBlocked.reason !== "dispatching" && !hasVisibleQueue;
   const blockedTargetId =
     sendBlocked?.itemId ??
     (sendBlocked?.queueId !== undefined ? `chat:queue:${sendBlocked.queueId}` : undefined);

@@ -22,10 +22,13 @@ export function Hint({
   content,
   children,
   side = "top",
+  offset = 4,
 }: {
   content: ReactNode;
   children: ReactElement;
   side?: "top" | "right" | "bottom" | "left";
+  /** Extra air between the trigger and the popup; a shorter trigger asks for more. */
+  offset?: number;
 }) {
   // The trigger stays inside the same provider in every state: a row that starts or stops
   // clipping must not be remounted, or the focused row would lose focus and its ring.
@@ -34,7 +37,9 @@ export function Hint({
     <Tooltip disableHoverablePopup>
       <TooltipTrigger render={children} />
       {content !== undefined && content !== null && content !== "" && (
-        <TooltipContent side={side}>{content}</TooltipContent>
+        <TooltipContent side={side} sideOffset={offset}>
+          {content}
+        </TooltipContent>
       )}
     </Tooltip>
   );

@@ -750,11 +750,6 @@ export function useTaskWorkspace({
                 <DropdownMenuItem onClick={() => renameSession(session, "menu")}>
                   Rename…
                 </DropdownMenuItem>
-                {session.id !== task?.primarySessionId && (
-                  <DropdownMenuItem onClick={() => void tabActions.close(id)}>
-                    Close tab
-                  </DropdownMenuItem>
-                )}
               </>
             ),
           },
@@ -767,18 +762,12 @@ export function useTaskWorkspace({
             id,
             kind: "session" as const,
             label,
-            menuLabel: `Subagent actions for ${label}`,
             number: tabNumber(layout, id),
             agentKind: tab.agentKind,
             selected: layout.active[group] === id,
             canClose: true,
             title: label,
             paneId,
-            menu: (
-              <DropdownMenuItem onClick={() => void tabActions.close(id)}>
-                Close tab
-              </DropdownMenuItem>
-            ),
           },
         ];
       }
@@ -792,17 +781,11 @@ export function useTaskWorkspace({
             id,
             kind: "terminal" as const,
             label,
-            menuLabel: `Terminal actions for ${label}`,
             number: tabNumber(layout, id),
             selected: layout.active[group] === id,
             canClose: true,
             title: terminal.exit === null ? label : `${label} · exited`,
             paneId,
-            menu: (
-              <DropdownMenuItem onClick={() => void tabActions.close(id)}>
-                Close terminal
-              </DropdownMenuItem>
-            ),
           },
         ];
       }

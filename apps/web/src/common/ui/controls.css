@@ -87,13 +87,14 @@
   }
 
   /* The one control that floats over content instead of sitting in a row: the chat composer's way
-   back to the newest row. OpenCode's jump-to-latest button
-   (`session/timeline/virtualizer.tsx`): 32×28 at an 8 px radius, no hairline, and a fill of the
-   base colour at 92% over a 2 px backdrop blur, so a row scrolling under it does not show through.
-   Its elevation is the raised shadow plus an 8 px glow in the base colour, which is what separates
-   the chip from the row it covers; hover and pressed are the shell's overlays laid over the fill,
-   the way OpenCode stacks its `overlay-simple` gradient. The width is a floor, not a size: the
-   transcript's count widens the chip when it has one. */
+   back to the newest row and the quote pill a selection raises. OpenCode's jump-to-latest button
+   (`session/timeline/virtualizer.tsx`): 32×28 at an 8 px radius, and a fill of the base colour at
+   92% over a 2 px backdrop blur, so a row scrolling under it does not show through. Its elevation
+   is the raised shadow plus an 8 px glow in the base colour, and a half-pixel rim: the glow only
+   separates it below, so the rim is what keeps the top edge from melting into the row above.
+   Hover and pressed are the shell's overlays laid over the fill, the way OpenCode stacks its
+   `overlay-simple` gradient. The width is a floor, not a size: the transcript's count widens the
+   chip when it has one. */
   .visual-floating-control {
     min-width: 2rem;
     height: 1.75rem;
@@ -107,6 +108,7 @@
     -webkit-backdrop-filter: blur(2px);
     backdrop-filter: blur(2px);
     box-shadow:
+      0 0 0 0.5px var(--border-strong),
       var(--elevation-raised),
       0 2px 8px var(--canvas);
   }

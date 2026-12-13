@@ -16,7 +16,9 @@ export function chatFeedback(sessionId: string, label?: string) {
           {subject && !problem.description.includes(subject) && `${subject}: `}
           {label ? <span>{problem.description}</span> : problem.description}
           {problem.details && (
-            <details>
+            <details data-base-ui-swipe-ignore>
+              {/* Base UI's swipe-to-dismiss captures pointers on the card, which retargets a
+                  click on the summary; this attribute is its own way to exempt a control. */}
               <summary>Details</summary>
               {problem.details}
             </details>

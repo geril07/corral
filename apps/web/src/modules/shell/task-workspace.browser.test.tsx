@@ -1,9 +1,11 @@
 import { Store } from "@corral/client/store";
 import type { ChatStoreSnapshot } from "@corral/client/chat-state";
+import type { ChatItem, ChatSubagentDescriptor } from "@corral/protocol/chat";
 import type { CorralClient } from "@corral/client/corral-client";
 import type { Session, Task } from "@corral/protocol/rpc";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import { IDLE_CHAT } from "../../../test/recorded-chat.ts";
 import { writeFilesIn } from "../../../test/files-client.ts";
 import { createGitRepo } from "../../../test/git-repo.ts";
 import {
@@ -82,6 +84,17 @@ async function seed(): Promise<Seeded> {
 
 async function open(seeded: Pick<Seeded, "href">) {
   return renderApp(newClient(), [seeded.href]);
+}
+
+/** A tab's close control lives on the tab; its context menu keeps only session actions. */
+async function closeSessionTab(tab: ReturnType<typeof sessionTab>) {
+  await userEvent.hover(tab);
+  const control = tab
+    .element()
+    .closest<HTMLElement>(".visual-tab")
+    ?.querySelector<HTMLElement>('[aria-label^="Close "]');
+  if (control === null || control === undefined) throw new Error("the tab has no close control");
+  await userEvent.click(control);
 }
 
 test("a task opens with its primary agent first and a shell beside it, in one strip", async () => {
@@ -290,9 +303,11 @@ test("closing a shell tab focuses the shell that takes its place", async () => {
   await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
 });
 
-test("a non-primary tab menu has one close action, which ends its session", async () => {
+test("a non-primary tab menu keeps only session actions, while its close control ends the session", async () => {
   const seeded = await seed();
   await open(seeded);
+  await expect.element(sessionTab(/^shell/)).toBeVisible();
+  const shellTab = sessionTab(/^shell/).element();
   await userEvent.click(sessionTab(/^shell/), { button: "right" });
   const menu = page.getByRole("menu", { name: "Session actions for shell" });
   await expect.element(menu).toBeVisible();
@@ -300,9 +315,15 @@ test("a non-primary tab menu has one close action, which ends its session", asyn
     .getByRole("menuitem")
     .elements()
     .map((element) => element.textContent ?? "");
-  expect(items).toEqual(["Rename…", "Close tab"]);
+  expect(items).toEqual(["Rename…"]);
 
-  await menu.getByRole("menuitem", { name: "Close tab" }).click();
+  // The open menu makes the strip behind it inert, so the close control is found from the tab
+  // element captured above; a programmatic click is enough under the menu's backdrop.
+  const close = shellTab
+    .closest(".visual-tab")
+    ?.querySelector<HTMLElement>('[aria-label="Close shell tab"]');
+  if (close === null || close === undefined) throw new Error("the tab has no close control");
+  close.click();
   await expect.element(sessionTab(/^shell/)).not.toBeInTheDocument();
   await expect
     .poll(
@@ -329,11 +350,7 @@ test("closing a running chat tab stops its driver and leaves the task state alon
   await open({ href: `/?project=${seeded.projectId}&task=${chatOnlyTask.id}` });
   await expect.poll(() => sessionTabs().getByRole("tab").elements().length).toBe(1);
 
-  const tab = sessionTabs().getByRole("tab").elements()[0]!;
-  await userEvent.click(tab, { button: "right" });
-  const menu = page.getByRole("menu", { name: /Session actions for pi/ });
-  await expect.element(menu).toBeVisible();
-  await menu.getByRole("menuitem", { name: "Close tab" }).click();
+  await closeSessionTab(sessionTabs().getByRole("tab").first());
 
   await expect.poll(() => sessionTabs().getByRole("tab").elements().length).toBe(0);
   await expect
@@ -365,16 +382,17 @@ test("closing a tab still applies to its task after switching tasks during the s
   await open(seeded);
   await userEvent.click(sessionTab(/^shell/));
   await expect.element(sessionTab(/^shell/)).toHaveAttribute("aria-selected", "true");
-  await userEvent.click(sessionTab(/^shell/), { button: "right" });
-  await expect.element(page.getByRole("menu", { name: "Session actions for shell" })).toBeVisible();
+  await userEvent.hover(sessionTab(/^shell/));
 
   // Both clicks run in one task: the close hands off to `sessions.stop`, and the switch happens
   // before that promise can resolve, so the post-stop layout write sees another task on screen.
-  const close = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-    (item) => item.textContent?.trim() === "Close tab",
-  );
+  const close = sessionTab(/^shell/)
+    .element()
+    .closest(".visual-tab")
+    ?.querySelector<HTMLElement>('[aria-label="Close shell tab"]');
   const betaRow = document.querySelector<HTMLElement>(`[data-task-id="${beta.id}"]`);
-  if (close === undefined || betaRow === null) throw new Error("the close and the task row");
+  if (close === null || close === undefined || betaRow === null)
+    throw new Error("the close and the task row");
   close.click();
   betaRow.click();
 
@@ -790,43 +808,89 @@ test("closing the last companion tab collapses it but leaves the main strip alon
   expect(sessionTabs().getByRole("tab").elements()).toHaveLength(mainCount);
 });
 
-test("the session menu opens subagents even with no active agents", async () => {
+test("a subagent row opens its conversation as a focused, read-only tab", async () => {
   const seeded = await seed();
-  await seeded.client.connection.api.sessions.stop({ id: seeded.primary.id });
   const client = newClient();
   const openChat = client.openChat.bind(client);
+  const items: ChatItem[] = [
+    { kind: "user-message", id: "u-agent", text: "Explore the repo" },
+    {
+      kind: "tool-call",
+      id: "tool:toolu_1",
+      name: "Task",
+      arguments: '{"description":"Explore the repository"}',
+      status: "running",
+      output: null,
+      diff: null,
+    },
+  ];
+  const subagent: ChatSubagentDescriptor = {
+    id: "toolu_1",
+    parentSubagentId: null,
+    origin: "provider_native",
+    kind: "claude",
+    runId: null,
+    toolCallId: "toolu_1",
+    title: "Earlier check",
+    subtitle: null,
+    status: "completed",
+    createdAt: 1,
+    updatedAt: 2,
+  };
   client.openChat = (id, options) => {
     const chat = openChat(id, options);
-    const state = new Store<ChatStoreSnapshot>({
+    if (options?.subagentId !== undefined) {
+      const child = new Store<ChatStoreSnapshot>({
+        ...chat.getSnapshot(),
+        loaded: true,
+        live: false,
+        state: IDLE_CHAT,
+        items: [
+          {
+            kind: "assistant-message",
+            id: "child-answer",
+            text: "Child answer",
+            streaming: false,
+          },
+        ],
+        epoch: "child",
+      });
+      return { ...chat, subscribe: child.subscribe, getSnapshot: child.getSnapshot };
+    }
+    const parent = new Store<ChatStoreSnapshot>({
       ...chat.getSnapshot(),
       loaded: true,
-      subagents: [
-        {
-          id: "past",
-          title: "Earlier check",
-          kind: "pi",
-          origin: "corral_managed",
-          status: "completed",
-          parentSubagentId: null,
-          toolCallId: null,
-          runId: null,
-          subtitle: null,
-          createdAt: 1,
-          updatedAt: 2,
-        },
-      ],
+      live: false,
+      state: IDLE_CHAT,
+      items,
+      subagents: [subagent],
     });
-    return { ...chat, getSnapshot: state.getSnapshot, subscribe: state.subscribe };
+    return { ...chat, subscribe: parent.subscribe, getSnapshot: parent.getSnapshot };
   };
+
   await renderApp(client, [seeded.href]);
-  await userEvent.click(sessionTab(/^pi/), { button: "right" });
-  await page.getByRole("menuitem", { name: "Subagents" }).click();
-  const panel = page.getByRole("complementary", { name: "Subagents" });
-  await expect.element(panel.getByText("Earlier check")).toBeVisible();
-  await expect.element(panel).toHaveFocus();
-  await expect.element(panel.getByText("Completed")).toBeVisible();
-  await panel.getByRole("button", { name: "Close subagents" }).click();
-  await expect.element(panel).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "1 subagent" })).toBeVisible();
+  await page.getByRole("button", { name: "1 subagent" }).click();
+  await page.getByRole("button", { name: "Earlier check, Completed" }).click();
+
+  // The row opens the child as its own tab, named from the descriptor.
+  await expect.element(sessionTab(/Earlier check/)).toHaveAttribute("aria-selected", "true");
+  await expect.element(page.getByText("Child answer")).toBeVisible();
+  // A provider-managed child is read-only: no composer and no prototype banner.
+  expect(page.getByRole("textbox", { name: "Message" }).elements()).toHaveLength(0);
+  expect(page.getByText("Read-only · Provider-managed subagent").elements()).toHaveLength(0);
+  // The keyboard lands in the child's own pane, not on the tab that opened it: the strip must
+  // not show a focus ring for a tab that was only the way in.
+  await expect
+    .poll(() => document.activeElement?.closest("[data-subagent-tab]") !== null)
+    .toBe(true);
+  expect(document.activeElement?.getAttribute("role")).not.toBe("tab");
+
+  await closeSessionTab(sessionTab(/Earlier check/));
+  await expect.element(sessionTab(/Earlier check/)).not.toBeInTheDocument();
+  // Closing the tab returns to the strip's neighbouring tab; the parent is one click away.
+  await userEvent.click(sessionTab(/^pi/));
+  await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
 });
 
 test("the session menu reloads a chat agent and leaves no notice when nothing diverged", async () => {

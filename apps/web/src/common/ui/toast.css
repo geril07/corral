@@ -64,8 +64,11 @@
     content: "";
   }
 
+  /* Expanded, a card grows with its content: the details of a failure are part of the message,
+     and a fixed measured height would clip them out of the card. */
   .visual-toast[data-expanded] {
-    height: var(--toast-height);
+    height: auto;
+    min-height: var(--toast-height);
     transform: translateX(var(--toast-swipe-movement-x)) translateY(var(--visual-toast-expanded-y));
   }
 

@@ -55,6 +55,8 @@ export interface ChatTimelineProps {
   onAway: (away: number | null) => void;
   /** That control's action; the view owns the list, so it owns the way back to the end. */
   scrollToEnd?: Ref<ChatTimelineScroll> | undefined;
+  /** A short transcript rests against its last row; a child chat reads from the top instead. */
+  alignEnd?: boolean | undefined;
   /** Whether older persisted items exist above the currently loaded window. */
   hasOlder?: boolean | undefined;
   /** True while an older page fetch is in flight. */
@@ -152,6 +154,7 @@ export function ChatTimeline({
   onToggleFold,
   onAway,
   scrollToEnd,
+  alignEnd = true,
   hasOlder = false,
   loadingOlder = false,
   onLoadOlder,
@@ -475,10 +478,17 @@ export function ChatTimeline({
     const row = rows[index];
     const target = list.current;
     if (!target) return;
+    if (!row) {
+      // A delivery jump can name a queue row the transcript never carries, or one that is no
+      // longer there. Releasing the follow for a row that does not exist would strand the view
+      // at the end with the return control showing.
+      jumped.current = reveal;
+      return;
+    }
     target.cancelScroll();
     followRef.current = false;
+    // oxlint-disable-next-line react/set-state-in-effect -- a reveal is an imperative scroll command, and the latch follows where it lands.
     setFollowing(false);
-    if (!row) return;
     const inner =
       row.kind === "turn" ? row.rows.find((child) => rowHasItem(child, reveal.itemId)) : row;
     const keys = [];
@@ -579,7 +589,7 @@ export function ChatTimeline({
       {...(remembered === undefined || restored.atEnd || startIndex < 0
         ? { initialScrollAtEnd: true }
         : { initialScrollIndex: { index: startIndex } })}
-      alignItemsAtEnd
+      alignItemsAtEnd={alignEnd}
       maintainScrollAtEnd={follow ? followConfig : false}
       recycleItems={false}
       className="chat-timeline h-full overflow-anchor-none focus-visible:outline-none"

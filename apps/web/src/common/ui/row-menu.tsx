@@ -28,11 +28,12 @@ export function RowMenu({
   hint?: ReactNode;
   children: ReactNode;
 }) {
+  const target = <ContextMenu.Trigger render={trigger} />;
   return (
     <ContextMenu.Root>
-      <Hint content={hint}>
-        <ContextMenu.Trigger render={trigger} />
-      </Hint>
+      {/* A hint-less row keeps its own tooltips: an empty provider around the trigger would take
+          the hover first and the trigger's nested hint would never open. */}
+      {hint === undefined ? target : <Hint content={hint}>{target}</Hint>}
       <RowMenuPopup label={label}>{children}</RowMenuPopup>
     </ContextMenu.Root>
   );

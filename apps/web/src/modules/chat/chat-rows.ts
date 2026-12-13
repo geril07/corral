@@ -9,8 +9,8 @@ import type {
 /**
  * One timeline row. A turn folds into one line: the action it is running while live, `Worked`
  * once it settles. Inside the fold the work is a flat chronology — every call and every reasoning
- * block keeps its own row, even identical calls in a row — so the first disclosure shows what
- * happened and the second a chosen call's result. The projection is T3's
+ * block with text keeps its own row, even identical calls in a row — so the first disclosure shows
+ * what happened and the second a chosen call's result. The projection is T3's
  * (`MessagesTimeline.logic.ts`) without its verb groups.
  *
  * A subagent result breaks the feed into stretches of its own: it is a row no fold may hide, and
@@ -295,7 +295,9 @@ function folds(segment: readonly ChatItem[], turn: ChatTurnState): boolean {
   return segment.some(
     (item) =>
       (item.kind === "tool-call" && item.status !== "running") ||
-      (item.kind === "reasoning" && item.text.trim() !== ""),
+      // A provider can open a reasoning phase and expose no text for it. The phase still says
+      // the turn worked, so its header is `Worked`, not a bare `Thought` row.
+      item.kind === "reasoning",
   );
 }
 
@@ -304,6 +306,8 @@ function projectRows(items: readonly ChatItem[]): ChatRow[] {
   const rows: ChatRow[] = [];
   for (const item of items) {
     if (item.kind === "user-request" && item.status === "pending") continue;
+    // An empty reasoning stream has nothing to read; opening it would show a blank body.
+    if (item.kind === "reasoning" && item.text.trim() === "") continue;
     if (item.kind === "tool-call") {
       rows.push({
         kind: "tool",

@@ -161,7 +161,8 @@
     outline: none;
   }
 
-  .visual-tab-main:hover {
+  /* The whole tab answers the pointer: moving onto its close control keeps the fill. */
+  .visual-tab:hover .visual-tab-main {
     background: var(--hover);
     color: var(--foreground);
   }

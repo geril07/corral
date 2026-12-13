@@ -71,6 +71,7 @@ interface ChatActionHooks {
   onCancelQueued?: (id: string) => Promise<ChatCancelQueuedOutput>;
   onEditQueued?: QueuedEdit;
   onSendQueuedNow?: (id: string) => Promise<ChatSendQueuedNowOutput>;
+  onRewindMessage?: ChatViewProps["onRewindMessage"];
 }
 
 async function renderChat(
@@ -121,6 +122,9 @@ async function renderChat(
           {...(hooks.onSendQueuedNow === undefined
             ? {}
             : { onSendQueuedNow: hooks.onSendQueuedNow })}
+          {...(hooks.onRewindMessage === undefined
+            ? {}
+            : { onRewindMessage: hooks.onRewindMessage })}
         />
       </div>
     </ToastProvider>,
@@ -158,13 +162,18 @@ test("renders a recorded stream: text, reasoning, folded tools, a diff, a notice
     expect(token).not.toBeNull();
   });
 
-  // Reasoning is one collapsed row, `Thought` once it is no longer streaming.
-  await expect.element(page.getByRole("button", { name: /Thought/ })).toBeVisible();
+  // Closed, the reasoning row shows what was thought; opening it heads the body with `Thought`.
+  const thought = page.getByRole("button", {
+    name: /The test waits a fixed 50 ms for the cookie/,
+  });
+  await expect.element(thought).toBeVisible();
+  await userEvent.click(thought);
+  await expect.element(page.getByRole("button", { name: /^Thought/ })).toBeVisible();
   await expect
     .element(
-      page.getByText("The test waits a fixed 50 ms for the cookie, then races the assertion."),
+      page.getByText(/^The test waits a fixed 50 ms for the cookie, then races the assertion\./),
     )
-    .not.toBeInTheDocument();
+    .toBeVisible();
 
   // Each finished call keeps its own row: the turn is a flat chronology, with no verb summary.
   await expect.element(page.getByRole("button", { name: "Read src/auth.test.ts" })).toBeVisible();
@@ -2198,7 +2207,7 @@ test("the live turn is one row naming its action, opens to its work and becomes 
 
   // The live turn is one row naming the last action that started, with the whole turn's time.
   // A running row adds its state to the accessible name, so the header is matched by its time.
-  const live = page.getByRole("button", { name: /^Reading src\/b\.ts · (1[2-9]|[2-9]\d)s$/ });
+  const live = page.getByRole("button", { name: /^Reading src\/b\.ts for (1[2-9]|[2-9]\d)s$/ });
   await expect.element(live).toBeVisible();
   await expect.element(live).toHaveAttribute("aria-expanded", "false");
   expect(page.getByRole("button", { name: /^Read src\/a\.ts/ }).elements()).toHaveLength(0);
@@ -2219,7 +2228,7 @@ test("the live turn is one row naming its action, opens to its work and becomes 
     event: { type: "item", item: { ...readB, status: "done" } },
   });
   await expect
-    .element(page.getByRole("button", { name: /^Reading src\/a\.ts · (1[2-9]|[2-9]\d)s$/ }))
+    .element(page.getByRole("button", { name: /^Reading src\/a\.ts for (1[2-9]|[2-9]\d)s$/ }))
     .toBeVisible();
 
   // Every action finished while the turn continues: the row falls back to Working, still on the
@@ -2230,7 +2239,7 @@ test("the live turn is one row naming its action, opens to its work and becomes 
     event: { type: "item", item: { ...readA, status: "done" } },
   });
   await expect
-    .element(page.getByRole("button", { name: /^Working · (1[2-9]|[2-9]\d)s$/ }))
+    .element(page.getByRole("button", { name: /^Working for (1[2-9]|[2-9]\d)s$/ }))
     .toHaveFocus();
   await expect.element(page.getByRole("button", { name: "Read src/a.ts" })).toBeVisible();
 
@@ -2307,7 +2316,7 @@ test("a running call's output updates under its open row and survives the finish
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
 
-  const heading = page.getByRole("button", { name: /^Running pnpm · \d+s$/ });
+  const heading = page.getByRole("button", { name: /^Running pnpm for \d+s$/ });
   await expect.element(heading).toBeVisible();
   await userEvent.hover(heading);
   await expect.element(page.getByRole("tooltip")).toHaveTextContent("pnpm test");
@@ -2366,7 +2375,7 @@ test("a live turn with nothing to hide is a plain Working row", async () => {
   // The base layer is the accessible text; the shimmer copy is hidden from assistive technology.
   await expect
     .poll(() => document.querySelector('[data-slot="text-shimmer-base"]')?.textContent)
-    .toMatch(/^Working · \d+s$/);
+    .toMatch(/^Working for \d+s$/);
   expect(page.getByRole("button", { name: /^Working/ }).elements()).toHaveLength(0);
   await expect.element(page.getByText("Hi", { exact: true })).toBeVisible();
 });
@@ -2405,8 +2414,9 @@ test("a message's actions and time ride together, quiet until hover or keyboard 
   expect(after.width).toBeCloseTo(before.width, 1);
   expect(after.height).toBeCloseTo(before.height, 1);
   const row = actionsRow.getBoundingClientRect();
-  expect(row.right).toBeLessThanOrEqual(before.left + 1);
-  expect(row.top).toBeCloseTo(before.top, 0);
+  // The actions sit under the bubble on their own line, inside the lane's right edge.
+  expect(row.top).toBeGreaterThanOrEqual(after.bottom - 1);
+  expect(row.right).toBeLessThanOrEqual(after.right + 1);
 
   // Keyboard focus reveals the same row with the pointer elsewhere, so a hover-only action is
   // never the only way in. The log is the transcript's own tab stop; Tab reaches each message's
@@ -2428,11 +2438,13 @@ test("a message's actions and time ride together, quiet until hover or keyboard 
   await userEvent.keyboard("{Tab}");
   const answerRow = copies.last().element().parentElement;
   if (answerRow === null) throw new Error("the answer's copy action has no row");
-  await expect.element(copies.last()).toHaveFocus();
+  // The answer's clock is its first action, before Copy.
   await vi.waitFor(() => expect(getComputedStyle(answerRow).opacity).toBe("1"));
+  await userEvent.keyboard("{Tab}");
+  await expect.element(copies.last()).toHaveFocus();
 });
 
-test("message controls fit alongside long text and remain reachable in a split pane", async () => {
+test("message controls fit under long text and remain reachable in a split pane", async () => {
   const acceptedAt = Date.now() - 86_400_000;
   const prompt = (text: string) => (
     <UserMessageItem
@@ -2481,7 +2493,8 @@ test("message controls fit alongside long text and remain reachable in a split p
     });
   };
   for (const { box, rect } of measure(736).slice(0, 3)) {
-    expect(box.right <= rect.left || box.left >= rect.right).toBe(true);
+    expect(box.top).toBeGreaterThanOrEqual(rect.bottom - 1);
+    expect(box.right).toBeLessThanOrEqual(rect.right + 1);
   }
   const split = measure(320);
   for (const { box, rect } of split) expect(box.top).toBeGreaterThanOrEqual(rect.bottom);
@@ -2489,9 +2502,12 @@ test("message controls fit alongside long text and remain reachable in a split p
     expect(split.every(({ actions }) => getComputedStyle(actions).opacity === "1")).toBe(true),
   );
   copies.at(-1)!.focus();
-  await userEvent.keyboard("{Tab}");
+  const answerActions = copies.at(-1)!.parentElement!;
+  const model = answerActions.querySelector<HTMLElement>('[role="img"]');
+  if (model === null) throw new Error("the answer has no model key");
+  model.focus();
   await expect.element(page.getByRole("tooltip")).toHaveTextContent("alpha/a-1");
-  expect(copies.at(-1)!.parentElement!.querySelector("time")).toBeNull();
+  expect(answerActions.querySelector("time")).toBeNull();
 });
 
 test("answer Markdown keeps the lane through completion, hover and focus", async () => {
@@ -2601,7 +2617,7 @@ test("a long active path leaves the timer visible and is readable by keyboard", 
   const heading = page.getByRole("button", { name: /^Reading src/ });
   await expect.element(heading).toBeVisible();
   const timer = page
-    .getByText(/· \d+s$/)
+    .getByText(/for \d+s$/)
     .element()
     .getBoundingClientRect();
   const bounds = heading.element().getBoundingClientRect();
@@ -2632,7 +2648,7 @@ test("keyboard hints keep both search terms and scope in a narrow turn", async (
   await renderChat(recorded([], { state: workingChat({ turnStartedAt: Date.now() }), items }));
   const log = page.getByRole("log").element();
   log.style.width = "320px";
-  const header = page.getByRole("button", { name: /^Searching .* · / });
+  const header = page.getByRole("button", { name: /^Searching .* for / });
   await expect.element(header).toBeVisible();
   header.element().focus();
   const tooltip = page.getByRole("tooltip");
@@ -2989,13 +3005,12 @@ test("a streaming reasoning row is not live while the agent waits on the user", 
   // The reasoning lives inside the live fold; open it to read the row.
   await userEvent.click(page.getByRole("button", { name: /^Waiting for input/ }));
 
-  // The stream is open, but nothing is being thought: the row is `Thought`, and quiet.
+  // The stream is open, but nothing is being thought: the row is quiet, headed by its preview.
   const log = page.getByRole("log", { name: "Chat transcript" });
-  const row = log.getByRole("button", { name: "Thought" });
+  const row = log.getByRole("button", { name: /The race is the timeout\./ });
   await expect.element(row).toBeVisible();
   expect(log.getByRole("button", { name: "Thinking" }).elements()).toHaveLength(0);
-  const label = row.element().querySelector("span:last-of-type");
-  expect(label === null ? "" : getComputedStyle(label).animationName).toBe("none");
+  expect(log.element().querySelector('[data-component="text-shimmer"]')).toBeNull();
 });
 
 test("closing the tab and coming back keeps this session's scroll position", async () => {
@@ -3576,6 +3591,36 @@ test("a request arriving while the view is away takes it and leaves no scroll-to
   expect(page.getByRole("button", { name: /^Scroll to end/ }).elements()).toHaveLength(0);
 });
 
+test("a jump to a row the transcript does not carry leaves the view at the end", async () => {
+  const chat = await renderChat(longChat(160), { onRewindMessage: () => {} });
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  await vi.waitFor(() => expect(atEnd(scrollNode())).toBe(true));
+  chat.script.push({
+    type: "event",
+    sequence: 1,
+    event: {
+      type: "state",
+      state: {
+        ...workingChat(),
+        sendBlocked: { reason: "boundary-unknown", message: "Not delivered", itemId: "missing" },
+      },
+    },
+  });
+  await vi.waitFor(() =>
+    expect(chat.script.store.getSnapshot().state.sendBlocked?.reason).toBe("boundary-unknown"),
+  );
+
+  await userEvent.hover(page.getByRole("article", { name: "Your message" }).last());
+  await page.getByRole("button", { name: "Go to message" }).last().click();
+  await new Promise((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined))),
+  );
+  // The jump found nothing to scroll to, so it must not release the follow and strand the
+  // return control at the end the view is already showing.
+  await vi.waitFor(() => expect(atEnd(scrollNode())).toBe(true));
+  expect(page.getByRole("button", { name: /^Scroll to end/ }).elements()).toHaveLength(0);
+});
+
 test("a composition-confirming Enter never sends; the next real Enter sends once", async () => {
   const chat = await renderChat(recorded([], { state: IDLE_CHAT }));
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
@@ -4021,9 +4066,31 @@ test("edit explains work, queue and unconfirmed delivery and jumps to the blocke
   });
   await expect.element(edit).toHaveAttribute("aria-description", "Pending messages in the queue.");
   await expect.element(page.getByRole("button", { name: "Go to queue" })).toBeInTheDocument();
+  // A send in flight is not a block: it adds no marker and no jump that would flash on every send.
   script.push({
     type: "event",
     sequence: 2,
+    event: {
+      type: "state",
+      state: {
+        ...workingChat(),
+        sendBlocked: {
+          reason: "dispatching",
+          message: "A message is currently being delivered.",
+          queueId: "q",
+          itemId: "chat:queue:q",
+        },
+      },
+    },
+  });
+  await expect.element(edit).toHaveAttribute("aria-description", "A turn or delegate is working.");
+  expect(page.getByRole("button", { name: "Go to message" }).elements()).toHaveLength(0);
+  expect(
+    page.getByRole("button", { name: "A message is currently being delivered." }).elements(),
+  ).toHaveLength(0);
+  script.push({
+    type: "event",
+    sequence: 3,
     event: {
       type: "state",
       state: {
@@ -4032,7 +4099,7 @@ test("edit explains work, queue and unconfirmed delivery and jumps to the blocke
       },
     },
   });
-  await expect.element(edit).toHaveAttribute("aria-description", "Unconfirmed delivery.");
+  await expect.element(edit).toHaveAttribute("aria-description", "Not delivered");
   await userEvent.hover(page.getByText("prompt", { exact: true }));
   await page.getByRole("button", { name: "Go to message" }).click();
   await expect.poll(() => document.activeElement?.getAttribute("data-item-id")).toBe("blocked");

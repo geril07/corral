@@ -345,7 +345,9 @@ export function MessageActions({
           className,
         ].join(" ")}
       >
-        {time === "start" && at !== undefined && <MessageTime at={at} model={model} />}
+        {time === "start" && (at !== undefined || model !== undefined) && (
+          <MessageTime at={at} model={model} />
+        )}
         {copyable && <CopyMessageButton text={text} />}
         {extra}
         {time === "end" && <MessageTime at={at} model={model} />}

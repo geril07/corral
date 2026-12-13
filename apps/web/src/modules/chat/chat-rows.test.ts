@@ -374,6 +374,17 @@ test("a streaming reasoning row is hidden inside the live fold", () => {
   expect(callFold.activeLabel).toBe("Reading t1.ts");
 });
 
+test("an empty reasoning phase still folds the turn, and adds no blank Thought row", () => {
+  const empty: ChatItem = { kind: "reasoning", id: "r0", text: "  ", streaming: false };
+  const rows = chatRows({ items: [user("u1"), empty, message("a1", "Done.")], ...settled });
+  // The phase says the turn worked, so its header is `Worked`; the row itself has nothing to read.
+  expect(rows.map((row) => row.key)).toEqual(["u1", "turn:u1", "a1"]);
+  const fold = rows[1];
+  if (fold?.kind !== "turn") throw new Error("the turn did not fold");
+  expect(fold.rows).toEqual([]);
+  expect(fold.hidden.size).toBe(0);
+});
+
 test("only the current prompt can borrow session times when prompt timing is absent", () => {
   const rows = chatRows({
     items: [

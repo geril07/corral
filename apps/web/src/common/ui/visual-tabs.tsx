@@ -504,17 +504,18 @@ function TabCell({ item, onSelect, onClose, onStep }: TabCellProps) {
         </RowMenu>
       )}
       {item.canClose && (
-        <button
-          type="button"
-          className="visual-tab-close"
-          aria-label={`Close ${item.label} tab`}
-          title={`Close ${item.label} tab`}
-          tabIndex={-1}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={() => onClose(item.id)}
-        >
-          <Icon name="close" className="size-[14px]" />
-        </button>
+        <Hint content="Close tab" side="bottom" offset={8}>
+          <button
+            type="button"
+            className="visual-tab-close"
+            aria-label={`Close ${item.label} tab`}
+            tabIndex={-1}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={() => onClose(item.id)}
+          >
+            <Icon name="close" className="size-[14px]" />
+          </button>
+        </Hint>
       )}
     </>
   );

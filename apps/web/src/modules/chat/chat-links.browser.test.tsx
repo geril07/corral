@@ -205,14 +205,16 @@ test("a resolved path is a link that opens the editor; an unresolved one stays t
   await expect.element(page.getByRole("tab", { name: /^cat · / })).toBeVisible();
   await expect.element(page.getByRole("region", { name: "active terminal" })).toBeVisible();
 
-  // Closing that tab closes the process and the chat is the view left behind.
+  // Closing that tab closes the process and the chat is the view left behind. The close control
+  // lives on the tab itself; a terminal tab has no context menu of its own.
   const editorTab = page.getByRole("tab", { name: /^cat · / });
-  await editorTab.click({ button: "right" });
-  const menu = page.getByRole("menu", { name: /^Terminal actions for cat/ });
-  const close = menu.getByRole("menuitem", { name: "Close terminal" });
-  await expect.element(close).toBeVisible();
-  await expect.element(menu.getByRole("menuitem")).toHaveLength(1);
-  await close.click();
+  await userEvent.hover(editorTab);
+  const close = editorTab
+    .element()
+    .closest(".visual-tab")
+    ?.querySelector<HTMLElement>('[aria-label^="Close "]');
+  if (close === null || close === undefined) throw new Error("the tab has no close control");
+  await userEvent.click(close);
   await vi.waitFor(async () => {
     const listed = await real.connection.api.terminals.list();
     expect(listed.find((each) => each.command === "/bin/cat")).toBeUndefined();

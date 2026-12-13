@@ -4,7 +4,14 @@ import { useChatFeedback } from "./chat-feedback.tsx";
 import { ChatReadStatus } from "./chat-notices.tsx";
 import type { ChatAnswer, ChatSubagentDescriptor } from "@corral/protocol/chat";
 import type { ChatSendMode, ChatRespondOutput } from "@corral/protocol/rpc";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useEnterGuard } from "../../common/hooks/use-enter-guard.ts";
 import {
   Button,
@@ -63,12 +70,16 @@ export function ChatSubagentView({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const guard = useEnterGuard();
-  useEffect(() => {
-    if (!autoFocus) return;
-    const composer = composerRef.current;
-    if (composer !== null) composer.focus({ preventScroll: true });
-    else transcriptRef.current?.focus({ preventScroll: true });
-  }, [autoFocus]);
+  // The child may arrive after the tab does; the first render that has a target takes the
+  // keyboard, so a click on the tab never leaves focus (or its ring) on the strip.
+  const tookFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!autoFocus || tookFocus.current) return;
+    const target = composerRef.current ?? transcriptRef.current;
+    if (target === null) return;
+    tookFocus.current = true;
+    target.focus({ preventScroll: true });
+  });
   useSearchWindow(store, snapshot, reveal);
 
   const interactive = subagent.origin === "corral_managed";
@@ -138,11 +149,6 @@ export function ChatSubagentView({
   return (
     <LocalLinks files={files} texts={texts}>
       <div className="flex h-full min-h-0 flex-col">
-        {!interactive && (
-          <div className="px-3 py-1 text-xs text-muted-foreground">
-            Read-only · Provider-managed subagent
-          </div>
-        )}
         <div ref={transcriptRef} tabIndex={-1} className="min-h-0 min-w-0 flex-1 outline-none">
           <ChatTimeline
             items={snapshot.items}
@@ -157,6 +163,7 @@ export function ChatSubagentView({
             hasOlder={snapshot.hasOlder}
             loadingOlder={snapshot.loadingOlder}
             onLoadOlder={() => store.loadOlder()}
+            alignEnd={false}
             reveal={reveal}
           />
         </div>

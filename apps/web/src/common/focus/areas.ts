@@ -16,6 +16,10 @@ const PANE_SELECTORS: readonly string[] = [
   'textarea[aria-label="Message"]',
   'textarea[aria-label="Prompt"]',
   ".terminal-host .xterm-helper-textarea",
+  // A child conversation without a composer still lands in its own pane, not on the tab that
+  // opened it: the selected tab is the fallback that would otherwise paint a ring there.
+  "[data-subagent-tab]",
+  '[data-testid="chat-timeline"]',
   // A live request card in the transcript is a control of last resort: a composer or the
   // selected tab is always the better landing place.
   '[aria-label="Agent request"] [role="radio"][aria-checked="true"]',

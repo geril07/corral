@@ -98,24 +98,27 @@ export function SubagentChatTab({
       }),
     [client, session.id],
   );
-  if (subagent === undefined || files === undefined) return null;
+  // The pane exists from the first frame, before the child's descriptor arrives: the tab-select
+  // focus request lands here instead of falling back to the tab and painting a ring on it.
   return (
     <ChatFeedbackContext value={report}>
-      <div className="h-full min-h-0" data-subagent-tab>
-        <ChatSubagentView
-          subagent={subagent}
-          connected={connected}
-          sessionId={`${session.id}:${subagentId}`}
-          label={label}
-          watching={running}
-          store={store}
-          files={files}
-          onSend={send}
-          onAbort={abort}
-          onRespond={respond}
-          autoFocus={autoFocus}
-          {...(reveal === undefined ? {} : { reveal })}
-        />
+      <div className="h-full min-h-0 outline-none" data-subagent-tab tabIndex={-1}>
+        {subagent !== undefined && files !== undefined && (
+          <ChatSubagentView
+            subagent={subagent}
+            connected={connected}
+            sessionId={`${session.id}:${subagentId}`}
+            label={label}
+            watching={running}
+            store={store}
+            files={files}
+            onSend={send}
+            onAbort={abort}
+            onRespond={respond}
+            autoFocus={autoFocus}
+            {...(reveal === undefined ? {} : { reveal })}
+          />
+        )}
       </div>
     </ChatFeedbackContext>
   );

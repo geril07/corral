@@ -1,4 +1,5 @@
 import type { ChatStoreSnapshot } from "@corral/client/chat-state";
+import { AttachmentUploadError } from "@corral/client/chat-attachments";
 import { Store } from "@corral/client/store";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -106,6 +107,9 @@ test("partial upload blocks Enter and retries only the failed file without dupli
   await retry.click();
   await vi.waitFor(() => expect(attempts).toBe(2));
   await expect.element(page.getByText(/Could not upload file bad.txt/)).toBeVisible();
+  // The toast's swipe gesture must not take the click that opens the technical detail.
+  await page.getByText("Details").click();
+  await expect.element(page.getByText(/Failed to fetch/)).toBeVisible();
   expect(page.getByRole("button", { name: "Dismiss notification" }).elements()).toHaveLength(1);
   await expect.element(field).toHaveValue("draft");
   await expect.element(page.getByRole("button", { name: "Remove ok.txt" })).toBeVisible();
@@ -119,6 +123,24 @@ test("partial upload blocks Enter and retries only the failed file without dupli
     "bad.txt",
   ]);
 });
+test("a refusal the same bytes cannot pass offers removal instead of a retry", async () => {
+  const upload = vi.fn<ChatAttachmentApi["upload"]>(async () => {
+    throw new AttachmentUploadError({
+      code: "unsupported-type",
+      fileName: "notes.bin",
+      details: "upload failed (HTTP 415, unsupported_media_type)",
+    });
+  });
+  const { view } = chat(upload);
+  await render(view());
+  paste(new File(["x"], "notes.bin"));
+  await expect.element(page.getByText("Unsupported file type")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Retry notes.bin" }))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Remove notes.bin" })).toBeVisible();
+});
+
 test("empty and unsupported pasted files name the rejected file", async () => {
   const { view } = chat();
   const screen = await render(view());

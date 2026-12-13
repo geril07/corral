@@ -33,17 +33,30 @@ export function useTruncatedText(text: string, mode: TruncateMode = "end") {
       // No width yet: the observer's next report is the measurement (`measure` below).
       const width = element.clientWidth;
       if (width <= 0) return;
+      // `scrollWidth` is the full text's own width inside an ellipsized box, so it answers the end
+      // mode without depending on how a browser reports the `font` shorthand (Chromium can return
+      // ""). In middle mode the shown text is already shortened, so only the full text measured
+      // off-screen can answer whether it fits.
+      if (mode === "end") {
+        setState({ text, clipped: element.scrollWidth > width + 1, display: text });
+        return;
+      }
       const canvas = document.createElement("canvas");
       const context = canvas.getContext("2d");
       if (!context) return;
       const style = getComputedStyle(element);
-      context.font = style.font;
+      const font = [
+        style.fontStyle,
+        style.fontVariant,
+        style.fontWeight,
+        style.fontSize,
+        style.fontFamily,
+      ]
+        .filter((part) => part !== "")
+        .join(" ");
+      if (font !== "") context.font = font;
       if (context.measureText(text).width <= width + 0.5) {
         setState({ text, clipped: false, display: text });
-        return;
-      }
-      if (mode === "end") {
-        setState({ text, clipped: true, display: text });
         return;
       }
       setState({

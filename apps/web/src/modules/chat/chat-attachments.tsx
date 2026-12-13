@@ -169,19 +169,25 @@ export function ComposerAttachmentChip({
       )}
       {status === "failed" && (
         <>
-          <span className="text-destructive">Failed</span>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={blocked !== undefined}
-            focusableWhenDisabled
-            aria-description={blocked ?? error?.description}
-            aria-label={`${entry.sourceFile ? "Retry" : "Choose again"} ${fileName}`}
-            onClick={onRetry}
-          >
-            {entry.sourceFile ? "Retry" : "Choose again"}
-          </Button>
+          <span className="text-destructive" title={error?.description}>
+            Failed
+          </span>
+          {/* A refusal the same bytes cannot pass — an unsupported type, a size cap, a lost
+              permission — is not a retry; the file has to be replaced or the session renewed. */}
+          {error?.retryable !== false && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={blocked !== undefined}
+              focusableWhenDisabled
+              aria-description={blocked ?? error?.description}
+              aria-label={`${entry.sourceFile ? "Retry" : "Choose again"} ${fileName}`}
+              onClick={onRetry}
+            >
+              {entry.sourceFile ? "Retry" : "Choose again"}
+            </Button>
+          )}
         </>
       )}
       <span className="absolute end-1 top-1/2 -translate-y-1/2">

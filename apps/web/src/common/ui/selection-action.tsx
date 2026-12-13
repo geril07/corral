@@ -8,8 +8,24 @@ const EDGE = 8;
 /** A selection inside `scope` that the floating action currently offers itself for. */
 interface SelectionActionState {
   text: string;
-  /** The last line's rectangle, in viewport coordinates. */
+  /** The line the selection's moving end is on, in viewport coordinates. */
   rect: DOMRect;
+}
+
+/** The line box at the selection's focus, which is where the pointer was released. */
+function focusRect(selection: Selection): DOMRect | undefined {
+  const node = selection.focusNode;
+  if (node === null) return undefined;
+  const caret = document.createRange();
+  try {
+    caret.setStart(node, selection.focusOffset);
+  } catch {
+    return undefined;
+  }
+  caret.collapse(true);
+  const rects = caret.getClientRects();
+  const rect = rects.item(rects.length - 1) ?? caret.getBoundingClientRect();
+  return rect.height > 0 ? rect : undefined;
 }
 
 /**
@@ -77,7 +93,10 @@ export function SelectionAction({
       }
       const text = selected.toString().trim();
       const rects = range.getClientRects();
-      const rect = rects.item(rects.length - 1) ?? range.getBoundingClientRect();
+      // The pill belongs where the gesture ended. Dragging upward or leftward makes the focus the
+      // first corner of the range, so the last rect would leave the pill under the old start line.
+      const rect =
+        focusRect(selected) ?? rects.item(rects.length - 1) ?? range.getBoundingClientRect();
       const bounds = element.getBoundingClientRect();
       // A selection scrolled out of the lane keeps its text; the action goes with the visible part.
       if (text === "" || rect.bottom < bounds.top || rect.top > bounds.bottom) {
@@ -169,8 +188,7 @@ export function SelectionAction({
     <Button
       ref={buttonRef}
       type="button"
-      size="xs"
-      variant="outline"
+      variant="floating"
       aria-label={ariaLabel ?? label}
       className="fixed z-50"
       onPointerDown={(event) => event.preventDefault()}
