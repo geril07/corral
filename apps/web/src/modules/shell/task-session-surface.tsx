@@ -1,7 +1,11 @@
 import type { CorralClient } from "@corral/client/corral-client";
 import { describeSessionState } from "@corral/client/session-state";
 import type { ResolvedKeymap } from "@corral/client/resolve-keymap";
-import type { ChatAssistantMessage, ChatUserMessage } from "@corral/protocol/chat";
+import type {
+  ChatAssistantMessage,
+  ChatSubagentDescriptor,
+  ChatUserMessage,
+} from "@corral/protocol/chat";
 import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
 import type { AgentKind, Session, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
 import { useSyncExternalStore } from "react";
@@ -73,6 +77,8 @@ export interface TaskSessionSurfaceProps {
     | undefined;
   onForkMessage?: ((item: ChatAssistantMessage) => Promise<void>) | undefined;
   onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
+  /** A subagent row: the workspace opens the child conversation in its own tab. */
+  onOpenSubagent?: ((subagent: ChatSubagentDescriptor) => void) | undefined;
 }
 
 /**
@@ -173,6 +179,7 @@ export function TaskSessionSurface({
   reveal,
   onForkMessage,
   onRewindMessage,
+  onOpenSubagent,
 }: TaskSessionSurfaceProps) {
   const connection = useSyncExternalStore(
     client.connection.state.subscribe,
@@ -236,12 +243,8 @@ export function TaskSessionSurface({
         onRetryQueuedSwitch={chat.retryQueuedSwitch}
         onSwitchProvider={chat.switchProvider}
         onRetrySwitch={chat.retrySwitch}
-        panel={chat.panel}
-        subagentStore={chat.subagentStore}
-        onPanelChange={chat.setPanel}
-        onSendSubagent={chat.sendSubagent}
         onAbortSubagent={chat.abortSubagent}
-        onRespondSubagent={chat.respondSubagent}
+        onOpenSubagent={onOpenSubagent}
         reveal={reveal}
         onForkMessage={onForkMessage}
         onRewindMessage={onRewindMessage}

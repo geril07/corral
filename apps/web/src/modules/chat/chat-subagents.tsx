@@ -4,24 +4,14 @@ import { useChatFeedback } from "./chat-feedback.tsx";
 import { ChatReadStatus } from "./chat-notices.tsx";
 import type { ChatAnswer, ChatSubagentDescriptor } from "@corral/protocol/chat";
 import type { ChatSendMode, ChatRespondOutput } from "@corral/protocol/rpc";
-import {
-  useCallback,
-  type ReactNode,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-import { overlayOwnsKeyboard } from "../../common/focus/index.ts";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useEnterGuard } from "../../common/hooks/use-enter-guard.ts";
 import {
-  Badge,
   Button,
   ComposerSurface,
   ComposerToolbar,
   ContentLane,
   Icon,
-  IconButton,
   DisclosureIcon,
   Textarea,
 } from "../../common/ui/index.ts";
@@ -30,7 +20,7 @@ import { pendingRequest } from "./chat-rows.ts";
 import { ChatTimeline } from "./chat-timeline.tsx";
 import { chatTranscriptStore } from "./chat-transcript.ts";
 import { LocalLinks, type ChatFiles } from "./local-links.tsx";
-import { LiveDuration, SubagentRow, StatusLabel, subagentTitle } from "./subagent-row.tsx";
+import { LiveDuration, SubagentRow, subagentTitle } from "./subagent-row.tsx";
 
 export function ChatSubagentView({
   connected,
@@ -44,6 +34,7 @@ export function ChatSubagentView({
   onAbort,
   onRespond,
   reveal,
+  autoFocus = false,
 }: {
   connected: boolean;
   sessionId: string;
@@ -59,6 +50,8 @@ export function ChatSubagentView({
     | undefined;
   /** A search hit inside this child conversation, loaded and highlighted like the main one. */
   reveal?: SearchJump | undefined;
+  /** The tab that opened here takes the keyboard, so a pointer click never leaves it on the strip. */
+  autoFocus?: boolean | undefined;
 }) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [memory] = useState(() => chatTranscriptStore());
@@ -68,7 +61,14 @@ export function ChatSubagentView({
   const [sending, setSending] = useState(false);
   const [aborting, setAborting] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
   const guard = useEnterGuard();
+  useEffect(() => {
+    if (!autoFocus) return;
+    const composer = composerRef.current;
+    if (composer !== null) composer.focus({ preventScroll: true });
+    else transcriptRef.current?.focus({ preventScroll: true });
+  }, [autoFocus]);
   useSearchWindow(store, snapshot, reveal);
 
   const interactive = subagent.origin === "corral_managed";
@@ -143,7 +143,7 @@ export function ChatSubagentView({
             Read-only · Provider-managed subagent
           </div>
         )}
-        <div className="min-h-0 min-w-0 flex-1">
+        <div ref={transcriptRef} tabIndex={-1} className="min-h-0 min-w-0 flex-1 outline-none">
           <ChatTimeline
             items={snapshot.items}
             turn={snapshot.state.turn}
@@ -303,7 +303,7 @@ export function WaitingCard({
   if (!first) return null;
   const title =
     members.length === 1
-      ? `Waiting · ${subagentTitle(first)}`
+      ? `Waiting for ${subagentTitle(first)}`
       : `Waiting for ${members.length} subagents`;
   return (
     <div className="min-w-0 rounded-md border border-border bg-layer-01 p-1">
@@ -344,144 +344,5 @@ export function WaitingCard({
         </div>
       )}
     </div>
-  );
-}
-
-function orderedAgents(agents: readonly ChatSubagentDescriptor[]) {
-  const byId = new Map(agents.map((agent) => [agent.id, agent]));
-  const children = new Map<string | null, ChatSubagentDescriptor[]>();
-  for (const agent of agents) {
-    const parent =
-      agent.origin === "provider_native" &&
-      agent.kind === "opencode" &&
-      agent.parentSubagentId !== null
-        ? byId.get(agent.parentSubagentId)
-        : undefined;
-    const key = parent?.origin === "provider_native" ? parent.id : null;
-    const siblings = children.get(key) ?? [];
-    siblings.push(agent);
-    children.set(key, siblings);
-  }
-  const rows: { agent: ChatSubagentDescriptor; depth: number; context: string }[] = [];
-  const identities = new Map<string, number>();
-  const seen = new Set<string>();
-  function visit(agent: ChatSubagentDescriptor, depth: number, parent?: ChatSubagentDescriptor) {
-    if (seen.has(agent.id)) return;
-    seen.add(agent.id);
-    const context = [
-      agent.kind,
-      parent && subagentTitle(parent),
-      agent.branch,
-      agent.subtitle !== agent.branch && agent.subtitle,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    const identity = JSON.stringify([subagentTitle(agent), context]);
-    const occurrence = (identities.get(identity) ?? 0) + 1;
-    identities.set(identity, occurrence);
-    rows.push({
-      agent,
-      depth,
-      context: occurrence === 1 ? context : `#${occurrence} · ${context}`,
-    });
-    for (const child of children.get(agent.id) ?? []) visit(child, Math.min(depth + 1, 3), agent);
-  }
-  for (const root of children.get(null) ?? []) visit(root, 0);
-  for (const agent of agents) visit(agent, 0);
-  return rows;
-}
-
-export function SubagentsPanel({
-  panel,
-  agents,
-  selected,
-  detail,
-  onOpen,
-  onBack,
-  onClose,
-  children,
-}: {
-  panel: React.RefObject<HTMLElement | null>;
-  agents: readonly ChatSubagentDescriptor[];
-  selected: ChatSubagentDescriptor | undefined;
-  detail: boolean;
-  onOpen: (id: string) => void;
-  onBack: () => void;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <aside
-      ref={panel}
-      data-subagents-panel
-      tabIndex={-1}
-      aria-label="Subagents"
-      className="flex h-full min-h-0 w-1/2 min-w-0 max-w-xl flex-col border-l border-border focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-ring"
-      onKeyDown={(event) => {
-        if (
-          event.key !== "Escape" ||
-          event.defaultPrevented ||
-          event.nativeEvent.isComposing ||
-          !(event.target instanceof Node) ||
-          !event.currentTarget.contains(event.target) ||
-          overlayOwnsKeyboard(document) ||
-          event.currentTarget.querySelector('[aria-haspopup][aria-expanded="true"]')
-        )
-          return;
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }}
-    >
-      <div className="flex min-w-0 items-center gap-1 border-b border-border px-2 py-1.5">
-        {detail && <IconButton label="Back to list" icon="back" size="icon-xs" onClick={onBack} />}
-        <span className="min-w-0 flex-1 truncate text-sm font-label">
-          {selected ? subagentTitle(selected) : "Subagents"}
-        </span>
-        {selected && <StatusLabel status={selected.status} />}
-        {selected?.branch != null && (
-          <div className="min-w-0 max-w-1/3 truncate">
-            <Badge variant="outline" size="compact" layout="truncate">
-              {selected.branch}
-            </Badge>
-          </div>
-        )}
-        <IconButton label="Close subagents" icon="close" size="icon-xs" onClick={onClose} />
-      </div>
-      {detail ? (
-        <div className="min-h-0 flex-1">
-          {children ?? (
-            <p role="status" className="p-3 text-sm">
-              Subagent unavailable
-            </p>
-          )}
-        </div>
-      ) : (
-        <ul className="min-h-0 overflow-y-auto p-1.5">
-          {agents.length === 0 && (
-            <li className="p-2 text-sm text-muted-foreground">No subagents yet</li>
-          )}
-          {orderedAgents(agents).map(({ agent, depth, context }) => (
-            <li key={agent.id} className={["", "ps-4", "ps-8", "ps-12"][depth]}>
-              <Button
-                variant="ghost"
-                size="subagent"
-                layout="navigation"
-                onClick={() => onOpen(agent.id)}
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-body font-label">
-                    {subagentTitle(agent)}
-                  </span>
-                  <span className="block truncate text-xs text-muted-foreground">{context}</span>
-                </span>
-                <StatusLabel status={agent.status} />
-                <DisclosureIcon open={false} />
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </aside>
   );
 }

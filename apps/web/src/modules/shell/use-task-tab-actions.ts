@@ -9,7 +9,7 @@ import {
   focusGroup as focusLayoutGroup,
   moveTab,
   selectTab,
-  sessionTabAt,
+  tabAt,
   stepTab,
   tabId,
   tabsInGroup,
@@ -310,7 +310,7 @@ export function useTaskTabActions(options: TaskTabActionsOptions): TaskTabAction
   const selectNumber = useCallback(
     (number: number) => {
       if (layout === undefined) return;
-      const tab = sessionTabAt(layout, focusGroup, number);
+      const tab = tabAt(layout, focusGroup, number);
       if (tab !== undefined) select(tabId(tab));
     },
     [focusGroup, layout, select],

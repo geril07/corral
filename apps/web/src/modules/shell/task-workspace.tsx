@@ -6,7 +6,11 @@ import type { ActionId, ResolvedKeymap } from "@corral/client/resolve-keymap";
 import { sessionLabels } from "@corral/client/session-labels";
 import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
 import type { Session, Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
-import type { ChatAssistantMessage, ChatUserMessage } from "@corral/protocol/chat";
+import type {
+  ChatAssistantMessage,
+  ChatSubagentDescriptor,
+  ChatUserMessage,
+} from "@corral/protocol/chat";
 import {
   useCallback,
   useEffect,
@@ -31,6 +35,8 @@ import {
   chatFeedback,
   chatTranscriptStore,
   reconcileTranscriptMemory,
+  SubagentChatTab,
+  subagentTitle,
   useChatSession,
   useChatTurn,
   visibleUserText,
@@ -52,8 +58,8 @@ import { useTaskShortcuts } from "./use-task-shortcuts.ts";
 import { useTaskTabActions } from "./use-task-tab-actions.ts";
 import {
   activeTab,
-  selectTab,
   addTab,
+  retitleTab,
   tabId,
   tabNumber,
   tabsInGroup,
@@ -265,26 +271,24 @@ export function useTaskWorkspace({
     );
   }, [changeFor, layout, revealForTask, task]);
   const handledHit = useRef<typeof reveal>(undefined);
-  const listSession = useRef<string>(undefined);
+  // A hit inside a child conversation opens that child as its own tab, the same surface as a click
+  // on its row; the tab names itself once the child loads.
   useEffect(() => {
     const hit = revealForTask !== handledHit.current ? revealForTask : undefined;
-    const target = hit?.sessionId ?? listSession.current;
-    if (target === undefined) return;
-    const chat =
-      target === mainSession?.id
-        ? mainChat
-        : target === companionSession?.id
-          ? companionChat
-          : undefined;
-    if (!chat) return;
-    if (hit) {
-      handledHit.current = hit;
-      chat.setPanel(hit.subagentId === null ? "closed" : { subagentId: hit.subagentId });
-    } else {
-      chat.setPanel("list");
-      listSession.current = undefined;
-    }
-  }, [companionChat, companionSession?.id, mainChat, mainSession?.id, revealForTask]);
+    if (hit === undefined) return;
+    handledHit.current = hit;
+    const subagentId = hit.subagentId;
+    if (subagentId === null || task === undefined) return;
+    const owner = { id: task.id, primarySessionId: task.primarySessionId };
+    changeFor(owner, (current) =>
+      addTab(current, {
+        kind: "subagent",
+        sessionId: hit.sessionId,
+        subagentId,
+        group: current.focused,
+      }),
+    );
+  }, [changeFor, revealForTask, task]);
 
   const chatFor = (session: Session | undefined) =>
     session === undefined
@@ -346,15 +350,13 @@ export function useTaskWorkspace({
 
   // A chat link belongs to the session whose conversation wrote it: preview, read and the editor
   // use that session's launch directory, never the task's current (possibly attached) checkout.
-  const chatFilesBySession = useMemo(() => {
-    const bySession = new Map<string, ChatFiles>();
-    if (task === undefined) return bySession;
-    const owner = { id: task.id, primarySessionId: task.primarySessionId };
-    for (const session of [mainSession, companionSession]) {
-      if (session === undefined) continue;
+  // Any session can ask, because a subagent tab shows a child of a session that is not on screen.
+  const chatFiles = useCallback(
+    (session: Session | undefined): ChatFiles | undefined => {
+      if (session === undefined || task === undefined) return undefined;
+      const owner = { id: task.id, primarySessionId: task.primarySessionId };
       const scope = { sessionId: session.id };
-      // oxlint-disable-next-line react/refs -- the refs are read by these callbacks when the user acts, not while rendering
-      bySession.set(session.id, {
+      return {
         resolve: async (paths) =>
           (await client.connection.api.files.resolve({ scope, paths: [...paths] })).results,
         read: (path) => client.connection.api.files.read({ scope, path }),
@@ -375,16 +377,36 @@ export function useTaskWorkspace({
             }),
           );
         },
-      });
-    }
-    return bySession;
-  }, [changeFor, client, mainSession, companionSession, markPendingTerminal, task]);
+      };
+    },
+    [changeFor, client, markPendingTerminal, task],
+  );
 
   const focusSessionPane = useCallback(
     (session: Session) => {
       focusPane(session.id === companionSession?.id ? "companion" : "main");
     },
     [companionSession, focusPane],
+  );
+
+  // A subagent's conversation is a tab of its own, opened beside the parent when the split is
+  // already there; the tab strip, not a panel inside the chat, is the way in and out.
+  const openSubagentTab = useCallback(
+    (session: Session, agent: ChatSubagentDescriptor) => {
+      if (task === undefined) return;
+      const owner = { id: task.id, primarySessionId: task.primarySessionId };
+      changeFor(owner, (current) =>
+        addTab(current, {
+          kind: "subagent",
+          sessionId: session.id,
+          subagentId: agent.id,
+          title: subagentTitle(agent),
+          agentKind: agent.kind,
+          group: current.focused,
+        }),
+      );
+    },
+    [changeFor, task],
   );
 
   const restartSession = useCallback(
@@ -709,23 +731,6 @@ export function useTaskWorkspace({
             paneId,
             menu: (
               <>
-                {session.kind !== "shell" && (
-                  <DropdownMenuItem
-                    onClick={() => {
-                      change((current) => selectTab(current, id));
-                      const chat = chatFor(session);
-                      if (chat) chat.setPanel("list");
-                      else listSession.current = session.id;
-                      requestAreaFocus({
-                        area: group,
-                        tab: id,
-                        selector: "[data-subagents-panel]",
-                      });
-                    }}
-                  >
-                    Subagents
-                  </DropdownMenuItem>
-                )}
                 {session.kind !== "shell" && session.pendingFirstTurn == null && (
                   <DropdownMenuItem
                     availability={availabilityOf(
@@ -755,6 +760,28 @@ export function useTaskWorkspace({
           },
         ];
       }
+      if (tab.kind === "subagent") {
+        const label = tab.title ?? "Subagent";
+        return [
+          {
+            id,
+            kind: "session" as const,
+            label,
+            menuLabel: `Subagent actions for ${label}`,
+            number: tabNumber(layout, id),
+            agentKind: tab.agentKind,
+            selected: layout.active[group] === id,
+            canClose: true,
+            title: label,
+            paneId,
+            menu: (
+              <DropdownMenuItem onClick={() => void tabActions.close(id)}>
+                Close tab
+              </DropdownMenuItem>
+            ),
+          },
+        ];
+      }
       if (tab.kind === "terminal") {
         const terminal =
           tab.terminalId === undefined ? undefined : terminalById.get(tab.terminalId);
@@ -766,6 +793,7 @@ export function useTaskWorkspace({
             kind: "terminal" as const,
             label,
             menuLabel: `Terminal actions for ${label}`,
+            number: tabNumber(layout, id),
             selected: layout.active[group] === id,
             canClose: true,
             title: terminal.exit === null ? label : `${label} · exited`,
@@ -783,6 +811,7 @@ export function useTaskWorkspace({
           id,
           kind: "file" as const,
           label: tab.path ?? "",
+          number: tabNumber(layout, id),
           selected: layout.active[group] === id,
           canClose: true,
           paneId,
@@ -831,7 +860,7 @@ export function useTaskWorkspace({
         session={session}
         autoFocus={autoFocusIn(group)}
         chat={chat}
-        files={chatFilesBySession.get(session.id)}
+        files={chatFiles(session)}
         memory={memories.get(session.id) ?? chatTranscriptStore()}
         draft={chatDrafts.get(session.id)}
         onDraftChange={(update) => chatDrafts.change(session.id, update)}
@@ -868,6 +897,7 @@ export function useTaskWorkspace({
         reveal={revealForTask?.sessionId === session.id ? revealForTask : undefined}
         onForkMessage={chat && ((item) => forkMessage(chat, item))}
         onRewindMessage={(item) => requestRewind(session, item)}
+        onOpenSubagent={(agent) => openSubagentTab(session, agent)}
       />
     );
   };
@@ -893,6 +923,32 @@ export function useTaskWorkspace({
     }
     if (selected?.kind === "terminal") {
       return terminal === undefined ? null : terminalPane(terminal, group);
+    }
+    if (selected?.kind === "subagent") {
+      const parent = sessionById.get(selected.sessionId ?? "");
+      if (parent === undefined) return null;
+      const subagentId = selected.subagentId ?? "";
+      return (
+        <SubagentChatTab
+          key={tabId(selected)}
+          client={client}
+          session={parent}
+          subagentId={subagentId}
+          label={sourceLabel(parent)}
+          files={chatFiles(parent)}
+          autoFocus={autoFocusIn(group)}
+          reveal={
+            revealForTask?.sessionId === parent.id && revealForTask.subagentId === subagentId
+              ? revealForTask
+              : undefined
+          }
+          onTitle={(title) => {
+            if (task === undefined) return;
+            const owner = { id: task.id, primarySessionId: task.primarySessionId };
+            changeFor(owner, (current) => retitleTab(current, tabId(selected), title));
+          }}
+        />
+      );
     }
     return session === undefined ? null : sessionSurface(session, group);
   };

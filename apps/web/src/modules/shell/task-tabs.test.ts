@@ -10,7 +10,7 @@ import {
   reconcileLayout,
   selectTab,
   serializeLayout,
-  sessionTabAt,
+  tabAt,
   tabId,
   tabNumber,
   tabsInGroup,
@@ -376,18 +376,19 @@ describe("the device-local record", () => {
 });
 
 describe("numbers and stepping", () => {
-  test("session tabs are numbered inside their own group; a file tab is not numbered", () => {
+  test("every tab is numbered by its place in the group, whatever its kind", () => {
     let l = addTab(layout(), FILE_TAB);
-    expect(sessionTabAt(l, "main", 1)).toMatchObject({ sessionId: "s1" });
-    expect(sessionTabAt(l, "companion", 1)).toBeUndefined();
+    expect(tabAt(l, "main", 1)).toMatchObject({ sessionId: "s1" });
+    expect(tabAt(l, "companion", 1)).toMatchObject({ kind: "file" });
     expect(activeTab(l, "companion")).toMatchObject({ kind: "file" });
     expect(tabNumber(l, "session:s2")).toBe(2);
-    expect(tabNumber(l, "file:src/a.ts")).toBeUndefined();
+    expect(tabNumber(l, "file:src/a.ts")).toBe(1);
 
-    // A session beside a file view is the companion group's first session, not its second tab.
+    // A session and a file view keep the places they hold in their own group.
     l = moveTab(l, "session:s2", "companion");
     expect(tabsInGroup(l, "companion").map(tabId)).toEqual(["file:src/a.ts", "session:s2"]);
-    expect(tabNumber(l, "session:s2")).toBe(1);
-    expect(sessionTabAt(l, "companion", 1)).toMatchObject({ sessionId: "s2" });
+    expect(tabNumber(l, "file:src/a.ts")).toBe(1);
+    expect(tabNumber(l, "session:s2")).toBe(2);
+    expect(tabAt(l, "companion", 2)).toMatchObject({ sessionId: "s2" });
   });
 });

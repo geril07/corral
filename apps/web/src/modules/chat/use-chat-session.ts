@@ -22,8 +22,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { ChatAttachmentApi } from "./chat-attachments.tsx";
 import type { QueuedEdit, QueuedEditInput } from "./use-queued-edit.ts";
 
-export type SubagentPanel = "closed" | "list" | { subagentId: string };
-
 export interface ChatSessionHandle {
   store: ChatStore;
   send: (text: string, mode: ChatSendMode) => Promise<void>;
@@ -64,16 +62,7 @@ export interface ChatSessionHandle {
   retrySwitch: () => Promise<void>;
   /** Sends the first turn a definite pre-dispatch failure kept, on the same or a new target. */
   retryFirstTurn: (target?: ChatSwitchTarget) => Promise<void>;
-  panel: SubagentPanel;
-  subagentStore: ChatStore | undefined;
-  setPanel: (panel: SubagentPanel) => void;
-  sendSubagent: (subagentId: string, text: string, mode: ChatSendMode) => Promise<void>;
   abortSubagent: (subagentId: string) => Promise<void>;
-  respondSubagent: (
-    subagentId: string,
-    requestId: string,
-    value: ChatAnswer,
-  ) => Promise<ChatRespondOutput>;
   /** Copies this conversation through `itemId` into a new task and returns it. */
   fork: (itemId: string, epoch: string, title?: string) => Promise<ChatForkOutput>;
   /** Removes this conversation starting at `itemId`; the server rotates the epoch. */
@@ -107,29 +96,6 @@ export function useChatSession(
     store?.setWatching(running);
   }, [store, running]);
   useEffect(() => () => store?.close(), [store]);
-  // A tab switch must not even briefly subscribe to the old child under the new session.
-  const [selection, setSelection] = useState<{
-    sessionId: string | undefined;
-    panel: SubagentPanel;
-  }>({ sessionId, panel: "closed" });
-  const panel = selection.sessionId === sessionId ? selection.panel : "closed";
-  if (selection.sessionId !== sessionId) setSelection({ sessionId, panel: "closed" });
-  const setPanel = useCallback(
-    (next: SubagentPanel) => setSelection({ sessionId, panel: next }),
-    [sessionId],
-  );
-  const subagentId = typeof panel === "object" ? panel.subagentId : null;
-  const subagentStore = useMemo(
-    () =>
-      sessionId === undefined || subagentId === null
-        ? undefined
-        : client.openChat(sessionId, { watch: initialRunning.current, subagentId }),
-    [client, sessionId, subagentId],
-  );
-  useEffect(() => {
-    subagentStore?.setWatching(running);
-  }, [subagentStore, running]);
-  useEffect(() => () => subagentStore?.close(), [subagentStore]);
   const [pendingAborts, setPendingAborts] = useState<ReadonlySet<string>>(() => new Set());
   const abortPending = useRef(new Set<string>());
   const aborting = sessionId !== undefined && pendingAborts.has(sessionId);
@@ -222,34 +188,10 @@ export function useChatSession(
     },
     [client, sessionId],
   );
-  const sendSubagent = useCallback(
-    async (targetSubagentId: string, text: string, mode: ChatSendMode) => {
-      if (sessionId === undefined) return;
-      await client.connection.api.chat.send({
-        sessionId,
-        subagentId: targetSubagentId,
-        text,
-        mode,
-      });
-    },
-    [client, sessionId],
-  );
   const abortSubagent = useCallback(
     async (targetSubagentId: string) => {
       if (sessionId === undefined) return;
       await client.connection.api.chat.abort({ sessionId, subagentId: targetSubagentId });
-    },
-    [client, sessionId],
-  );
-  const respondSubagent = useCallback(
-    async (targetSubagentId: string, requestId: string, value: ChatAnswer) => {
-      if (sessionId === undefined) throw new Error("no chat session");
-      return client.connection.api.chat.respond({
-        sessionId,
-        subagentId: targetSubagentId,
-        requestId,
-        value,
-      });
     },
     [client, sessionId],
   );
@@ -355,12 +297,7 @@ export function useChatSession(
         attachments,
         retrySwitch,
         retryFirstTurn,
-        panel,
-        subagentStore,
-        setPanel,
-        sendSubagent,
         abortSubagent,
-        respondSubagent,
         fork,
         rewind,
         reloadTranscript,

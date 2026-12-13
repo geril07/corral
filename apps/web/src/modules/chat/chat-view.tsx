@@ -2,16 +2,12 @@ import { useSearchWindow, type SearchJump } from "./chat-find.ts";
 import type { ChatStore } from "@corral/client/chat-store";
 import { chatFeedback, ChatFeedbackContext, useChatFeedback } from "./chat-feedback.tsx";
 import { ChatReadStatus } from "./chat-notices.tsx";
-import type { ChatAnswer, ChatAssistantMessage, ChatUserMessage } from "@corral/protocol/chat";
-import type { ChatSendMode, ChatRespondOutput } from "@corral/protocol/rpc";
-import {
-  useRef,
-  useLayoutEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-  useCallback,
-} from "react";
+import type {
+  ChatAssistantMessage,
+  ChatUserMessage,
+  ChatSubagentDescriptor,
+} from "@corral/protocol/chat";
+import { useRef, useMemo, useState, useSyncExternalStore, useCallback } from "react";
 import { toast } from "../../common/ui/index.ts";
 import { ChatAttachmentContext } from "./chat-attachments.tsx";
 import { ChatComposer, useComposerState, type ChatComposerProps } from "./chat-composer.tsx";
@@ -21,8 +17,7 @@ import { EditBlockContext } from "./chat-items.tsx";
 import { ChatTimeline } from "./chat-timeline.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 import type { ChatFiles } from "./local-links.tsx";
-import type { SubagentPanel } from "./use-chat-session.ts";
-import { ChatSubagentView, WaitingCard, SubagentsPanel } from "./chat-subagents.tsx";
+import { WaitingCard } from "./chat-subagents.tsx";
 import { useQueuedEdit } from "./use-queued-edit.ts";
 
 export interface ChatViewProps extends ChatComposerProps {
@@ -48,16 +43,9 @@ export interface ChatViewProps extends ChatComposerProps {
    */
   memory: ChatTranscriptStore;
   autoFocus?: boolean | undefined;
-  panel?: SubagentPanel;
-  onPanelChange?: (panel: SubagentPanel) => void;
-  subagentStore?: ChatStore | undefined;
-  onSendSubagent?:
-    | ((subagentId: string, text: string, mode: ChatSendMode) => Promise<void>)
-    | undefined;
+  /** Opens a subagent's conversation in its own tab; the workspace owns the tab strip. */
+  onOpenSubagent?: ((subagent: ChatSubagentDescriptor) => void) | undefined;
   onAbortSubagent?: ((subagentId: string) => Promise<void>) | undefined;
-  onRespondSubagent?:
-    | ((subagentId: string, requestId: string, value: ChatAnswer) => Promise<ChatRespondOutput>)
-    | undefined;
 }
 
 export function ChatView(props: ChatViewProps) {
@@ -84,12 +72,8 @@ function ChatSessionView({
   onRewindMessage,
   memory,
   autoFocus = true,
-  panel = "closed",
-  onPanelChange,
-  subagentStore,
-  onSendSubagent,
+  onOpenSubagent,
   onAbortSubagent,
-  onRespondSubagent,
   ...composer
 }: ChatViewProps) {
   const sessionId = persistentId ?? "chat";
@@ -193,34 +177,14 @@ function ChatSessionView({
       ? reveal
       : deliveryJump;
   useSearchWindow(store, snapshot, reveal?.subagentId === null ? reveal : undefined);
-  const trigger = useRef<HTMLElement | null>(null);
-  const side = useRef<HTMLElement>(null);
   const parent = useRef<HTMLDivElement>(null);
-  const visible = panel !== "closed";
-  useLayoutEffect(() => {
-    if (panel !== "closed") {
-      if (!trigger.current && document.activeElement instanceof HTMLElement)
-        trigger.current = document.activeElement;
-      side.current?.focus({ preventScroll: true });
-      return;
-    }
-    if (!trigger.current) return;
-    trigger.current.focus({ preventScroll: true });
-    if (document.activeElement !== trigger.current || trigger.current === document.body) {
-      pane.composerRef.current?.focus({ preventScroll: true });
-      if (!parent.current?.contains(document.activeElement))
-        parent.current?.focus({ preventScroll: true });
-    }
-    trigger.current = null;
-  }, [panel, pane.composerRef]);
-  const onOpenSubagent = useCallback(
-    (subagentId: string) => onPanelChange?.({ subagentId }),
-    [onPanelChange],
+  const openSubagent = useCallback(
+    (subagentId: string) => {
+      const agent = snapshot.subagents.find((candidate) => candidate.id === subagentId);
+      if (agent !== undefined) onOpenSubagent?.(agent);
+    },
+    [onOpenSubagent, snapshot.subagents],
   );
-  const openSubagent =
-    typeof panel === "object"
-      ? snapshot.subagents.find((agent) => agent.id === panel.subagentId)
-      : undefined;
   const wait =
     snapshot.state.turn !== "working" && !pane.timelineProps.waiting
       ? snapshot.state.waitingOnSubagents
@@ -271,7 +235,7 @@ function ChatSessionView({
                 {...pane.timelineProps}
                 onRetrySwitch={onRetrySwitch}
                 subagents={snapshot.subagents}
-                onOpenSubagent={onPanelChange && onOpenSubagent}
+                onOpenSubagent={onOpenSubagent === undefined ? undefined : openSubagent}
                 reveal={timelineReveal}
                 onForkMessage={onForkMessage}
                 onRewindMessage={onRewindMessage}
@@ -293,7 +257,7 @@ function ChatSessionView({
               key={wait.startedAt}
               startedAt={wait.startedAt}
               members={waited}
-              onOpen={onPanelChange && onOpenSubagent}
+              onOpen={onOpenSubagent === undefined ? undefined : openSubagent}
               onAbort={onAbortSubagent}
             />
           )}
@@ -313,34 +277,6 @@ function ChatSessionView({
           />
         </ChatPane>
       </div>
-      {visible && onPanelChange && (
-        <SubagentsPanel
-          panel={side}
-          agents={snapshot.subagents}
-          selected={openSubagent}
-          detail={typeof panel === "object"}
-          onOpen={onOpenSubagent}
-          onBack={() => onPanelChange("list")}
-          onClose={() => onPanelChange("closed")}
-        >
-          {openSubagent && subagentStore ? (
-            <ChatSubagentView
-              subagent={openSubagent}
-              connected={connected}
-              sessionId={`${sessionId}:${openSubagent.id}`}
-              label={sessionLabel}
-              watching={composer.stopped === undefined}
-              store={subagentStore}
-              files={files}
-              key={openSubagent.id}
-              onSend={onSendSubagent}
-              onAbort={onAbortSubagent}
-              onRespond={onRespondSubagent}
-              reveal={reveal?.subagentId === openSubagent.id ? reveal : undefined}
-            />
-          ) : null}
-        </SubagentsPanel>
-      )}
     </div>
   );
   const previewApi = composer.attachments;

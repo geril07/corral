@@ -1,8 +1,9 @@
+import { AgentKind } from "@corral/protocol/config";
 import type { Session, Task } from "@corral/protocol/rpc";
 import { recordOf } from "./json-record.ts";
 
 /** A device-local layout; the server owns the sessions, not their presentation. */
-export type TaskTabKind = "session" | "file" | "terminal";
+export type TaskTabKind = "session" | "file" | "terminal" | "subagent";
 export type TaskTabGroup = "main" | "companion";
 
 /** The narrowest a group gets; a strip with one tab still fits, and the split stays free. */
@@ -12,12 +13,18 @@ export const COMPANION_MAX_WIDTH = 900;
 
 export interface TaskTab {
   kind: TaskTabKind;
-  /** `session` only. */
+  /** `session` only, and the parent session of a `subagent` tab. */
   sessionId?: string;
   /** `file` only. */
   path?: string;
   /** `terminal` only: a terminal outside any session, such as the one `files.openEditor` starts. */
   terminalId?: string;
+  /** `subagent` only: the child conversation of `sessionId` this tab shows. */
+  subagentId?: string;
+  /** `subagent` only: the strip label, so a restored tab names itself before its child loads. */
+  title?: string;
+  /** `subagent` only: the provider mark on the tab. */
+  agentKind?: AgentKind;
   group: TaskTabGroup;
 }
 
@@ -38,6 +45,7 @@ export interface TaskTabLayout {
 export function tabId(tab: TaskTab): string {
   if (tab.kind === "session") return `session:${tab.sessionId ?? ""}`;
   if (tab.kind === "terminal") return `terminal:${tab.terminalId ?? ""}`;
+  if (tab.kind === "subagent") return `subagent:${tab.sessionId ?? ""}:${tab.subagentId ?? ""}`;
   return `file:${tab.path ?? ""}`;
 }
 
@@ -104,12 +112,18 @@ function uniqueTabs(tabs: readonly TaskTab[]): TaskTab[] {
     if (tab.kind === "file" && (tab.path === undefined || tab.path === "")) return false;
     if (tab.kind === "terminal" && (tab.terminalId === undefined || tab.terminalId === ""))
       return false;
+    if (
+      tab.kind === "subagent" &&
+      (tab.sessionId === undefined || tab.subagentId === undefined || tab.subagentId === "")
+    )
+      return false;
     seen.add(id);
     return true;
   });
 }
 
 function hasSession(sessions: ReadonlySet<string>, tab: TaskTab): boolean {
+  if (tab.kind === "subagent") return tab.sessionId !== undefined && sessions.has(tab.sessionId);
   return tab.kind !== "session" || (tab.sessionId !== undefined && sessions.has(tab.sessionId));
 }
 
@@ -235,6 +249,15 @@ export function addTab(layout: TaskTabLayout, tab: TaskTab): TaskTabLayout {
   };
 }
 
+/** A subagent tab names itself from the child once it loads; the stored copy is only a filler. */
+export function retitleTab(layout: TaskTabLayout, id: string, title: string): TaskTabLayout {
+  const index = layout.tabs.findIndex((tab) => tabId(tab) === id);
+  if (index < 0 || layout.tabs[index]!.title === title) return layout;
+  const tabs = [...layout.tabs];
+  tabs[index] = { ...tabs[index]!, title };
+  return { ...layout, tabs };
+}
+
 /** Next right, else left, else the group's first remaining tab, as both references do. */
 function nextActiveAfterRemoval(
   before: readonly TaskTab[],
@@ -333,28 +356,26 @@ export function toggleExpanded(layout: TaskTabLayout, group: TaskTabGroup): Task
   };
 }
 
-/** Session tabs carry 1–9 within their own group; file and terminal tabs carry no number. */
+/** Every tab of a group carries its position as 1–9; past nine it has no number to press. */
 export function tabNumber(layout: Pick<TaskTabLayout, "tabs">, id: string): number | undefined {
   const tab = layout.tabs.find((candidate) => tabId(candidate) === id);
-  if (tab === undefined || tab.kind !== "session") return undefined;
+  if (tab === undefined) return undefined;
   let number = 0;
   for (const candidate of tabsInGroup(layout, tab.group)) {
-    if (candidate.kind !== "session") continue;
     number += 1;
     if (tabId(candidate) === id) return number <= 9 ? number : undefined;
   }
   return undefined;
 }
 
-/** The n-th session tab of a group, as the prefix number keys name it. */
-export function sessionTabAt(
+/** The n-th tab of a group, as the prefix number keys name it. */
+export function tabAt(
   layout: Pick<TaskTabLayout, "tabs">,
   group: TaskTabGroup,
   number: number,
 ): TaskTab | undefined {
   let seen = 0;
   for (const tab of tabsInGroup(layout, group)) {
-    if (tab.kind !== "session") continue;
     seen += 1;
     if (seen === number) return tab;
   }
@@ -380,6 +401,9 @@ interface StoredTab {
   sessionId?: string;
   path?: string;
   terminalId?: string;
+  subagentId?: string;
+  title?: string;
+  agentKind?: AgentKind;
   group: TaskTabGroup;
   order: number;
 }
@@ -400,6 +424,9 @@ function storedTab(tab: TaskTab, order: number): StoredTab {
     ...(tab.sessionId === undefined ? {} : { sessionId: tab.sessionId }),
     ...(tab.path === undefined ? {} : { path: tab.path }),
     ...(tab.terminalId === undefined ? {} : { terminalId: tab.terminalId }),
+    ...(tab.subagentId === undefined ? {} : { subagentId: tab.subagentId }),
+    ...(tab.title === undefined ? {} : { title: tab.title }),
+    ...(tab.agentKind === undefined ? {} : { agentKind: tab.agentKind }),
     group: tab.group,
     order,
   };
@@ -431,7 +458,9 @@ function asGroup(value: unknown): TaskTabGroup | undefined {
 }
 
 function asKind(value: unknown): TaskTabKind | undefined {
-  return value === "session" || value === "file" || value === "terminal" ? value : undefined;
+  return value === "session" || value === "file" || value === "terminal" || value === "subagent"
+    ? value
+    : undefined;
 }
 
 interface ReadTab {
@@ -455,9 +484,20 @@ function readStoredTab(value: unknown): ReadTab | undefined {
   const sessionId = record["sessionId"];
   const path = record["path"];
   const terminalId = record["terminalId"];
+  const subagentId = record["subagentId"];
+  const title = record["title"];
+  const agentKind = AgentKind.safeParse(record["agentKind"]);
   if (kind === "session" && (typeof sessionId !== "string" || sessionId === "")) return undefined;
   if (kind === "file" && (typeof path !== "string" || path === "")) return undefined;
   if (kind === "terminal" && (typeof terminalId !== "string" || terminalId === ""))
+    return undefined;
+  if (
+    kind === "subagent" &&
+    (typeof sessionId !== "string" ||
+      sessionId === "" ||
+      typeof subagentId !== "string" ||
+      subagentId === "")
+  )
     return undefined;
   return {
     tab: {
@@ -466,6 +506,9 @@ function readStoredTab(value: unknown): ReadTab | undefined {
       ...(typeof sessionId === "string" ? { sessionId } : {}),
       ...(typeof path === "string" ? { path } : {}),
       ...(typeof terminalId === "string" ? { terminalId } : {}),
+      ...(typeof subagentId === "string" ? { subagentId } : {}),
+      ...(typeof title === "string" && title !== "" ? { title } : {}),
+      ...(agentKind.success ? { agentKind: agentKind.data } : {}),
     },
     order: Math.max(0, Math.round(order)),
   };

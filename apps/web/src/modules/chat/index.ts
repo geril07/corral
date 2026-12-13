@@ -17,4 +17,6 @@ export {
   type ChatTranscriptStore,
 } from "./chat-transcript.ts";
 export { useChatSession, useChatTurn, type ChatSessionHandle } from "./use-chat-session.ts";
+export { SubagentChatTab } from "./subagent-chat-tab.tsx";
+export { subagentTitle } from "./subagent-row.tsx";
 export { type ChatFiles } from "./local-links.tsx";

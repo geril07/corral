@@ -9,7 +9,7 @@ import {
   type ActionAvailability,
 } from "../keymap/index.ts";
 import {
-  sessionTabAt,
+  tabAt,
   stepTab,
   tabsInGroup,
   type TaskTab,
@@ -134,23 +134,20 @@ export function useTaskShortcuts({
     [bindings, hasTask, stableOnAction],
   );
 
-  const focusedSessionCount =
-    layout === undefined
-      ? 0
-      : tabsInGroup(layout, focusGroup).filter((tab) => tab.kind === "session").length;
+  const focusedTabCount = layout === undefined ? 0 : tabsInGroup(layout, focusGroup).length;
   // `focus-companion` moves to the other group; with no tabs there, its chord would be silent.
   const otherGroupTabs =
     layout === undefined
       ? 0
       : tabsInGroup(layout, focusGroup === "main" ? "companion" : "main").length;
   const goToSession = (number: number): ActionAvailability => {
-    if (layout !== undefined && sessionTabAt(layout, focusGroup, number) !== undefined)
+    if (layout !== undefined && tabAt(layout, focusGroup, number) !== undefined)
       return { enabled: true };
-    return focusedSessionCount === 0
-      ? availabilityOf(false, "This task has no sessions.")
+    return focusedTabCount === 0
+      ? availabilityOf(false, "This task has no tabs.")
       : availabilityOf(
           false,
-          `This task has only ${focusedSessionCount} session${focusedSessionCount === 1 ? "" : "s"}.`,
+          `This task has only ${focusedTabCount} tab${focusedTabCount === 1 ? "" : "s"}.`,
         );
   };
   const actionAvailability: Partial<Record<ActionId, ActionAvailability>> = {
