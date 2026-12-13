@@ -572,6 +572,26 @@ test("a successful cutover retires the refusal on the replacement timeline", asy
     .toEqual([]);
 });
 
+test("an immediate prompt never appears as an editable follow-up in the chat stream", async () => {
+  const { queue, makeDriver } = createHarness();
+  const driver = makeDriver();
+  queue.attach(driver, launchRequest(), driver.timeline, {
+    requiresPreparationSignal: false,
+    orderedTurnBoundaries: true,
+  });
+  const { sequence } = driver.timeline.snapshot();
+  await queue.sendPrompt("s1", driver, "send now");
+  const events = driver.timeline.eventsAfter(sequence);
+  expect(events).toBeDefined();
+  for (const { event } of events!) {
+    if (event.type !== "state") continue;
+    expect(event.state.queue).not.toContainEqual(
+      expect.objectContaining({ text: "send now", status: "queued" }),
+    );
+    expect(event.state.followUp).not.toContain("send now");
+  }
+});
+
 test("detaching with an in-flight attempt marks it uncertain until resumed idle recovery clears it", async () => {
   const { choices, queue, makeDriver } = createHarness();
   const receipt = deferred<Error | null>();

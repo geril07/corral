@@ -746,6 +746,7 @@ export class TurnQueue {
           ...(nativeLaunch ? { selection: null } : {}),
           ...withAttachments,
         });
+        this.#publish(control);
         this.#scheduleDrive(control);
         return;
       }
@@ -1323,6 +1324,8 @@ export class TurnQueue {
     return applied === null ? null : turnChoice(control.scope, applied, control.profileRevision);
   }
 
+  // Persist before dispatch, but let the caller publish the first actionable state. Publishing
+  // an immediate prompt as queued would briefly insert a follow-up above the composer.
   #createEntry(
     control: TurnControl,
     text: string,
@@ -1348,7 +1351,6 @@ export class TurnQueue {
     if (options.first === true) this.#choices.enqueueFirst(control.sessionId, entry);
     else this.#choices.enqueue(control.sessionId, entry);
     control.queue = options.first === true ? [entry, ...control.queue] : [...control.queue, entry];
-    this.#publish(control);
     return entry;
   }
 
@@ -1483,6 +1485,7 @@ export class TurnQueue {
       status: "undelivered",
       ...(attachmentIds === undefined ? {} : { attachmentIds }),
     });
+    this.#publish(control);
     this.#surfaceVariantFailure(control, entry.id, variant, reason);
   }
 
