@@ -1,5 +1,9 @@
 import { ConfirmedModel } from "./confirmed-model.tsx";
-import { recoveryQueueEntries, type ChatStoreSnapshot } from "@corral/client/chat-state";
+import {
+  recoveryQueueEntries,
+  visibleQueuedEntries,
+  type ChatStoreSnapshot,
+} from "@corral/client/chat-state";
 import { describeError } from "@corral/client/rpc-errors";
 import { type ChatAttachmentRef, type ChatSwitchTarget } from "@corral/protocol/chat";
 import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
@@ -21,7 +25,6 @@ import {
   type Ref,
 } from "react";
 import {
-  AgentIcon,
   Button,
   ComposerSurface,
   ComposerToolbar,
@@ -36,6 +39,7 @@ import {
   Input,
   ModelPickerButton,
   Spinner,
+  toast,
   useTruncatedText,
 } from "../../common/ui/index.ts";
 import { draftLeftAfterSend } from "./chat-draft.ts";
@@ -241,6 +245,16 @@ export function useComposerState(attachmentApi: ChatAttachmentApi | undefined) {
   const replacePendingAttachments = useCallback((next: PendingAttachment[]) => {
     setPendingAttachments(next);
   }, []);
+  const appendPendingAttachments = useCallback((refs: readonly ChatAttachmentRef[]) => {
+    if (refs.length === 0) return;
+    setPendingAttachments((current) => {
+      const existing = new Set(current.map((entry) => entry.ref.id));
+      const added = refs
+        .filter((ref) => !existing.has(ref.id))
+        .map((ref) => ({ ref, previewUrl: undefined }));
+      return added.length === 0 ? current : [...current, ...added];
+    });
+  }, []);
   /** Drops a set the user will not send: its previews are the only owner of those object URLs. */
   const releasePendingAttachments = useCallback((attachments: readonly PendingAttachment[]) => {
     for (const entry of attachments) {
@@ -262,6 +276,7 @@ export function useComposerState(attachmentApi: ChatAttachmentApi | undefined) {
     clearPendingAttachments,
     takePendingAttachments,
     replacePendingAttachments,
+    appendPendingAttachments,
     releasePendingAttachments,
   };
 }
@@ -297,11 +312,13 @@ export function ChatComposer({
   onRetryQueuedSwitch,
   onSwitchProvider,
   attachments: attachmentApi,
+  onRevealItem,
 }: ChatComposerProps & {
   state: ReturnType<typeof useComposerState>;
   snapshot: ChatStoreSnapshot;
   composerRef: Ref<HTMLTextAreaElement>;
   focusComposer: () => void;
+  onRevealItem?: ((itemId: string) => void) | undefined;
 }) {
   const {
     submission,
@@ -314,6 +331,7 @@ export function ChatComposer({
     addFiles,
     removePendingAttachment,
     clearPendingAttachments,
+    appendPendingAttachments,
   } = state;
   const sending = submission.pending;
   // The prop is this client's optimistic copy and outranks a durable target that an earlier stage
@@ -446,20 +464,53 @@ export function ChatComposer({
       : `${nextChoice.model.provider ?? ""}/${nextChoice.model.id}/${nextChoice.level ?? ""}/${variantChoiceKey(nextChoice.variant) ?? ""}`;
   const steerChoiceOpen = working && steerChoice === selectionSignature;
 
+  const sendBlocked = snapshot.state.sendBlocked ?? null;
+  const hasVisibleQueue = visibleQueuedEntries(snapshot.state).length > 0;
+  const showBlockedMarker = sendBlocked !== null && !hasVisibleQueue;
+  const blockedTargetId =
+    sendBlocked?.itemId ??
+    (sendBlocked?.queueId !== undefined ? `chat:queue:${sendBlocked.queueId}` : undefined);
+
   /**
-   * A cancelled row's text returns only to an empty composer; writing over a draft would lose the
-   * user's newer words, so an occupied one keeps them and the cancelled text is discarded.
+   * Restores an undelivered row's text and attachments into the composer, preserving any existing
+   * draft first so newer words are never silently overwritten.
    */
-  const cancelQueued = async (id: string) => {
+  const restoreUndelivered = async (id: string) => {
     if (onCancelQueued === undefined) return;
     setFailure(undefined);
     try {
-      const { text } = await onCancelQueued(id);
-      if (text === null) return;
-      setDraft((current) => (current === "" ? text : current));
+      const result = await onCancelQueued(id);
+      if (result.text !== null && result.text !== "") {
+        const restoredText = result.text;
+        setDraft((current) =>
+          current.trim() === "" ? restoredText : `${current}\n\n${restoredText}`,
+        );
+      }
+      if (result.attachments !== undefined && result.attachments.length > 0) {
+        appendPendingAttachments(result.attachments);
+      }
       focusComposer();
     } catch (error) {
-      setFailure(describeError(error));
+      toast.add({
+        type: "error",
+        title: "Could not restore message",
+        description: describeError(error),
+      });
+    }
+  };
+
+  /** Dismisses an undelivered row without touching the composer's current draft. */
+  const dismissUndelivered = async (id: string) => {
+    if (onCancelQueued === undefined) return;
+    setFailure(undefined);
+    try {
+      await onCancelQueued(id);
+    } catch (error) {
+      toast.add({
+        type: "error",
+        title: "Could not dismiss message",
+        description: describeError(error),
+      });
     }
   };
 
@@ -470,11 +521,16 @@ export function ChatComposer({
     try {
       await onRetryQueuedSwitch(id);
     } catch (error) {
-      setFailure(describeError(error));
+      toast.add({
+        type: "error",
+        title: "Could not retry provider switch",
+        description: describeError(error),
+      });
     }
   };
 
   const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
+    if (sendBlocked !== null) return;
     const text = draft.trim();
     const attachmentIds = pendingAttachments.map((attachment) => attachment.ref.id);
     if ((text === "" && attachmentIds.length === 0) || sending || uploading > 0) return;
@@ -491,21 +547,29 @@ export function ChatComposer({
     const submitted = draft;
     setFailure(undefined);
     await submission.run(async () => {
-      if (effectiveStaged !== null && onSwitchProvider !== undefined) {
-        await onSwitchProvider(
-          effectiveStaged.target,
-          text,
-          working ? "follow-up" : "prompt",
-          attachmentIds,
-        );
-        onCancelStagedSwitch?.();
-      } else {
-        await onSend(text, mode, submitted, attachmentIds);
+      try {
+        if (effectiveStaged !== null && onSwitchProvider !== undefined) {
+          await onSwitchProvider(
+            effectiveStaged.target,
+            text,
+            working ? "follow-up" : "prompt",
+            attachmentIds,
+          );
+          onCancelStagedSwitch?.();
+        } else {
+          await onSend(text, mode, submitted, attachmentIds);
+        }
+        clearPendingAttachments();
+        // Acceptance removes only the submitted draft: text inserted before, between or after it
+        // stays. Any other in-place edit keeps the whole draft instead of losing what was written.
+        setDraft((current) => draftLeftAfterSend(current, submitted) ?? current);
+      } catch (error) {
+        toast.add({
+          type: "error",
+          title: "Could not send message",
+          description: describeError(error),
+        });
       }
-      clearPendingAttachments();
-      // Acceptance removes only the submitted draft: text inserted before, between or after it
-      // stays. Any other in-place edit keeps the whole draft instead of losing what was written.
-      setDraft((current) => draftLeftAfterSend(current, submitted) ?? current);
     });
   };
   const abort = async () => {
@@ -561,76 +625,34 @@ export function ChatComposer({
       <ChatNotices snapshot={snapshot} failure={failure} deliveryNotice={stopped?.notice} />
       <ChatQueueHints
         snapshot={snapshot}
-        onCancelQueued={onCancelQueued && cancelQueued}
+        onRestoreUndelivered={onCancelQueued && restoreUndelivered}
+        onDismissUndelivered={onCancelQueued && dismissUndelivered}
         onRetryQueuedSwitch={onRetryQueuedSwitch && retryQueuedSwitch}
         keepKeyboardInComposer={keepKeyboardInComposer}
       />
-      {effectiveStaged !== null && (
-        <div
-          role="status"
-          aria-label="Staged provider switch"
-          className="flex items-center gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground"
-        >
-          <AgentIcon kind={effectiveStaged.target.kind} size="chrome" />
-          <span className="min-w-0 truncate">
-            Next turn:{" "}
-            <span
-              className="font-medium text-foreground"
-              title={[effectiveStaged.target.model?.provider, effectiveStaged.target.model?.id]
-                .filter(Boolean)
-                .join("/")}
-            >
-              {effectiveStaged.label}
-            </span>
-          </span>
-          {onCancelStagedSwitch !== undefined && (
-            <span className="ml-auto">
-              <IconButton
-                label="Cancel provider switch"
-                icon="close"
-                size="icon-micro"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={(event) => {
-                  keepKeyboardInComposer(event);
-                  onCancelStagedSwitch();
-                }}
-              />
-            </span>
-          )}
-        </div>
-      )}
       {steerChoiceOpen && (
         <div
           role="group"
           aria-label="Steer choice"
-          className="flex flex-wrap items-center gap-2 rounded-md border border-border px-2 py-1.5 text-xs"
+          className="self-end flex max-w-sm flex-col gap-1.5 rounded-md border border-border bg-layer-02 p-2.5 text-xs shadow-floating"
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            setSteerChoice(null);
+            focusComposer();
+          }}
         >
-          <span className="min-w-0 text-muted-foreground">
-            {applied === null ? (
-              "Running model unknown."
-            ) : (
-              <>
-                The next turn is set to {nextTurnDescription}; the running turn is on{" "}
-                {runningTurnDescription}.
-              </>
-            )}
-          </span>
-          {applied !== null && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => void send("steer", { bypassSteerCheck: true })}
-            >
-              Steer on {runningTurnDescription}
-            </Button>
-          )}
-          {queueActionAvailable && (
-            <Button type="button" size="sm" variant="ghost" onClick={() => void send("follow-up")}>
-              Queue on {nextTurnDescription}
-            </Button>
-          )}
-          <span className="ml-auto">
+          <div className="flex items-start gap-2">
+            <span className="min-w-0 flex-1 text-muted-foreground">
+              {applied === null ? (
+                "Running model unknown."
+              ) : (
+                <>
+                  The next turn is set to {nextTurnDescription}; the running turn is on{" "}
+                  {runningTurnDescription}.
+                </>
+              )}
+            </span>
             <IconButton
               label="Dismiss; keep the text"
               icon="close"
@@ -641,7 +663,29 @@ export function ChatComposer({
                 setSteerChoice(null);
               }}
             />
-          </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {applied !== null && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void send("steer", { bypassSteerCheck: true })}
+              >
+                Steer on {runningTurnDescription}
+              </Button>
+            )}
+            {queueActionAvailable && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => void send("follow-up")}
+              >
+                Queue on {nextTurnDescription}
+              </Button>
+            )}
+          </div>
         </div>
       )}
       <form
@@ -688,6 +732,14 @@ export function ChatComposer({
             }}
             onFiles={attachmentApi === undefined ? undefined : addFiles}
             onEnter={() => submit()}
+            onEscape={
+              steerChoiceOpen
+                ? () => {
+                    setSteerChoice(null);
+                    focusComposer();
+                  }
+                : undefined
+            }
           />
           <ComposerToolbar busy={aborting || uploading > 0}>
             {attachmentApi !== undefined && (
@@ -727,6 +779,22 @@ export function ChatComposer({
                   kind={agent}
                   label={chosenName ?? "Choose model"}
                   aria-label={`Model ${chosenName ?? "none"}`}
+                  staged={
+                    effectiveStaged === null
+                      ? null
+                      : {
+                          kind: effectiveStaged.target.kind,
+                          label: effectiveStaged.label,
+                          tooltip: `Next turn: ${effectiveStaged.label}`,
+                          onCancel:
+                            onCancelStagedSwitch === undefined
+                              ? undefined
+                              : () => {
+                                  onCancelStagedSwitch();
+                                  focusComposer();
+                                },
+                        }
+                  }
                   disabled={!canChooseAgent && snapshot.state.models.length === 0}
                   onClick={onChangeModel}
                 />
@@ -779,6 +847,17 @@ export function ChatComposer({
               {snapshot.state.context !== null && (
                 <ChatContextMeter usage={snapshot.state.context} />
               )}
+              {showBlockedMarker && (
+                <IconButton
+                  label={sendBlocked.message}
+                  tooltip={sendBlocked.message}
+                  icon="status-blocked"
+                  size="icon-sm"
+                  onClick={() => {
+                    if (blockedTargetId !== undefined) onRevealItem?.(blockedTargetId);
+                  }}
+                />
+              )}
               {/* One control with two states, as OpenCode's composer submit: a stop square
                         while a turn runs and nothing is typed, the send arrow once there is text. */}
               {stopping && !stopped ? (
@@ -800,14 +879,23 @@ export function ChatComposer({
                   </span>
                 </Hint>
               ) : (
-                <Hint content={submitTooltip}>
+                <Hint
+                  content={
+                    sendBlocked !== null && !editingQueued ? sendBlocked.message : submitTooltip
+                  }
+                >
                   <span className="inline-flex">
                     <Button
                       type="submit"
                       size="icon-sm"
                       aria-label={submitLabel}
                       aria-busy={sending || undefined}
-                      disabled={!hasContent || sending || uploading > 0}
+                      disabled={
+                        !hasContent ||
+                        sending ||
+                        uploading > 0 ||
+                        (sendBlocked !== null && !editingQueued)
+                      }
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={keepKeyboardInComposer}
                     >

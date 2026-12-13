@@ -66,7 +66,9 @@ export interface ChatTimelineProps {
   subagents?: readonly ChatSubagentDescriptor[] | undefined;
   onOpenSubagent?: ((id: string) => void) | undefined;
   /** A search hit to scroll to and highlight briefly; `nonce` restarts the highlight on recency. */
-  reveal?: { readonly itemId: string; readonly nonce: number } | undefined;
+  reveal?:
+    | { readonly itemId: string; readonly nonce: number; readonly focus?: boolean | undefined }
+    | undefined;
   /** Branches the conversation at this user message; the workspace resolves its seq and epoch. */
   onForkMessage?: ((item: ChatUserMessage) => void) | undefined;
   /** Opens the rewind confirmation for this user message. */
@@ -569,10 +571,29 @@ export function ChatTimeline({
     followRef.current = false;
     setFollow(false);
     setLeftAt(null);
+    const rowKey = current[index]!.key;
     void target.scrollToIndex({ index, animated: false, viewPosition: 0.25 });
-    setHighlightedKey(current[index]!.key);
+    setHighlightedKey(rowKey);
+    let frame = 0;
+    let attempts = 0;
+    const focusRevealed = () => {
+      const byItem = document.querySelector<HTMLElement>(
+        `[data-item-id="${CSS.escape(reveal.itemId)}"]`,
+      );
+      const element =
+        byItem ?? document.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(rowKey)}"]`);
+      if (element !== null) {
+        element.focus();
+        return;
+      }
+      if (attempts++ < 10) frame = requestAnimationFrame(focusRevealed);
+    };
+    if (reveal.focus) frame = requestAnimationFrame(focusRevealed);
     const timer = setTimeout(() => setHighlightedKey(undefined), REVEAL_HIGHLIGHT_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
   }, [reveal]);
 
   const renderItem = useCallback(
@@ -583,7 +604,12 @@ export function ChatTimeline({
         <div
           data-row-key={item.key}
           data-highlight={item.key === highlightedKey ? "true" : undefined}
-          className={item.key === highlightedKey ? "chat-row-highlight" : undefined}
+          tabIndex={-1}
+          className={
+            item.key === highlightedKey
+              ? "chat-row-highlight focus-visible:outline focus-visible:outline-ring"
+              : "focus-visible:outline focus-visible:outline-ring"
+          }
         >
           {item.kind === "local" ? (
             item.content

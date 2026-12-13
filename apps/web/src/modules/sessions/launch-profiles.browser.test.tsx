@@ -251,12 +251,10 @@ test("the live picker follows model-specific thinking and refuses another agent"
   await expect.element(models.getByRole("option", { name: /Stub One/ })).toBeVisible();
   await models.getByRole("option", { name: /Stub One/ }).click();
   await expect.element(models).not.toBeInTheDocument();
-  await expect
-    .element(page.getByRole("status", { name: "Staged provider switch" }))
-    .toHaveTextContent("Next turn: pi work");
+  await expect.element(page.getByRole("button", { name: "Next turn: pi work" })).toBeVisible();
   await page.getByRole("button", { name: "Cancel provider switch" }).click();
   await expect
-    .element(page.getByRole("status", { name: "Staged provider switch" }))
+    .element(page.getByRole("button", { name: "Next turn: pi work" }))
     .not.toBeInTheDocument();
   // The task's one chat stays one session: staging a switch never spawns a second session.
   await vi.waitFor(() => expect(client.sessions.getSnapshot().sessions).toHaveLength(1));
@@ -294,9 +292,7 @@ test("a configured local ACP agent stages a provider switch by its label", async
   await expect.element(nativeChoice).toBeVisible();
   await nativeChoice.click();
   await expect.element(models).not.toBeInTheDocument();
-  await expect
-    .element(page.getByRole("status", { name: "Staged provider switch" }))
-    .toHaveTextContent("Next turn: My ACP Agent");
+  await expect.element(page.getByRole("button", { name: "Next turn: My ACP Agent" })).toBeVisible();
 
   await writeConfig(null);
   await vi.waitFor(() =>
@@ -325,7 +321,7 @@ test("browsing the rail stages nothing; a model row commits the switch", async (
   await expect.element(page.getByRole("button", { name: "Model Stub One" })).toBeVisible();
   const message = page.getByRole("textbox", { name: "Message" });
   await message.fill("Keep the unsent draft");
-  const staged = page.getByRole("status", { name: "Staged provider switch" });
+  const staged = page.getByRole("button", { name: "Next turn: pi work" });
 
   await page.getByRole("button", { name: "Model Stub One" }).click();
   const models = page.getByRole("dialog", { name: "Chat model" });
@@ -344,7 +340,7 @@ test("browsing the rail stages nothing; a model row commits the switch", async (
   await expect.element(reopened.getByRole("option", { name: /Stub One/ })).toBeVisible();
   await reopened.getByRole("option", { name: /Stub One/ }).click();
   await expect.element(reopened).not.toBeInTheDocument();
-  await expect.element(staged).toHaveTextContent("Next turn: pi work");
+  await expect.element(staged).toBeVisible();
   await expect.element(message).toHaveValue("Keep the unsent draft");
 
   await page.getByRole("button", { name: "Cancel provider switch" }).click();

@@ -164,9 +164,11 @@ test("staged provider switch banner submits via onSwitchProvider and renders a c
 
   await render(<Harness />);
 
-  const banner = page.getByRole("status", { name: "Staged provider switch" });
-  await expect.element(banner).toBeVisible();
-  await expect.element(banner).toHaveTextContent("Next turn: OpenCode");
+  await expect
+    .element(page.getByRole("status", { name: "Staged provider switch" }))
+    .not.toBeInTheDocument();
+  const stagedButton = page.getByRole("button", { name: "Next turn: OpenCode" });
+  await expect.element(stagedButton).toBeVisible();
 
   const composer = page.getByRole("textbox", { name: "Message" });
   await composer.fill("Continue in OpenCode");
@@ -178,7 +180,7 @@ test("staged provider switch banner submits via onSwitchProvider and renders a c
     text: "Continue in OpenCode",
     mode: "prompt",
   });
-  await expect.element(banner).not.toBeInTheDocument();
+  await expect.element(stagedButton).not.toBeInTheDocument();
 
   // The collapsible provider-switch divider renders in place and strips the raw handoff wrapper from the user bubble.
   const dividerBtn = page.getByRole("button", {
@@ -298,29 +300,29 @@ test("rapid picks keep the newer optimistic target until it settles, then the se
     />
   );
 
-  const banner = page.getByRole("status", { name: "Staged provider switch" });
+  const stagedButton = (label: string) => page.getByRole("button", { name: `Next turn: ${label}` });
   const screen = await render(view(older));
-  await expect.element(banner).toHaveTextContent("Next turn: older-model");
+  await expect.element(stagedButton("older-model")).toBeVisible();
 
   // A rapid second pick replaces the first before either stage call settles.
   await screen.rerender(view(newer));
-  await expect.element(banner).toHaveTextContent("Next turn: newer-model");
+  await expect.element(stagedButton("newer-model")).toBeVisible();
 
   // An older response publishing its durable target must not mask the newer un-settled pick.
   pushState({ ...IDLE_CHAT, stagedSwitch: older.target });
-  await expect.element(banner).toHaveTextContent("Next turn: newer-model");
+  await expect.element(stagedButton("newer-model")).toBeVisible();
 
   // Once the newer stage call settles, the local copy is dropped and a different value another
   // client set in the meantime becomes visible.
   pushState({ ...IDLE_CHAT, stagedSwitch: other.target });
   await screen.rerender(view(null));
-  await expect.element(banner).toHaveTextContent("Next turn: other-client-model");
+  await expect.element(stagedButton("other-client-model")).toBeVisible();
 
   // With no local copy, another client's clear and replacement both converge.
   pushState({ ...IDLE_CHAT, stagedSwitch: null });
-  await expect.element(banner).not.toBeInTheDocument();
+  await expect.element(stagedButton("other-client-model")).not.toBeInTheDocument();
   pushState({ ...IDLE_CHAT, stagedSwitch: newer.target });
-  await expect.element(banner).toHaveTextContent("Next turn: newer-model");
+  await expect.element(stagedButton("newer-model")).toBeVisible();
 
   // An explicit local cancel is still delivered without affecting the server value by itself.
   (page.getByRole("button", { name: "Cancel provider switch" }).element() as HTMLElement).click();
@@ -371,11 +373,13 @@ test("failed provider-switch divider displays inline error and Retry recovers cl
   );
 
   await expect.element(page.getByText("Claude process exited early")).toBeVisible();
-  const retryButton = page.getByRole("button", { name: "Retry" });
+  const retryButton = page.getByRole("button", { name: "Retry switch", exact: true });
   await expect.element(retryButton).toBeVisible();
   await retryButton.click();
 
   await vi.waitFor(() => expect(retried).toBe(1));
   await expect.element(page.getByText("Recovered reply")).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: "Retry switch", exact: true }))
+    .not.toBeInTheDocument();
 });

@@ -1031,3 +1031,40 @@ test("a failed create keeps every field and makes the draft discardable again", 
   await expect.element(undoButton()).toBeVisible();
   await screen.unmount();
 });
+
+test("016: ambiguous create failure probes the task list and opens the created task instead of duplicating", async () => {
+  const { client, projects, screen } = await appWithProjects(["drafts-ambiguous-create"]);
+  const project = projects[0]!;
+  const prompt = "Created despite lost response";
+
+  const connection = client.connection;
+  const tasks = connection.api.tasks;
+  const wrappedTasks = new Proxy(tasks, {
+    get(target, property, receiver) {
+      if (property !== "create") return Reflect.get(target, property, receiver);
+      return async (input: CreateTaskInput) => {
+        await target.create(input);
+        throw new Error("Connection lost before response");
+      };
+    },
+  });
+  Object.assign(connection, {
+    api: new Proxy(connection.api, {
+      get(target, property, receiver) {
+        return property === "tasks" ? wrappedTasks : Reflect.get(target, property, receiver);
+      },
+    }),
+  });
+
+  await startNewTaskIn(project);
+  await promptField().fill(prompt);
+  await createButton().click();
+
+  // The probe finds the newly created task, clears the draft, and opens it without an error alert.
+  await expect.element(composer()).not.toBeInTheDocument();
+  await expect.element(draftRow(project.name)).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: new RegExp(prompt) }))
+    .toHaveAttribute("aria-current", "true");
+  await screen.unmount();
+});

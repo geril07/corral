@@ -8,12 +8,14 @@ export function ChatPrompt({
   onChange,
   onFiles,
   onEnter,
+  onEscape,
 }: {
   composerRef: Ref<HTMLTextAreaElement>;
   draft: string;
   onChange: (text: string) => void;
   onFiles?: ((files: FileList) => void) | undefined;
   onEnter: (chord: boolean) => void;
+  onEscape?: (() => void) | undefined;
 }) {
   const guard = useEnterGuard();
   return (
@@ -37,6 +39,11 @@ export function ChatPrompt({
       onCompositionStart={guard.start}
       onCompositionEnd={guard.end}
       onKeyDown={(event) => {
+        if (event.key === "Escape" && onEscape !== undefined) {
+          event.preventDefault();
+          onEscape();
+          return;
+        }
         if (event.key !== "Enter") {
           guard.noteKey(event.key);
           return;

@@ -174,7 +174,14 @@ export function ChatView({
    * A search jump first loads the page that holds the hit, then hands the timeline an item to
    * reveal; doing the two in order keeps the scroll target in `rows` when it runs.
    */
-  const [timelineReveal, setTimelineReveal] = useState<{ itemId: string; nonce: number }>();
+  const [timelineReveal, setTimelineReveal] = useState<{
+    itemId: string;
+    nonce: number;
+    focus?: boolean | undefined;
+  }>();
+  const revealItem = useCallback((itemId: string) => {
+    setTimelineReveal({ itemId, nonce: Date.now(), focus: true });
+  }, []);
   useEffect(() => {
     if (reveal === undefined || reveal.subagentId !== null) return undefined;
     let cancelled = false;
@@ -239,6 +246,7 @@ export function ChatView({
         focusComposer={pane.focusComposer}
         editingQueued={queuedEdit.editingId !== null}
         onSaveQueuedEdit={() => void queuedEdit.saveEdit()}
+        onRevealItem={revealItem}
       />
     </ChatPane>
   );

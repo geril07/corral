@@ -1,6 +1,6 @@
 import { describeError } from "@corral/client/rpc-errors";
 import { taskSettingsFor } from "@corral/protocol/config";
-import type { CreateTaskInput, Project } from "@corral/protocol/rpc";
+import type { CreateTaskInput, Project, Task } from "@corral/protocol/rpc";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { toast, type VisualDraftRow } from "../../common/ui/index.ts";
 import { useCorralClient } from "../connection/index.ts";
@@ -293,40 +293,82 @@ export function useShellDrafts(
     (input: CreateTaskInput) => {
       const submitted = activeDraft;
       if (submitted === undefined) return;
+      const existingIds = new Set(client.tasks.getSnapshot().tasks.map((task) => task.id));
+      const finishCreatedTask = (task: Task) => {
+        const undo = discardUndo.current;
+        if (undo !== undefined) {
+          const remaining = remainingDiscardedDraft(undo.draft, input);
+          if (remaining === undefined) clearDiscardUndo();
+          else undo.draft = remaining;
+        }
+        // The same draft id is the same incarnation. A draft discarded and reopened for the
+        // project gets a fresh id, so this late completion cannot clear the newer one.
+        const current = draftsRef.current.find((entry) => entry.id === submitted.id);
+        if (current === undefined) return;
+        // Spend only what this payload carried. Edits made while it ran are not equal to the
+        // sent fields and stay.
+        const remaining = remainingDiscardedDraft(current, input);
+        if (remaining === undefined && discardUndo.current?.draft.id === current.id)
+          clearDiscardUndo();
+        changeDrafts((all) =>
+          remaining === undefined
+            ? all.filter((entry) => entry.id !== current.id)
+            : remaining === current
+              ? all
+              : all.map((entry) => (entry.id === current.id ? remaining : entry)),
+        );
+        // A newer selection or a draft moved to another project keeps the view it chose.
+        if (activeDraftIdRef.current !== submitted.id) return;
+        if (current.composer.projectId !== input.projectId) return;
+        selectTask(task.id);
+      };
+      const submittedPrompt = (input.prompt ?? "").trim();
+      const matchesSubmitted = (tasks: readonly Task[]) =>
+        tasks.find(
+          (task) =>
+            !existingIds.has(task.id) &&
+            task.projectId === input.projectId &&
+            (task.prompt ?? "").trim() === submittedPrompt,
+        );
+      const probeCreatedTask = async (): Promise<Task | undefined> => {
+        const fromStore = matchesSubmitted(client.tasks.getSnapshot().tasks);
+        if (fromStore !== undefined) return fromStore;
+        try {
+          const stream = await client.connection.api.tasks.watch();
+          const iterator = stream[Symbol.asyncIterator]();
+          try {
+            const first = await iterator.next();
+            if (!first.done) {
+              return matchesSubmitted(first.value);
+            }
+          } finally {
+            await iterator.return?.().catch(() => {});
+          }
+        } catch {
+          // The probe itself failed; fall through to the ambiguous-outcome notice.
+        }
+        return matchesSubmitted(client.tasks.getSnapshot().tasks);
+      };
+
       setCreating(submitted.key, true);
       setCreateErrors((errors) => withoutError(errors, submitted.key));
       void client.connection.api.tasks
         .create(input)
-        .then((task) => {
-          const undo = discardUndo.current;
-          if (undo !== undefined) {
-            const remaining = remainingDiscardedDraft(undo.draft, input);
-            if (remaining === undefined) clearDiscardUndo();
-            else undo.draft = remaining;
+        .then(finishCreatedTask)
+        .catch(async (error: unknown) => {
+          const typedRefusal =
+            typeof error === "object" && error !== null && Reflect.get(error, "defined") === true;
+          if (!typedRefusal) {
+            const created = await probeCreatedTask();
+            if (created !== undefined) {
+              finishCreatedTask(created);
+              toast.add({ title: "Task created" });
+              return;
+            }
           }
-          // The same draft id is the same incarnation. A draft discarded and reopened for the
-          // project gets a fresh id, so this late completion cannot clear the newer one.
-          const current = draftsRef.current.find((entry) => entry.id === submitted.id);
-          if (current === undefined) return;
-          // Spend only what this payload carried. Edits made while it ran are not equal to the
-          // sent fields and stay.
-          const remaining = remainingDiscardedDraft(current, input);
-          if (remaining === undefined && discardUndo.current?.draft.id === current.id)
-            clearDiscardUndo();
-          changeDrafts((all) =>
-            remaining === undefined
-              ? all.filter((entry) => entry.id !== current.id)
-              : remaining === current
-                ? all
-                : all.map((entry) => (entry.id === current.id ? remaining : entry)),
-          );
-          // A newer selection or a draft moved to another project keeps the view it chose.
-          if (activeDraftIdRef.current !== submitted.id) return;
-          if (current.composer.projectId !== input.projectId) return;
-          selectTask(task.id);
-        })
-        .catch((error: unknown) => {
-          const message = describeLaunchError(error) ?? describeError(error);
+          const message = typedRefusal
+            ? (describeLaunchError(error) ?? describeError(error))
+            : "Could not confirm whether the task was created. Check the task list before trying again.";
           const current = draftsRef.current.find((entry) => entry.id === submitted.id);
           // A refusal for a draft that is gone or replaced still reaches the shell.
           if (current?.key === submitted.key) {

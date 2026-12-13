@@ -851,7 +851,12 @@ export function NoticeItem({ item }: { item: ChatNotice }) {
 
 export function ErrorItem({ item }: { item: ChatError }) {
   return (
-    <p className="m-0 ps-0.5 py-1 text-sm text-destructive" role="alert">
+    <p
+      data-item-id={item.id}
+      tabIndex={-1}
+      className="m-0 ps-0.5 py-1 text-sm text-destructive focus-visible:outline focus-visible:outline-ring"
+      role="alert"
+    >
       {item.text}
     </p>
   );
@@ -888,7 +893,11 @@ export function ProviderSwitchItem({
   const label = `${fromLabel} → ${toLabel} · ${handoffSummary}`;
 
   return (
-    <div className="my-1 flex flex-col gap-1 border-y border-border/60 py-1">
+    <div
+      data-item-id={item.id}
+      tabIndex={-1}
+      className="my-1 flex flex-col gap-1 border-y border-border/60 py-1 focus-visible:outline focus-visible:outline-ring"
+    >
       <div className="flex items-center gap-2">
         <ActivityRow
           icon="diagnostics"
@@ -908,7 +917,7 @@ export function ProviderSwitchItem({
               void onRetrySwitch().finally(() => setRetrying(false));
             }}
           >
-            {retrying ? "Retrying…" : "Retry"}
+            {retrying ? "Retrying…" : "Retry switch"}
           </Button>
         )}
       </div>

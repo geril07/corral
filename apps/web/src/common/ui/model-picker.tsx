@@ -18,6 +18,7 @@ import { AgentIcon } from "./agent-icon.tsx";
 import { Button, railButtonClass } from "./button.tsx";
 import { Hint } from "./hint.tsx";
 import { Icon } from "./icon.tsx";
+import { IconButton } from "./icon-button.tsx";
 import { focusable } from "./focus-return.ts";
 import { TaskDialog } from "./task-dialog.tsx";
 import { Dialog, DialogContent, DialogTitle } from "./dialog.tsx";
@@ -87,14 +88,61 @@ function Name({ name, className }: { name: string; className?: string | undefine
 export function ModelPickerButton({
   kind,
   label,
+  staged,
   ...props
-}: Omit<React.ComponentProps<typeof Button>, "children"> & { kind: AgentKind; label: string }) {
+}: Omit<React.ComponentProps<typeof Button>, "children"> & {
+  kind: AgentKind;
+  label: string;
+  /** Next-turn provider/model switch staged on this picker, with an inline cancel action. */
+  staged?:
+    | {
+        kind: AgentKind;
+        label: string;
+        tooltip?: string | undefined;
+        onCancel?: (() => void) | undefined;
+      }
+    | null
+    | undefined;
+}) {
+  if (staged == null) {
+    return (
+      <Button variant="ghost" size="sm" layout="model" {...props}>
+        <AgentIcon kind={kind} size="chrome" />
+        <Name name={label} />
+        <Icon name="collapse" size="chrome" />
+      </Button>
+    );
+  }
+  const stagedHint = staged.tooltip ?? `Next turn: ${staged.label}`;
   return (
-    <Button variant="ghost" size="sm" layout="model" {...props}>
-      <AgentIcon kind={kind} size="chrome" />
-      <Name name={label} />
-      <Icon name="collapse" size="chrome" />
-    </Button>
+    <span className="inline-flex min-w-0 items-center gap-0.5 rounded-md bg-layer-02/70 pr-0.5">
+      <Hint content={stagedHint}>
+        <Button
+          variant="ghost"
+          size="sm"
+          layout="model"
+          {...props}
+          aria-label={`Next turn: ${staged.label}`}
+        >
+          <AgentIcon kind={staged.kind} size="chrome" />
+          <span className="shrink-0 text-xs font-medium text-muted-foreground">Next turn</span>
+          <Name name={staged.label} />
+          <Icon name="collapse" size="chrome" />
+        </Button>
+      </Hint>
+      {staged.onCancel !== undefined && (
+        <IconButton
+          label="Cancel provider switch"
+          icon="close"
+          size="icon-micro"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.stopPropagation();
+            staged.onCancel?.();
+          }}
+        />
+      )}
+    </span>
   );
 }
 

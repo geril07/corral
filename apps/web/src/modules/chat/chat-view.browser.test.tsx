@@ -757,7 +757,7 @@ test("a refused send keeps the whole draft and shows its sentence", async () => 
   await userEvent.keyboard(" and run lint");
 
   pending.resolve();
-  await expect.element(page.getByRole("alert")).toHaveTextContent("The agent refused the send.");
+  await expect.element(page.getByText("The agent refused the send.")).toBeVisible();
   await expect.element(composer).toHaveValue("Fix the test and run lint");
   await expect.element(send).toBeEnabled();
 });
@@ -817,12 +817,7 @@ test("a variant-refused ordinary send keeps the edited draft and shows its own u
   );
   pending.resolve();
   await expect.element(page.getByText("Not sent: Keep these words")).toBeVisible();
-  await expect
-    .element(page.getByRole("region", { name: "Not sent" }).getByRole("status"))
-    .toHaveTextContent("Variant high unconfirmed. Message not sent.");
-  await expect
-    .element(page.getByRole("button", { name: "Cancel this queued message" }))
-    .toBeDisabled();
+  await expect.element(page.getByText("Variant high unconfirmed. Message not sent.")).toBeVisible();
   await expect.element(composer).toHaveValue("Keep these words and this edit");
   expect(chat.sent).toHaveLength(1);
 });
@@ -1145,13 +1140,12 @@ test("only delivery recoveries get a caption; a pending row is the queue's own b
   await expect.element(queue.getByRole("button", { name: "Send now" })).toBeVisible();
   await expect.element(queue.getByRole("button", { name: "Edit queued message" })).toBeVisible();
 
-  // The recoveries keep their captions until Stage 2C redesigns them.
+  // Only definitely unsent (`undelivered`) rows get a recovery row above the composer;
+  // uncertain outcomes stay on their transcript item.
   await expect.element(page.getByText("Not sent: lost words")).toBeVisible();
-  await expect.element(page.getByText("Delivery unknown: maybe words")).toBeVisible();
-  const cancels = page.getByRole("button", { name: "Cancel this queued message" });
-  await expect.element(cancels).toHaveLength(2);
-  await expect.element(cancels.first()).toBeEnabled();
-  await expect.element(cancels.nth(1)).toHaveAttribute("aria-disabled", "true");
+  await expect.element(page.getByText("Delivery unknown: maybe words")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Edit in composer" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Dismiss unsent message" })).toBeVisible();
 });
 
 test.each(["unconfirmed", "unavailable"] as const)(
@@ -1204,12 +1198,7 @@ test.each(["unconfirmed", "unavailable"] as const)(
     );
     await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
     await expect.element(page.getByText("Not sent: my message")).toBeVisible();
-    await expect.element(page.getByText("Delivery unknown: other message")).toBeVisible();
-    expect(
-      [...document.querySelectorAll('[role="status"]')].filter(
-        (node) => node.textContent === `Variant high ${reason}. Message not sent.`,
-      ),
-    ).toHaveLength(1);
+    await expect.element(page.getByText("Delivery unknown: other message")).not.toBeInTheDocument();
   },
 );
 
@@ -1534,9 +1523,7 @@ test.each(["single", "multiple"] as const)(
         { onCancelQueued: async () => ({ text: null, status: "canceled" }) },
       );
       await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-      const region = page.getByRole("region", {
-        name: shape === "single" ? "Not sent" : "Not sent, Delivery unknown, Turn outcome unknown",
-      });
+      const region = page.getByRole("region", { name: "Not sent" });
       const scroller = region.element();
       const composer = page.getByRole("textbox", { name: "Message" }).element();
       const bounds = composer.getBoundingClientRect();
@@ -1546,9 +1533,7 @@ test.each(["single", "multiple"] as const)(
       expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
       expect(scroller.textContent).toContain(longText);
       composer.focus();
-      await userEvent.keyboard(
-        shape === "single" ? "{Shift>}{Tab}{Tab}{/Shift}" : "{Shift>}{Tab}{Tab}{Tab}{Tab}{/Shift}",
-      );
+      await userEvent.keyboard("{Shift>}{Tab}{Tab}{Tab}{/Shift}");
       await expect.element(region).toHaveFocus();
       await userEvent.keyboard("{End}");
       await expect.poll(() => scroller.scrollTop).toBeGreaterThan(0);
