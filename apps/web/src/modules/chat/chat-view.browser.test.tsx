@@ -2437,7 +2437,6 @@ test("message controls fit alongside long text and remain reachable in a split p
   const prompt = (text: string) => (
     <UserMessageItem
       item={{ kind: "user-message", id: text, text, acceptedAt }}
-      onFork={() => {}}
       onRewind={() => {}}
     />
   );
@@ -3497,8 +3496,23 @@ test("a scroll-to-end control counts what arrived while the view was away and re
   await expect
     .element(page.getByRole("button", { name: "Scroll to end, 1 new row" }))
     .toBeVisible();
-  push(2, "u-away-2");
-  await vi.waitFor(() => expect(chat.script.store.getSnapshot().sequence).toBe(2));
+  chat.script.push({
+    type: "event",
+    sequence: 2,
+    event: {
+      type: "item",
+      item: { kind: "assistant-message", id: "a-stream", streaming: true, text: "First" },
+    },
+  });
+  chat.script.push({
+    type: "event",
+    sequence: 3,
+    event: {
+      type: "item",
+      item: { kind: "assistant-message", id: "a-stream", streaming: true, text: "First token" },
+    },
+  });
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().sequence).toBe(3));
   const control = page.getByRole("button", { name: "Scroll to end, 2 new rows" });
   await expect.element(control).toBeVisible();
   // It floats at the composer's top edge instead of taking a row of the composer's column: the
@@ -3523,8 +3537,8 @@ test("a scroll-to-end control counts what arrived while the view was away and re
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).toHaveFocus();
 
   // The follow is live again, so the next row arrives at the bottom and no count comes back.
-  push(3, "u-away-3");
-  await vi.waitFor(() => expect(chat.script.store.getSnapshot().sequence).toBe(3));
+  push(4, "u-away-3");
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().sequence).toBe(4));
   await vi.waitFor(() => expect(atEnd(scrollNode())).toBe(true));
 });
 
@@ -3911,4 +3925,115 @@ test("resolved requests stay inside the work fold as read-only outcomes", async 
   await expect.element(log.getByText("Expired")).toBeVisible();
   expect(log.getByRole("radio").elements()).toHaveLength(0);
   expect(log.getByRole("textbox").elements()).toHaveLength(0);
+});
+
+test("search opens the turn and the matching command and marks only its output fragment", async () => {
+  const script = scriptedChat(RECORDED_CHAT);
+  chats.push(script);
+  const view = (reveal?: ChatViewProps["reveal"]) => (
+    <div className="h-screen">
+      <ChatView
+        store={script.store}
+        agent="pi"
+        followUp
+        onChangeModel={() => {}}
+        onChangeReasoning={() => {}}
+        files={NO_FILES}
+        onSend={async () => {}}
+        onAbort={async () => {}}
+        onRespond={async () => ({ status: "answered" })}
+        reveal={reveal}
+      />
+    </div>
+  );
+  const screen = await render(view());
+  await expect
+    .element(page.getByRole("button", { name: /Waiting for input/ }))
+    .toHaveAttribute("aria-expanded", "false");
+  await screen.rerender(
+    view({ query: "11 passed", itemId: "t2", subagentId: null, nonce: 1, seq: 4 }),
+  );
+  await expect
+    .element(page.getByRole("button", { name: "pnpm vitest run src/auth.test.ts" }))
+    .toHaveAttribute("aria-expanded", "true");
+  await expect
+    .poll(
+      () =>
+        [...(CSS.highlights.get("chat-current") ?? [])]
+          .find((range) => range instanceof Range)
+          ?.cloneContents().textContent,
+    )
+    .toBe("11 passed");
+});
+
+test("the composer docks until the first read confirms an empty chat", async () => {
+  const { script } = await renderChat([]);
+  const field = page.getByRole("textbox", { name: "Message" });
+  const middle = () => {
+    const box = field.element().getBoundingClientRect();
+    return box.top + box.height / 2;
+  };
+  expect(middle()).toBeGreaterThan(innerHeight * 0.75);
+  script.push(...recorded([]));
+  await expect.poll(middle).toBeLessThan(innerHeight * 0.65);
+});
+
+test("edit explains work, queue and unconfirmed delivery and jumps to the blocked row", async () => {
+  const script = scriptedChat(
+    recorded([], {
+      state: workingChat(),
+      items: [
+        { kind: "user-message", id: "u", text: "prompt" },
+        { kind: "error", id: "blocked", text: "delivery problem" },
+      ],
+    }),
+  );
+  chats.push(script);
+  await render(
+    <div className="h-screen">
+      <ChatView
+        store={script.store}
+        agent="pi"
+        followUp
+        onChangeModel={() => {}}
+        onChangeReasoning={() => {}}
+        files={NO_FILES}
+        onSend={async () => {}}
+        onAbort={async () => {}}
+        onRespond={async () => ({ status: "answered" })}
+        onRewindMessage={() => {}}
+      />
+    </div>,
+  );
+  const edit = page.getByRole("button", { name: "Edit from here" });
+  await expect.element(edit).toHaveAttribute("aria-disabled", "true");
+  await expect.element(edit).toHaveAttribute("aria-description", "A turn or delegate is working.");
+  script.push({
+    type: "event",
+    sequence: 1,
+    event: {
+      type: "state",
+      state: {
+        ...IDLE_CHAT,
+        queue: [{ id: "q", text: "pending", status: "queued", selection: null }],
+      },
+    },
+  });
+  await expect.element(edit).toHaveAttribute("aria-description", "Pending messages in the queue.");
+  await expect.element(page.getByRole("button", { name: "Go to queue" })).toBeInTheDocument();
+  script.push({
+    type: "event",
+    sequence: 2,
+    event: {
+      type: "state",
+      state: {
+        ...IDLE_CHAT,
+        sendBlocked: { reason: "boundary-unknown", message: "Not delivered", itemId: "blocked" },
+      },
+    },
+  });
+  await expect.element(edit).toHaveAttribute("aria-description", "Unconfirmed delivery.");
+  await userEvent.hover(page.getByText("prompt", { exact: true }));
+  await page.getByRole("button", { name: "Go to message" }).click();
+  await expect.poll(() => document.activeElement?.getAttribute("data-item-id")).toBe("blocked");
 });

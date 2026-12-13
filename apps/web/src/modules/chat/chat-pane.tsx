@@ -157,13 +157,11 @@ export function ChatPane({
                   }
                   // A press returns the view; it does not choose the row the user is reading.
                   onPointerDown={(event) => event.preventDefault()}
-                  onClick={(event) => {
+                  onClick={() => {
                     const focus = timeline.current?.scrollToEnd() ?? null;
                     // The control goes away as the follow is taken again, so a press from the
                     // keyboard hands the keys to the transcript instead of dropping them on the body.
-                    if (event.currentTarget === document.activeElement) {
-                      focus?.focus({ preventScroll: true });
-                    }
+                    focus?.focus({ preventScroll: true });
                   }}
                 >
                   <Icon name="down" />

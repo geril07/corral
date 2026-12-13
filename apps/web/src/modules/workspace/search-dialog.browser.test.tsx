@@ -184,7 +184,7 @@ test("content hits join below the ranked tasks, and Enter on a snippet reveals i
     expect(highlighted()?.getAttribute("aria-label")).toMatch(/child login detail/),
   );
   await userEvent.keyboard("{Enter}");
-  expect(onReveal).toHaveBeenCalledExactlyOnceWith(snippet);
+  expect(onReveal).toHaveBeenCalledExactlyOnceWith(snippet, "login");
   expect(onOpen).not.toHaveBeenCalled();
 });
 
@@ -233,7 +233,7 @@ test("a settled row is listed and opens as it is, and a subagent hit keeps its s
   );
   await userEvent.keyboard("{Enter}");
 
-  expect(onReveal).toHaveBeenCalledExactlyOnceWith(found);
+  expect(onReveal).toHaveBeenCalledExactlyOnceWith(found, "old");
   expect(onReveal.mock.calls[0]?.[0].subagentId).toBe("child-2");
 });
 
@@ -262,7 +262,7 @@ test("a snoozed task is listed, opens from its row, and reveals its message hit"
   await userEvent.keyboard("{ArrowDown}");
   await vi.waitFor(() => expect(highlighted()?.getAttribute("aria-label")).toMatch(/nap break/));
   await userEvent.keyboard("{Enter}");
-  expect(reveal).toHaveBeenCalledExactlyOnceWith(found);
+  expect(reveal).toHaveBeenCalledExactlyOnceWith(found, "nap");
 });
 
 test("a response for an older query never replaces results or redirects Enter", async () => {
@@ -297,7 +297,7 @@ test("a response for an older query never replaces results or redirects Enter", 
   );
 
   await userEvent.keyboard("{Enter}");
-  expect(onReveal).toHaveBeenCalledExactlyOnceWith(secondHit);
+  expect(onReveal).toHaveBeenCalledExactlyOnceWith(secondHit, "second");
   expect(onOpen).not.toHaveBeenCalled();
 });
 
@@ -423,4 +423,18 @@ test("removing the selected task while the search is open falls back to the firs
 
   await userEvent.keyboard("{Enter}");
   expect(onOpen).toHaveBeenCalledExactlyOnceWith("t2");
+});
+
+test("a failed query offers Retry instead of reporting an empty index", async () => {
+  const searchMessages = vi
+    .fn<() => Promise<ChatSearchResult[]>>()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue([]);
+  await render(<SearchDialog {...props([], { searchMessages })} />);
+  await searchInput().fill("missing");
+  const retry = page.getByRole("button", { name: "Retry" });
+  await expect.element(retry).toBeVisible();
+  await expect.element(page.getByText("No results found")).not.toBeInTheDocument();
+  await retry.click();
+  await expect.element(page.getByText("No results found")).toBeVisible();
 });

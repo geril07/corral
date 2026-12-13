@@ -19,11 +19,25 @@
   overscroll-behavior: contain;
 }
 
-/* A search jump marks the row it landed on; the outline fades with the one-shot state. */
-.chat-row-highlight {
-  border-radius: var(--radius-md);
-  outline: 2px solid color-mix(in oklab, var(--color-ring) 70%, transparent);
-  outline-offset: 3px;
+::highlight(chat-match) {
+  background-color: color-mix(in oklab, orange 24%, transparent);
+}
+::highlight(chat-current) {
+  background-color: color-mix(in oklab, orange 52%, transparent);
+}
+.chat-match-outline {
+  position: relative;
+}
+.chat-match-outline::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  top: var(--hit-top);
+  left: var(--hit-left);
+  width: var(--hit-width);
+  height: var(--hit-height);
+  outline: 1px solid orange;
+  border-radius: var(--radius-xs);
 }
 
 .chat-user-message,

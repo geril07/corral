@@ -119,10 +119,22 @@ export function VisualWorkspace({
         subagentId: string | null;
         itemId: string;
         seq: number;
+        query: string;
         nonce: number;
       }
     | undefined
   >();
+  useEffect(() => {
+    if (!chatReveal) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setChatReveal(undefined);
+      }
+    };
+    document.addEventListener("keydown", dismiss);
+    return () => document.removeEventListener("keydown", dismiss);
+  }, [chatReveal]);
   const listFocus = useRef<VisualRowFocus | null>(null);
   const rows = useMemo(
     () => buildTaskRows(projects.projects, tasks.tasks, sessions.sessions, now),
@@ -381,13 +393,14 @@ export function VisualWorkspace({
   );
 
   const selectChatHit = useCallback(
-    (hit: ChatSearchResult) => {
+    (hit: ChatSearchResult, query: string) => {
       setChatReveal({
         taskId: hit.taskId,
         sessionId: hit.sessionId,
         subagentId: hit.subagentId,
         itemId: hit.itemId,
         seq: hit.seq,
+        query,
         nonce: Date.now(),
       });
       selectTask(hit.taskId);

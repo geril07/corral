@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { describeError } from "@corral/client/rpc-errors";
 import { Button, DestructiveTaskDialog, DialogActions } from "../../common/ui/index.ts";
 
 /**
@@ -11,24 +13,39 @@ export function ChatRewindDialog({
   onClose,
 }: {
   message: string;
-  onConfirm: () => void;
+  onConfirm: () => Promise<void>;
   onClose: () => void;
 }) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string>();
   return (
     <DestructiveTaskDialog
-      title="Rewind to this message?"
-      description="Rewinds conversation history only; workspace files are unchanged."
+      title="Edit from here?"
+      beforeClose={() => !busy}
+      description="Removes this prompt and everything after it. Working files and Git remain unchanged."
       onClose={onClose}
     >
       <p className="visual-card-text m-0 whitespace-pre-wrap border-s border-border ps-3 text-muted-foreground">
         {message}
       </p>
+      {failure && <p role="alert">{failure}</p>}
       <DialogActions>
-        <Button variant="outline" onClick={onClose}>
+        <Button variant="outline" disabled={busy} onClick={onClose}>
           Cancel
         </Button>
-        <Button variant="destructive" onClick={onConfirm}>
-          Rewind
+        <Button
+          variant="destructive"
+          disabled={busy || failure !== undefined}
+          aria-busy={busy}
+          onClick={() => {
+            setBusy(true);
+            void onConfirm().catch((error: unknown) => {
+              setFailure(describeError(error));
+              setBusy(false);
+            });
+          }}
+        >
+          Edit from here
         </Button>
       </DialogActions>
     </DestructiveTaskDialog>

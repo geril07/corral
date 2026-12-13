@@ -94,7 +94,7 @@ export function TaskDialogs({
   setStagedSwitch: (sessionId: string, next: StagedProviderSwitch | null) => void;
   companionSessionId: string | undefined;
   onRetriedFirstTurn: (session: Session) => void;
-  onRewindConfirmed: (session: Session, itemId: string, epoch: string, prompt: string) => void;
+  onRewindConfirmed: (session: Session, itemId: string, epoch: string) => Promise<void>;
   anchors: TaskDialogAnchors;
   layout: TaskTabLayout | undefined;
   focusGroup: TaskTabGroup;
@@ -232,9 +232,7 @@ export function TaskDialogs({
       {dialog?.kind === "chat-rewind" && (
         <ChatRewindDialog
           message={dialog.prompt}
-          onConfirm={() =>
-            onRewindConfirmed(dialog.session, dialog.itemId, dialog.epoch, dialog.prompt)
-          }
+          onConfirm={() => onRewindConfirmed(dialog.session, dialog.itemId, dialog.epoch)}
           onClose={() => setDialog(undefined)}
         />
       )}

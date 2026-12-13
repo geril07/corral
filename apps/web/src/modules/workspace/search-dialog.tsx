@@ -1,6 +1,7 @@
 import type { ChatSearchResult } from "@corral/protocol/rpc";
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import {
+  Button,
   PickerAutocomplete,
   TaskDialog,
   VisualTaskStatus,
@@ -23,7 +24,7 @@ export interface SearchDialogProps {
   /** Full-text search over chat transcripts. The dialog debounces it and only asks for a real query. */
   searchMessages: (query: string) => Promise<ChatSearchResult[]>;
   onOpen: (id: string) => void;
-  onReveal: (hit: ChatSearchResult) => void;
+  onReveal: (hit: ChatSearchResult, query: string) => void;
   /** The opener when the search is cancelled; choosing a row lets its pane take the keyboard. */
   finalFocus?: ComponentProps<typeof TaskDialog>["finalFocus"];
   onClose: () => void;
@@ -43,6 +44,8 @@ export function SearchDialog({
   finalFocus,
   onClose,
 }: SearchDialogProps) {
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<readonly ChatSearchResult[]>(NO_HITS);
   const [searching, setSearching] = useState(false);
@@ -64,7 +67,7 @@ export function SearchDialog({
           if (!cancelled && currentQuery.current === trimmed) setHits(next);
         })
         .catch(() => {
-          if (!cancelled && currentQuery.current === trimmed) setHits(NO_HITS);
+          if (!cancelled && currentQuery.current === trimmed) setFailed(true);
         })
         .finally(() => {
           if (!cancelled && currentQuery.current === trimmed) setSearching(false);
@@ -74,11 +77,12 @@ export function SearchDialog({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, searchMessages]);
+  }, [query, searchMessages, attempt]);
 
   const changeQuery = (next: string) => {
     const trimmed = next.trim();
     currentQuery.current = trimmed;
+    setFailed(false);
     setQuery(next);
     // Results for the previous query are never a valid destination for this one.
     setHits(NO_HITS);
@@ -90,12 +94,12 @@ export function SearchDialog({
       onOpen(result.row.id);
     } else {
       if (!rows.some((row) => row.id === result.hit.taskId)) return;
-      onReveal(result.hit);
+      onReveal(result.hit, query.trim());
     }
     onClose();
   };
 
-  const empty = results.length === 0 && !searching ? "No results found" : undefined;
+  const empty = results.length === 0 && !failed && !searching ? "No results found" : undefined;
 
   return (
     <TaskDialog
@@ -124,6 +128,21 @@ export function SearchDialog({
         onClose={onClose}
         empty={empty}
       />
+      {failed && (
+        <div role="alert">
+          Message search failed.{" "}
+          <Button
+            variant="outline"
+            onClick={() => {
+              setFailed(false);
+              setSearching(true);
+              retry((value) => value + 1);
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
     </TaskDialog>
   );
 }

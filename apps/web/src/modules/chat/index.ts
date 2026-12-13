@@ -1,3 +1,4 @@
+export { pendingFiles } from "./pending-attachments.ts";
 export {
   ChatChoiceDialog,
   type ChatChoiceDialogProps,

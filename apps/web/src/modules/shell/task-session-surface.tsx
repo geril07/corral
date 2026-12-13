@@ -1,7 +1,7 @@
 import type { CorralClient } from "@corral/client/corral-client";
 import { describeSessionState } from "@corral/client/session-state";
 import type { ResolvedKeymap } from "@corral/client/resolve-keymap";
-import type { ChatUserMessage } from "@corral/protocol/chat";
+import type { ChatAssistantMessage, ChatUserMessage } from "@corral/protocol/chat";
 import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
 import type { AgentKind, Session, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
 import { useSyncExternalStore } from "react";
@@ -67,10 +67,11 @@ export interface TaskSessionSurfaceProps {
         readonly subagentId: string | null;
         readonly itemId: string;
         readonly seq: number;
+        readonly query?: string | undefined;
         readonly nonce: number;
       }
     | undefined;
-  onForkMessage?: ((item: ChatUserMessage) => void) | undefined;
+  onForkMessage?: ((item: ChatAssistantMessage) => Promise<void>) | undefined;
   onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
 }
 

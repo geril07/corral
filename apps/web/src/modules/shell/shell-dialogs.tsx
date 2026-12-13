@@ -56,7 +56,7 @@ interface ShellDialogsProps {
   listFocus: RefObject<VisualRowFocus | null>;
   selectTask: (id: string) => void;
   onSelectTask: (id: string) => void;
-  selectChatHit: (hit: ChatSearchResult) => void;
+  selectChatHit: (hit: ChatSearchResult, query: string) => void;
   openDraft: (projectId: string | null) => void;
   /** Opens the importer from the New task frame; absent when the host cannot import. */
   onImportSession?: (() => void) | undefined;
@@ -175,9 +175,9 @@ export function ShellDialogs({
             searchChosen.current = true;
             selectTask(id);
           }}
-          onReveal={(hit) => {
+          onReveal={(hit, query) => {
             searchChosen.current = true;
-            selectChatHit(hit);
+            selectChatHit(hit, query);
           }}
           // A chosen row's pane owns the keyboard; a cancel returns to the shell's current row
           // or tab, because the search control is not a live target after the dialog closes.

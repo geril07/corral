@@ -1,7 +1,9 @@
+import { markSearch } from "./chat-find.ts";
 import type {
   ChatItem,
   ChatSubagentDescriptor,
   ChatTurnState,
+  ChatAssistantMessage,
   ChatUserMessage,
 } from "@corral/protocol/chat";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
@@ -60,12 +62,17 @@ export interface ChatTimelineProps {
   /** The main session's child conversations, drawn as cards beside their spawning call. */
   subagents?: readonly ChatSubagentDescriptor[] | undefined;
   onOpenSubagent?: ((id: string) => void) | undefined;
-  /** A search hit to scroll to and highlight briefly; `nonce` restarts the highlight on recency. */
+  /** A search or delivery jump. A new nonce can revisit the same item. */
   reveal?:
-    | { readonly itemId: string; readonly nonce: number; readonly focus?: boolean | undefined }
+    | {
+        readonly itemId: string;
+        readonly query?: string | undefined;
+        readonly nonce: number;
+        readonly focus?: boolean | undefined;
+      }
     | undefined;
-  /** Branches the conversation at this user message; the workspace resolves its seq and epoch. */
-  onForkMessage?: ((item: ChatUserMessage) => void) | undefined;
+  /** Forks through a completed answer. */
+  onForkMessage?: ((item: ChatAssistantMessage) => Promise<void>) | undefined;
   /** Opens the rewind confirmation for this user message. */
   onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
   /**
@@ -119,9 +126,6 @@ function atEnd(node: HTMLElement): boolean {
 
 /** Distance from the top edge at which backward pagination fetches the next older page. */
 const LOAD_OLDER_THRESHOLD_PX = 160;
-
-/** How long a search hit keeps its highlight after a jump. */
-const REVEAL_HIGHLIGHT_MS = 2000;
 
 /** Whether a row, or anything inside a turn's fold, holds this item. */
 function rowHasItem(row: TimelineRow, itemId: string): boolean {
@@ -221,17 +225,11 @@ export function ChatTimeline({
     firstKey: string;
     scrollHeight: number;
     scrollTop: number;
-    itemCount: number;
   } | null>(null);
-  /** The row key a search jump highlighted; cleared after `REVEAL_HIGHLIGHT_MS`. */
-  const [highlightedKey, setHighlightedKey] = useState<string>();
-  /**
-   * The item count the view held when it left the end. What the control above the composer counts
-   * is everything past it, so a return to the end forgets it and the next release starts again.
-   */
-  const [leftAt, setLeftAt] = useState<number | null>(() => (restoredAtEnd ? null : items.length));
+  // The tail id survives both token replacements and older pages inserted before it.
+  const tail = items.at(-1)?.id;
+  const [leftAt, setLeftAt] = useState(restoredAtEnd ? undefined : tail);
   const followConfig = useMemo(() => ({ on: { dataAppend: true, dataChange: true } }), []);
-  const extraData = useMemo(() => ({ expanded, highlightedKey }), [expanded, highlightedKey]);
 
   const scrollNode = useCallback((): HTMLElement | null => {
     const node = list.current?.getScrollableNode();
@@ -245,21 +243,14 @@ export function ChatTimeline({
     if (node !== null) onScrollbarWidth?.(node.offsetWidth - node.clientWidth);
   }, [onScrollbarWidth, scrollNode]);
 
-  /**
-   * The item count a release stamps comes from the last commit, through a ref so this stays
-   * stable: `toggleFold` feeds `renderItem`, and a new identity there re-renders every mounted row
-   * on every appended row. Items, not rows: the projection's rows come and go (a live turn's row
-   * settles into nothing when it carried no work), while an item that arrived never leaves.
-   */
-  const itemCount = useRef(items.length);
-  useEffect(() => {
-    itemCount.current = items.length;
-  }, [items.length]);
-
-  /** Takes the end back, or releases it at the item the view is leaving from. */
+  const lastItem = useRef(tail);
+  useLayoutEffect(() => {
+    lastItem.current = tail;
+  }, [tail]);
   const setFollowing = useCallback((following: boolean) => {
+    followRef.current = following;
     setFollow(following);
-    setLeftAt((current) => (following ? null : (current ?? itemCount.current)));
+    setLeftAt((current) => (following ? undefined : (current ?? lastItem.current)));
   }, []);
 
   /**
@@ -301,7 +292,6 @@ export function ChatTimeline({
           firstKey,
           scrollHeight: node.scrollHeight,
           scrollTop: node.scrollTop,
-          itemCount: itemCount.current,
         };
       }
       void onLoadOlder();
@@ -319,10 +309,6 @@ export function ChatTimeline({
       return;
     }
     prependAnchorRef.current = null;
-    const prependedItems = Math.max(0, items.length - anchor.itemCount);
-    if (prependedItems > 0) {
-      setLeftAt((current) => (current === null ? null : current + prependedItems));
-    }
     const adjust = () => {
       const node = scrollNode();
       if (node === null) return;
@@ -336,7 +322,8 @@ export function ChatTimeline({
     return () => cancelAnimationFrame(frame);
   }, [items.length, rows, scrollNode]);
 
-  const away = follow || leftAt === null ? null : Math.max(0, items.length - leftAt);
+  const leftIndex = follow ? -1 : items.findLastIndex((item) => item.id === leftAt);
+  const away = follow ? null : leftIndex < 0 ? 0 : items.length - leftIndex - 1;
   useEffect(() => {
     onAway(away);
   }, [away, onAway]);
@@ -363,7 +350,7 @@ export function ChatTimeline({
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const current = scrollNode();
-        if (current === null || atEnd(current)) return;
+        if (!followRef.current || current === null || atEnd(current)) return;
         void list.current?.scrollToEnd({ animated: false }).then(() => {
           const scroller = scrollNode();
           // The list's own metrics can lag the dock's resize by a frame; clamp to the DOM's end so
@@ -510,50 +497,41 @@ export function ChatTimeline({
     }
   };
 
-  /**
-   * A search jump reveals the row that holds the hit. It releases the end follow while keeping the
-   * row at the top of the viewport, and the highlight is a one-shot state, not an animation.
-   * `rows` is read through a ref so a later live append does not drag the view back to the hit.
-   */
-  const rowsRef = useRef(rows);
-  useEffect(() => {
-    rowsRef.current = rows;
-  }, [rows]);
-  useEffect(() => {
-    if (reveal === undefined) return undefined;
-    const current = rowsRef.current;
-    const index = current.findIndex((row) => rowHasItem(row, reveal.itemId));
-    if (index < 0) return undefined;
+  // A reveal is a one-shot command. Appends must not pull the reader back to a previous hit.
+  const jumped = useRef<typeof reveal>(undefined);
+  useLayoutEffect(() => {
+    if (!reveal || jumped.current === reveal) return;
+    const index = rows.findIndex((row) => rowHasItem(row, reveal.itemId));
+    const row = rows[index];
     const target = list.current;
-    if (target === null) return undefined;
+    if (!target) return;
     target.cancelScroll();
     followRef.current = false;
-    setFollow(false);
-    setLeftAt(null);
-    const rowKey = current[index]!.key;
+    setFollowing(false);
+    if (!row) return;
+    const inner =
+      row.kind === "turn" ? row.rows.find((child) => rowHasItem(child, reveal.itemId)) : row;
+    const keys = [];
+    if (row.kind === "turn" && inner && row.hidden.has(inner.key)) keys.push(row.key);
+    if (
+      inner?.kind === "tool" ||
+      (inner?.kind === "item" &&
+        ["reasoning", "tool-call", "user-request"].includes(inner.item.kind))
+    )
+      keys.push(inner.key);
+    const closed = keys.filter((key) => !expanded.has(key));
+    if (closed.length) {
+      for (const key of closed) if (!memory.read().expanded.has(key)) onToggleFold(key);
+      return;
+    }
+    jumped.current = reveal;
     void target.scrollToIndex({ index, animated: false, viewPosition: 0.25 });
-    setHighlightedKey(rowKey);
-    let frame = 0;
-    let attempts = 0;
-    const focusRevealed = () => {
-      const byItem = document.querySelector<HTMLElement>(
-        `[data-item-id="${CSS.escape(reveal.itemId)}"]`,
-      );
-      const element =
-        byItem ?? document.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(rowKey)}"]`);
-      if (element !== null) {
-        element.focus();
-        return;
-      }
-      if (attempts++ < 10) frame = requestAnimationFrame(focusRevealed);
-    };
-    if (reveal.focus) frame = requestAnimationFrame(focusRevealed);
-    const timer = setTimeout(() => setHighlightedKey(undefined), REVEAL_HIGHLIGHT_MS);
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-    };
-  }, [reveal]);
+  }, [reveal, rows, expanded, memory, onToggleFold, setFollowing]);
+  useEffect(() => {
+    const node = scrollNode();
+    if (!node || !reveal) return undefined;
+    return markSearch(node, reveal);
+  }, [reveal, scrollNode]);
 
   const renderItem = useCallback(
     ({ item }: { item: TimelineRow }) => (
@@ -562,13 +540,9 @@ export function ChatTimeline({
         {/* The row's identity in the DOM: a restore and a test can both name the row they mean. */}
         <div
           data-row-key={item.key}
-          data-highlight={item.key === highlightedKey ? "true" : undefined}
+          data-item-id={item.kind === "item" || item.kind === "tool" ? item.key : undefined}
           tabIndex={-1}
-          className={
-            item.key === highlightedKey
-              ? "chat-row-highlight focus-visible:outline focus-visible:outline-ring"
-              : "focus-visible:outline focus-visible:outline-ring"
-          }
+          className="focus-visible:outline focus-visible:outline-ring"
         >
           {item.kind === "local" ? (
             item.content
@@ -593,7 +567,7 @@ export function ChatTimeline({
       waiting,
       actionsFor,
       onRetrySwitch,
-      highlightedKey,
+
       onForkMessage,
       onRewindMessage,
     ],
@@ -619,7 +593,7 @@ export function ChatTimeline({
       data={rows}
       keyExtractor={(row: TimelineRow) => row.key}
       // Folds and highlights change outside the list's row data.
-      extraData={extraData}
+      extraData={expanded}
       renderItem={renderItem}
       estimatedItemSize={96}
       estimatedListSize={{ width: 720, height: 480 }}

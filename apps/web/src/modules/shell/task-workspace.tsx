@@ -6,7 +6,7 @@ import type { ActionId, ResolvedKeymap } from "@corral/client/resolve-keymap";
 import { sessionLabels } from "@corral/client/session-labels";
 import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
 import type { Session, Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
-import type { ChatUserMessage } from "@corral/protocol/chat";
+import type { ChatAssistantMessage, ChatUserMessage } from "@corral/protocol/chat";
 import {
   useCallback,
   useEffect,
@@ -27,6 +27,7 @@ import {
   type VisualTabItem,
 } from "../../common/ui/index.ts";
 import {
+  pendingFiles,
   chatFeedback,
   chatTranscriptStore,
   reconcileTranscriptMemory,
@@ -147,6 +148,7 @@ export function useTaskWorkspace({
         readonly subagentId: string | null;
         readonly itemId: string;
         readonly seq: number;
+        readonly query?: string | undefined;
         readonly nonce: number;
       }
     | undefined;
@@ -245,11 +247,14 @@ export function useTaskWorkspace({
   const focusedTab = layout === undefined ? undefined : activeTab(layout, focusGroup);
   const focusedTurn = useChatTurn(focusedChat?.store);
 
+  const openedHit = useRef<typeof reveal>(undefined);
   const revealForTask = reveal !== undefined && task?.id === reveal.taskId ? reveal : undefined;
   // A search hit may name a session that is not on screen; opening its tab keeps the jump one
   // action from the palette rather than asking the user to find the conversation first.
   useEffect(() => {
     if (revealForTask === undefined || layout === undefined || task === undefined) return;
+    if (openedHit.current === revealForTask) return;
+    openedHit.current = revealForTask;
     changeFor({ id: task.id, primarySessionId: task.primarySessionId }, (current) =>
       addTab(current, {
         kind: "session",
@@ -438,24 +443,30 @@ export function useTaskWorkspace({
     }
   }, [focusedChat, focusedSession, sourceLabel, setFailure]);
 
-  const forkMessage = useCallback(
-    async (chat: ChatSessionHandle, item: ChatUserMessage) => {
-      setFailure(undefined);
-      try {
-        const { epoch } = chat.store.getSnapshot();
-        if (epoch === null) return;
-        const output = await chat.fork(
-          item.id,
-          epoch,
-          task === undefined ? undefined : `${task.title} (fork)`,
-        );
-        onForkedTask?.(output.task);
-      } catch (error) {
-        report(error);
-      }
-    },
-    [onForkedTask, report, setFailure, task],
-  );
+  const forks = useRef(new Set<string>());
+  const forkMessage = async (chat: ChatSessionHandle, item: ChatAssistantMessage) => {
+    const { epoch } = chat.store.getSnapshot();
+    if (epoch === null || forks.current.has(epoch)) return;
+    forks.current.add(epoch);
+    setFailure(undefined);
+    try {
+      const output = await chat.fork(
+        item.id,
+        epoch,
+        task === undefined ? undefined : `${task.title} (fork)`,
+      );
+      if (taskIdRef.current === taskId) onForkedTask?.(output.task);
+    } catch (error) {
+      if (!branchRefusal(error)) {
+        client.tasks.retry();
+        await chat.reloadTranscript().catch(() => chat.refresh());
+        if (taskIdRef.current === taskId)
+          setFailure("Fork outcome unknown. Check the task list before forking again.");
+      } else if (taskIdRef.current === taskId) report(error);
+    } finally {
+      forks.current.delete(epoch);
+    }
+  };
 
   const requestRewind = (session: Session, item: ChatUserMessage) => {
     const epoch = chatFor(session)?.store.getSnapshot().epoch;
@@ -466,23 +477,59 @@ export function useTaskWorkspace({
       session,
       itemId: item.id,
       epoch,
-      prompt: visibleUserText(item.text),
+      prompt: [
+        visibleUserText(item.text),
+        ...(item.attachments ?? []).map((file) => file.filename ?? "Attachment"),
+      ]
+        .filter(Boolean)
+        .join("\n"),
     });
   };
 
-  const confirmRewind = async (session: Session, itemId: string, epoch: string, prompt: string) => {
+  const confirmRewind = async (session: Session, itemId: string, epoch: string) => {
     const chat = chatFor(session);
-    setDialog(undefined);
-    setFailure(undefined);
-    try {
-      await chat?.rewind(itemId, epoch);
-      await chat?.reloadTranscript();
-      // The rolled-back prompt is offered for editing only into an empty composer, never over a
-      // draft the user wrote after the message was sent.
-      chatDrafts.change(session.id, (current) => (current === "" ? prompt : current));
-    } catch (error) {
-      report(error);
+    const snapshot = chat?.store.getSnapshot();
+    const prompt = snapshot?.items.find((item) => item.id === itemId);
+    if (!chat || snapshot?.epoch !== epoch || prompt?.kind !== "user-message")
+      throw new Error("History changed. Select the prompt again.");
+    const files = pendingFiles(session.id);
+    const refs = prompt.attachments ?? [];
+    if (
+      refs.length &&
+      drivers.find((candidate) => candidate.kind === session.kind)?.attachments === false
+    )
+      throw new Error("Attachments are not supported.");
+    files.checkRestore(refs);
+    await Promise.all(
+      refs.map(async (ref) => URL.revokeObjectURL(await chat.attachments.preview(ref))),
+    );
+    const { restored } = await chat.rewind(itemId, epoch).catch(async (error: unknown) => {
+      const code = branchRefusal(error);
+      if (!code || code === "STALE_EPOCH")
+        await chat.reloadTranscript().catch(() => chat.refresh());
+      if (!code)
+        throw new Error("Edit outcome unknown. Check the conversation before editing again.");
+      throw error;
+    });
+    files.append(restored.attachments);
+    chatDrafts.change(session.id, (current) =>
+      [current, visibleUserText(restored.text)].filter(Boolean).join("\n\n"),
+    );
+    if (taskIdRef.current === taskId) {
+      setDialog(undefined);
+      requestAnimationFrame(() => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          `textarea[data-session-id="${CSS.escape(session.id)}"]`,
+        );
+        field?.focus();
+        field?.setSelectionRange(field.value.length, field.value.length);
+      });
     }
+    await chat
+      .reloadTranscript()
+      .catch((error: unknown) =>
+        chatFeedback(session.id, sourceLabel(session))("refresh history", error),
+      );
   };
 
   const openModelPicker = useCallback(
@@ -794,9 +841,7 @@ export function useTaskWorkspace({
         onChangeReasoning={() => openReasoningPicker(session)}
         onChooseLevel={(level) => chooseSessionLevel(session, level)}
         reveal={revealForTask?.sessionId === session.id ? revealForTask : undefined}
-        onForkMessage={(item) => {
-          if (chat !== undefined) void forkMessage(chat, item);
-        }}
+        onForkMessage={chat && ((item) => forkMessage(chat, item))}
         onRewindMessage={(item) => requestRewind(session, item)}
       />
     );
@@ -906,4 +951,15 @@ export function useTaskWorkspace({
     prefixEnabled: active && dialog === undefined,
     actionAvailability,
   };
+}
+
+function branchRefusal(error: unknown) {
+  if (
+    typeof error !== "object" ||
+    error === null ||
+    !("defined" in error) ||
+    error.defined !== true
+  )
+    return undefined;
+  return "code" in error && typeof error.code === "string" ? error.code : undefined;
 }

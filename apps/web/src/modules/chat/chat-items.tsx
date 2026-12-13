@@ -373,21 +373,23 @@ function useTallEnoughToFold(enabled: boolean) {
   return { observe: setElement, tall: enabled && tall };
 }
 
+export const EditBlockContext = createContext<
+  { reason: string; jump?: { label: string; run: () => void } } | undefined
+>(undefined);
+
 /**
  * The user's own words: not Markdown, line breaks kept, at most 80% of the column, and folded
  * after its first screenful with T3's `Show full message`. Copy always takes the whole text, even
- * from the folded state. The history actions keep the behavior they had — Fork and Rewind still
- * open their own confirmations — and only their presentation moved into this row.
+ * from the folded state.
  */
 export function UserMessageItem({
   item,
-  onFork,
   onRewind,
 }: {
   item: ChatUserMessage;
-  onFork?: ((item: ChatUserMessage) => void) | undefined;
   onRewind?: ((item: ChatUserMessage) => void) | undefined;
 }) {
+  const block = useContext(EditBlockContext);
   const displayText = visibleUserText(item.text);
   const attachments = item.attachments ?? [];
   const hasText = displayText.length > 0;
@@ -448,23 +450,20 @@ export function UserMessageItem({
             <>
               {onRewind !== undefined && (
                 <IconButton
-                  label="Rewind to here"
-                  icon="reset"
+                  label="Edit from here"
+                  disabledReason={block?.reason}
+                  aria-description={block?.reason}
+                  icon="pencil"
                   size="icon-xs"
                   variant="ghost"
                   layout="message"
                   onClick={() => onRewind(item)}
                 />
               )}
-              {onFork !== undefined && (
-                <IconButton
-                  label="Fork from here"
-                  icon="branch"
-                  size="icon-xs"
-                  variant="ghost"
-                  layout="message"
-                  onClick={() => onFork(item)}
-                />
+              {block?.jump && onRewind && (
+                <Button variant="ghost" size="xs" onClick={block.jump.run}>
+                  {block.jump.label}
+                </Button>
               )}
             </>
           }
@@ -484,10 +483,13 @@ export function UserMessageItem({
 export function AssistantMessageItem({
   item,
   answer,
+  onFork,
 }: {
+  onFork?: TranscriptRowProps["onForkMessage"];
   item: ChatAssistantMessage;
   answer: boolean;
 }) {
+  const [busy, setBusy] = useState(false);
   const links = useMarkdownLinks();
   return (
     <div
@@ -503,6 +505,22 @@ export function AssistantMessageItem({
         </article>
         {answer && !item.streaming && (
           <MessageActions
+            extra={
+              onFork && (
+                <IconButton
+                  label="Fork from this response"
+                  icon="branch"
+                  size="icon-xs"
+                  layout="message"
+                  disabled={busy}
+                  aria-busy={busy}
+                  onClick={() => {
+                    setBusy(true);
+                    void onFork(item).finally(() => setBusy(false));
+                  }}
+                />
+              )
+            }
             at={item.receivedAt}
             model={item.model}
             text={item.text}
@@ -951,8 +969,8 @@ export interface TranscriptRowProps {
   actionsFor?: ReadonlySet<string> | undefined;
   /** Retries a failed provider switch inline from its divider. */
   onRetrySwitch?: (() => Promise<void>) | undefined;
-  /** Branches the conversation at this user message; the workspace resolves its seq and epoch. */
-  onForkMessage?: ((item: ChatUserMessage) => void) | undefined;
+  /** Forks through a completed answer. */
+  onForkMessage?: ((item: ChatAssistantMessage) => Promise<void>) | undefined;
   /** Opens the rewind confirmation for this user message. */
   onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
 }
@@ -991,17 +1009,18 @@ export function TranscriptRow({
         {row.rows.map((inner) =>
           // Closed, the fold hides what the projection named; everything else keeps its place.
           open || !row.hidden.has(inner.key) ? (
-            <TranscriptRow
-              key={inner.key}
-              row={inner}
-              expanded={expanded}
-              onToggleFold={onToggleFold}
-              waiting={waiting}
-              actionsFor={actionsFor}
-              onRetrySwitch={onRetrySwitch}
-              onForkMessage={onForkMessage}
-              onRewindMessage={onRewindMessage}
-            />
+            <div className="contents" key={inner.key} data-item-id={inner.key}>
+              <TranscriptRow
+                row={inner}
+                expanded={expanded}
+                onToggleFold={onToggleFold}
+                waiting={waiting}
+                actionsFor={actionsFor}
+                onRetrySwitch={onRetrySwitch}
+                onForkMessage={onForkMessage}
+                onRewindMessage={onRewindMessage}
+              />
+            </div>
           ) : null,
         )}
       </TurnFoldItem>
@@ -1021,9 +1040,15 @@ export function TranscriptRow({
   const { item } = row;
   switch (item.kind) {
     case "user-message":
-      return <UserMessageItem item={item} onFork={onForkMessage} onRewind={onRewindMessage} />;
+      return <UserMessageItem item={item} onRewind={onRewindMessage} />;
     case "assistant-message":
-      return <AssistantMessageItem item={item} answer={actionsFor?.has(item.id) === true} />;
+      return (
+        <AssistantMessageItem
+          onFork={onForkMessage}
+          item={item}
+          answer={actionsFor?.has(item.id) === true}
+        />
+      );
     case "reasoning":
       return (
         <ReasoningItem

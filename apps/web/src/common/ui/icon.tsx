@@ -51,6 +51,7 @@ import {
   Settings,
   Smartphone,
   Square,
+  Pencil,
   SquarePen,
   SquareTerminal,
   Trash2,
@@ -93,6 +94,7 @@ const ICONS = {
   // `toolGroupActionLabel`): eye for a read, square-pen for an edit, terminal for a command,
   // search for code search, wrench for anything else, hammer for a mixed group, brain for thinking.
   clock: Clock,
+  pencil: Pencil,
   edit: SquarePen,
   file: File,
   find: Search,

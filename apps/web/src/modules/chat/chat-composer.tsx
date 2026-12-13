@@ -1,3 +1,4 @@
+import { pendingFiles } from "./pending-attachments.ts";
 import { ChatSendInput, type ChatDeclinePermissionsOutput } from "@corral/protocol/rpc";
 import { useRequestDock, type Respond } from "./chat-request.tsx";
 import { ConfirmedModel } from "./confirmed-model.tsx";
@@ -8,7 +9,7 @@ import {
 } from "@corral/client/chat-state";
 import { useAttempt } from "../../common/hooks/use-attempt.ts";
 import { useChatFeedback } from "./chat-feedback.tsx";
-import { type ChatAttachmentRef, type ChatSwitchTarget } from "@corral/protocol/chat";
+import { type ChatSwitchTarget } from "@corral/protocol/chat";
 import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
 import type {
   AgentKind,
@@ -19,9 +20,11 @@ import type {
 import {
   useCallback,
   useLayoutEffect,
+  useMemo,
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type Dispatch,
   type MouseEvent,
   type SetStateAction,
@@ -48,7 +51,6 @@ import {
 } from "../../common/ui/index.ts";
 import { draftLeftAfterSend } from "./chat-draft.ts";
 import {
-  readyAttachment,
   type PendingAttachment,
   ComposerAttachmentChip,
   type ChatAttachmentApi,
@@ -170,7 +172,11 @@ export interface ChatComposerProps {
   attachments?: ChatAttachmentApi | undefined;
 }
 
-export function useComposerState(attachmentApi: ChatAttachmentApi | undefined, connected: boolean) {
+export function useComposerState(
+  attachmentApi: ChatAttachmentApi | undefined,
+  connected: boolean,
+  sessionId: string | undefined,
+) {
   const submission = useAttempt();
   const report = useChatFeedback();
   const attachmentBlock = !connected
@@ -182,7 +188,17 @@ export function useComposerState(attachmentApi: ChatAttachmentApi | undefined, c
   // It records the selection it was opened for; a different one hides it during render rather than
   // synchronising state from an effect.
   const [steerChoice, setSteerChoice] = useState<string | null>(null);
-  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const files = useMemo(() => pendingFiles(sessionId), [sessionId]);
+  useEffect(() => {
+    if (sessionId !== undefined) return undefined;
+    return () => {
+      for (const entry of files.getSnapshot()) {
+        if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+      }
+    };
+  }, [files, sessionId]);
+  const pendingAttachments = useSyncExternalStore(files.subscribe, files.getSnapshot);
+  const setPendingAttachments = files.change;
   const uploading = pendingAttachments.some((entry) => entry.status === "pending");
   const attachmentIssue = uploading
     ? "Preparing attachments."
@@ -191,21 +207,11 @@ export function useComposerState(attachmentApi: ChatAttachmentApi | undefined, c
       : pendingAttachments.length && !attachmentApi
         ? "Attachments are not supported."
         : undefined;
-  const activeUploads = useRef(new Set<string>());
-  /** Every live composer preview URL, so an unmount revokes the ones never sent or removed. */
-  const previewUrls = useRef(new Set<string>());
-  useEffect(
-    () => () => {
-      for (const url of previewUrls.current) URL.revokeObjectURL(url);
-      previewUrls.current.clear();
-    },
-    [],
-  );
+  const activeUploads = files.uploading;
   const upload = async (entry: PendingAttachment) => {
     const { sourceFile, localId, fileName } = entry;
-    if (!sourceFile || !attachmentApi || attachmentBlock || activeUploads.current.has(localId))
-      return;
-    activeUploads.current.add(localId);
+    if (!sourceFile || !attachmentApi || attachmentBlock || activeUploads.has(localId)) return;
+    activeUploads.add(localId);
     const update = (next: PendingAttachment) =>
       setPendingAttachments((current) =>
         current.map((item) => (item.localId === localId ? next : item)),
@@ -214,15 +220,15 @@ export function useComposerState(attachmentApi: ChatAttachmentApi | undefined, c
     update(pending);
     try {
       const attachment = await attachmentApi.upload(sourceFile);
-      if (!activeUploads.current.has(localId)) return;
+      if (!activeUploads.has(localId)) return;
       toast.close(`attachment-upload:${localId}`);
       update({ ...pending, status: "ready", attachment });
     } catch (error) {
-      if (!activeUploads.current.has(localId)) return;
+      if (!activeUploads.has(localId)) return;
       const problem = report("upload file", error, `attachment-upload:${localId}`, fileName);
       update({ ...pending, status: "failed", error: problem });
     } finally {
-      activeUploads.current.delete(localId);
+      activeUploads.delete(localId);
     }
   };
   const addFiles = (files: Iterable<File>) => {
@@ -235,7 +241,7 @@ export function useComposerState(attachmentApi: ChatAttachmentApi | undefined, c
         continue;
       }
       const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
-      if (previewUrl) previewUrls.current.add(previewUrl);
+
       const entry: PendingAttachment = {
         localId: crypto.randomUUID(),
         status: "pending",
@@ -252,36 +258,25 @@ export function useComposerState(attachmentApi: ChatAttachmentApi | undefined, c
    * The composer's attachments move as one set when a queued edit opens: the ordinary draft's own
    * files wait with that draft, and the returned live set belongs to the edit.
    */
-  const pendingRef = useRef(pendingAttachments);
-  useEffect(() => {
-    pendingRef.current = pendingAttachments;
-  }, [pendingAttachments]);
   const takePendingAttachments = useCallback(() => {
-    const taken = pendingRef.current;
-    setPendingAttachments([]);
+    const taken = files.getSnapshot();
+    files.set([]);
     return taken;
-  }, []);
-  const replacePendingAttachments = useCallback((next: PendingAttachment[]) => {
-    setPendingAttachments(next);
-  }, []);
-  const appendPendingAttachments = useCallback((refs: readonly ChatAttachmentRef[]) => {
-    if (refs.length === 0) return;
-    setPendingAttachments((current) => {
-      const existing = new Set(current.map((entry) => entry.attachment?.id));
-      const added = refs.filter((ref) => !existing.has(ref.id)).map(readyAttachment);
-      return added.length === 0 ? current : [...current, ...added];
-    });
-  }, []);
+  }, [files]);
+  const replacePendingAttachments = files.change;
+  const appendPendingAttachments = files.append;
   /** Drops a set the user will not send: its previews are the only owner of those object URLs. */
-  const releasePendingAttachments = useCallback((attachments: readonly PendingAttachment[]) => {
-    for (const entry of attachments) {
-      activeUploads.current.delete(entry.localId);
-      toast.close(`attachment-upload:${entry.localId}`);
-      if (entry.previewUrl === undefined) continue;
-      URL.revokeObjectURL(entry.previewUrl);
-      previewUrls.current.delete(entry.previewUrl);
-    }
-  }, []);
+  const releasePendingAttachments = useCallback(
+    (attachments: readonly PendingAttachment[]) => {
+      for (const entry of attachments) {
+        activeUploads.delete(entry.localId);
+        toast.close(`attachment-upload:${entry.localId}`);
+        if (entry.previewUrl === undefined) continue;
+        URL.revokeObjectURL(entry.previewUrl);
+      }
+    },
+    [activeUploads],
+  );
   const removePendingAttachment = (entry: PendingAttachment) => {
     releasePendingAttachments([entry]);
     setPendingAttachments((current) => current.filter((item) => item.localId !== entry.localId));
@@ -840,6 +835,7 @@ export function ChatComposer({
             </div>
           )}
           <ChatPrompt
+            sessionId={sessionId}
             composerRef={composerRef}
             draft={draft}
             onChange={(text) => {

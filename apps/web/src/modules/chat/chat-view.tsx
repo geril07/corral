@@ -1,14 +1,16 @@
+import { useSearchWindow, type SearchJump } from "./chat-find.ts";
 import type { ChatStore } from "@corral/client/chat-store";
 import { chatFeedback, ChatFeedbackContext, useChatFeedback } from "./chat-feedback.tsx";
 import { ChatReadStatus } from "./chat-notices.tsx";
-import type { ChatAnswer, ChatUserMessage } from "@corral/protocol/chat";
+import type { ChatAnswer, ChatAssistantMessage, ChatUserMessage } from "@corral/protocol/chat";
 import type { ChatSendMode, ChatRespondOutput } from "@corral/protocol/rpc";
-import { useEffect, useMemo, useState, useSyncExternalStore, useCallback } from "react";
+import { useMemo, useState, useSyncExternalStore, useCallback } from "react";
 import { toast } from "../../common/ui/index.ts";
 import { ChatAttachmentContext } from "./chat-attachments.tsx";
 import { ChatComposer, useComposerState, type ChatComposerProps } from "./chat-composer.tsx";
 import { ChatPane, useChatPane } from "./chat-pane.tsx";
 import { ChatQueuedMessages, queuedMessageRows } from "./chat-queued-messages.tsx";
+import { EditBlockContext } from "./chat-items.tsx";
 import { ChatTimeline } from "./chat-timeline.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 import type { ChatFiles } from "./local-links.tsx";
@@ -26,17 +28,10 @@ export interface ChatViewProps extends ChatComposerProps {
   onRetrySwitch?: (() => Promise<void>) | undefined;
   /** Local links of the messages: resolved against the task's workspace by the workspace. */
   files: ChatFiles;
-  /** A search hit to scroll to and highlight briefly; `seq` loads the window that contains it. */
-  reveal?:
-    | {
-        readonly subagentId: string | null;
-        readonly itemId: string;
-        readonly seq: number;
-        readonly nonce: number;
-      }
-    | undefined;
-  /** Branches the conversation at this user message; the workspace resolves its seq and epoch. */
-  onForkMessage?: ((item: ChatUserMessage) => void) | undefined;
+  /** A search hit; `seq` loads the window that contains it. */
+  reveal?: (SearchJump & { readonly subagentId: string | null }) | undefined;
+  /** Forks through a completed answer. */
+  onForkMessage?: ((item: ChatAssistantMessage) => Promise<void>) | undefined;
   /** Opens the rewind confirmation for this user message. */
   onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
   /**
@@ -69,7 +64,7 @@ export function ChatView(props: ChatViewProps) {
   );
 }
 function ChatSessionView({
-  sessionId = "chat",
+  sessionId: persistentId,
   sessionLabel,
   connected = true,
   onRefresh,
@@ -92,6 +87,7 @@ function ChatSessionView({
   onRespondSubagent,
   ...composer
 }: ChatViewProps) {
+  const sessionId = persistentId ?? "chat";
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const pane = useChatPane(
     store,
@@ -104,7 +100,7 @@ function ChatSessionView({
   // Drill-in replaces the dock, but pending uploads and sends still belong to the parent session.
   const report = useChatFeedback();
   const attachmentApi = supportsAttachments === false ? undefined : composer.attachments;
-  const state = useComposerState(attachmentApi, connected);
+  const state = useComposerState(attachmentApi, connected, persistentId);
   const queuedRows = useMemo(() => queuedMessageRows(snapshot.state), [snapshot.state]);
   const visibleEntries = useMemo(
     () => queuedRows.flatMap((row) => (row.addressable ? [row.entry] : [])),
@@ -179,28 +175,20 @@ function ChatSessionView({
       removeQueued,
     ],
   );
-  /**
-   * A search jump first loads the page that holds the hit, then hands the timeline an item to
-   * reveal; doing the two in order keeps the scroll target in `rows` when it runs.
-   */
-  const [timelineReveal, setTimelineReveal] = useState<{
+  const [deliveryJump, setDeliveryJump] = useState<{
     itemId: string;
     nonce: number;
-    focus?: boolean | undefined;
+    focus: true;
   }>();
-  const revealItem = useCallback((itemId: string) => {
-    setTimelineReveal({ itemId, nonce: Date.now(), focus: true });
-  }, []);
-  useEffect(() => {
-    if (reveal === undefined || reveal.subagentId !== null) return undefined;
-    let cancelled = false;
-    void store.loadWindow(reveal.seq).then(() => {
-      if (!cancelled) setTimelineReveal({ itemId: reveal.itemId, nonce: reveal.nonce });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [reveal, store]);
+  const revealItem = useCallback(
+    (itemId: string) => setDeliveryJump({ itemId, nonce: Date.now(), focus: true }),
+    [],
+  );
+  const timelineReveal =
+    reveal?.subagentId === null && reveal.nonce > (deliveryJump?.nonce ?? -1)
+      ? reveal
+      : deliveryJump;
+  useSearchWindow(store, snapshot, reveal?.subagentId === null ? reveal : undefined);
   const openSubagent =
     subagentId === null || subagentId === undefined
       ? undefined
@@ -219,32 +207,55 @@ function ChatSessionView({
         onSend={onSendSubagent}
         onAbort={onAbortSubagent}
         onRespond={onRespondSubagent}
-        reveal={
-          reveal?.subagentId === openSubagent.id
-            ? { itemId: reveal.itemId, seq: reveal.seq, nonce: reveal.nonce }
-            : undefined
-        }
+        reveal={reveal?.subagentId === openSubagent.id ? reveal : undefined}
       />
     );
   }
 
+  const delivery = snapshot.state.sendBlocked;
+  const blockedId =
+    delivery?.itemId ?? (delivery?.queueId ? `chat:queue:${delivery.queueId}` : undefined);
+  const jumpToEnd = () => pane.timeline.current?.scrollToEnd()?.focus({ preventScroll: true });
+  const editBlock = visibleEntries.length
+    ? { reason: "Pending messages in the queue.", jump: { label: "Go to queue", run: jumpToEnd } }
+    : delivery
+      ? {
+          reason: "Unconfirmed delivery.",
+          jump: {
+            label: "Go to message",
+            run: () => (blockedId ? revealItem(blockedId) : jumpToEnd()),
+          },
+        }
+      : snapshot.state.turn === "working" ||
+          snapshot.subagents.some(
+            (entry) => entry.status === "running" || (entry.pendingRequestCount ?? 0) > 0,
+          )
+        ? { reason: "A turn or delegate is working." }
+        : undefined;
   const view = (
     <ChatPane
       pane={pane}
       files={files}
       // A queued row is something to read and act on, so the pane is not in its empty state.
-      empty={snapshot.failure === null && snapshot.items.length === 0 && queuedRows.length === 0}
+      empty={
+        snapshot.loaded &&
+        snapshot.failure === null &&
+        snapshot.items.length === 0 &&
+        queuedRows.length === 0
+      }
       transcript={
-        <ChatTimeline
-          {...pane.timelineProps}
-          onRetrySwitch={onRetrySwitch}
-          subagents={snapshot.subagents}
-          onOpenSubagent={onOpenSubagent}
-          reveal={timelineReveal}
-          onForkMessage={onForkMessage}
-          onRewindMessage={onRewindMessage}
-          footer={queuedFooter}
-        />
+        <EditBlockContext value={editBlock}>
+          <ChatTimeline
+            {...pane.timelineProps}
+            onRetrySwitch={onRetrySwitch}
+            subagents={snapshot.subagents}
+            onOpenSubagent={onOpenSubagent}
+            reveal={timelineReveal}
+            onForkMessage={onForkMessage}
+            onRewindMessage={onRewindMessage}
+            footer={queuedFooter}
+          />
+        </EditBlockContext>
       }
     >
       {snapshot.subagents.length > 0 && onOpenSubagent !== undefined && (

@@ -3,6 +3,7 @@ import type { Ref } from "react";
 import { Textarea } from "../../common/ui/index.ts";
 
 export function ChatPrompt({
+  sessionId,
   composerRef,
   draft,
   onChange,
@@ -11,6 +12,7 @@ export function ChatPrompt({
   onEnter,
   onEscape,
 }: {
+  sessionId: string;
   composerRef: Ref<HTMLTextAreaElement>;
   draft: string;
   onChange: (text: string) => void;
@@ -22,6 +24,7 @@ export function ChatPrompt({
   const guard = useEnterGuard();
   return (
     <Textarea
+      data-session-id={sessionId}
       frame="composer"
       ref={composerRef}
       layout="chat"
