@@ -42,6 +42,31 @@
     user-select: none;
   }
 
+  /* The radio and checkbox rows are the same row with room for the trailing check, so a one-of
+   list in a menu does not switch to a larger type and padding than its sibling rows. */
+  .visual-surface [data-slot="dropdown-menu-radio-item"],
+  .visual-surface [data-slot="dropdown-menu-checkbox-item"] {
+    position: relative;
+    display: flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 22px 0 6px;
+    border-radius: 4px;
+    color: inherit;
+    font-size: 13px;
+    font-weight: 440;
+    line-height: 16px;
+    letter-spacing: -0.04px;
+    cursor: default;
+    outline: none;
+    user-select: none;
+  }
+
+  .visual-surface [data-slot="dropdown-menu-radio-item"]:focus,
+  .visual-surface [data-slot="dropdown-menu-checkbox-item"]:focus {
+    background: var(--hover);
+  }
+
   .visual-surface [data-slot="dropdown-menu-item"] svg,
   .visual-surface [data-slot="dropdown-menu-sub-trigger"] > svg:not(:last-child) {
     color: var(--icon);
