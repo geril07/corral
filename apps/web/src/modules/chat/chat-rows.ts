@@ -502,7 +502,7 @@ function readCall(call: ChatToolCall): { action: ChatToolAction; label: string; 
           ? [
               [firstText(record, QUERY_KEYS), firstText(record, GLOB_KEYS)]
                 .filter(Boolean)
-                .join(" · "),
+                .join(", "),
               firstText(record, SEARCH_TARGET_KEYS),
             ]
               .filter(Boolean)

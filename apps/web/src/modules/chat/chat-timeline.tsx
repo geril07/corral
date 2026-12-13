@@ -23,6 +23,11 @@ import { chatRows, terminalAssistantIds, type ChatRow } from "./chat-rows.ts";
 import { TranscriptRow } from "./chat-items.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 
+/** Motion is the user's setting: an animated jump is a courtesy, never a movement to impose. */
+function prefersReducedMotion(): boolean {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 export interface ChatTimelineProps {
   items: readonly ChatItem[];
   /** Device-local rows are never part of the native transcript. */
@@ -407,7 +412,7 @@ export function ChatTimeline({
     scrollToEnd,
     () => ({
       scrollToEnd: () => {
-        void list.current?.scrollToEnd({ animated: false }).then(() => {
+        void list.current?.scrollToEnd({ animated: !prefersReducedMotion() }).then(() => {
           followRef.current = true;
           setFollowing(true);
         });
@@ -577,7 +582,7 @@ export function ChatTimeline({
       alignItemsAtEnd
       maintainScrollAtEnd={follow ? followConfig : false}
       recycleItems={false}
-      className="chat-timeline h-full overflow-anchor-none"
+      className="chat-timeline h-full overflow-anchor-none focus-visible:outline-none"
       data-testid="chat-timeline"
       tabIndex={0}
       role="log"

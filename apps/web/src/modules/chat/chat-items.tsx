@@ -26,6 +26,7 @@ import {
   DiffView,
   DisclosureIcon,
   Hint,
+  HintGroup,
   Icon,
   IconButton,
   Markdown,
@@ -245,7 +246,12 @@ function MessageTime({ at, model }: { at: number | undefined; model: ChatModelRe
   if (at === undefined) {
     return model === undefined ? null : (
       <Hint content={modelLabel(model)}>
-        <span role="img" tabIndex={0} aria-label={modelLabel(model)}>
+        <span
+          role="img"
+          tabIndex={0}
+          aria-label={modelLabel(model)}
+          className="flex h-6 items-center"
+        >
           <Icon name="models" />
         </span>
       </Hint>
@@ -262,7 +268,13 @@ function MessageTime({ at, model }: { at: number | undefined; model: ChatModelRe
         </span>
       }
     >
-      <time dateTime={new Date(at).toISOString()} tabIndex={0} className="min-w-0 truncate">
+      {/* The clock is a control box as tall as the icon buttons beside it, so every tooltip in the
+          row opens from the same edge instead of sitting lower under a shorter trigger. */}
+      <time
+        dateTime={new Date(at).toISOString()}
+        tabIndex={0}
+        className="flex h-6 min-w-0 items-center truncate"
+      >
         {formatMessageTime(at)}
       </time>
     </Hint>
@@ -324,19 +336,21 @@ export function MessageActions({
   const actions = extra !== undefined && extra !== null && extra !== false;
   if (at === undefined && model === undefined && !copyable && !actions) return null;
   return (
-    <div
-      className={[
-        "chat-message-actions pointer-events-none flex min-w-0 max-w-full items-center gap-1 text-xs text-muted-foreground opacity-0 tabular-nums transition-opacity duration-200 motion-reduce:transition-none",
-        "group-hover/message:pointer-events-auto group-hover/message:opacity-100",
-        "focus-within:pointer-events-auto focus-within:opacity-100",
-        className,
-      ].join(" ")}
-    >
-      {time === "start" && at !== undefined && <MessageTime at={at} model={model} />}
-      {copyable && <CopyMessageButton text={text} />}
-      {extra}
-      {time === "end" && <MessageTime at={at} model={model} />}
-    </div>
+    <HintGroup>
+      <div
+        className={[
+          "chat-message-actions pointer-events-none flex min-w-0 max-w-full items-center gap-1 text-xs text-muted-foreground opacity-0 tabular-nums transition-opacity duration-200 motion-reduce:transition-none",
+          "group-hover/message:pointer-events-auto group-hover/message:opacity-100",
+          "focus-within:pointer-events-auto focus-within:opacity-100",
+          className,
+        ].join(" ")}
+      >
+        {time === "start" && at !== undefined && <MessageTime at={at} model={model} />}
+        {copyable && <CopyMessageButton text={text} />}
+        {extra}
+        {time === "end" && <MessageTime at={at} model={model} />}
+      </div>
+    </HintGroup>
   );
 }
 
@@ -398,7 +412,7 @@ export function UserMessageItem({
   const { observe, tall } = useTallEnoughToFold(hasText);
   const folded = tall && !expanded;
   return (
-    <div className="group/message chat-user-message w-full">
+    <div className="group/message chat-user-message w-full py-1">
       <div className="chat-user-line">
         <article
           aria-label="Your message"
@@ -446,7 +460,7 @@ export function UserMessageItem({
         <MessageActions
           at={item.acceptedAt}
           text={displayText}
-          className="chat-user-actions"
+          className="chat-user-actions justify-end"
           extra={
             <>
               {onRewind !== undefined && (
@@ -495,41 +509,38 @@ export function AssistantMessageItem({
   return (
     <div
       className={[
-        "group/message relative flex flex-col gap-2 pt-1",
+        "group/message relative flex flex-col gap-2 pt-2",
         answer ? "chat-answer ps-0.5" : "ms-8 pb-1",
       ].join(" ")}
     >
-      <div className={answer ? "chat-answer-line" : undefined}>
-        {/* A selection inside this message can be quoted into the composer (`SelectionAction`). */}
-        <article className="min-w-0 w-full" aria-label="Agent message" data-selection-action>
-          <Markdown text={item.text} streaming={item.streaming} links={links} />
-        </article>
-        {answer && !item.streaming && (
-          <MessageActions
-            extra={
-              onFork && (
-                <IconButton
-                  label="Fork from this response"
-                  icon="branch"
-                  size="icon-xs"
-                  layout="message"
-                  disabled={busy}
-                  aria-busy={busy}
-                  onClick={() => {
-                    setBusy(true);
-                    void onFork(item).finally(() => setBusy(false));
-                  }}
-                />
-              )
-            }
-            at={item.receivedAt}
-            model={item.model}
-            text={item.text}
-            time="end"
-            className="justify-end pe-1"
-          />
-        )}
-      </div>
+      {/* A selection inside this message can be quoted into the composer (`SelectionAction`). */}
+      <article className="min-w-0 w-full" aria-label="Agent message" data-selection-action>
+        <Markdown text={item.text} streaming={item.streaming} links={links} />
+      </article>
+      {answer && !item.streaming && (
+        <MessageActions
+          extra={
+            onFork && (
+              <IconButton
+                label="Fork from this response"
+                icon="branch"
+                size="icon-xs"
+                layout="message"
+                disabled={busy}
+                aria-busy={busy}
+                onClick={() => {
+                  setBusy(true);
+                  void onFork(item).finally(() => setBusy(false));
+                }}
+              />
+            )
+          }
+          at={item.receivedAt}
+          model={item.model}
+          text={item.text}
+          className="justify-start"
+        />
+      )}
     </div>
   );
 }
@@ -541,9 +552,10 @@ function modelLabel(model: ChatModelRef): string {
 
 /**
  * Reasoning is one muted row, collapsed by default. While it streams the row is T3's live
- * `Thinking`; when the turn moves on it is `Thought` (`TimelineWorkGroupRows.tsx`). A request
- * the agent waits on ends the live state, because nothing is being thought then
- * (`TimelineWorkGroupRows.tsx`). The contract carries no timestamps, so no duration is claimed.
+ * `Thinking`; closed afterwards it shows what was thought, and open it is headed `Thought` with the
+ * whole text under it (`TimelineWorkGroupRows.tsx`). A request the agent waits on ends the live
+ * state, because nothing is being thought then (`TimelineWorkGroupRows.tsx`). The contract carries
+ * no timestamps, so no duration is claimed.
  */
 export function ReasoningItem({
   item,
@@ -558,14 +570,19 @@ export function ReasoningItem({
   waiting: boolean;
 }) {
   const live = item.streaming && !waiting;
+  // Closed, the row shows what was thought rather than the word `Thought`; opening it heads the
+  // body with that word instead, so the words are read once, in full.
+  const preview = item.text.replace(/\s+/gu, " ").trim();
+  const label = live ? (
+    <TextShimmer text="Thinking" active />
+  ) : expanded || preview === "" ? (
+    "Thought"
+  ) : (
+    preview
+  );
   return (
     <div className="flex flex-col">
-      <ActivityRow
-        icon="thinking"
-        label={live ? <TextShimmer text="Thinking" active /> : "Thought"}
-        expanded={expanded}
-        onClick={onToggle}
-      />
+      <ActivityRow icon="thinking" label={label} expanded={expanded} onClick={onToggle} />
       {expanded && (
         <p className="m-0 ms-8 my-1 text-sm whitespace-pre-wrap text-muted-foreground italic">
           {item.text}
@@ -845,11 +862,11 @@ function LiveTurnLabel({
         <span className="truncate">
           <TextShimmer text={label} active={active} />
         </span>
-        <span className="shrink-0 whitespace-pre">{` · ${formatTurnDuration(now - startedAt)}`}</span>
+        <span className="shrink-0 whitespace-pre">{` for ${formatTurnDuration(now - startedAt)}`}</span>
       </>
     );
   }
-  const text = startedAt === null ? label : `${label} · ${formatTurnDuration(now - startedAt)}`;
+  const text = startedAt === null ? label : `${label} for ${formatTurnDuration(now - startedAt)}`;
   return <TextShimmer text={text} active={active} />;
 }
 

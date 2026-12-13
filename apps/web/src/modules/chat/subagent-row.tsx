@@ -98,7 +98,7 @@ const BREAKDOWN: ReadonlyArray<{
   { key: "canceled", word: "canceled" },
 ];
 
-/** `1 working · 1 done`: the reference's breakdown, with a member still running counted first. */
+/** `1 working, 1 done`: the reference's breakdown, with a member still running counted first. */
 export function summarizeSubagentStatuses(statuses: readonly SubagentStatus[]): string {
   const working = statuses.filter((status) => status === "running").length;
   const parts = working > 0 ? [`${working} working`] : [];
@@ -106,7 +106,7 @@ export function summarizeSubagentStatuses(statuses: readonly SubagentStatus[]): 
     const count = statuses.filter((status) => status === key).length;
     if (count > 0) parts.push(`${count} ${word}`);
   }
-  return parts.join(" · ");
+  return parts.join(", ");
 }
 
 export function LiveDuration({ startedAt }: { startedAt: number }) {
@@ -186,7 +186,7 @@ export function SubagentRow({
   const statusLabel =
     variant === "result" && terminal ? RESULT_LABEL[status] : STATUS_LABEL[status];
   const detail = (terminal ? plainSubagentPreview(resultPreview) : null) ?? statusLabel;
-  const reason = model === null || model === undefined ? statusLabel : `${statusLabel} · ${model}`;
+  const reason = model === null || model === undefined ? statusLabel : `${statusLabel}, ${model}`;
   const content = (
     <>
       <StatusAvatar kind={kind} status={status} />
@@ -298,11 +298,17 @@ export function SubagentGroupCard({
   const title = `${count} ${count === 1 ? "subagent" : "subagents"}`;
   const summary = summarizeSubagentStatuses(members.map((member) => member.status));
   return (
-    <div className="my-1" data-group-key={groupKey}>
+    <div
+      className="my-1 overflow-hidden rounded-md border border-border bg-layer-01"
+      data-group-key={groupKey}
+    >
+      {/* One surface, as a settled result row: the card keeps its border and fill in both states;
+          opening only adds the rule below the header, so nothing about the card jumps. */}
       <Button
         variant="ghost"
         size="subagent"
         layout="navigation"
+        className="aria-expanded:bg-transparent"
         aria-expanded={expanded}
         aria-label={title}
         aria-description={summary}
@@ -335,7 +341,7 @@ export function SubagentGroupCard({
         <DisclosureIcon open={expanded} />
       </Button>
       {expanded && (
-        <div className="mt-1 mb-1 divide-y divide-border/60 rounded-md border border-border bg-layer-01 p-1">
+        <div className="divide-y divide-border/60 border-t border-border/60 p-1">
           {members.map((member) => (
             <SubagentRow
               key={member.id}

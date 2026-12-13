@@ -43,10 +43,10 @@ test("an unknown start stays unknown instead of borrowing the parent's duration"
 });
 
 test("the breakdown reads a member's state in the reference's words", () => {
-  expect(summarizeSubagentStatuses(["running", "waiting"])).toBe("1 working · 1 waiting");
+  expect(summarizeSubagentStatuses(["running", "waiting"])).toBe("1 working, 1 waiting");
   expect(summarizeSubagentStatuses(["completed", "completed"])).toBe("2 done");
   expect(summarizeSubagentStatuses(["failed", "completed", "canceled", "running"])).toBe(
-    "1 working · 1 done · 1 failed · 1 canceled",
+    "1 working, 1 done, 1 failed, 1 canceled",
   );
 });
 

@@ -47,9 +47,8 @@
 
 .chat-user-line {
   display: flex;
-  flex-direction: row-reverse;
-  align-items: flex-start;
-  gap: 0.5rem;
+  flex-direction: column;
+  align-items: flex-end;
 }
 
 .chat-user-bubble {
@@ -64,44 +63,17 @@
   border-radius: var(--radius-xl);
 }
 
+/* The actions follow their message on their own line, with air above and below so they never sit
+   against the bubble they belong to (T3's meta row carries the same small inset). */
+.chat-message-actions {
+  padding-block: 0.25rem;
+}
+
 .chat-user-actions {
-  flex: none;
-  max-width: 45%;
-}
-
-/* Wrap the controls, never the text around them. A wrapped row is itself the turn gap. */
-.chat-answer-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: start;
-  column-gap: 0.5rem;
-}
-
-.chat-answer-line > article {
-  width: fit-content;
   max-width: 100%;
 }
 
-.chat-answer-line > .chat-message-actions {
-  margin-inline-start: auto;
-}
-
 @container (max-width: 36rem) {
-  .chat-user-line {
-    display: flex;
-    flex-direction: column;
-    align-items: end;
-    gap: 0.25rem;
-  }
-
-  .chat-answer-line > article {
-    width: 100%;
-  }
-
-  .chat-user-actions {
-    max-width: 100%;
-  }
-
   .chat-message-actions {
     opacity: 1;
     pointer-events: auto;

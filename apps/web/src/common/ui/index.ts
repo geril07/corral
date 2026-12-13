@@ -31,7 +31,7 @@ export {
 } from "./task-dialog.tsx";
 export { firstFocusable, focusable } from "./focus-return.ts";
 export { FormField } from "./form-field.tsx";
-export { Hint } from "./hint.tsx";
+export { Hint, HintGroup } from "./hint.tsx";
 export { SegmentedControl, SegmentedOption } from "./segmented-control.tsx";
 export { SelectionAction } from "./selection-action.tsx";
 export { CompactTooltip, TooltipProvider } from "./tooltip.tsx";
