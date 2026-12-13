@@ -390,9 +390,7 @@ function useTallEnoughToFold(enabled: boolean) {
   return { observe: setElement, tall: enabled && tall };
 }
 
-export const EditBlockContext = createContext<
-  { reason: string; jump?: { label: string; run: () => void } } | undefined
->(undefined);
+export const EditBlockContext = createContext<{ reason: string } | undefined>(undefined);
 
 /**
  * The user's own words: not Markdown, line breaks kept, at most 80% of the column, and folded
@@ -476,11 +474,6 @@ export function UserMessageItem({
                   layout="message"
                   onClick={() => onRewind(item)}
                 />
-              )}
-              {block?.jump && onRewind && (
-                <Button variant="ghost" size="xs" onClick={block.jump.run}>
-                  {block.jump.label}
-                </Button>
               )}
             </>
           }

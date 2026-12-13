@@ -1,7 +1,7 @@
 import { createChatStore } from "@corral/client/chat-store";
 import type { ChatItem, ChatSessionState, ChatStreamMessage } from "@corral/protocol/chat";
 import { useState } from "react";
-import { expect, test, vi } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { ToastProvider } from "../../common/ui/index.ts";
@@ -108,7 +108,7 @@ function createControlledStore(initialItems: ChatItem[], initialState = IDLE_STA
   };
 }
 
-test("blocked-send marker appears at Send when queue is empty, jumps to affected item, and clears on idle", async () => {
+test("blocked send stays disabled without a navigation control and clears on idle", async () => {
   const { store, pushState, close } = createControlledStore(
     [
       { kind: "user-message", id: "u1", text: "Check deployment" },
@@ -171,22 +171,19 @@ test("blocked-send marker appears at Send when queue is empty, jumps to affected
   // No redundant "Waiting for the previous message..." banner above the composer.
   await expect.element(page.getByText(/Waiting for the previous message/)).not.toBeInTheDocument();
 
-  // Blocked marker is focusable right next to Send and Send is disabled while blocked.
-  const marker = page.getByRole("button", {
-    name: "Turn outcome unknown; sending is paused until confirmed.",
-  });
-  await expect.element(marker).toBeVisible();
+  // The blocked row remains in the transcript; the composer does not add a redundant jump.
+  expect(
+    page
+      .getByRole("button", {
+        name: "Turn outcome unknown; sending is paused until confirmed.",
+      })
+      .elements(),
+  ).toHaveLength(0);
   await expect.element(page.getByRole("button", { name: "Send" })).toBeDisabled();
 
-  // Activating the marker focuses the affected transcript item.
-  await marker.click();
-  await vi.waitFor(() => {
-    const active = document.activeElement as HTMLElement | null;
-    expect(active?.dataset["itemId"]).toBe("chat:queue:q1");
-  });
   expect(sends).toHaveLength(0);
 
-  // When the server clears sendBlocked (e.g. accepted-idle), the marker disappears and Send unlocks.
+  // When the server clears sendBlocked (e.g. accepted-idle), Send unlocks.
   pushState({
     ...IDLE_STATE,
     queue: [
@@ -200,7 +197,6 @@ test("blocked-send marker appears at Send when queue is empty, jumps to affected
     sendBlocked: null,
   });
 
-  await expect.element(marker).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Send" })).toBeEnabled();
   // The unknown-outcome item stays in history without a composer banner.
   await expect.element(page.getByText("Turn outcome unknown after disconnect.")).toBeVisible();

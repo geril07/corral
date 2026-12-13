@@ -72,6 +72,7 @@ interface ChatActionHooks {
   onEditQueued?: QueuedEdit;
   onSendQueuedNow?: (id: string) => Promise<ChatSendQueuedNowOutput>;
   onRewindMessage?: ChatViewProps["onRewindMessage"];
+  onStopSession?: ChatViewProps["onStopSession"];
 }
 
 async function renderChat(
@@ -81,6 +82,8 @@ async function renderChat(
     followUp?: boolean | undefined;
     steer?: boolean | undefined;
     memory?: ChatTranscriptStore;
+    stopped?: ChatViewProps["stopped"];
+    hasInitialPrompt?: boolean;
   } = { followUp: true },
 ) {
   const script = scriptedChat(messages);
@@ -98,6 +101,10 @@ async function renderChat(
           agent="pi"
           followUp={options.followUp}
           steer={options.steer}
+          stopped={options.stopped}
+          {...(options.hasInitialPrompt === undefined
+            ? {}
+            : { hasInitialPrompt: options.hasInitialPrompt })}
           files={NO_FILES}
           {...(options.memory === undefined ? {} : { memory: options.memory })}
           onSend={async (text, mode) => {
@@ -117,6 +124,7 @@ async function renderChat(
           }}
           onChangeModel={openModel}
           onChangeReasoning={openReasoning}
+          {...(hooks.onStopSession === undefined ? {} : { onStopSession: hooks.onStopSession })}
           {...(hooks.onCancelQueued === undefined ? {} : { onCancelQueued: hooks.onCancelQueued })}
           {...(hooks.onEditQueued === undefined ? {} : { onEditQueued: hooks.onEditQueued })}
           {...(hooks.onSendQueuedNow === undefined
@@ -3591,36 +3599,6 @@ test("a request arriving while the view is away takes it and leaves no scroll-to
   expect(page.getByRole("button", { name: /^Scroll to end/ }).elements()).toHaveLength(0);
 });
 
-test("a jump to a row the transcript does not carry leaves the view at the end", async () => {
-  const chat = await renderChat(longChat(160), { onRewindMessage: () => {} });
-  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  await vi.waitFor(() => expect(atEnd(scrollNode())).toBe(true));
-  chat.script.push({
-    type: "event",
-    sequence: 1,
-    event: {
-      type: "state",
-      state: {
-        ...workingChat(),
-        sendBlocked: { reason: "boundary-unknown", message: "Not delivered", itemId: "missing" },
-      },
-    },
-  });
-  await vi.waitFor(() =>
-    expect(chat.script.store.getSnapshot().state.sendBlocked?.reason).toBe("boundary-unknown"),
-  );
-
-  await userEvent.hover(page.getByRole("article", { name: "Your message" }).last());
-  await page.getByRole("button", { name: "Go to message" }).last().click();
-  await new Promise((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined))),
-  );
-  // The jump found nothing to scroll to, so it must not release the follow and strand the
-  // return control at the end the view is already showing.
-  await vi.waitFor(() => expect(atEnd(scrollNode())).toBe(true));
-  expect(page.getByRole("button", { name: /^Scroll to end/ }).elements()).toHaveLength(0);
-});
-
 test("a composition-confirming Enter never sends; the next real Enter sends once", async () => {
   const chat = await renderChat(recorded([], { state: IDLE_CHAT }));
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
@@ -4023,7 +4001,64 @@ test("the composer docks until the first read confirms an empty chat", async () 
   await expect.poll(middle).toBeLessThan(innerHeight * 0.65);
 });
 
-test("edit explains work, queue and unconfirmed delivery and jumps to the blocked row", async () => {
+test("a new task with an initial prompt keeps the composer docked while the first chat snapshot is empty", async () => {
+  const { script } = await renderChat([], {}, { followUp: true, hasInitialPrompt: true });
+  const field = page.getByRole("textbox", { name: "Message" });
+  const middle = () => {
+    const box = field.element().getBoundingClientRect();
+    return box.top + box.height / 2;
+  };
+  script.push(...recorded([]));
+  await expect.poll(middle).toBeGreaterThan(innerHeight * 0.75);
+});
+
+test("a stopped chat treats persisted working and blocked state as history, so a new prompt can start", async () => {
+  const chat = await renderChat(
+    recorded([], {
+      state: {
+        ...workingChat(),
+        sendBlocked: {
+          reason: "boundary-unknown",
+          message: "Later turns are paused.",
+        },
+      },
+    }),
+    {},
+    { followUp: true, stopped: {} },
+  );
+  const field = page.getByRole("textbox", { name: "Message" });
+  await userEvent.type(field, "continue after restart");
+  const submit = page.getByRole("button", { name: "Send" });
+  await expect.element(submit).toBeEnabled();
+  await userEvent.click(submit);
+  await vi.waitFor(() =>
+    expect(chat.sent).toEqual([{ text: "continue after restart", mode: "prompt" }]),
+  );
+});
+
+test("unconfirmed delivery exposes Stop session even while the draft is non-empty", async () => {
+  const stopSession = vi.fn<() => Promise<void>>(async () => {});
+  const chat = await renderChat(
+    recorded([], {
+      state: {
+        ...workingChat(),
+        sendBlocked: {
+          reason: "boundary-unknown",
+          message: "Later turns are paused.",
+        },
+      },
+    }),
+    { onStopSession: stopSession },
+  );
+  await userEvent.type(page.getByRole("textbox", { name: "Message" }), "keep this draft");
+  const stop = page.getByRole("button", { name: "Stop session" });
+  await expect.element(stop).toBeEnabled();
+  await userEvent.click(stop);
+  await vi.waitFor(() => expect(stopSession).toHaveBeenCalledOnce());
+  expect(chat.sent).toHaveLength(0);
+});
+
+test("edit explains work, queued messages and unconfirmed delivery without navigation buttons", async () => {
   const script = scriptedChat(
     recorded([], {
       state: workingChat(),
@@ -4065,7 +4100,7 @@ test("edit explains work, queue and unconfirmed delivery and jumps to the blocke
     },
   });
   await expect.element(edit).toHaveAttribute("aria-description", "Pending messages in the queue.");
-  await expect.element(page.getByRole("button", { name: "Go to queue" })).toBeInTheDocument();
+  expect(page.getByRole("button", { name: "Go to queue" }).elements()).toHaveLength(0);
   // A send in flight is not a block: it adds no marker and no jump that would flash on every send.
   script.push({
     type: "event",
@@ -4100,7 +4135,5 @@ test("edit explains work, queue and unconfirmed delivery and jumps to the blocke
     },
   });
   await expect.element(edit).toHaveAttribute("aria-description", "Not delivered");
-  await userEvent.hover(page.getByText("prompt", { exact: true }));
-  await page.getByRole("button", { name: "Go to message" }).click();
-  await expect.poll(() => document.activeElement?.getAttribute("data-item-id")).toBe("blocked");
+  expect(page.getByRole("button", { name: "Go to message" }).elements()).toHaveLength(0);
 });

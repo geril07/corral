@@ -7,7 +7,7 @@ import type {
   ChatUserMessage,
   ChatSubagentDescriptor,
 } from "@corral/protocol/chat";
-import { useRef, useMemo, useState, useSyncExternalStore, useCallback } from "react";
+import { useRef, useMemo, useSyncExternalStore, useCallback } from "react";
 import { toast } from "../../common/ui/index.ts";
 import { ChatAttachmentContext } from "./chat-attachments.tsx";
 import { ChatComposer, useComposerState, type ChatComposerProps } from "./chat-composer.tsx";
@@ -21,6 +21,7 @@ import { WaitingCard } from "./chat-subagents.tsx";
 import { useQueuedEdit } from "./use-queued-edit.ts";
 
 export interface ChatViewProps extends ChatComposerProps {
+  hasInitialPrompt?: boolean;
   store: ChatStore;
   sessionId?: string;
   sessionLabel?: string;
@@ -58,6 +59,7 @@ export function ChatView(props: ChatViewProps) {
   );
 }
 function ChatSessionView({
+  hasInitialPrompt = false,
   sessionId: persistentId,
   sessionLabel,
   connected = true,
@@ -77,7 +79,22 @@ function ChatSessionView({
   ...composer
 }: ChatViewProps) {
   const sessionId = persistentId ?? "chat";
-  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const recorded = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const stopped = composer.stopped !== undefined;
+  // Persisted history can end mid-turn. A stopped frontend cannot be steered or aborted;
+  // the next prompt resumes it and the server checks delivery before dispatch.
+  const snapshot = useMemo(() => {
+    if (!stopped) return recorded;
+    const state = recorded.state;
+    return {
+      ...recorded,
+      state: {
+        ...state,
+        turn: state.turn === "working" ? ("idle" as const) : state.turn,
+        sendBlocked: null,
+      },
+    };
+  }, [recorded, stopped]);
   const pane = useChatPane(
     store,
     snapshot,
@@ -163,20 +180,8 @@ function ChatSessionView({
       removeQueued,
     ],
   );
-  const [deliveryJump, setDeliveryJump] = useState<{
-    itemId: string;
-    nonce: number;
-    focus: true;
-  }>();
-  const revealItem = useCallback(
-    (itemId: string) => setDeliveryJump({ itemId, nonce: Date.now(), focus: true }),
-    [],
-  );
-  const timelineReveal =
-    reveal?.subagentId === null && reveal.nonce > (deliveryJump?.nonce ?? -1)
-      ? reveal
-      : deliveryJump;
-  useSearchWindow(store, snapshot, reveal?.subagentId === null ? reveal : undefined);
+  const timelineReveal = reveal?.subagentId === null ? reveal : undefined;
+  useSearchWindow(store, snapshot, timelineReveal);
   const parent = useRef<HTMLDivElement>(null);
   const openSubagent = useCallback(
     (subagentId: string) => {
@@ -197,30 +202,12 @@ function ChatSessionView({
       )
     : [];
   const delivery = snapshot.state.sendBlocked;
-  const blockedId =
-    delivery?.itemId ?? (delivery?.queueId ? `chat:queue:${delivery.queueId}` : undefined);
-  /**
-   * `dispatching` is a send on its way through, not a block the user can act on, and it names no
-   * row to jump to yet. Treating it as a block flashed a jump control under every prompt for the
-   * moment the message was being delivered.
-   */
   const blockedDelivery =
     delivery !== null && delivery !== undefined && delivery.reason !== "dispatching";
-  const jumpToEnd = () => pane.timeline.current?.scrollToEnd()?.focus({ preventScroll: true });
   const editBlock = visibleEntries.length
-    ? { reason: "Pending messages in the queue.", jump: { label: "Go to queue", run: jumpToEnd } }
+    ? { reason: "Pending messages in the queue." }
     : blockedDelivery
-      ? {
-          reason: delivery.message,
-          ...(blockedId === undefined
-            ? {}
-            : {
-                jump: {
-                  label: "Go to message",
-                  run: () => revealItem(blockedId),
-                },
-              }),
-        }
+      ? { reason: delivery.message }
       : snapshot.state.turn === "working" ||
           snapshot.subagents.some(
             (entry) => entry.status === "running" || entry.status === "waiting",
@@ -233,8 +220,9 @@ function ChatSessionView({
         <ChatPane
           pane={pane}
           files={files}
-          // A queued row is something to read and act on, so the pane is not in its empty state.
+          // The first snapshot can precede the launch prompt. Keep the dock in place until it arrives.
           empty={
+            !hasInitialPrompt &&
             snapshot.loaded &&
             snapshot.failure === null &&
             snapshot.items.length === 0 &&
@@ -284,7 +272,6 @@ function ChatSessionView({
             focusComposer={pane.focusComposer}
             editingQueued={queuedEdit.editingId !== null}
             onSaveQueuedEdit={() => void queuedEdit.saveEdit()}
-            onRevealItem={revealItem}
           />
         </ChatPane>
       </div>

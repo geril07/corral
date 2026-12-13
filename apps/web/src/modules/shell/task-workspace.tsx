@@ -841,6 +841,7 @@ export function useTaskWorkspace({
         key={session.id}
         client={client}
         session={session}
+        hasInitialPrompt={task?.primarySessionId === session.id && !!task.prompt}
         autoFocus={autoFocusIn(group)}
         chat={chat}
         files={chatFiles(session)}

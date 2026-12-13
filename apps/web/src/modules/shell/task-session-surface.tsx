@@ -37,6 +37,7 @@ export interface ChatDriverInfo {
 export interface TaskSessionSurfaceProps {
   client: CorralClient;
   session: Session;
+  hasInitialPrompt?: boolean;
   autoFocus: boolean;
   chat: ChatSessionHandle | undefined;
   files: ChatFiles | undefined;
@@ -149,6 +150,7 @@ export function StoppedChatNotice({
  * or the stopped pane that names why it is not running. The tabs decide which one is mounted.
  */
 export function TaskSessionSurface({
+  hasInitialPrompt = false,
   client,
   session,
   autoFocus,
@@ -207,6 +209,7 @@ export function TaskSessionSurface({
       <ChatView
         key={session.id}
         store={chat.store}
+        hasInitialPrompt={hasInitialPrompt}
         sessionId={session.id}
         sessionLabel={chatLabel}
         connected={connection.status === "connected"}
@@ -231,6 +234,9 @@ export function TaskSessionSurface({
         onEditQueued={chat.editQueued}
         onSendQueuedNow={chat.sendQueuedNow}
         onAbort={chat.abort}
+        onStopSession={async () => {
+          await client.connection.api.sessions.stop({ id: session.id });
+        }}
         onRespond={chat.respond}
         onDeclinePermissions={chat.declinePermissions}
         onChangeModel={onChangeModel}

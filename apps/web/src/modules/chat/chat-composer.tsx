@@ -2,11 +2,7 @@ import { pendingFiles } from "./pending-attachments.ts";
 import { ChatSendInput, type ChatDeclinePermissionsOutput } from "@corral/protocol/rpc";
 import { useRequestDock, type Respond } from "./chat-request.tsx";
 import { ConfirmedModel } from "./confirmed-model.tsx";
-import {
-  recoveryQueueEntries,
-  visibleQueuedEntries,
-  type ChatStoreSnapshot,
-} from "@corral/client/chat-state";
+import { recoveryQueueEntries, type ChatStoreSnapshot } from "@corral/client/chat-state";
 import { useAttempt } from "../../common/hooks/use-attempt.ts";
 import { useChatFeedback } from "./chat-feedback.tsx";
 import { type ChatSwitchTarget } from "@corral/protocol/chat";
@@ -145,6 +141,7 @@ export interface ChatComposerProps {
   /** Shared by the button, prefix and palette; true while the abort RPC is pending. */
   aborting: boolean;
   onAbort: () => Promise<void>;
+  onStopSession?: () => Promise<void>;
   /** Opens the model chooser; the workspace owns the dialog so the palette can open it too. */
   onChangeModel: () => void;
   /** Opens the reasoning-level chooser; the fallback when the host cannot apply a level directly. */
@@ -333,6 +330,7 @@ export function ChatComposer({
   onSaveQueuedEdit,
   aborting,
   onAbort,
+  onStopSession,
   onChangeModel,
   onChangeReasoning,
   onChooseLevel,
@@ -343,7 +341,6 @@ export function ChatComposer({
   onRetryQueuedSwitch,
   onSwitchProvider,
   attachments: attachmentApi,
-  onRevealItem,
 }: ChatComposerProps & {
   refreshRequests: (() => void) | undefined;
   sessionId: string;
@@ -351,7 +348,6 @@ export function ChatComposer({
   snapshot: ChatStoreSnapshot;
   composerRef: Ref<HTMLTextAreaElement>;
   focusComposer: () => void;
-  onRevealItem?: ((itemId: string) => void) | undefined;
 }) {
   const {
     submission,
@@ -521,14 +517,13 @@ export function ChatComposer({
   const steerChoiceOpen = working && steerChoice === selectionSignature;
 
   const sendBlocked = snapshot.state.sendBlocked ?? null;
-  const hasVisibleQueue = visibleQueuedEntries(snapshot.state).length > 0;
-  // `dispatching` is the normal state of a send in flight. Its marker would flash on every send
-  // and offer a jump to a row that does not exist yet; only a state the user can act on marks.
-  const showBlockedMarker =
-    sendBlocked !== null && sendBlocked.reason !== "dispatching" && !hasVisibleQueue;
-  const blockedTargetId =
-    sendBlocked?.itemId ??
-    (sendBlocked?.queueId !== undefined ? `chat:queue:${sendBlocked.queueId}` : undefined);
+  const sessionStop = useAttempt();
+  const stopSession =
+    !editingQueued &&
+    (sendBlocked?.reason === "boundary-unknown" || sendBlocked?.reason === "delivery-uncertain")
+      ? onStopSession
+      : undefined;
+  const stopLabel = stopSession ? "Stop session" : "Stop";
 
   /**
    * Restores an undelivered row's text and attachments into the composer, preserving any existing
@@ -962,34 +957,27 @@ export function ChatComposer({
               </>
             )}
             <span className="ml-auto flex items-center gap-1">
-              {snapshot.state.context !== null && (
-                <ChatContextMeter usage={snapshot.state.context} />
-              )}
-              {showBlockedMarker && (
-                <IconButton
-                  label={sendBlocked.message}
-                  tooltip={sendBlocked.message}
-                  icon="status-blocked"
-                  size="icon-sm"
-                  onClick={() => {
-                    if (blockedTargetId !== undefined) onRevealItem?.(blockedTargetId);
-                  }}
-                />
-              )}
-              {/* One control with two states, as OpenCode's composer submit: a stop square
-                        while a turn runs and nothing is typed, the send arrow once there is text. */}
-              {stopping && !stopped ? (
-                <Hint content="Stop">
+              <ChatContextMeter usage={snapshot.state.context} />
+              {(stopping || stopSession) && !stopped ? (
+                <Hint content={stopLabel}>
                   <span className="inline-flex">
                     <Button
                       type="button"
                       size="icon-sm"
-                      aria-label={aborting ? "Stopping…" : "Stop"}
-                      disabled={aborting}
+                      aria-label={aborting || sessionStop.pending ? "Stopping…" : stopLabel}
+                      disabled={aborting || sessionStop.pending}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={(event) => {
                         keepKeyboardInComposer(event);
-                        void abort();
+                        if (stopSession) {
+                          void sessionStop.run(async () => {
+                            try {
+                              await stopSession();
+                            } catch (error) {
+                              report("stop session", error);
+                            }
+                          });
+                        } else void abort();
                       }}
                     >
                       <Icon name="stop" />

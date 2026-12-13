@@ -12,7 +12,14 @@ import {
  * form's submit: the control is a reading, not an action, and its tooltip carries the numbers the
  * ring cannot show.
  */
-export function ChatContextMeter({ usage }: { usage: ChatContextUsage }) {
+export function ChatContextMeter({ usage }: { usage: ChatContextUsage | null }) {
+  if (usage === null) {
+    return (
+      <span className="flex size-7 items-center justify-center" aria-hidden="true">
+        <ProgressRing percentage={null} />
+      </span>
+    );
+  }
   const percentage = contextPercentage(usage);
   return (
     <Hint content={contextDetail(usage)}>
