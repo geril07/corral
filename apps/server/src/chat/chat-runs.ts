@@ -15,6 +15,7 @@ export const ChatRunHandoffMeta = z.object({
   budgetChars: z.number().int().nonnegative(),
   /** Retained on a failed cutover so `chat.retrySwitch` dispatches the exact user prompt once. */
   pendingText: z.string().optional(),
+  pendingAcceptedAt: z.number().int().optional(),
   /** Attachment ids retained with `pendingText` so a retry forwards the same files. */
   pendingAttachmentIds: z.array(z.string().min(1)).optional(),
   /** Timeline item id of the `provider-switch` divider owned by this run. */

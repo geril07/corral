@@ -34,6 +34,7 @@ export async function launchChat(
   runtime: SessionRuntime,
   launch: ChatFrontendLaunch,
 ): Promise<void> {
+  const promptAcceptedAt = Date.now();
   const {
     stored,
     kind,
@@ -114,6 +115,7 @@ export async function launchChat(
       how: resume ? "resume" : "start",
       strictResume,
       prompt,
+      promptAcceptedAt,
       ...(attachmentIds === undefined ? {} : { attachments: attachmentIds }),
       ...(server === undefined ? {} : { server }),
       onStatus: (status) => {

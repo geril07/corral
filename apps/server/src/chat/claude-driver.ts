@@ -443,6 +443,7 @@ export class ClaudeDriver implements ChatDriver {
     mode: ChatSendMode,
     _selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
+    acceptedAt: number | null = Date.now(),
   ): ChatSendReceipt {
     if (this.#closed) throw this.#unavailable();
     // Read every blob before the message is recorded: a missing one is a refused send, not a user
@@ -451,6 +452,10 @@ export class ClaudeDriver implements ChatDriver {
     const itemId = this.#projection.userMessage(
       text,
       attachments?.map((attachment) => toAttachmentRef(attachment)),
+      {
+        acceptedAt: acceptedAt ?? undefined,
+        ...(mode === "steer" ? { steer: true as const } : {}),
+      },
     );
     this.#aborting = false;
     // The UUID is Corral's own id for this send; only a frame naming it can confirm this delivery.

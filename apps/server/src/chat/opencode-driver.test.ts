@@ -1273,6 +1273,100 @@ test("a delta that repeats the previous tail is text, not a replay", async () =>
   }
 }, 20_000);
 
+function tuiPost(server: OpenCodeServerAddress, sessionId: string) {
+  return async (path: string, body?: unknown) => {
+    const response = await fetch(`${server.url}/api/session/${sessionId}/${path}`, {
+      method: "POST",
+      headers: {
+        authorization: `Basic ${Buffer.from(`opencode:${server.password}`).toString("base64")}`,
+        "content-type": "application/json",
+        "x-fake-client": "tui",
+      },
+      body: JSON.stringify(body),
+    });
+    expect(response.ok).toBe(true);
+  };
+}
+
+test("a live answer ending after SSE reconnect gets its receipt time", async () => {
+  const sessionId = "ses_liveanswer0000000000000";
+  const instance = await harness({ sessionId });
+  const { driver, timeline, server } = instance;
+  const post = tuiPost(server, sessionId);
+  try {
+    driver.send("ask", "prompt");
+    await until(
+      () => items(timeline).some((item) => item.kind === "user-request"),
+      "the permission request",
+    );
+    const partial = answersOf(timeline)[0]!;
+    const reports = instance.statuses.length;
+    await post("fake-disconnect-events");
+    await post("fake-seed-messages", {
+      messages: [
+        {
+          id: partial.id.replace(/^text:|:0$/g, ""),
+          type: "assistant",
+          content: [{ type: "text", text: partial.text }],
+        },
+      ],
+    });
+    await post("fake-reconnect-events");
+    await until(() => instance.statuses.length > reports, "the running session to reconnect");
+    expect(answersOf(timeline)[0]).toEqual(partial);
+    await post("permission/per_1/reply", { decision: "once" });
+    await until(() => timeline.state.turn === "settled", "the live completion");
+    expect(answersOf(timeline)).toMatchObject([
+      {
+        text: "I need to edit a file. Edited the file.",
+        receivedAt: expect.any(Number),
+      },
+    ]);
+  } finally {
+    await instance.stop();
+  }
+}, 20_000);
+
+test("reconnecting the same driver keeps local clocks and recovers missed messages", async () => {
+  const sessionId = "ses_reconnect000000000000000";
+  const instance = await harness({ sessionId });
+  const { driver, timeline, server } = instance;
+  const post = tuiPost(server, sessionId);
+  try {
+    driver.send("local", "prompt", undefined, undefined, 1234);
+    await until(() => timeline.state.turn === "settled", "the local turn");
+    const [user] = usersOf(timeline);
+    const [answer] = answersOf(timeline);
+    expect(user).toMatchObject({ acceptedAt: 1234, turn: { outcome: "settled" } });
+    expect(answer?.receivedAt).toEqual(expect.any(Number));
+    driver.send("hold", "prompt");
+    await until(() => textOf(timeline).includes("holding"), "the second turn");
+    const startedAt = timeline.state.turnStartedAt;
+    expect(startedAt).toEqual(expect.any(Number));
+    const reports = instance.statuses.length;
+    await post("fake-disconnect-events");
+    await post("fake-reconnect-events");
+    await until(() => instance.statuses.length > reports, "the running session to reconnect");
+    expect(timeline.state).toMatchObject({ turn: "working", turnStartedAt: startedAt });
+    await driver.abort();
+    await until(() => timeline.state.turn === "aborted", "the live interruption");
+    expect(usersOf(timeline)[1]?.turn).toEqual({
+      startedAt,
+      endedAt: expect.any(Number),
+      outcome: "aborted",
+    });
+    await post("fake-disconnect-events");
+    await post("prompt", { id: "msg_missed0000000000000000", text: "missed" });
+    await post("fake-reconnect-events");
+    await until(() => textOf(timeline).includes("echo: missed"), "the missed answer");
+    expect(usersOf(timeline)[0]).toEqual(user);
+    expect(answersOf(timeline)[0]).toEqual(answer);
+    expect(answersOf(timeline).at(-1)).not.toHaveProperty("receivedAt");
+  } finally {
+    await instance.stop();
+  }
+}, 20_000);
+
 test("a prompt the other frontend types appears as its user message, with the id a rebuild uses", async () => {
   const test1 = await harness();
   try {

@@ -7,7 +7,7 @@ import type {
   ChatSubagentDescriptor,
   ChatToolCall,
 } from "@corral/protocol/chat";
-import type { ChatWatchInput } from "@corral/protocol/rpc";
+import type { ChatHistoryOutput, ChatWatchInput } from "@corral/protocol/rpc";
 import { ORPCError } from "@orpc/client";
 import { expect, test, vi } from "vite-plus/test";
 import { createChatStore, type ChatSource } from "./chat-store.ts";
@@ -108,13 +108,16 @@ class FakeWatch implements AsyncIterable<ChatStreamMessage> {
  * its messages directly and inspect what the store asks for on each (re)connection. `reject`
  * makes every watch call fail, which is how a refusal (`CHAT_UNAVAILABLE`) is exercised.
  */
-function fakeChat(options: { reject?: Error; refusals?: number } = {}) {
+function fakeChat(
+  options: { reject?: Error; refusals?: number; history?: ChatSource["history"] } = {},
+) {
   const state = new Store<ConnectionState>({ status: "connected" });
   const calls: ChatWatchInput[] = [];
   const streams: FakeWatch[] = [];
   let refusals = options.reject ? (options.refusals ?? Number.POSITIVE_INFINITY) : 0;
   const source: ChatSource = {
     state,
+    ...(options.history && { history: options.history }),
     watch: (input) => {
       calls.push(input);
       if (options.reject && refusals > 0) {
@@ -152,7 +155,7 @@ const snapshot = (
     epoch: options.epoch ?? "epoch-1",
     sequence,
     state,
-    items: items.map((item, index) => ({ seq: index + 1, item })),
+    items: items.map((item, index) => ({ seq: index + (options.oldestSeq ?? 1), item })),
     hasOlder: options.hasOlder ?? false,
     oldestSeq: options.oldestSeq ?? (items.length > 0 ? 1 : null),
     subagents: options.subagents ?? [],
@@ -195,6 +198,116 @@ test("a snapshot fills the store, then events apply by sequence and item id", as
       ]);
       expect(state.state.turn).toBe("settled");
     });
+  } finally {
+    chat.stop();
+  }
+});
+
+test("turn timing follows the opener across steering, streaming and a tail resync", async () => {
+  const chat = fakeChat();
+  const opener = { ...user, acceptedAt: 10_000 };
+  const steer = { ...user, id: "u2", steer: true, acceptedAt: 62_000 } as const;
+  const turn = { startedAt: 60_000, endedAt: 132_000, outcome: "settled" } as const;
+  const settled = {
+    ...idle,
+    turn: "settled",
+    turnStartedAt: turn.startedAt,
+    turnEndedAt: turn.endedAt,
+  } as const;
+  try {
+    await waitFor(() => expect(chat.calls).toHaveLength(1));
+    const stream = chat.streams[0]!;
+    stream.push(
+      snapshot(1, idle, [opener]),
+      event(2, {
+        type: "state",
+        state: { ...idle, turn: "working", turnStartedAt: turn.startedAt },
+        turnUpdate: { itemId: user.id, turn: { startedAt: turn.startedAt } },
+      }),
+      event(3, { type: "item", item: steer }),
+      event(4, { type: "item", item: assistant("", true) }),
+      event(5, { type: "delta", itemId: "a1", text: "Done" }),
+    );
+    await waitFor(() => expect(chat.store.getSnapshot().sequence).toBe(5));
+    expect(chat.store.getSnapshot().items).toEqual([
+      { ...opener, turn: { startedAt: turn.startedAt } },
+      steer,
+      assistant("Done", true),
+    ]);
+    const reply = { ...assistant("Done", false), receivedAt: 130_000 };
+    stream.push(
+      event(6, { type: "item", item: reply }),
+      event(7, { type: "state", state: settled, turnUpdate: { itemId: user.id, turn } }),
+      snapshot(8, settled, [reply], { hasOlder: true, oldestSeq: 3 }),
+    );
+    await waitFor(() => expect(chat.store.getSnapshot().sequence).toBe(8));
+    expect(chat.store.getSnapshot().items).toEqual([{ ...opener, turn }, steer, reply]);
+  } finally {
+    chat.stop();
+  }
+});
+
+test("settling a paged-out prompt patches the pending page without inserting a tail item", async () => {
+  const page = Promise.withResolvers<ChatHistoryOutput>();
+  const chat = fakeChat({ history: () => page.promise });
+  try {
+    await waitFor(() => expect(chat.calls).toHaveLength(1));
+    const reply = assistant("Done", false);
+    chat.streams[0]!.push(
+      snapshot(1, { ...idle, turn: "working" }, [reply], { hasOlder: true, oldestSeq: 3 }),
+    );
+    await waitFor(() => expect(chat.store.getSnapshot().loaded).toBe(true));
+    const loading = chat.store.loadOlder();
+    const turn = { startedAt: 10, endedAt: 20, outcome: "settled" } as const;
+    chat.streams[0]!.push(
+      event(2, {
+        type: "state",
+        state: { ...idle, turn: "settled" },
+        turnUpdate: { itemId: user.id, turn },
+      }),
+    );
+    await waitFor(() => expect(chat.store.getSnapshot().sequence).toBe(2));
+    expect(chat.store.getSnapshot().items).toEqual([reply]);
+    expect(chat.store.getSnapshot().state.turn).toBe("settled");
+    const legacy = { ...user, id: "legacy" };
+    page.resolve({
+      epoch: "epoch-1",
+      items: [
+        { seq: 1, item: legacy },
+        { seq: 2, item: { ...user, turn: { startedAt: 10 } } },
+      ],
+      hasOlder: false,
+      oldestSeq: 1,
+      newestSeq: 2,
+    });
+    await loading;
+    chat.streams[0]!.push(snapshot(3, idle, [reply], { hasOlder: true, oldestSeq: 3 }));
+    await waitFor(() => expect(chat.store.getSnapshot().sequence).toBe(3));
+    expect(chat.store.getSnapshot().items).toEqual([legacy, { ...user, turn }, reply]);
+  } finally {
+    chat.stop();
+  }
+});
+
+test("a delayed search page cannot restore rows after a rewind", async () => {
+  const page = Promise.withResolvers<ChatHistoryOutput>();
+  const chat = fakeChat({ history: () => page.promise });
+  try {
+    const stream = chat.streams[0]!;
+    stream.push(snapshot(1, idle, [assistant("Done", false)], { hasOlder: true, oldestSeq: 2 }));
+    await waitFor(() => expect(chat.store.getSnapshot().loaded).toBe(true));
+    const loading = chat.store.loadWindow(1);
+    stream.push(snapshot(2, idle, [], { epoch: "epoch-2" }));
+    await waitFor(() => expect(chat.store.getSnapshot().epoch).toBe("epoch-2"));
+    page.resolve({
+      epoch: "epoch-1",
+      items: [{ seq: 1, item: user }],
+      hasOlder: false,
+      oldestSeq: 1,
+      newestSeq: 1,
+    });
+    await loading;
+    expect(chat.store.getSnapshot()).toMatchObject({ epoch: "epoch-2", items: [] });
   } finally {
     chat.stop();
   }

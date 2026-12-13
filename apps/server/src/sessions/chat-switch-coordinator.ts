@@ -84,6 +84,7 @@ export async function switchChatProvider(
   if (attachmentIds !== undefined && attachmentIds.length > 0) {
     runtime.chat.resolveAttachments(sessionId, attachmentIds);
   }
+  const acceptedAt = Date.now();
   runtime.activate(stored.taskId);
   const preflight = await preflightSwitchTarget(runtime, stored, target);
   if (runtime.chat.liveTurn(sessionId) === "working") {
@@ -92,9 +93,10 @@ export async function switchChatProvider(
       text,
       target,
       attachmentIds,
+      acceptedAt,
     );
   }
-  return performProviderCutover(runtime, stored, preflight, text, attachmentIds);
+  return performProviderCutover(runtime, stored, preflight, text, attachmentIds, acceptedAt);
 }
 
 /** Executes a queued provider-switch boundary once the previous turn has settled. */
@@ -123,7 +125,14 @@ export async function executeQueuedProviderSwitch(
   runtime.chat.transferQueued(sessionId, entry.id);
   const previousRunId = runtime.chat.runs.latest(sessionId)?.id;
   try {
-    await performProviderCutover(runtime, stored, preflight, entry.text, entry.attachmentIds);
+    await performProviderCutover(
+      runtime,
+      stored,
+      preflight,
+      entry.text,
+      entry.attachmentIds,
+      entry.acceptedAt,
+    );
     return { outcome: "transferred" };
   } catch {
     // Only a *new* failed run can own this attempt. An identical older failure is not evidence,
@@ -232,6 +241,7 @@ export async function retryChatProviderSwitch(
       status: "switched",
     },
     userText: pendingText,
+    acceptedAt: latestRun.handoffMeta?.pendingAcceptedAt,
     ...(pendingAttachmentIds === undefined ? {} : { attachmentIds: pendingAttachmentIds }),
   });
 }
@@ -323,6 +333,7 @@ async function performProviderCutover(
   preflight: PreflightSwitchResult,
   userText: string,
   attachmentIds?: readonly string[],
+  acceptedAt?: number,
 ): Promise<string> {
   const sessionId = stored.id;
   if (stored.kind === "shell") {
@@ -444,6 +455,7 @@ async function performProviderCutover(
     handoffStats: handoff.stats,
     switchItem,
     userText,
+    acceptedAt,
     ...(attachmentIds === undefined ? {} : { attachmentIds }),
   });
 }
@@ -464,6 +476,7 @@ async function startRunAndDispatchHandoff(
     };
     switchItem: ChatProviderSwitch;
     userText: string;
+    acceptedAt?: number | undefined;
     attachmentIds?: readonly string[];
   },
 ): Promise<string> {
@@ -475,7 +488,13 @@ async function startRunAndDispatchHandoff(
     await runtime.chat.waitReady(stored.id);
     const composed = composeHandoffPrompt(handoffText, userText);
     const subject = chatSubject(runtime, stored.id)!;
-    const itemId = await runtime.chat.send(subject, composed, "prompt", input.attachmentIds);
+    const itemId = await runtime.chat.send(
+      subject,
+      composed,
+      "prompt",
+      input.attachmentIds,
+      input.acceptedAt ?? null,
+    );
     runtime.chat.runs.markActive(runId, {
       ...handoffStats,
       switchItemId: switchItem.id,
@@ -490,6 +509,7 @@ async function startRunAndDispatchHandoff(
       ...handoffStats,
       switchItemId: switchItem.id,
       pendingText: userText,
+      pendingAcceptedAt: input.acceptedAt,
       ...(input.attachmentIds === undefined
         ? {}
         : { pendingAttachmentIds: [...input.attachmentIds] }),

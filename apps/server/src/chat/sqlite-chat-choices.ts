@@ -17,6 +17,9 @@ import { modelKey, modelScopeKey } from "@corral/protocol/models";
 import type { DatabaseSync } from "node:sqlite";
 import type { ChatChoiceScope, ChatChoiceStore } from "./chat-choices.ts";
 
+// created_at is NOT NULL. A retry of a pre-clock failed switch has no known acceptance time.
+const UNKNOWN_ACCEPTANCE = -1;
+
 const QUEUE_STATUSES: readonly ChatQueueStatus[] = [
   "queued",
   "sending",
@@ -146,7 +149,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
   queue(sessionId: string): ChatQueuedMessage[] {
     const rows = this.#db
       .prepare(
-        "SELECT id, text, selection, switch_target, attachment_ids, status FROM chat_queue WHERE session_id = ? ORDER BY rowid",
+        "SELECT id, text, selection, switch_target, attachment_ids, status, created_at FROM chat_queue WHERE session_id = ? ORDER BY rowid",
       )
       .all(sessionId);
     return rows.flatMap((row): ChatQueuedMessage[] => {
@@ -174,6 +177,9 @@ export class SqliteChatChoices implements ChatChoiceStore {
         {
           id,
           text,
+          ...(row["created_at"] === UNKNOWN_ACCEPTANCE
+            ? {}
+            : { acceptedAt: Number(row["created_at"]) }),
           ...(attachmentIds === undefined ? {} : { attachmentIds }),
           selection,
           ...(switchTarget !== null ? { switchTarget } : {}),
@@ -197,7 +203,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
         message.switchTarget === undefined ? null : JSON.stringify(message.switchTarget),
         message.attachmentIds === undefined ? null : JSON.stringify(message.attachmentIds),
         message.status,
-        Date.now(),
+        message.acceptedAt ?? UNKNOWN_ACCEPTANCE,
       );
   }
 
@@ -219,7 +225,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
         message.switchTarget === undefined ? null : JSON.stringify(message.switchTarget),
         message.attachmentIds === undefined ? null : JSON.stringify(message.attachmentIds),
         message.status,
-        Date.now(),
+        message.acceptedAt ?? UNKNOWN_ACCEPTANCE,
       );
   }
 

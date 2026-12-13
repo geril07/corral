@@ -177,7 +177,13 @@ test("the authoritative message_end replaces what the deltas streamed", () => {
     },
   );
   expect(itemsOf(timeline)).toEqual([
-    { kind: "assistant-message", id: expect.any(String), text: "final", streaming: false },
+    {
+      kind: "assistant-message",
+      id: expect.any(String),
+      text: "final",
+      streaming: false,
+      receivedAt: expect.any(Number),
+    },
   ]);
 });
 
@@ -203,6 +209,20 @@ function streamedAnswer(
     },
   ];
 }
+
+test.each(["aborted", "error"])("%s preserves partial text without dating it", (stopReason) => {
+  const { timeline, apply } = projection();
+  apply(...streamedAnswer("complete"));
+  const first = itemsOf(timeline)[0];
+  apply(...streamedAnswer("draft").slice(0, -1), {
+    type: "message_end",
+    message: { role: "assistant", content: [{ type: "text", text: "partial" }], stopReason },
+  });
+  const answers = itemsOf(timeline).filter((item) => item.kind === "assistant-message");
+  expect(answers[0]).toEqual(first);
+  expect(answers[1]).toMatchObject({ text: "partial", streaming: false });
+  expect(answers[1]).not.toHaveProperty("receivedAt");
+});
 
 test("each live answer takes the model its own message reports, never the session's", () => {
   const { timeline, created, apply } = projection();

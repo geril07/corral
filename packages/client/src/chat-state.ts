@@ -4,6 +4,7 @@ import type {
   ChatSessionState,
   ChatStreamMessage,
   ChatSubagentDescriptor,
+  ChatTurnTiming,
 } from "@corral/protocol/chat";
 import type { ChatHistoryOutput, ChatUnavailableReason } from "@corral/protocol/rpc";
 
@@ -79,8 +80,13 @@ export function applyChatHistoryPage(
   current: ChatStoreSnapshot,
   page: ChatHistoryOutput,
   mode: "initial" | "older",
+  pendingTurns?: ReadonlyMap<string, ChatTurnTiming>,
 ): ChatStoreSnapshot {
-  const pageItems = page.items.map((entry) => entry.item);
+  const pageItems = page.items.map(({ item }) => {
+    if (item.kind !== "user-message" || item.turn?.endedAt !== undefined) return item;
+    const turn = pendingTurns?.get(item.id);
+    return turn ? { ...item, turn } : item;
+  });
   if (mode === "initial" || (current.epoch !== null && current.epoch !== page.epoch)) {
     return {
       ...current,
@@ -211,8 +217,16 @@ function applyChatEvent(
         state: current.state,
         items: current.items.filter((item) => item.id !== event.itemId),
       };
-    case "state":
-      return { state: event.state, items: current.items };
+    case "state": {
+      const { state, turnUpdate } = event;
+      const { items } = current;
+      if (!turnUpdate) return { state, items };
+      const index = items.findLastIndex((item) => item.id === turnUpdate.itemId);
+      const opener = items[index];
+      // The opener can precede the loaded tail. History supplies its persisted timing.
+      if (opener?.kind !== "user-message") return { state, items };
+      return { state, items: items.with(index, { ...opener, turn: turnUpdate.turn }) };
+    }
     case "subagent": {
       const index = current.subagents.findIndex((entry) => entry.id === event.subagent.id);
       return {

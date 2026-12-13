@@ -23,7 +23,7 @@ import {
   typeOf,
   type PiRecord,
 } from "./pi-record.ts";
-import { ChatTimeline } from "./timeline.ts";
+import { type ChatSendTiming, ChatTimeline } from "./timeline.ts";
 
 /** What the driver has to do after a record: run a dialog timer, or report the agent's status. */
 export type PiAction =
@@ -96,10 +96,15 @@ export class PiProjection {
   }
 
   /** Appends the user's own message and returns its id, which `chat.send` hands back. */
-  userMessage(text: string, attachments?: readonly ChatAttachmentRef[]): string {
+  userMessage(
+    text: string,
+    attachments?: readonly ChatAttachmentRef[],
+    timing?: ChatSendTiming,
+  ): string {
     const id = `user-${(this.#nextId += 1)}`;
     this.#timeline.put({
       kind: "user-message",
+      ...timing,
       id,
       text,
       ...(attachments === undefined || attachments.length === 0
@@ -383,6 +388,7 @@ export class PiProjection {
     if (role !== "assistant") return [];
     const live = (this.#live ??= { blocks: new Map() });
     const model = modelRefOf(message);
+    const stopReason = stringField(message, "stopReason");
     const content = arrayField(message, "content") ?? [];
     for (const [index, block] of content.entries()) {
       if (!isRecord(block)) continue;
@@ -393,7 +399,7 @@ export class PiProjection {
           this.#replaceText(
             this.#timeline.item(existing.itemId),
             stringField(typed, "text") ?? "",
-            false,
+            stopReason === "error" || stopReason === "aborted" ? "partial" : "final",
             model,
           );
           break;
@@ -403,7 +409,7 @@ export class PiProjection {
           this.#replaceText(
             this.#timeline.item(existing.itemId),
             stringField(typed, "thinking") ?? "",
-            false,
+            "final",
           );
           break;
         }
@@ -417,7 +423,6 @@ export class PiProjection {
     this.#live = undefined;
     const actions: PiAction[] = [];
     this.#recordContext(message);
-    const stopReason = stringField(message, "stopReason");
     if (stopReason === "error") {
       this.#error(stringField(message, "errorMessage") ?? "The model call failed.");
       this.#timeline.setState({ turn: "error" });
@@ -667,12 +672,15 @@ export class PiProjection {
   #replaceText(
     item: ChatItem | undefined,
     text: string,
-    streaming = true,
+    phase: "streaming" | "partial" | "final" = "streaming",
     model?: ChatModelRef,
   ): void {
     if (item === undefined) return;
+    const streaming = phase === "streaming";
     if (item.kind === "assistant-message") {
-      this.#timeline.put({ ...item, text, streaming, ...(model === undefined ? {} : { model }) });
+      const updated = { ...item, text, streaming, ...(model === undefined ? {} : { model }) };
+      if (phase === "final") this.#timeline.putFinal(updated);
+      else this.#timeline.put(updated);
     } else if (item.kind === "reasoning") {
       this.#timeline.put({ ...item, text, streaming });
     }

@@ -86,6 +86,7 @@ export interface ChatLaunchRequest {
   strictResume?: boolean | undefined;
   /** A candidate first prompt; only a launch that finds no conversation hands it over. */
   prompt: string | null;
+  promptAcceptedAt?: number;
   /** Ids already claimed to this session; the first turn carries them, never a resume. */
   attachments?: readonly string[] | undefined;
   /**
@@ -291,13 +292,15 @@ export interface ChatDriver {
    * Puts a message on the wire and returns its id plus the promise that reports whether the agent
    * accepted it. Throwing means it certainly was not sent; the receipt carries the later answer.
    * `attachments` are already validated and confined to this session; a driver forwards each in
-   * its provider's own format and never invents one.
+   * its provider's own format and never invents one. A null `acceptedAt` means a legacy retry
+   * with unknown acceptance time; omitting it means a new send.
    */
   send(
     text: string,
     mode: ChatSendMode,
     selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
+    acceptedAt?: number | null,
   ): ChatSendReceipt;
   /** Validate a captured per-turn choice without mutating a currently running turn. */
   prepareSelection?(

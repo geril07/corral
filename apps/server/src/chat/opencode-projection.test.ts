@@ -3,7 +3,8 @@ import { OpenCodeProjection } from "./opencode-projection.ts";
 import { ChatTimeline } from "./timeline.ts";
 
 function projection() {
-  const timeline = new ChatTimeline(0);
+  let now = 100;
+  const timeline = new ChatTimeline(0, () => now++);
   return {
     timeline,
     projection: new OpenCodeProjection(timeline, { now: () => 0, dialogTimeoutMs: 1000 }),
@@ -56,6 +57,61 @@ test("only a replay is measured against the hydrated text", () => {
   // A live delta that happens to repeat the tail is new text.
   view.applyEvent(delta("msg_hydrated", " world"));
   expect(textOf(timeline, "text:msg_hydrated:0")).toBe("Hello world world");
+  const end = {
+    type: "session.text.ended",
+    data: { assistantMessageID: "msg_hydrated", text: "Hello world world" },
+  };
+  view.applyEvent(end);
+  const answer = assistantAt(timeline, "text:msg_hydrated:0");
+  expect(answer?.receivedAt).toEqual(expect.any(Number));
+  view.applyEvent(end);
+  expect(assistantAt(timeline, "text:msg_hydrated:0")).toEqual(answer);
+});
+
+test("native hydration and buffered events do not acquire the time of attach", () => {
+  const { timeline, projection: view } = projection();
+  view.loadHistory([{ id: "q", type: "user", text: "old" }]);
+  view.applyEvent(stepStarted("old"), { replay: true });
+  expect(timeline.state.turnStartedAt).toBeNull();
+  view.applyEvent(
+    { type: "session.text.ended", data: { assistantMessageID: "old", text: "response" } },
+    { replay: true },
+  );
+  view.applyEvent({ type: "session.execution.succeeded", data: {} }, { replay: true });
+  view.applyEvent({
+    type: "session.text.ended",
+    data: { assistantMessageID: "old", text: "response" },
+  });
+  expect(timeline.state.turnEndedAt).toBeNull();
+  expect(timeline.snapshot().items[0]?.item).not.toHaveProperty("acceptedAt");
+  expect(assistantAt(timeline, "text:old:0")).toEqual({
+    kind: "assistant-message",
+    id: "text:old:0",
+    text: "response",
+    streaming: false,
+  });
+});
+
+test("a missed local completion cannot bind a later external turn to its opener", () => {
+  let now = 100;
+  const timeline = new ChatTimeline(0, () => now++);
+  const view = new OpenCodeProjection(timeline, { now: () => now, dialogTimeoutMs: 1000 });
+  timeline.put({ kind: "user-message", id: "local", text: "local", acceptedAt: 90 });
+  view.applyEvent(stepStarted("local-answer"));
+  view.loadHistory([{ id: "done", type: "idle", outcome: "succeeded" }]);
+  view.applyEvent({
+    type: "session.inbox.enqueued",
+    data: { inboxID: "external", item: { type: "user", payload: { text: "next" } } },
+  });
+  view.applyEvent(stepStarted("external-answer"));
+  view.applyEvent({ type: "session.execution.succeeded", data: {} });
+  expect(timeline.item("local")).toEqual({
+    kind: "user-message",
+    id: "local",
+    text: "local",
+    acceptedAt: 90,
+    turn: { startedAt: 100 },
+  });
 });
 
 function stepStarted(messageId: string, model?: { id: string; providerID: string }) {

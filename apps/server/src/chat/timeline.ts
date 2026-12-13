@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type {
+  ChatAssistantMessage,
+  ChatTurnTiming,
+  ChatUserMessage,
   ChatEvent,
   ChatItem,
   ChatSequencedItem,
@@ -44,6 +47,8 @@ export const SNAPSHOT_TAIL_LIMIT = 50;
 
 /** Throttle interval for flushing streaming text deltas to SQLite. */
 export const STREAM_FLUSH_INTERVAL_MS = 500;
+
+export type ChatSendTiming = Pick<ChatUserMessage, "acceptedAt" | "steer">;
 
 export interface ChatTimelineOptions {
   startAt?: number | undefined;
@@ -93,6 +98,7 @@ export class ChatTimeline {
   /** The clock the turn's start and end are stamped with; injectable so a test can pin it. */
   readonly #now: () => number;
   #closed = false;
+  #promptId: string | undefined;
   /** A rewind replaced this generation; the next watch step must send a snapshot, not events. */
   #resyncRequired = false;
 
@@ -176,6 +182,19 @@ export class ChatTimeline {
     return index === undefined ? undefined : this.#entries[index]?.item;
   }
 
+  /** A native echo or a long turn may refer to a row older than the hot tail. */
+  activeItem(id: string): ChatItem | undefined {
+    return (
+      this.item(id) ??
+      (this.#scopeId === undefined ? undefined : this.#store?.activeItem(this.#scopeId, id))
+    );
+  }
+
+  /** Only a live final frame is evidence of receipt. History and interrupted streams use put. */
+  putFinal(item: ChatAssistantMessage): void {
+    this.put({ ...item, streaming: false, receivedAt: this.#now() });
+  }
+
   snapshot(): ChatSnapshot {
     const tailItems =
       this.#entries.length > this.#snapshotTailLimit
@@ -229,6 +248,14 @@ export class ChatTimeline {
       this.#evictHotTail();
     } else {
       this.#entries = this.#entries.with(index, { seq, item: storedItem });
+    }
+    if (
+      storedItem.kind === "user-message" &&
+      storedItem.acceptedAt !== undefined &&
+      !storedItem.steer &&
+      storedItem.turn === undefined
+    ) {
+      this.#promptId = storedItem.id;
     }
     for (const observer of this.#itemObservers) observer(storedItem);
     this.#emit({ type: "item", item: storedItem });
@@ -308,22 +335,52 @@ export class ChatTimeline {
    * place every driver changes the turn: entering `working` starts it, leaving `working` ends it,
    * and a repeated report of the same turn changes neither.
    */
-  setState(patch: Partial<ChatSessionState>): void {
+  setState(patch: Partial<ChatSessionState>, options: { replay?: boolean } = {}): void {
+    let turnUpdate: Extract<ChatEvent, { type: "state" }>["turnUpdate"];
     const next = { ...this.#state, ...patch };
     if (patch.turn !== undefined && patch.turn !== this.#state.turn) {
+      const at = options.replay ? null : this.#now();
       if (patch.turn === "working") {
-        next.turnStartedAt = this.#now();
+        next.turnStartedAt = at;
         next.turnEndedAt = null;
+        if (at !== null) turnUpdate = this.#recordTurn({ startedAt: at });
       } else if (this.#state.turn === "working") {
-        next.turnEndedAt = this.#now();
+        next.turnEndedAt = at;
+        if (at !== null && next.turnStartedAt !== null && patch.turn !== "idle") {
+          turnUpdate = this.#recordTurn({
+            startedAt: next.turnStartedAt,
+            endedAt: at,
+            outcome: patch.turn,
+          });
+        }
       }
       if (patch.turn === "settled" || patch.turn === "aborted" || patch.turn === "error") {
         this.flush();
       }
+      if (patch.turn !== "working" && (!options.replay || this.#state.turn === "working"))
+        this.#promptId = undefined;
     }
     this.#state = next;
     for (const observer of this.#stateObservers) observer(this.#state);
-    this.#emit({ type: "state", state: { ...this.#state } });
+    this.#emit({
+      type: "state",
+      state: { ...this.#state },
+      ...(turnUpdate === undefined ? {} : { turnUpdate }),
+    });
+  }
+
+  #recordTurn(turn: ChatTurnTiming) {
+    const itemId = this.#promptId;
+    if (itemId === undefined) return undefined;
+    const prompt = this.activeItem(itemId);
+    if (prompt?.kind !== "user-message") return undefined;
+    const item = { ...prompt, turn };
+    // Updating an evicted prompt through put would append it to the tail out of order.
+    if (this.#scopeId !== undefined) this.#store?.updateItemPayload(this.#scopeId, item);
+    const index = this.#indexById.get(itemId);
+    if (index !== undefined)
+      this.#entries = this.#entries.with(index, { ...this.#entries[index]!, item });
+    return { itemId, turn };
   }
 
   /** Immediately flushes any throttled streaming text updates to SQLite. */

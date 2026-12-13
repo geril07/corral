@@ -10,7 +10,7 @@ import type {
   ChatUserRequest,
 } from "@corral/protocol/chat";
 import type { AgentState } from "@corral/protocol/rpc";
-import type { ChatTimeline } from "./timeline.ts";
+import type { ChatSendTiming, ChatTimeline } from "./timeline.ts";
 
 /** What the driver has to do after an ACP update: run a dialog timer, or report status. */
 export type AcpAction =
@@ -300,10 +300,15 @@ export class AcpProjection {
     return [...this.#permissions.keys()];
   }
 
-  userMessage(text: string, attachments?: readonly ChatAttachmentRef[]): string {
+  userMessage(
+    text: string,
+    attachments?: readonly ChatAttachmentRef[],
+    timing?: ChatSendTiming,
+  ): string {
     const id = `user-${(this.#nextId += 1)}`;
     this.#timeline.put({
       kind: "user-message",
+      ...timing,
       id,
       text,
       ...(attachments === undefined || attachments.length === 0
@@ -521,7 +526,7 @@ export class AcpProjection {
       this.expire(itemId);
       actions.push({ type: "dialog-closed", itemId });
     }
-    this.#stopStreaming();
+    this.#stopStreaming(stopReason !== "cancelled" && stopReason !== "refusal");
     this.#assistant = undefined;
     this.#reasoning = undefined;
     if (stopReason === "cancelled") {
@@ -655,10 +660,12 @@ export class AcpProjection {
     return labelled.length === 1 ? labelled[0]?.optionId : undefined;
   }
 
-  #stopStreaming(): void {
+  #stopStreaming(completed = false): void {
     for (const { item } of this.#timeline.snapshot().items) {
       if ((item.kind === "assistant-message" || item.kind === "reasoning") && item.streaming) {
-        this.#timeline.put({ ...item, streaming: false });
+        if (completed && item.kind === "assistant-message" && item.id === this.#assistant?.itemId)
+          this.#timeline.putFinal(item);
+        else this.#timeline.put({ ...item, streaming: false });
       }
     }
   }

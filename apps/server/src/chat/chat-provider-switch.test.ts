@@ -29,6 +29,7 @@ function createScriptedHarness() {
   const launches: ScriptedLaunch[] = [];
   const sentByConversation = new Map<string, string[]>();
   let failNextClaudeSend = false;
+  let failNextClaudeStart = false;
   let holdPiTurn = false;
 
   const makeDriver = (
@@ -92,13 +93,18 @@ function createScriptedHarness() {
             reasoningLevels: ["low", "high"],
           });
         },
-        async whenReady() {},
+        async whenReady() {
+          if (kind === "claude" && failNextClaudeStart) {
+            failNextClaudeStart = false;
+            throw new Error("simulated claude startup failure");
+          }
+        },
         async stop() {
           if (closed) return;
           closed = true;
           launch.onExit(null);
         },
-        send(text) {
+        send(text, _mode, _selection, _attachments, acceptedAt) {
           record.sent.push(text);
           const convKey = launch.agentSessionId ?? launch.sessionId;
           sentByConversation.set(convKey, [...(sentByConversation.get(convKey) ?? []), text]);
@@ -108,7 +114,12 @@ function createScriptedHarness() {
           }
           const userId = `${kind}-u-${++msgSeq}`;
           const assistantId = `${kind}-a-${msgSeq}`;
-          timeline.put({ kind: "user-message", id: userId, text });
+          timeline.put({
+            kind: "user-message",
+            id: userId,
+            text,
+            acceptedAt: acceptedAt ?? undefined,
+          });
           timeline.setState({ turn: "working" });
 
           const finish = () => {
@@ -192,6 +203,9 @@ function createScriptedHarness() {
 
   return {
     launches,
+    failClaudeStart: () => {
+      failNextClaudeStart = true;
+    },
     setFailNextClaudeSend: (value: boolean) => {
       failNextClaudeSend = value;
     },
@@ -225,7 +239,7 @@ function readQueue(dataDir: string, sessionId: string) {
   try {
     return db
       .prepare(
-        "SELECT id, text, selection, switch_target, attachment_ids, status FROM chat_queue WHERE session_id = ? ORDER BY rowid",
+        "SELECT id, text, selection, switch_target, attachment_ids, status, created_at FROM chat_queue WHERE session_id = ? ORDER BY rowid",
       )
       .all(sessionId);
   } finally {
@@ -476,6 +490,54 @@ test("chat.switchProvider while working queues the switch behind the active turn
     )
     .toBe(true);
 });
+
+test.each([false, true])(
+  "queued switch retry after restart preserves acceptance (legacy: %s)",
+  async (legacy) => {
+    harness.launches.length = 0;
+    harness.setHoldPiTurn(true);
+    const { api, task } = await addTask(server, "Queued retry");
+    const { id: sessionId } = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
+    await api.chat.send({ sessionId, text: "Working", mode: "prompt" });
+    const id = await api.chat.switchProvider({
+      sessionId,
+      target: { kind: "claude" },
+      text: "Retry me",
+      mode: "follow-up",
+    });
+    const acceptedAt = readQueue(server.dataDir, sessionId).find((row) => row["id"] === id)?.[
+      "created_at"
+    ];
+    expect(acceptedAt).toEqual(expect.any(Number));
+    harness.failClaudeStart();
+    harness.launches[0]!.settleNext?.();
+    await expect.poll(() => readRuns(server.dataDir, sessionId).at(-1)?.status).toBe("failed");
+    const run = readRuns(server.dataDir, sessionId).at(-1)!;
+    expect(run.handoffMeta?.pendingAcceptedAt).toBe(acceptedAt);
+    if (legacy) {
+      const db = new DatabaseSync(join(server.dataDir, DATABASE_FILE));
+      try {
+        new SqliteChatRunStore(db).markFailed(run.id, {
+          ...run.handoffMeta!,
+          pendingAcceptedAt: undefined,
+        });
+      } finally {
+        db.close();
+      }
+    }
+    await server.restart();
+    const after = await server.rpc();
+    await after.chat.retrySwitch({ sessionId });
+    const history = await after.chat.history({ sessionId });
+    const prompt = history.items.find(
+      ({ item }) => item.kind === "user-message" && item.text.includes("Retry me"),
+    )?.item;
+    expect(prompt).toBeDefined();
+    expect(prompt?.kind === "user-message" && prompt.acceptedAt).toBe(
+      legacy ? undefined : acceptedAt,
+    );
+  },
+);
 
 test("a staged provider target survives a restart without switching the running provider", async () => {
   harness.launches.length = 0;

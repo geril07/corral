@@ -195,6 +195,7 @@ export class AcpDriver implements ChatDriver {
     mode: ChatSendMode,
     _selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
+    acceptedAt: number | null = Date.now(),
   ): ChatSendReceipt {
     if (this.#closed) throw this.#unavailable();
     if (mode !== "prompt") {
@@ -210,6 +211,7 @@ export class AcpDriver implements ChatDriver {
     const itemId = this.#projection.userMessage(
       text,
       attachments?.map((attachment) => toAttachmentRef(attachment)),
+      { acceptedAt: acceptedAt ?? undefined },
     );
     this.timeline.setState({ turn: "working" });
     const outcome = this.#client.request("session/prompt", { sessionId, prompt }).then(

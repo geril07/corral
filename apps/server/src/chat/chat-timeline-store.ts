@@ -103,6 +103,7 @@ export interface ChatTimelineStore {
   hasPersistedItems(sessionId: string, subagentId?: string): boolean;
   /** Hides a privately prepared import's rows from global search until it publishes. */
   setPublished(sessionId: string, published: boolean): void;
+  activeItem(scopeId: number, itemId: string): ChatItem | undefined;
   putItem(scopeId: number, item: ChatItem, meta?: ChatItemWriteMeta): ChatItemWriteResult;
   updateItemPayload(scopeId: number, item: ChatItem): ChatItem;
   tail(scopeId: number, limit: number): ChatTailPage;
@@ -472,6 +473,11 @@ export class SqliteChatTimelineStore implements ChatTimelineStore {
     this.#setScopePublished.run(published ? 1 : 0, sessionId);
   }
 
+  activeItem(scopeId: number, itemId: string): ChatItem | undefined {
+    const row = this.#selectReadItem.get(scopeId, itemId);
+    return row === undefined ? undefined : parseStoredItem(String(row["payload"]));
+  }
+
   putItem(scopeId: number, item: ChatItem, meta?: ChatItemWriteMeta): ChatItemWriteResult {
     const budgeted = enforceItemBudget(item);
     const payload = JSON.stringify(budgeted);
@@ -802,6 +808,13 @@ export class MemoryChatTimelineStore implements ChatTimelineStore {
   }
 
   setPublished(_sessionId: string, _published: boolean): void {}
+
+  activeItem(scopeId: number, itemId: string): ChatItem | undefined {
+    const scope = this.#scopes.get(scopeId);
+    const index = scope?.indexById.get(itemId);
+    const entry = index === undefined ? undefined : scope?.items[index];
+    return entry?.retiredBy === null ? entry.item : undefined;
+  }
 
   putItem(scopeId: number, item: ChatItem, meta?: ChatItemWriteMeta): ChatItemWriteResult {
     const scope = this.#scopes.get(scopeId);

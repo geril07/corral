@@ -258,6 +258,7 @@ export class PiDriver implements ChatDriver {
     mode: ChatSendMode,
     _selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
+    acceptedAt: number | null = Date.now(),
   ): ChatSendReceipt {
     if (mode === "steer") {
       this.#recoverySteers += 1;
@@ -290,6 +291,10 @@ export class PiDriver implements ChatDriver {
     const itemId = this.#projection.userMessage(
       text,
       attachments?.map((attachment) => toAttachmentRef(attachment)),
+      {
+        acceptedAt: acceptedAt ?? undefined,
+        ...(mode === "steer" ? { steer: true as const } : {}),
+      },
     );
     const type = mode === "steer" ? "steer" : mode === "follow-up" ? "follow_up" : "prompt";
     const outcome = this.#requestCommand(type, {

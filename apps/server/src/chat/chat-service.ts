@@ -353,6 +353,7 @@ export class ChatService {
     registration: ChatDriverRegistration,
   ): Promise<void> {
     const { sessionId } = request;
+    const initialAcceptedAt = request.promptAcceptedAt ?? Date.now();
     const claimPath = writerPath(this.#chatDir, sessionId);
     await releasePreviousWriter(claimPath, { waitMs: this.#writerWaitMs });
     const scope = this.#timelines.getOrCreateRootScope(sessionId);
@@ -427,7 +428,8 @@ export class ChatService {
       strictResume: request.strictResume,
       hasPersistedHistory,
       prompt: request.prompt,
-      sendInitialPrompt: (text) => this.#turns.handleInitialPrompt(sessionId, text),
+      sendInitialPrompt: (text) =>
+        this.#turns.handleInitialPrompt(sessionId, text, initialAcceptedAt),
       onSelectionApplied: (selection) => {
         if (this.#turns.hasLiveControl(sessionId, driver))
           this.#selections.confirmMemory(sessionId, selection);
@@ -634,9 +636,10 @@ export class ChatService {
     text: string,
     target: ChatSwitchTarget,
     attachmentIds?: readonly string[],
+    acceptedAt = Date.now(),
   ): Promise<string> {
     return this.#mutate(subject, async (driver) =>
-      this.#turns.enqueueSwitch(subject.sessionId, driver, text, target, attachmentIds),
+      this.#turns.enqueueSwitch(subject.sessionId, driver, text, target, attachmentIds, acceptedAt),
     );
   }
 
@@ -783,6 +786,7 @@ export class ChatService {
     text: string,
     mode: ChatSendMode,
     attachmentIds?: readonly string[],
+    acceptedAt: number | null = Date.now(),
   ): Promise<string> {
     if (text.trim() === "" && (attachmentIds === undefined || attachmentIds.length === 0)) {
       return Promise.reject(new ChatMessageEmptyError());
@@ -793,12 +797,18 @@ export class ChatService {
         : this.resolveAttachments(subject.sessionId, attachmentIds);
     if (mode === "follow-up") {
       return this.#mutate(subject, async (driver) =>
-        this.#turns.enqueue(subject.sessionId, driver, text, attachmentIds),
+        this.#turns.enqueue(
+          subject.sessionId,
+          driver,
+          text,
+          attachmentIds,
+          acceptedAt ?? undefined,
+        ),
       );
     }
     if (mode === "steer") {
       const driver = this.#frontend(subject);
-      return Promise.resolve(driver.send(text, mode, undefined, attachments).id);
+      return Promise.resolve(driver.send(text, mode, undefined, attachments, acceptedAt).id);
     }
     return this.#mutate(subject, async (driver) => {
       const pending = this.pendingHandoff(subject.sessionId);
@@ -807,6 +817,7 @@ export class ChatService {
         driver,
         pending === null ? text : composeHandoffPrompt(pending, text),
         attachmentIds,
+        acceptedAt,
       );
       if (pending !== null) this.clearPendingHandoff(subject.sessionId);
       return id;

@@ -14,6 +14,7 @@ import { ChatService } from "./chat-service.ts";
 import type { ChatDriver, ChatDriverRegistration, ChatDriverStart } from "./chat-driver.ts";
 import { resolveAttachmentPath, SqliteChatTimelineStore } from "./chat-timeline-store.ts";
 import { ChatTimeline, HOT_TAIL_LIMIT } from "./timeline.ts";
+import { OpenCodeProjection } from "./opencode-projection.ts";
 
 let dataDir: string;
 
@@ -35,6 +36,72 @@ function seedSession(db: ReturnType<typeof openDatabase>, sessionId: string): vo
      VALUES (?, 'task-1', '/tmp/proj-1', 'pi', 'agent-1', 'stopped', 1, NULL, NULL)`,
   ).run(sessionId);
 }
+
+test("a queued turn keeps its own clocks through steer, eviction, watch replay and SQLite reopen", () => {
+  const db = openDatabase(dataDir);
+  let now = Date.UTC(2026, 11, 13, 14, 33);
+  const start = now;
+  const store = new SqliteChatTimelineStore(db, dataDir);
+  seedSession(db, "timed");
+  const scopeId = store.getOrCreateRootScope("timed").id;
+  const timeline = new ChatTimeline({ store, scopeId, hotTailLimit: 1, now: () => now });
+  const view = new OpenCodeProjection(timeline, { now: () => now, dialogTimeoutMs: 1000 });
+  const attachments = [{ id: "att-1", mimeType: "image/png", filename: "a.png", byteSize: 42 }];
+  const { itemId } = view.userMessage("queued", "q", attachments, { acceptedAt: start - 50_000 });
+  view.applyEvent({ type: "session.execution.started", data: {} });
+  now += 10_000;
+  view.userMessage("clarify", "s", undefined, { acceptedAt: now, steer: true });
+  view.applyEvent({ type: "session.step.started", data: {} });
+  view.applyEvent({
+    type: "session.inbox.enqueued",
+    data: { inboxID: "q", item: { type: "user", payload: { text: "queued" } } },
+  });
+  const data = { assistantMessageID: "a", ordinal: 0 };
+  view.applyEvent({ type: "session.text.delta", data: { ...data, delta: "draft" } });
+  expect(timeline.snapshot().items[0]?.item).not.toHaveProperty("receivedAt");
+  now = start + 70_000;
+  const final = { type: "session.text.ended", data: { ...data, text: "done" } };
+  view.applyEvent(final);
+  const cursor = timeline.sequence;
+  now += 2_000;
+  view.applyEvent(final, { replay: true });
+  view.applyEvent({ type: "session.execution.succeeded", data: {} });
+  const turn = { startedAt: start, endedAt: start + 72_000, outcome: "settled" };
+  expect(timeline.eventsAfter(cursor)).toMatchObject([
+    { event: { type: "state", turnUpdate: { itemId, turn } } },
+  ]);
+  expect(timeline.snapshot().items[0]?.item).toMatchObject({
+    text: "done",
+    receivedAt: start + 70_000,
+  });
+  view.userMessage("next", "next", undefined, { acceptedAt: now });
+  view.applyEvent({ type: "session.execution.started", data: {} });
+  now += 500;
+  view.applyEvent({ type: "session.execution.interrupted", data: {} });
+  view.loadHistory([
+    { type: "user", id: "q", text: "queued" },
+    { type: "user", id: "s", text: "clarify" },
+    { type: "assistant", id: "a", content: [{ type: "text", text: "done" }] },
+    { type: "user", id: "missed", text: "while disconnected" },
+  ]);
+  timeline.close();
+  db.close();
+
+  const reopened = openDatabase(dataDir);
+  try {
+    const saved = new SqliteChatTimelineStore(reopened, dataDir).allActiveItems("timed");
+    expect(saved.map(({ item }) => item)).toMatchObject([
+      { text: "queued", acceptedAt: start - 50_000, turn, attachments },
+      { text: "clarify", acceptedAt: start + 10_000, steer: true },
+      { text: "done", receivedAt: start + 70_000 },
+      { text: "next", turn: { startedAt: start + 72_000, endedAt: now, outcome: "aborted" } },
+      { text: "while disconnected" },
+    ]);
+    expect(saved[1]?.item).not.toHaveProperty("turn");
+  } finally {
+    reopened.close();
+  }
+});
 
 test("persists all ChatItem kinds, updates in place without duplicating seq, and cold-opens with zero driver starts", () => {
   const db1 = openDatabase(dataDir);

@@ -29,9 +29,22 @@ export const ChatAttachmentRef = z.object({
 });
 export type ChatAttachmentRef = z.infer<typeof ChatAttachmentRef>;
 
+/** Server-observed working interval, in epoch milliseconds, on the opening prompt only. */
+export const ChatTurnTiming = z.object({
+  startedAt: z.number().int(),
+  endedAt: z.number().int().optional(),
+  outcome: z.enum(["settled", "aborted", "error"]).optional(),
+});
+export type ChatTurnTiming = z.infer<typeof ChatTurnTiming>;
+
 /** Text the user sent, with optional references to disk-backed attachments. */
 export const ChatUserMessage = z.object({
   kind: z.literal("user-message"),
+  /** Server acceptance in epoch milliseconds, before queueing or model preparation. */
+  acceptedAt: z.number().int().optional(),
+  /** A steer belongs to the preceding prompt, never a new turn. */
+  steer: z.literal(true).optional(),
+  turn: ChatTurnTiming.optional(),
   id: ChatItemId,
   text: z.string(),
   attachments: z.array(ChatAttachmentRef).optional(),
@@ -168,6 +181,7 @@ export const ChatPendingFirstTurn = z.object({
 export type ChatPendingFirstTurn = z.infer<typeof ChatPendingFirstTurn>;
 
 export const ChatQueuedMessage = z.object({
+  acceptedAt: z.number().int().optional(),
   id: ChatItemId,
   text: z.string(),
   /**
@@ -199,6 +213,8 @@ export type ChatQueuedMessage = z.infer<typeof ChatQueuedMessage>;
  */
 export const ChatAssistantMessage = z.object({
   kind: z.literal("assistant-message"),
+  /** Receipt of the final text, in epoch milliseconds; never inferred from row updates. */
+  receivedAt: z.number().int().optional(),
   id: ChatItemId,
   text: z.string(),
   streaming: z.boolean(),
@@ -541,6 +557,8 @@ export const ChatEvent = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("state"),
+    /** Patch only a loaded prompt: a paged-out opener must not be appended at the tail. */
+    turnUpdate: z.object({ itemId: ChatItemId, turn: ChatTurnTiming }).optional(),
     /** Replaces the whole session state; it is small and never partial. */
     state: ChatSessionState,
   }),

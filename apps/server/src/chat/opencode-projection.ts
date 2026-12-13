@@ -10,7 +10,7 @@ import type {
 } from "@corral/protocol/chat";
 import { randomBytes } from "node:crypto";
 import type { AgentState } from "@corral/protocol/rpc";
-import type { ChatTimeline } from "./timeline.ts";
+import type { ChatSendTiming, ChatTimeline } from "./timeline.ts";
 
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
@@ -125,8 +125,6 @@ export class OpenCodeProjection {
   readonly #messageModels = new Map<string, ChatModelRef>();
   /** Each catalogued model's context window, keyed `provider/id`; empty until the driver loads it. */
   #modelWindows = new Map<string, number>();
-  /** Attachment refs by user item id, so a later native echo cannot replace them with text only. */
-  readonly #userAttachments = new Map<string, readonly ChatAttachmentRef[]>();
 
   constructor(timeline: ChatTimeline, options: OpenCodeProjectionOptions) {
     this.#timeline = timeline;
@@ -149,33 +147,26 @@ export class OpenCodeProjection {
     text: string,
     messageId = newOpenCodeMessageId(),
     attachments?: readonly ChatAttachmentRef[],
+    timing?: ChatSendTiming,
   ): { itemId: string; messageId: string } {
     const itemId = userItemId(messageId);
-    if (attachments === undefined || attachments.length === 0) {
-      this.#userAttachments.delete(itemId);
-    } else {
-      this.#userAttachments.set(itemId, [...attachments]);
-    }
-    this.#putUserMessage(itemId, text);
+    this.#timeline.put({
+      kind: "user-message",
+      ...timing,
+      id: itemId,
+      text,
+      ...(attachments?.length ? { attachments: [...attachments] } : {}),
+    });
     return { itemId, messageId };
   }
 
-  /** A user item keeps its attachments when the inbox event echoes only its text. */
-  #putUserMessage(itemId: string, text: string): void {
-    const attachments = this.#userAttachments.get(itemId);
-    this.#timeline.put({
-      kind: "user-message",
-      id: itemId,
-      text,
-      ...(attachments === undefined ? {} : { attachments: [...attachments] }),
-    });
-  }
-
   /** Takes the model and activity the session itself reports (`GET /api/session/:id`). */
-  sessionState(info: { model?: unknown; time?: unknown }): void {
+  sessionState(info: { model?: unknown; time?: unknown }): boolean {
     const model = modelOf(info.model);
     if (model !== null) this.#timeline.setState({ model, variant: variantOf(info.model) ?? null });
-    if (busy(info.time)) this.#timeline.setState({ turn: "working" });
+    const running = busy(info.time);
+    if (running) this.#timeline.setState({ turn: "working" }, { replay: true });
+    return running;
   }
 
   /**
@@ -191,7 +182,7 @@ export class OpenCodeProjection {
    * Rebuilds the transcript from `GET /api/session/:id/message`. Items keep their OpenCode ids, so
    * the events that arrive afterwards replace or extend exactly what was rebuilt.
    */
-  loadHistory(messages: readonly unknown[]): void {
+  loadHistory(messages: readonly unknown[], options: { running?: boolean } = {}): void {
     for (const message of messages) {
       const record = asRecord(message);
       if (record === undefined) continue;
@@ -199,13 +190,19 @@ export class OpenCodeProjection {
       if (id === undefined) continue;
       switch (stringOf(record["type"])) {
         case "user":
-          this.#putUserMessage(userItemId(id), stringOf(record["text"]) ?? "");
+          if (this.#timeline.activeItem(userItemId(id)) !== undefined) break;
+          this.#timeline.put({
+            kind: "user-message",
+            id: userItemId(id),
+            text: stringOf(record["text"]) ?? "",
+          });
           break;
         case "assistant":
-          this.#loadAssistant(id, record);
+          this.#loadAssistant(id, record, options.running === true);
           break;
         case "idle":
-          this.#loadIdle(record);
+          // Earlier turns' idle markers must not close the live interval on reconnect.
+          if (!options.running) this.#loadIdle(record);
           break;
         default:
           break;
@@ -234,7 +231,10 @@ export class OpenCodeProjection {
         const payload = asRecord(item?.["payload"]);
         const text = stringOf(payload?.["text"]);
         if (inboxID !== undefined && item?.["type"] === "user" && text !== undefined) {
-          this.#putUserMessage(userItemId(inboxID), text);
+          // An inbox echo carries neither attachments nor Corral timing.
+          const id = userItemId(inboxID);
+          if (this.#timeline.activeItem(id) === undefined)
+            this.#timeline.put({ kind: "user-message", id, text });
         }
         break;
       }
@@ -286,7 +286,7 @@ export class OpenCodeProjection {
         if (messageId !== undefined && model !== null) {
           this.#rememberMessageModel(messageId, { provider: model.provider, id: model.id });
         }
-        this.#timeline.setState({ turn: "working" });
+        this.#timeline.setState({ turn: "working" }, options);
         actions.push({ type: "status", state: "working" });
         break;
       }
@@ -294,21 +294,21 @@ export class OpenCodeProjection {
         this.#recordUsage(data["tokens"], this.#timeline.state.model);
         break;
       case "session.execution.started":
-        this.#timeline.setState({ turn: "working" });
+        this.#timeline.setState({ turn: "working" }, options);
         actions.push({ type: "status", state: "working" });
         break;
       case "session.execution.succeeded":
-        this.#timeline.setState({ turn: "settled" });
+        this.#timeline.setState({ turn: "settled" }, options);
         actions.push({ type: "status", state: "done" });
         break;
       case "session.execution.interrupted":
-        this.#timeline.setState({ turn: "aborted" });
+        this.#timeline.setState({ turn: "aborted" }, options);
         actions.push({ type: "status", state: "idle" });
         break;
       case "session.execution.failed": {
         const message = errorMessage(data["error"]) ?? "the turn failed";
         this.#timeline.put({ kind: "error", id: "error:last", text: message });
-        this.#timeline.setState({ turn: "error" });
+        this.#timeline.setState({ turn: "error" }, options);
         actions.push({ type: "status", state: "error", message });
         break;
       }
@@ -327,13 +327,13 @@ export class OpenCodeProjection {
       case "session.idle": {
         const outcome = stringOf(data["outcome"]);
         if (outcome === "failed") {
-          this.#timeline.setState({ turn: "error" });
+          this.#timeline.setState({ turn: "error" }, options);
           actions.push({ type: "status", state: "error" });
         } else if (outcome === "interrupted") {
-          this.#timeline.setState({ turn: "aborted" });
+          this.#timeline.setState({ turn: "aborted" }, options);
           actions.push({ type: "status", state: "idle" });
         } else {
-          this.#timeline.setState({ turn: "settled" });
+          this.#timeline.setState({ turn: "settled" }, options);
           actions.push({ type: "status", state: "done" });
         }
         break;
@@ -424,7 +424,7 @@ export class OpenCodeProjection {
     this.#timeline.setState({ context: { usedTokens, maxTokens } });
   }
 
-  #loadAssistant(messageId: string, message: Record<string, unknown>): void {
+  #loadAssistant(messageId: string, message: Record<string, unknown>, running: boolean): void {
     const model = modelOf(message["model"]);
     if (model !== null) {
       if (this.#publishHistoryModel)
@@ -442,12 +442,17 @@ export class OpenCodeProjection {
         case "text": {
           const itemId = textItemId(messageId, textOrdinal++);
           const text = stringOf(record["text"]) ?? "";
+          const saved = this.#timeline.activeItem(itemId);
+          if (saved?.kind === "assistant-message" && saved.receivedAt !== undefined) {
+            this.#texts.set(itemId, saved.text);
+            break;
+          }
           this.#texts.set(itemId, text);
           this.#timeline.put({
             kind: "assistant-message",
             id: itemId,
             text,
-            streaming: false,
+            streaming: running && saved?.kind === "assistant-message" && saved.streaming,
             ...(model === null ? {} : { model: { provider: model.provider, id: model.id } }),
           });
           break;
@@ -496,11 +501,11 @@ export class OpenCodeProjection {
         id: "error:last",
         text: stringOf(error?.["message"]) ?? "the turn failed",
       });
-      this.#timeline.setState({ turn: "error" });
+      this.#timeline.setState({ turn: "error" }, { replay: true });
       return;
     }
-    if (outcome === "interrupted") this.#timeline.setState({ turn: "aborted" });
-    if (outcome === "succeeded") this.#timeline.setState({ turn: "settled" });
+    if (outcome === "interrupted") this.#timeline.setState({ turn: "aborted" }, { replay: true });
+    if (outcome === "succeeded") this.#timeline.setState({ turn: "settled" }, { replay: true });
   }
 
   #streamText(input: {
@@ -515,13 +520,16 @@ export class OpenCodeProjection {
     const itemId = input.reasoning
       ? reasoningItemId(input.messageId, input.ordinal)
       : textItemId(input.messageId, input.ordinal);
-    const kind = input.reasoning ? "reasoning" : "assistant-message";
+    if (input.replay && !this.#texts.has(itemId)) {
+      const saved = this.#timeline.activeItem(itemId);
+      if (saved?.kind === "assistant-message" && !saved.streaming) return;
+    }
     const model = input.reasoning ? undefined : this.#messageModels.get(input.messageId);
     const item = (text: string, streaming: boolean) =>
       input.reasoning
-        ? ({ kind, id: itemId, text, streaming } as const)
+        ? ({ kind: "reasoning", id: itemId, text, streaming } as const)
         : ({
-            kind,
+            kind: "assistant-message",
             id: itemId,
             text,
             streaming,
@@ -537,7 +545,21 @@ export class OpenCodeProjection {
     if (input.phase === "ended") {
       const text = input.text ?? current;
       this.#texts.set(itemId, text);
-      this.#timeline.put(item(text, false));
+      const final = item(text, false);
+      if (final.kind === "assistant-message") {
+        const previous = this.#timeline.activeItem(itemId);
+        if (
+          previous?.kind === "assistant-message" &&
+          !previous.streaming &&
+          (input.replay || previous.receivedAt !== undefined || previous.text === text)
+        )
+          return;
+        if (!input.replay) {
+          this.#timeline.putFinal(final);
+          return;
+        }
+      }
+      this.#timeline.put(final);
       return;
     }
     if (input.delta === "") return;
@@ -546,12 +568,18 @@ export class OpenCodeProjection {
       ? input.delta.slice(suffixOverlap(current, input.delta))
       : input.delta;
     if (addition === "") return;
-    if (this.#timeline.item(itemId) === undefined) {
+    const previous = this.#timeline.item(itemId);
+    if (previous === undefined) {
       this.#texts.set(itemId, addition);
       this.#timeline.put(item(addition, true));
       return;
     }
     this.#texts.set(itemId, current + addition);
+    if (!input.replay && previous.kind === "assistant-message" && !previous.streaming) {
+      if (previous.receivedAt === undefined)
+        this.#timeline.put({ ...previous, streaming: true, text: current + addition });
+      return;
+    }
     this.#timeline.appendText(itemId, addition);
   }
 

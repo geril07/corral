@@ -90,7 +90,7 @@ test("a queue row whose captured selection no longer parses is kept as text but 
       "queued",
     );
 
-    expect(choices.queue(sessionId)).toEqual([
+    expect(choices.queue(sessionId)).toMatchObject([
       {
         id: "queued:broken",
         text: "a message the user wrote",
@@ -116,7 +116,7 @@ test("a row without a captured selection is a message that still runs on the dri
     const choices = new SqliteChatChoices(db);
     insertQueue(db, sessionId, "queued:no-choice", "plain", null, "queued");
 
-    expect(choices.queue(sessionId)).toEqual([
+    expect(choices.queue(sessionId)).toMatchObject([
       { id: "queued:no-choice", text: "plain", selection: null, status: "queued" },
     ]);
   } finally {
@@ -205,13 +205,14 @@ test("a queued message keeps its attachment ids across the store", () => {
     const choices = new SqliteChatChoices(db);
     choices.enqueue(sessionId, {
       id: "queued:attachments",
+      acceptedAt: 1234,
       text: "see this",
       attachmentIds: ["att-1", "att-2"],
       selection: null,
       status: "queued",
     });
     expect(choices.queue(sessionId)).toMatchObject([
-      { id: "queued:attachments", attachmentIds: ["att-1", "att-2"] },
+      { id: "queued:attachments", acceptedAt: 1234, attachmentIds: ["att-1", "att-2"] },
     ]);
   } finally {
     db.close();

@@ -153,6 +153,12 @@ model-and-reasoning choice may partly succeed: its streamed state is marked pend
 commands finish, and a reasoning refusal does not undo an accepted model change. Abort and answers
 to agent requests do not wait behind that queue, because they may be needed to unblock the agent.
 
+Chat clocks belong to the server's projection. Acceptance precedes queueing and dispatch; receipt
+of final text can precede the end of work. The opening prompt owns the observed working interval,
+so a steer has its own acceptance time but cannot restart the clock. A state event patches the
+opener only if loaded: it may already be outside a client's page. Missing boundaries stay unknown
+even after a restart. Neither native replay nor copying a row supplies evidence of an event time.
+
 A chat's model and reasoning choice belongs to the session, not to a client: the server keeps it in
 the database and applies it at a turn boundary, so a running turn keeps the model it started on and
 only a later turn changes. A follow-up message is Corral's queue, not the agent's own: it is stored

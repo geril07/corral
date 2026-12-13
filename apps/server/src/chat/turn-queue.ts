@@ -315,6 +315,7 @@ export class TurnQueue {
     driver: ChatDriver,
     text: string,
     attachmentIds?: readonly string[],
+    acceptedAt: number | null = Date.now(),
   ): Promise<string> {
     const control = this.#control(sessionId, driver);
     if (attachmentIds !== undefined && attachmentIds.length > 0) {
@@ -359,6 +360,7 @@ export class TurnQueue {
     // state would send it back as Corral's own override.
     const nativeOnly = control.selection === null && control.scope.kind === "opencode";
     const entry = this.#createEntry(control, text, {
+      acceptedAt,
       ...(nativeOnly ? { selection: null } : {}),
       ...(attachmentIds === undefined ? {} : { attachmentIds }),
     });
@@ -374,6 +376,7 @@ export class TurnQueue {
     driver: ChatDriver,
     text: string,
     attachmentIds?: readonly string[],
+    acceptedAt = Date.now(),
   ): string {
     const control = this.#control(sessionId, driver);
     if (attachmentIds !== undefined && attachmentIds.length > 0) {
@@ -389,6 +392,7 @@ export class TurnQueue {
     if (!followsSwitch && control.selectionIssue !== null) throw issueError(control.selectionIssue);
     const message: ChatQueuedMessage = {
       id: `queued:${newId()}`,
+      acceptedAt,
       text,
       ...(attachmentIds === undefined ? {} : { attachmentIds: [...attachmentIds] }),
       selection: followsSwitch ? null : this.#entrySelection(control),
@@ -414,6 +418,7 @@ export class TurnQueue {
     text: string,
     switchTarget: ChatSwitchTarget,
     attachmentIds?: readonly string[],
+    acceptedAt = Date.now(),
   ): string {
     const control = this.#control(sessionId, driver);
     if (attachmentIds !== undefined && attachmentIds.length > 0) {
@@ -421,6 +426,7 @@ export class TurnQueue {
     }
     const message: ChatQueuedMessage = {
       id: `queued:${newId()}`,
+      acceptedAt,
       text,
       ...(attachmentIds === undefined ? {} : { attachmentIds: [...attachmentIds] }),
       selection: null,
@@ -485,13 +491,16 @@ export class TurnQueue {
     this.#haltQueue(control, { surface: true, preserveAttempt: true });
   }
 
-  handleInitialPrompt(sessionId: string, text: string | null): void {
+  handleInitialPrompt(sessionId: string, text: string | null, acceptedAt = Date.now()): void {
     const control = this.#turns.get(sessionId);
     if (control === undefined || !control.initialPending) return;
     void this.#serialize(control.sessionId, control.driver, async () => {
       const attachmentIds = control.initialAttachments;
       if (attachmentIds.length > 0) this.#resolveAttachments(control.sessionId, attachmentIds);
-      const withAttachments = attachmentIds.length === 0 ? {} : { attachmentIds };
+      const withAttachments = {
+        acceptedAt,
+        ...(attachmentIds.length === 0 ? {} : { attachmentIds }),
+      };
       await this.#recoverIdle(control);
       if (
         control.expectedModel !== undefined &&
@@ -883,7 +892,13 @@ export class TurnQueue {
         entry.attachmentIds === undefined || entry.attachmentIds.length === 0
           ? undefined
           : this.#resolveAttachments(control.sessionId, entry.attachmentIds);
-      receipt = driver.send(entry.text, "prompt", selectionOfChoice(entry.selection), attachments);
+      receipt = driver.send(
+        entry.text,
+        "prompt",
+        selectionOfChoice(entry.selection),
+        attachments,
+        entry.acceptedAt ?? null,
+      );
     } catch (error) {
       this.#settleAttempt(control, attempt);
       this.#setQueueStatus(control, entry.id, "undelivered");
@@ -1022,6 +1037,7 @@ export class TurnQueue {
     text: string,
     options: {
       id?: string;
+      acceptedAt?: number | null;
       first?: boolean;
       selection?: ChatTurnChoice | null;
       status?: "queued" | "undelivered";
@@ -1030,6 +1046,7 @@ export class TurnQueue {
   ): ChatQueuedMessage {
     const entry: ChatQueuedMessage = {
       id: options.id ?? `queued:${newId()}`,
+      ...(options.acceptedAt === null ? {} : { acceptedAt: options.acceptedAt ?? Date.now() }),
       text,
       ...(options.attachmentIds === undefined ? {} : { attachmentIds: [...options.attachmentIds] }),
       selection:

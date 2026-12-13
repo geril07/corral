@@ -16,7 +16,7 @@ import type {
   SDKTaskUpdatedMessage,
   SessionMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { ChatTimeline } from "./timeline.ts";
+import type { ChatSendTiming, ChatTimeline } from "./timeline.ts";
 
 /**
  * What the driver has to do after a message: run a request deadline, report the agent's status, or
@@ -144,10 +144,15 @@ export class ClaudeProjection {
   }
 
   /** Appends the user's own message and returns its id, which `chat.send` hands back. */
-  userMessage(text: string, attachments?: readonly ChatAttachmentRef[]): string {
+  userMessage(
+    text: string,
+    attachments?: readonly ChatAttachmentRef[],
+    timing?: ChatSendTiming,
+  ): string {
     const id = `user:${(this.#nextId += 1)}`;
     this.#timeline.put({
       kind: "user-message",
+      ...timing,
       id,
       text,
       ...(attachments === undefined || attachments.length === 0
@@ -592,7 +597,7 @@ export class ClaudeProjection {
       switch (block["type"]) {
         case "text": {
           const live = this.#takeLive("text", message.message.id);
-          this.#timeline.put({
+          this.#timeline.putFinal({
             kind: "assistant-message",
             id: live ?? `text:${message.message.id}:${(this.#nextId += 1)}`,
             text: stringOf(block["text"]) ?? "",

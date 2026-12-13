@@ -81,15 +81,21 @@ function createScriptedHarness() {
           closed = true;
           launch.onExit(null);
         },
-        send(text) {
+        send(text, mode, _selection, _attachments, acceptedAt) {
           record.sent.push(text);
           const userId = `${kind}-u-${++messageSeq}`;
           const assistantId = `${kind}-a-${messageSeq}`;
-          timeline.put({ kind: "user-message", id: userId, text });
+          timeline.put({
+            kind: "user-message",
+            id: userId,
+            text,
+            acceptedAt: acceptedAt ?? undefined,
+            ...(mode === "steer" ? { steer: true as const } : {}),
+          });
           timeline.setState({ turn: "working" });
           const finish = () => {
             if (closed) return;
-            timeline.put({
+            timeline.putFinal({
               kind: "assistant-message",
               id: assistantId,
               text: `${kind} reply to ${text.slice(-24)}`,
@@ -250,16 +256,13 @@ test("chat.fork copies only the conversation up to the message and leaves the so
   expect(fork.session.state).toBe("stopped");
 
   const copied = await history(api, fork.session.id);
-  expect(
-    copied.items.map((entry) => ({
-      kind: entry.item.kind,
-      text: "text" in entry.item ? entry.item.text : null,
-    })),
-  ).toEqual(
-    source.items.slice(0, 2).map((entry) => ({
-      kind: entry.item.kind,
-      text: "text" in entry.item ? entry.item.text : null,
-    })),
+  expect(source.items[0]?.item).toMatchObject({
+    acceptedAt: expect.any(Number),
+    turn: { startedAt: expect.any(Number), endedAt: expect.any(Number), outcome: "settled" },
+  });
+  expect(source.items[1]?.item).toMatchObject({ receivedAt: expect.any(Number) });
+  expect(copied.items.map(({ item }) => item)).toEqual(
+    source.items.slice(0, 2).map(({ item }) => item),
   );
   // Sequence numbers restart in the fork's own scope while the order is the source's.
   expect(copied.items.map((entry) => entry.seq)).toEqual([1, 2]);

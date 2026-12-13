@@ -1,7 +1,7 @@
 import { expect, test } from "vite-plus/test";
 import type { ChatQueuedMessage } from "@corral/protocol/chat";
 import { MemoryChatChoices } from "./chat-choices.ts";
-import type { ChatDriver, ChatLaunchRequest, ChatSendReceipt } from "./chat-driver.ts";
+import type { ChatDriver, ChatLaunchRequest } from "./chat-driver.ts";
 import { ChatVariantUnconfirmedError } from "./chat-errors.ts";
 import { ChatSelectionManager } from "./chat-selection.ts";
 import { ChatTimeline } from "./timeline.ts";
@@ -55,7 +55,7 @@ function createHarness() {
 
   const makeDriver = (
     overrides: {
-      send?: (text: string) => ChatSendReceipt;
+      send?: ChatDriver["send"];
       recoverIdle?: () => Promise<boolean>;
       prepareSelection?: ChatDriver["prepareSelection"];
     } = {},
@@ -70,7 +70,7 @@ function createHarness() {
       closed: false,
       start: () => undefined,
       stop: async () => undefined,
-      send: (text) => overrides.send?.(text) ?? { id: "m1", outcome: Promise.resolve(null) },
+      send: overrides.send ?? (() => ({ id: "m1", outcome: Promise.resolve(null) })),
       abort: async () => undefined,
       respond: () => undefined,
       setModel: async (model) => {
@@ -93,7 +93,8 @@ test("follow-ups wait for a settled boundary, dispatch in order, and remove comp
   const { choices, queue, makeDriver } = createHarness();
   const sent: string[] = [];
   const driver = makeDriver({
-    send: (text) => {
+    send: (text, _mode, _selection, _attachments, acceptedAt) => {
+      expect(acceptedAt).toBe(1234);
       sent.push(text);
       return { id: `m-${sent.length}`, outcome: Promise.resolve(null) };
     },
@@ -107,7 +108,7 @@ test("follow-ups wait for a settled boundary, dispatch in order, and remove comp
     model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
   });
 
-  const firstId = queue.enqueue("s1", driver, "first follow-up");
+  const firstId = queue.enqueue("s1", driver, "first follow-up", undefined, 1234);
   const secondId = queue.enqueue("s1", driver, "second follow-up");
   expect(sent).toEqual([]);
   expect(queue.cancelQueued("s1", driver, secondId)).toEqual({ text: "second follow-up" });

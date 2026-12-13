@@ -1,4 +1,4 @@
-import type { ChatStreamMessage } from "@corral/protocol/chat";
+import type { ChatStreamMessage, ChatTurnTiming } from "@corral/protocol/chat";
 import type {
   ChatHistoryInput,
   ChatHistoryOutput,
@@ -85,6 +85,7 @@ export function createChatStore(
   let activeWatch: AbortController | undefined;
   let historyLoadInFlight: Promise<void> | undefined;
   let olderLoadInFlight: Promise<void> | undefined;
+  let pendingTurns: Map<string, ChatTurnTiming> | undefined;
 
   async function loadInitialHistory(): Promise<void> {
     if (closed || source.history === undefined || historyLoadInFlight !== undefined) return;
@@ -118,13 +119,16 @@ export function createChatStore(
     await run;
   }
 
-  async function loadOlder(): Promise<void> {
+  async function loadPage(windowSeq?: number): Promise<void> {
     if (closed || source.history === undefined) return;
     if (olderLoadInFlight !== undefined) return olderLoadInFlight;
     const snap = store.getSnapshot();
-    if (!snap.hasOlder || snap.oldestSeq === null) return;
-    const beforeSeq = snap.oldestSeq;
-    store.set({ ...snap, loadingOlder: true });
+    const beforeSeq = windowSeq === undefined ? snap.oldestSeq : windowSeq + 1;
+    if (beforeSeq === null || (windowSeq === undefined && !snap.hasOlder)) return;
+    if (windowSeq === undefined) store.set({ ...snap, loadingOlder: true });
+    // The server may have read an opener before its live settlement reached this store.
+    const turns = new Map<string, ChatTurnTiming>();
+    pendingTurns = turns;
     let run!: Promise<void>;
     run = (async () => {
       try {
@@ -134,41 +138,18 @@ export function createChatStore(
           ...(subagentId === undefined ? {} : { subagentId }),
         });
         if (closed) return;
-        store.set(applyChatHistoryPage(store.getSnapshot(), page, "older"));
+        const current = store.getSnapshot();
+        if (current.epoch !== null && page.epoch !== current.epoch) {
+          if (current.loadingOlder) store.set({ ...current, loadingOlder: false });
+          return;
+        }
+        store.set(applyChatHistoryPage(current, page, "older", turns));
       } catch (error) {
         if (closed) return;
         console.error("chat.history (older) failed", error);
-        store.set({ ...store.getSnapshot(), loadingOlder: false });
+        if (windowSeq === undefined) store.set({ ...store.getSnapshot(), loadingOlder: false });
       } finally {
-        if (olderLoadInFlight === run) olderLoadInFlight = undefined;
-      }
-    })();
-    olderLoadInFlight = run;
-    await run;
-  }
-
-  /**
-   * Fetches one page ending at `seq`. The page is applied as older history, so the tail the live
-   * stream holds stays and the revealed row joins it; a gap between the two is acceptable for a
-   * jump, because the transcript keeps the row the user asked for and keeps following the end.
-   */
-  async function loadWindow(seq: number): Promise<void> {
-    if (closed || source.history === undefined) return;
-    if (olderLoadInFlight !== undefined) return olderLoadInFlight;
-    let run!: Promise<void>;
-    run = (async () => {
-      try {
-        const page = await source.history!({
-          sessionId,
-          beforeSeq: seq + 1,
-          ...(subagentId === undefined ? {} : { subagentId }),
-        });
-        if (closed) return;
-        store.set(applyChatHistoryPage(store.getSnapshot(), page, "older"));
-      } catch (error) {
-        if (closed) return;
-        console.error("chat.history (window) failed", error);
-      } finally {
+        pendingTurns = undefined;
         if (olderLoadInFlight === run) olderLoadInFlight = undefined;
       }
     })();
@@ -243,6 +224,11 @@ export function createChatStore(
           gap = true;
           break;
         }
+        if (applied.snapshot.epoch !== store.getSnapshot().epoch) pendingTurns?.clear();
+        if (pendingTurns && message.type === "event" && message.event.type === "state") {
+          const update = message.event.turnUpdate;
+          if (update) pendingTurns.set(update.itemId, update.turn);
+        }
         store.set({ ...applied.snapshot, live: true });
       }
     } catch (error) {
@@ -302,8 +288,8 @@ export function createChatStore(
       }
       sync();
     },
-    loadOlder,
-    loadWindow,
+    loadOlder: () => loadPage(),
+    loadWindow: loadPage,
     reloadHistory,
     close: () => {
       closed = true;

@@ -1119,6 +1119,7 @@ export function createRpcRouter({
       send: os.chat.send.handler(({ input, errors }) =>
         translating(
           async () => {
+            const acceptedAt = Date.now();
             const subject = await sessions.resumeChatForSend(input.sessionId);
             if (!subject) throw new SessionNotFoundError(input.sessionId);
             if (input.subagentId !== undefined) {
@@ -1132,7 +1133,7 @@ export function createRpcRouter({
                 mode: input.mode,
               });
             }
-            return chat.send(subject, input.text, input.mode, input.attachmentIds);
+            return chat.send(subject, input.text, input.mode, input.attachmentIds, acceptedAt);
           },
           (error) =>
             error instanceof SessionNotFoundError

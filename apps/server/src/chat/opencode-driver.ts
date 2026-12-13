@@ -277,6 +277,7 @@ export class OpenCodeDriver implements ChatDriver {
     mode: ChatSendMode,
     selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
+    acceptedAt: number | null = Date.now(),
   ): ChatSendReceipt {
     if (mode === "prompt" && this.timeline.state.turn === "working") {
       // The client offers steer and follow-up while a turn runs; a prompt would be a second
@@ -329,6 +330,10 @@ export class OpenCodeDriver implements ChatDriver {
         text,
         ids.messageId,
         attachments?.map((attachment) => toAttachmentRef(attachment)),
+        {
+          acceptedAt: acceptedAt ?? undefined,
+          ...(mode === "steer" ? { steer: true as const } : {}),
+        },
       );
       if (boundary !== null)
         this.#turnBoundaries.set(ids.messageId, {
@@ -829,7 +834,7 @@ export class OpenCodeDriver implements ChatDriver {
     try {
       const info = await this.#json("GET", `/api/session/${encodeURIComponent(session)}`);
       const data = recordField(info, "data") ?? info;
-      this.#projection.sessionState({
+      const running = this.#projection.sessionState({
         model: recordField(data, "model"),
         time: recordField(data, "time"),
       });
@@ -841,7 +846,7 @@ export class OpenCodeDriver implements ChatDriver {
       const list = history?.messages ?? [];
       this.#projection.setModelWindows(catalog.windows);
       if (!skipHistory && history !== undefined) {
-        this.#projection.loadHistory(list);
+        this.#projection.loadHistory(list, { running });
         if (history.truncated) {
           this.timeline.put({
             kind: "notice",
@@ -863,7 +868,7 @@ export class OpenCodeDriver implements ChatDriver {
       if (!this.#hydrated) this.#hydrated = true;
       this.#clearReadyTimer();
       this.#ready.resolve();
-      const last = skipHistory ? undefined : lastIdleOf(list);
+      const last = skipHistory || running ? undefined : lastIdleOf(list);
       if (skipHistory && this.timeline.state.turn === "idle") {
         this.timeline.setState({ turn: "settled" });
       }
