@@ -26,6 +26,8 @@ import {
   type RefObject,
 } from "react";
 import { AgentIcon } from "./agent-icon.tsx";
+import { Hint, HintGroup } from "./hint.tsx";
+import { useTruncatedText } from "./truncated-text.tsx";
 import { focusAreaProps } from "../focus/index.ts";
 import { Icon, type IconName } from "./icon.tsx";
 import { RowMenu } from "./row-menu.tsx";
@@ -283,43 +285,49 @@ function TabButton({
   onSelect: (id: string) => void;
   onStep: (id: string, step: "next" | "previous" | "first" | "last") => void;
 }) {
+  // Only a label the strip had to clip earns a hint: a full one would just repeat itself.
+  const { observe, clipped } = useTruncatedText(item.label);
+  const label = item.title ?? item.label;
   return (
-    <button
-      type="button"
-      role="tab"
-      id={`tab-${item.id}`}
-      className="visual-tab-main"
-      aria-label={item.ariaLabel ?? item.label}
-      aria-selected={item.selected}
-      aria-controls={item.paneId}
-      tabIndex={item.selected ? 0 : -1}
-      title={item.title ?? item.label}
-      data-tab-id={item.id}
-      onClick={() => onSelect(item.id)}
-      onKeyDown={(event) => {
-        const step = (
-          {
-            ArrowRight: "next",
-            ArrowLeft: "previous",
-            Home: "first",
-            End: "last",
-          } as const
-        )[event.key];
-        if (step === undefined) return;
-        event.preventDefault();
-        onStep(item.id, step);
-      }}
-    >
-      {item.number !== undefined && (
-        <span className="visual-tab-number" aria-hidden="true">
-          {item.number}
+    <Hint content={clipped ? label : ""} side="bottom">
+      <button
+        type="button"
+        role="tab"
+        id={`tab-${item.id}`}
+        className="visual-tab-main"
+        aria-label={item.ariaLabel ?? item.label}
+        aria-selected={item.selected}
+        aria-controls={item.paneId}
+        tabIndex={item.selected ? 0 : -1}
+        data-tab-id={item.id}
+        onClick={() => onSelect(item.id)}
+        onKeyDown={(event) => {
+          const step = (
+            {
+              ArrowRight: "next",
+              ArrowLeft: "previous",
+              Home: "first",
+              End: "last",
+            } as const
+          )[event.key];
+          if (step === undefined) return;
+          event.preventDefault();
+          onStep(item.id, step);
+        }}
+      >
+        {item.number !== undefined && (
+          <span className="visual-tab-number" aria-hidden="true">
+            {item.number}
+          </span>
+        )}
+        <span className="visual-tab-glyph" aria-hidden="true">
+          <TabGlyph item={item} />
         </span>
-      )}
-      <span className="visual-tab-glyph" aria-hidden="true">
-        <TabGlyph item={item} />
-      </span>
-      <span className="visual-tab-label">{item.label}</span>
-    </button>
+        <span ref={observe} className="visual-tab-label">
+          {item.label}
+        </span>
+      </button>
+    </Hint>
   );
 }
 
@@ -418,35 +426,37 @@ export function VisualTabStrip({
           ref={scroll}
           onMouseDown={(event) => event.preventDefault()}
         >
-          <div className="visual-tab-list" role="tablist" aria-label={label}>
-            {dragGroup === undefined ? (
-              items.map((item) => (
-                <div
-                  key={item.id}
-                  className="visual-tab"
-                  data-selected={item.selected ? "true" : undefined}
-                >
-                  <TabCell item={item} onSelect={onSelect} onClose={onClose} onStep={step} />
-                </div>
-              ))
-            ) : (
-              <SortableContext
-                items={items.map((item) => item.id)}
-                strategy={horizontalListSortingStrategy}
-              >
-                {items.map((item) => (
-                  <SortableTabCell
+          <HintGroup>
+            <div className="visual-tab-list" role="tablist" aria-label={label}>
+              {dragGroup === undefined ? (
+                items.map((item) => (
+                  <div
                     key={item.id}
-                    item={item}
-                    group={dragGroup}
-                    onSelect={onSelect}
-                    onClose={onClose}
-                    onStep={step}
-                  />
-                ))}
-              </SortableContext>
-            )}
-          </div>
+                    className="visual-tab"
+                    data-selected={item.selected ? "true" : undefined}
+                  >
+                    <TabCell item={item} onSelect={onSelect} onClose={onClose} onStep={step} />
+                  </div>
+                ))
+              ) : (
+                <SortableContext
+                  items={items.map((item) => item.id)}
+                  strategy={horizontalListSortingStrategy}
+                >
+                  {items.map((item) => (
+                    <SortableTabCell
+                      key={item.id}
+                      item={item}
+                      group={dragGroup}
+                      onSelect={onSelect}
+                      onClose={onClose}
+                      onStep={step}
+                    />
+                  ))}
+                </SortableContext>
+              )}
+            </div>
+          </HintGroup>
           {add !== undefined && add !== null && items.length > 0 && (
             <div className="visual-tab-add">{add}</div>
           )}
