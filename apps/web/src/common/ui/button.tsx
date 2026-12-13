@@ -16,6 +16,9 @@ const buttonVariants = cva(
           "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         ghost:
           "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
+        // A row inside a surface that is already painted, such as a card's own header: hovering
+        // still answers, but opening the row must not lay a band over the card's fill.
+        panel: "hover:bg-muted hover:text-foreground aria-expanded:bg-transparent",
         // A transcript activity row: text and glyph only, so a row never paints a band — an open
         // fold included; the disclosure is the affordance (`ActivityRow`), not a background.
         activity: "hover:bg-transparent aria-expanded:bg-transparent",

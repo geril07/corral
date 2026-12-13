@@ -305,10 +305,9 @@ export function SubagentGroupCard({
       {/* One surface, as a settled result row: the card keeps its border and fill in both states;
           opening only adds the rule below the header, so nothing about the card jumps. */}
       <Button
-        variant="ghost"
+        variant="panel"
         size="subagent"
         layout="navigation"
-        className="aria-expanded:bg-transparent"
         aria-expanded={expanded}
         aria-label={title}
         aria-description={summary}
