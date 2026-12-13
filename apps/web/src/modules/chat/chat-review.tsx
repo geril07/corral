@@ -479,7 +479,7 @@ export function ChatReview() {
           onSend={async () => undefined}
           aborting={false}
           onAbort={async () => undefined}
-          onRespond={async () => undefined}
+          onRespond={async () => ({ status: "answered" })}
           onChangeModel={() => undefined}
           onChangeReasoning={() => undefined}
           files={NO_FILES}

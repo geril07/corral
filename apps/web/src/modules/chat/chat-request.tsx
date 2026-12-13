@@ -1,154 +1,305 @@
-import type { ChatAnswer, ChatUserRequest } from "@corral/protocol/chat";
+import type { ChatAnswer, ChatItem, ChatUserRequest } from "@corral/protocol/chat";
+import type { ChatRespondOutput } from "@corral/protocol/rpc";
 import { describeError } from "@corral/client/rpc-errors";
 import { useEnterGuard } from "../../common/hooks/use-enter-guard.ts";
-import { useContext, useEffect, useRef, useState } from "react";
-import { Badge, Button, Input, StatusGlyph, Textarea } from "../../common/ui/index.ts";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Button,
+  Input,
+  StatusGlyph,
+  Textarea,
+  DropdownMenu,
+  DropdownIconButton,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from "../../common/ui/index.ts";
 import { ChatFocusContext } from "./chat-focus.ts";
 
-/** What a recorded or live answer reads as in the timeline after the request is resolved. */
-function answerLabel(item: ChatUserRequest): string {
-  if (item.status === "expired") return "Expired";
-  if (item.status === "pending") return "";
-  if (item.answer === null || item.answer === undefined) return "Dismissed";
-  if (typeof item.answer === "boolean") return item.answer ? "Yes" : "No";
-  const option = item.options.find((each) => each.value === item.answer);
-  return option?.label ?? item.answer;
+export function RequestOutcome({ item }: { item: ChatUserRequest }) {
+  if (item.status === "pending") return null;
+  const answer =
+    typeof item.answer === "boolean"
+      ? item.answer
+        ? (item.options[0]?.label ?? "Yes")
+        : (item.options[1]?.label ?? "No")
+      : (item.options.find((option) => option.value === item.answer)?.label ?? item.answer ?? "");
+  const outcome =
+    item.status === "expired"
+      ? "Expired"
+      : item.status === "dismissed"
+        ? "Dismissed"
+        : `Answered: ${answer}`;
+  return (
+    <div className="text-xs text-muted-foreground wrap-anywhere whitespace-pre-wrap">
+      <span>
+        {item.title} {item.target}
+      </span>{" "}
+      ·{" "}
+      {item.status === "answered" && (answer.length > 200 || answer.includes("\n")) ? (
+        <details>
+          <summary>Answered</summary>
+          {answer}
+        </details>
+      ) : (
+        <span>{outcome}</span>
+      )}
+    </div>
+  );
 }
 
-/**
- * A request the agent is blocked on: the selected pending request takes the keyboard. Every kind
- * is answerable without a pointer: arrows and Enter for `select` and
- * `confirm`, Enter for `input`, Ctrl/Cmd+Enter for `editor`, and Escape dismisses any of them with
- * `null` (`chat.respond`).
- */
-export function ChatRequestItem({
+export type Respond = (id: string, value: ChatAnswer) => Promise<ChatRespondOutput>;
+
+export function useRequestDock(
+  items: readonly ChatItem[],
+  respond: Respond,
+  refresh: (() => void) | undefined,
+  sending: boolean,
+  focusComposer: () => void,
+) {
+  const [selected, select] = useState<string>();
+  const [resolved, setResolved] = useState<readonly string[]>([]);
+  const [notice, setNotice] = useState<string>();
+  const [responding, setResponding] = useState(false);
+  const lock = useRef(false);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const focusAllowed = useContext(ChatFocusContext);
+  const timer = useRef<number | undefined>(undefined);
+  const [typing, setTyping] = useState(false);
+  const [composing, setComposing] = useState(false);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const typed = () => {
+    setTyping(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setTyping(false), 1500);
+  };
+  const pending = useMemo(
+    () =>
+      items
+        .filter(
+          (item): item is ChatUserRequest =>
+            item.kind === "user-request" &&
+            item.status === "pending" &&
+            !resolved.includes(item.id),
+        )
+        .toReversed(),
+    [items, resolved],
+  );
+  const index = Math.max(
+    0,
+    pending.findIndex((item) => item.id === selected),
+  );
+  const current = pending[index];
+  // Pin the first displayed id even when a newer request is appended during a pointer press.
+  if (current?.id !== selected) select(current?.id);
+  const navigate = (id: string | undefined) => {
+    setTyping(false);
+    select(id);
+  };
+  const finish = (ids: string[]) => {
+    setResolved((previous) => [...previous, ...ids]);
+    setDrafts((previous) =>
+      Object.fromEntries(Object.entries(previous).filter(([id]) => !ids.includes(id))),
+    );
+    if (focusAllowed?.current !== false && pending.every((item) => ids.includes(item.id)))
+      focusComposer();
+  };
+  const answer = async (value: ChatAnswer) => {
+    if (!current || sending || lock.current) return;
+    lock.current = true;
+    setResponding(true);
+    setNotice(undefined);
+    try {
+      const result = await respond(current.id, value);
+      finish([current.id]);
+      if (result.status !== "answered" && result.status !== "dismissed") {
+        const outcome =
+          result.status === "already-resolved"
+            ? (result.currentStatus ?? "already resolved")
+            : result.status.replace("-", " ");
+        setNotice(`${current.title}: ${outcome}`);
+        refresh?.();
+      }
+    } catch (error) {
+      refresh?.();
+      throw error;
+    } finally {
+      lock.current = false;
+      setResponding(false);
+    }
+  };
+  const busy = sending || responding;
+  return {
+    typed,
+    setComposing,
+    responding,
+    finish,
+    setNotice,
+    pending,
+    current,
+    content: (
+      <>
+        {notice && (
+          <div role="status" className="px-3 py-2 text-sm wrap-anywhere">
+            {notice}
+          </div>
+        )}
+        {current && (
+          <div className="chat-request-panel overflow-y-auto p-3">
+            {pending.length > 1 && (
+              <div className="flex items-center gap-2 text-xs">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy || index === 0}
+                  onClick={() => navigate(pending[index - 1]?.id)}
+                >
+                  Previous
+                </Button>
+                <span>
+                  {index + 1} of {pending.length}
+                </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy || index === pending.length - 1}
+                  onClick={() => navigate(pending[index + 1]?.id)}
+                >
+                  Next
+                </Button>
+              </div>
+            )}
+            <RequestForm
+              key={current.id}
+              item={current}
+              busy={busy}
+              onRespond={answer}
+              text={drafts[current.id] ?? current.prefill ?? ""}
+              setText={(text) => setDrafts((old) => ({ ...old, [current.id]: text }))}
+              holdFocus={typing || composing}
+            />
+          </div>
+        )}
+      </>
+    ),
+  };
+}
+
+function RequestForm({
   item,
   onRespond,
-  onAnswered,
-  selected,
+  busy,
+  text,
+  setText,
+  holdFocus,
 }: {
   item: ChatUserRequest;
   onRespond: (value: ChatAnswer) => Promise<void>;
-  onAnswered: () => void;
-  selected: boolean;
+  busy: boolean;
+  text: string;
+  setText: (text: string) => void;
+  holdFocus: boolean;
 }) {
   const [active, setActive] = useState(0);
-  const [text, setText] = useState(item.prefill ?? "");
-  const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string>();
   const guard = useEnterGuard();
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const fieldRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const dismissRef = useRef<HTMLButtonElement | null>(null);
   const focusAllowed = useContext(ChatFocusContext);
-  const pending = item.status === "pending";
-  const choiceCount =
-    item.request === "confirm" ? 2 : item.request === "select" ? item.options.length : 0;
-
-  // The request owns the keyboard when it arrives; a select/confirm starts
-  // on its first choice and moves with the arrow keys. A choice-less request has no radio to focus,
-  // so its explicit Dismiss button takes the keyboard instead of leaving the request unreachable.
+  const choice = item.request === "confirm" || item.request === "select";
+  const extra =
+    item.request === "select" && item.category === "permission" && item.options.length > 2
+      ? item.options.filter((option) => option.role === "session" || option.role === "secondary")
+      : [];
+  const overflow = extra.length === item.options.length ? [] : extra;
+  const options = item.options.filter((option) => !overflow.includes(option));
+  const choices =
+    item.request === "confirm"
+      ? [
+          { value: true, label: item.options[0]?.label ?? "Yes", description: undefined },
+          { value: false, label: item.options[1]?.label ?? "No", description: undefined },
+        ]
+      : options;
+  const count = choices.length;
+  const focused = useRef(false);
   useEffect(() => {
     if (
-      !pending ||
-      !selected ||
+      focused.current ||
+      holdFocus ||
+      busy ||
       focusAllowed?.current === false ||
       document.activeElement?.getAttribute("role") === "tab"
     )
       return;
-    const control =
-      item.request === "input" || item.request === "editor"
-        ? fieldRef.current
-        : choiceCount === 0
-          ? dismissRef.current
-          : optionRefs.current[active];
-    control?.focus({ preventScroll: true });
-    control?.scrollIntoView({ block: "center" });
-  }, [pending, selected, item.request, active, choiceCount, focusAllowed]);
-
+    const control = choice
+      ? count === 0
+        ? dismissRef.current
+        : optionRefs.current[active]
+      : fieldRef.current;
+    control?.focus();
+    focused.current = true;
+  }, [holdFocus, busy, focusAllowed, active, choice, count]);
   const answer = async (value: ChatAnswer) => {
-    if (!pending || busy) return;
-    setBusy(true);
     setFailure(undefined);
     try {
       await onRespond(value);
-      onAnswered();
     } catch (error) {
+      focused.current = false;
       setFailure(describeError(error));
-    } finally {
-      setBusy(false);
     }
   };
-
-  const step = (offset: 1 | -1, count: number) => {
-    if (count === 0) return;
-    setActive((current) => (current + offset + count) % count);
-  };
-
-  const choices =
-    item.request === "confirm"
-      ? [
-          { value: true, label: "Yes" },
-          { value: false, label: "No" },
-        ]
-      : item.request === "select"
-        ? item.options.map((option) => ({ value: option.value, label: option.label }))
-        : [];
-
   return (
     <section
       aria-label="Agent request"
-      className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3"
+      onFocus={() => {
+        focused.current = true;
+      }}
+      className="flex flex-col gap-2 wrap-anywhere"
       onKeyDown={(event) => {
-        if (!pending) return;
+        if (
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          !(event.target instanceof Node && event.currentTarget.contains(event.target))
+        )
+          return;
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
           void answer(null);
           return;
         }
-        if (item.request !== "select" && item.request !== "confirm") return;
-        // With no choices the explicit Dismiss button owns Enter/Space; Escape still dismisses.
-        if (choiceCount === 0) return;
-        if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+        if (!choice || !count || event.target !== optionRefs.current[active]) return;
+        const next =
+          event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? count - 1
+              : ["ArrowRight", "ArrowDown"].includes(event.key)
+                ? (active + 1) % count
+                : ["ArrowUp", "ArrowLeft"].includes(event.key)
+                  ? (active + count - 1) % count
+                  : undefined;
+        if (next !== undefined) {
           event.preventDefault();
-          step(1, choices.length);
-          return;
-        }
-        if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-          event.preventDefault();
-          step(-1, choices.length);
-          return;
-        }
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          const choice = choices[active];
-          if (choice !== undefined) void answer(choice.value);
+          setActive(next);
+          optionRefs.current[next]?.focus();
         }
       }}
     >
       <div className="flex items-start gap-2">
         <StatusGlyph state="blocked" size="row" />
-        <div className="flex min-w-0 flex-col gap-1">
-          <h3 className="m-0 text-sm font-semibold">{item.title}</h3>
-          {item.body !== null && (
-            <p className="m-0 whitespace-pre-wrap text-sm text-muted-foreground">{item.body}</p>
-          )}
+        <div className="min-w-0 text-sm whitespace-pre-wrap">
+          <h3 className="m-0 font-semibold">{item.title}</h3>
+          {item.target && <div>{item.target}</div>}
+          {item.body && <div>{item.body}</div>}
+          {item.scope && <div>{item.scope}</div>}
         </div>
-        {pending && <Badge variant="secondary">needs you</Badge>}
       </div>
-
-      {!pending ? (
-        <p className="m-0 text-xs text-muted-foreground">
-          {item.status === "expired" ? "Expired" : `Answered: ${answerLabel(item)}`}
-        </p>
-      ) : (item.request === "select" || item.request === "confirm") && choiceCount === 0 ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="m-0 text-xs text-muted-foreground">No options.</p>
+      {choice && count === 0 ? (
+        <div>
+          No options.{" "}
           <Button
-            ref={(node) => {
-              dismissRef.current = node;
-            }}
+            ref={dismissRef}
             size="sm"
             variant="outline"
             disabled={busy}
@@ -157,33 +308,48 @@ export function ChatRequestItem({
             Dismiss
           </Button>
         </div>
-      ) : item.request === "select" || item.request === "confirm" ? (
-        <div role="radiogroup" aria-label={item.title} className="flex flex-col items-start gap-1">
-          {choices.map((choice, index) => (
-            <Button
-              key={String(choice.value)}
-              ref={(node) => {
-                optionRefs.current[index] = node;
-              }}
-              role="radio"
-              aria-checked={index === active}
-              tabIndex={index === active ? 0 : -1}
-              variant={index === active ? "secondary" : "ghost"}
-              size="sm"
-              disabled={busy}
-              onClick={() => {
-                setActive(index);
-                void answer(choice.value);
-              }}
-            >
-              {choice.label}
-              {item.request === "select" && (
-                <span className="max-w-64 truncate text-xs text-muted-foreground">
-                  {item.options[index]?.description ?? ""}
-                </span>
-              )}
-            </Button>
-          ))}
+      ) : choice ? (
+        <div className="flex flex-wrap items-center gap-1">
+          <div role="radiogroup" aria-label={item.title} className="flex min-w-0 flex-wrap gap-1">
+            {choices.map((option, index) => (
+              <Button
+                key={String(option.value)}
+                ref={(node) => {
+                  optionRefs.current[index] = node;
+                }}
+                role="radio"
+                aria-checked={index === active}
+                tabIndex={index === active ? 0 : -1}
+                layout="choice"
+                variant={index === active ? "secondary" : "ghost"}
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setActive(index);
+                  void answer(option.value);
+                }}
+              >
+                {option.label}
+                {option.description && (
+                  <span className="text-xs text-muted-foreground">{option.description}</span>
+                )}
+              </Button>
+            ))}
+          </div>
+          {overflow.length > 0 && (
+            <DropdownMenu>
+              <DropdownIconButton icon="more" label="More options" disabled={busy} />
+              <DropdownMenuContent>
+                {overflow.map((option) => (
+                  <DropdownMenuItem key={option.value} onClick={() => void answer(option.value)}>
+                    <span className="whitespace-normal wrap-anywhere">
+                      {option.label} {option.description}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </div>
       ) : item.request === "input" ? (
         <div className="flex flex-col gap-2">

@@ -1,5 +1,4 @@
 import type {
-  ChatAnswer,
   ChatItem,
   ChatSubagentDescriptor,
   ChatTurnState,
@@ -35,8 +34,6 @@ export interface ChatTimelineProps {
   turnEndedAt: number | null;
   /** The agent is waiting on the user, so no work is happening and a reasoning row is not live. */
   waiting: boolean;
-  /** The pending request, when one needs the keyboard and must be scrolled into view. */
-  requestId: string | undefined;
   /** The scroller's scrollbar width, so the composer's dock can reserve the same gutter. */
   onScrollbarWidth?: (width: number) => void;
   /** This session's reading row and open folds; the workspace keeps them across a tab switch. */
@@ -44,8 +41,6 @@ export interface ChatTimelineProps {
   /** The folds the user opened in this session. */
   expanded: ReadonlySet<string>;
   onToggleFold: (key: string) => void;
-  onRespond: (requestId: string, value: ChatAnswer) => Promise<void>;
-  onAnswered: (requestId: string) => void;
   /**
    * The rows that arrived since the follow was released, or `null` while it holds. The control
    * that says so floats at the composer's top edge, which is the pane's to draw (`ScrollToEndButton`
@@ -161,13 +156,10 @@ export function ChatTimeline({
   turnStartedAt,
   turnEndedAt,
   waiting,
-  requestId,
   onScrollbarWidth,
   memory,
   expanded,
   onToggleFold,
-  onRespond,
-  onAnswered,
   onAway,
   scrollToEnd,
   hasOlder = false,
@@ -231,7 +223,6 @@ export function ChatTimeline({
     scrollTop: number;
     itemCount: number;
   } | null>(null);
-  const [revealedRequest, setRevealedRequest] = useState<string>();
   /** The row key a search jump highlighted; cleared after `REVEAL_HIGHLIGHT_MS`. */
   const [highlightedKey, setHighlightedKey] = useState<string>();
   /**
@@ -240,10 +231,7 @@ export function ChatTimeline({
    */
   const [leftAt, setLeftAt] = useState<number | null>(() => (restoredAtEnd ? null : items.length));
   const followConfig = useMemo(() => ({ on: { dataAppend: true, dataChange: true } }), []);
-  const extraData = useMemo(
-    () => ({ expanded, revealedRequest, requestId, highlightedKey }),
-    [expanded, revealedRequest, requestId, highlightedKey],
-  );
+  const extraData = useMemo(() => ({ expanded, highlightedKey }), [expanded, highlightedKey]);
 
   const scrollNode = useCallback((): HTMLElement | null => {
     const node = list.current?.getScrollableNode();
@@ -522,35 +510,6 @@ export function ChatTimeline({
     }
   };
 
-  const requestIndex = rows.findIndex(
-    (row) =>
-      (row.kind === "item" && row.item.id === requestId) ||
-      (row.kind === "turn" &&
-        row.rows.some((inner) => inner.kind === "item" && inner.item.id === requestId)),
-  );
-
-  // A request can be inside a turn row, and an older pending request can be far from the tail.
-  // First mount its outer row, then let the request focus and reveal its own control.
-  useEffect(() => {
-    if (requestId === undefined || requestIndex < 0) return undefined;
-    let cancelled = false;
-    const target = list.current;
-    if (target === null) return undefined;
-    target.cancelScroll();
-    followRef.current = false;
-    setFollow(false);
-    // The jump spends the count: what arrived before it is not what waits below the request.
-    setLeftAt(null);
-    void target
-      .scrollToIndex({ index: requestIndex, animated: false, viewPosition: 0 })
-      .then(() => {
-        if (!cancelled) setRevealedRequest(requestId);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [requestId, requestIndex]);
-
   /**
    * A search jump reveals the row that holds the hit. It releases the end follow while keeping the
    * row at the top of the viewport, and the highlight is a one-shot state, not an animation.
@@ -618,10 +577,7 @@ export function ChatTimeline({
               row={item}
               expanded={expanded}
               onToggleFold={toggleFold}
-              onRespond={onRespond}
-              onAnswered={onAnswered}
               waiting={waiting}
-              focusedRequest={revealedRequest === requestId ? requestId : undefined}
               actionsFor={actionsFor}
               onRetrySwitch={onRetrySwitch}
               onForkMessage={onForkMessage}
@@ -634,11 +590,7 @@ export function ChatTimeline({
     [
       expanded,
       toggleFold,
-      onRespond,
-      onAnswered,
       waiting,
-      revealedRequest,
-      requestId,
       actionsFor,
       onRetrySwitch,
       highlightedKey,
@@ -666,7 +618,7 @@ export function ChatTimeline({
       ref={list}
       data={rows}
       keyExtractor={(row: TimelineRow) => row.key}
-      // Folds and selected request change outside the list's row data.
+      // Folds and highlights change outside the list's row data.
       extraData={extraData}
       renderItem={renderItem}
       estimatedItemSize={96}
@@ -675,7 +627,7 @@ export function ChatTimeline({
         ? { initialScrollAtEnd: true }
         : { initialScrollIndex: { index: startIndex } })}
       alignItemsAtEnd
-      maintainScrollAtEnd={follow && requestId === undefined ? followConfig : false}
+      maintainScrollAtEnd={follow ? followConfig : false}
       recycleItems={false}
       className="chat-timeline h-full overflow-anchor-none"
       data-testid="chat-timeline"

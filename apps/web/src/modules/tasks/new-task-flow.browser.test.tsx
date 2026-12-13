@@ -691,6 +691,10 @@ test("a first launch that fails before dispatch keeps the file and offers Retry 
     await expect
       .element(page.getByRole("log", { name: "Chat transcript" }))
       .toMatchTextContent("notes.txt");
+    await page
+      .getByRole("radiogroup", { name: "Apply the edit?" })
+      .getByRole("radio", { name: "No" })
+      .click();
     await expect.element(page.getByRole("textbox", { name: "Message", exact: true })).toHaveFocus();
     await expect
       .element(page.getByRole("button", { name: "Retry first message" }))
@@ -757,6 +761,10 @@ test("a kept first turn can retry on a switched target", async () => {
       },
       { timeout: 10_000 },
     );
+    await page
+      .getByRole("radiogroup", { name: "Apply the edit?" })
+      .getByRole("radio", { name: "No" })
+      .click();
     await expect.element(page.getByRole("textbox", { name: "Message", exact: true })).toHaveFocus();
   } finally {
     await writeConfig(null);

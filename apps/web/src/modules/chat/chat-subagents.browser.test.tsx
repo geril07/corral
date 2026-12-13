@@ -139,7 +139,7 @@ function Harness({ child }: { child: ChildStore }) {
       aborting={false}
       onSend={async () => {}}
       onAbort={async () => {}}
-      onRespond={async () => {}}
+      onRespond={async () => ({ status: "answered" })}
       onChangeModel={() => {}}
       onChangeReasoning={() => {}}
       subagentId={open}
@@ -254,7 +254,7 @@ test("a corral_managed subagent shows attention badge on pill, enables interacti
   >(async () => {});
   const onAbortSubagent = vi.fn<(subagentId: string) => Promise<void>>(async () => {});
   const onRespondSubagent = vi.fn<
-    (subagentId: string, requestId: string, value: unknown) => Promise<void>
+    (subagentId: string, requestId: string, value: unknown) => Promise<{ status: "answered" }>
   >(async (_subagentId, requestId, value) => {
     childState.set({
       ...childState.getSnapshot(),
@@ -270,6 +270,7 @@ test("a corral_managed subagent shows attention badge on pill, enables interacti
       ...main.getSnapshot(),
       subagents: [{ ...managed, pendingRequestCount: 0 }],
     });
+    return { status: "answered" };
   });
 
   function ManagedHarness() {
@@ -296,7 +297,7 @@ test("a corral_managed subagent shows attention badge on pill, enables interacti
         aborting={false}
         onSend={async () => {}}
         onAbort={async () => {}}
-        onRespond={async () => {}}
+        onRespond={async () => ({ status: "answered" })}
         onChangeModel={() => {}}
         onChangeReasoning={() => {}}
         subagentId={open}

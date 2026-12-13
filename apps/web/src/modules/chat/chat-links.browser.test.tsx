@@ -382,7 +382,7 @@ test("a refused read becomes the same row, and the row's Open still reaches the 
           files={files}
           onSend={async () => {}}
           onAbort={async () => {}}
-          onRespond={async () => {}}
+          onRespond={async () => ({ status: "answered" })}
           onChangeModel={() => {}}
           onChangeReasoning={() => {}}
         />
@@ -419,7 +419,7 @@ test("a streaming lane asks about each path once, and never retries a refused lo
         files={files}
         onSend={async () => {}}
         onAbort={async () => {}}
-        onRespond={async () => {}}
+        onRespond={async () => ({ status: "answered" })}
         onChangeModel={() => {}}
         onChangeReasoning={() => {}}
       />
@@ -472,7 +472,7 @@ test("a media file too large to preview is one row, not a broken image", async (
         files={files}
         onSend={async () => {}}
         onAbort={async () => {}}
-        onRespond={async () => {}}
+        onRespond={async () => ({ status: "answered" })}
         onChangeModel={() => {}}
         onChangeReasoning={() => {}}
       />
@@ -509,7 +509,7 @@ test("a server without files.* says so once and leaves the paths as text", async
         files={files}
         onSend={async () => {}}
         onAbort={async () => {}}
-        onRespond={async () => {}}
+        onRespond={async () => ({ status: "answered" })}
         onChangeModel={() => {}}
         onChangeReasoning={() => {}}
       />

@@ -49,21 +49,6 @@ export function useChatPane(
   const reportScrollbar = useCallback((width: number) => {
     rootRef.current?.style.setProperty("--chat-scrollbar", `${width}px`);
   }, []);
-  const focusAfterAnswer = useCallback(
-    (answeredId: string) => {
-      if (
-        !store
-          .getSnapshot()
-          .items.some(
-            (item) =>
-              item.kind === "user-request" && item.status === "pending" && item.id !== answeredId,
-          )
-      )
-        focusComposer();
-    },
-    [focusComposer, store],
-  );
-
   /**
    * A fold is the user's own disclosure: it opens and closes here and the session's memory keeps
    * the answer, so the same folds are open after a tab switch.
@@ -95,7 +80,6 @@ export function useChatPane(
   useEffect(() => {
     if (!focusAllowed.current || document.activeElement?.getAttribute("role") === "tab") return;
     if (requestId === undefined) focusComposer();
-    else composerRef.current?.blur();
   }, [requestId, focusComposer]);
 
   return {
@@ -114,12 +98,10 @@ export function useChatPane(
       turnStartedAt: snapshot.state.turnStartedAt,
       turnEndedAt: snapshot.state.turnEndedAt,
       waiting: request !== undefined,
-      requestId,
       onScrollbarWidth: reportScrollbar,
       memory,
       expanded,
       onToggleFold: toggleFold,
-      onAnswered: focusAfterAnswer,
       onAway: setAway,
       scrollToEnd: timeline,
       hasOlder: snapshot.hasOlder,
@@ -151,7 +133,7 @@ export function ChatPane({
           mounted while the transcript is empty, so a first message appends in reading order. */}
       <div ref={rootRef} className="relative flex h-full min-h-0 flex-col">
         <div className="min-h-0 min-w-0 flex-1" ref={transcriptRef}>
-          <ChatFocusContext.Provider value={focusAllowed}>{transcript}</ChatFocusContext.Provider>
+          {transcript}
         </div>
         <div
           className={
@@ -189,7 +171,7 @@ export function ChatPane({
                 </Button>
               </div>
             )}
-            {children}
+            <ChatFocusContext.Provider value={focusAllowed}>{children}</ChatFocusContext.Provider>
           </ContentLane>
         </div>
       </div>

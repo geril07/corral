@@ -172,7 +172,7 @@ test("cold open renders persisted history without calling chat.watch, and sendin
           });
         }}
         onAbort={async () => {}}
-        onRespond={async () => {}}
+        onRespond={async () => ({ status: "answered" })}
         onChangeModel={() => {}}
         onChangeReasoning={() => {}}
       />
@@ -241,7 +241,7 @@ test("scrolling to the top of a multi-page transcript loads older pages without 
         files={NO_FILES}
         onSend={async () => {}}
         onAbort={async () => {}}
-        onRespond={async () => {}}
+        onRespond={async () => ({ status: "answered" })}
         onChangeModel={() => {}}
         onChangeReasoning={() => {}}
       />

@@ -121,7 +121,7 @@ test("a narrating turn folds its intermediate messages and keeps only the last o
   expect(rows.map((row) => row.key)).toEqual(["u1", "turn:u1", "a3", "u2"]);
 });
 
-test("a notice, an error and a request inside a turn are never hidden", () => {
+test("a resolved request folds with work while notices and errors remain visible", () => {
   const notice: ChatItem = { kind: "notice", id: "n1", text: "Compacted." };
   const error: ChatItem = { kind: "error", id: "e1", text: "The retry failed." };
   const request: ChatItem = {
@@ -143,7 +143,7 @@ test("a notice, an error and a request inside a turn are never hidden", () => {
   });
   const fold = rows[1];
   if (fold?.kind !== "turn") throw new Error("the turn did not fold");
-  expect([...fold.hidden]).toEqual(["t1"]);
+  expect([...fold.hidden]).toEqual(["t1", "q1"]);
 });
 
 test("an answer followed by a pending request stays visible outside the fold's work", () => {
@@ -167,7 +167,8 @@ test("an answer followed by a pending request stays visible outside the fold's w
     if (fold?.kind !== "turn") throw new Error("the turn did not fold");
     // The request is not work, so it does not turn the text that introduced it into commentary.
     expect([...fold.hidden]).toEqual(["t1"]);
-    expect(fold.rows.map((row) => row.key)).toEqual(["t1", "a1", "q1"]);
+    expect(fold.rows.map((row) => row.key)).toEqual(["t1"]);
+    expect(rows[2]?.key).toBe("a1");
   }
   // A driver can emit its call before the dialog (pi streams the text, calls a tool, then asks),
   // and that call still belongs to the work the request's answer sits above.
@@ -177,7 +178,7 @@ test("an answer followed by a pending request stays visible outside the fold's w
   const fold = rows[1];
   if (fold?.kind !== "turn") throw new Error("the turn did not fold");
   expect([...fold.hidden]).toEqual(["t1"]);
-  expect(fold.rows.map((row) => row.key)).toEqual(["a1", "t1", "q1"]);
+  expect(fold.rows.map((row) => row.key)).toEqual(["a1", "t1"]);
 });
 
 test("work after a request invalidates the earlier text and makes a later answer terminal", () => {
@@ -208,7 +209,7 @@ test("work after a request invalidates the earlier text and makes a later answer
   const fold = rows[1];
   if (fold?.kind !== "turn") throw new Error("the turn did not fold");
   expect(fold.rows.map((row) => row.key)).toEqual(["t1", "a1", "q1", "t2"]);
-  expect([...fold.hidden]).toEqual(["t1", "a1", "t2"]);
+  expect([...fold.hidden]).toEqual(["t1", "a1", "q1", "t2"]);
 });
 
 test("a settled turn with nothing to hide stays unfolded", () => {
@@ -319,7 +320,7 @@ test("an aborted or failed turn does not fold, so the stopped work stays visible
   }
 });
 
-test("a pending request is never hidden by the live fold", () => {
+test("only resolved requests enter the turn chronology", () => {
   const request: ChatItem = {
     kind: "user-request",
     id: "q1",
@@ -336,7 +337,12 @@ test("a pending request is never hidden by the live fold", () => {
   const rows = chatRows({ items: [user("u1"), call("t1", "running"), request], ...working });
   const fold = rows[1];
   if (fold?.kind !== "turn") throw new Error("the live turn did not fold");
-  expect([...fold.hidden]).toEqual(["t1"]);
+  expect(fold.rows.map((row) => row.key)).toEqual(["t1"]);
+  for (const status of ["answered", "dismissed", "expired"] as const) {
+    const done = chatRows({ items: [user("u1"), { ...request, status }], ...settled });
+    expect(done).toHaveLength(2);
+    expect(done[1]).toMatchObject({ kind: "turn", hidden: new Set([request.id]) });
+  }
 });
 
 test("a streaming reasoning row is hidden inside the live fold", () => {

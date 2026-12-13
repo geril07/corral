@@ -7,12 +7,14 @@ export function ChatPrompt({
   draft,
   onChange,
   onFiles,
+  onComposing,
   onEnter,
   onEscape,
 }: {
   composerRef: Ref<HTMLTextAreaElement>;
   draft: string;
   onChange: (text: string) => void;
+  onComposing?: (active: boolean) => void;
   onFiles?: ((files: FileList) => void) | undefined;
   onEnter: (chord: boolean) => void;
   onEscape?: (() => void) | undefined;
@@ -36,8 +38,14 @@ export function ChatPrompt({
         event.preventDefault();
         onFiles(files);
       }}
-      onCompositionStart={guard.start}
-      onCompositionEnd={guard.end}
+      onCompositionStart={() => {
+        onComposing?.(true);
+        guard.start();
+      }}
+      onCompositionEnd={() => {
+        onComposing?.(false);
+        guard.end();
+      }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && onEscape !== undefined) {
           event.preventDefault();

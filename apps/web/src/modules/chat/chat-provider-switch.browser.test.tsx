@@ -128,7 +128,7 @@ test("staged provider switch banner submits via onSwitchProvider and renders a c
         files={NO_FILES}
         onSend={async () => undefined}
         onAbort={async () => undefined}
-        onRespond={async () => undefined}
+        onRespond={async () => ({ status: "answered" })}
         onChangeModel={() => undefined}
         onChangeReasoning={() => undefined}
         stagedSwitch={staged}
@@ -226,7 +226,7 @@ test("an undelivered switch row offers explicit retry with its captured file, no
       files={NO_FILES}
       onSend={async () => undefined}
       onAbort={async () => undefined}
-      onRespond={async () => undefined}
+      onRespond={async () => ({ status: "answered" })}
       onChangeModel={() => undefined}
       onChangeReasoning={() => undefined}
       onRetryQueuedSwitch={async (id) => {
@@ -290,7 +290,7 @@ test("rapid picks keep the newer optimistic target until it settles, then the se
       files={NO_FILES}
       onSend={async () => undefined}
       onAbort={async () => undefined}
-      onRespond={async () => undefined}
+      onRespond={async () => ({ status: "answered" })}
       onChangeModel={() => undefined}
       onChangeReasoning={() => undefined}
       stagedSwitch={staged}
@@ -356,7 +356,7 @@ test("failed provider-switch divider displays inline error and Retry recovers cl
       files={NO_FILES}
       onSend={async () => undefined}
       onAbort={async () => undefined}
-      onRespond={async () => undefined}
+      onRespond={async () => ({ status: "answered" })}
       onChangeModel={() => undefined}
       onChangeReasoning={() => undefined}
       onRetrySwitch={async () => {

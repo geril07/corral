@@ -74,16 +74,20 @@ export function chatRows({
       continue;
     }
     const end = nextTurnStart(items, index + 1);
-    // A page can begin mid-turn, and a switch can be followed by handoff notices, not a prompt.
-    if (item.kind !== "user-message" || item.steer) {
-      rows.push(...projectRows(items.slice(index, end)));
+    const prompt = item.kind === "user-message" && !item.steer ? item : undefined;
+    const work = items.slice(prompt ? index + 1 : index, end);
+    // A page can begin mid-turn. Keep decisions folded even before the prompt loads.
+    const hasDecision = work.some(
+      (entry) => entry.kind === "user-request" && entry.status !== "pending",
+    );
+    if (!prompt && !hasDecision) {
+      rows.push(...projectRows(work));
       index = end;
       continue;
     }
-    rows.push({ kind: "item", key: item.id, item });
-    const work = items.slice(index + 1, end);
+    if (prompt) rows.push({ kind: "item", key: prompt.id, item: prompt });
     const lastSegment = end === items.length;
-    const timing = item.turn;
+    const timing = prompt?.turn;
     // State can advance before the next prompt arrives. Never restart a completed turn
     // or combine timestamps from different working intervals.
     const finished = timing?.endedAt !== undefined || timing?.outcome !== undefined;
@@ -93,7 +97,7 @@ export function chatRows({
       lastSegment && turn !== "idle" && sameStart && !(turn === "working" && finished);
     const state = timing?.outcome ?? (current ? turn : "settled");
     const live = state === "working";
-    if (live || folds(work, state)) {
+    if (live || hasDecision || folds(work, state)) {
       const turnRows = projectRows(work);
       // The turn's answer is not part of its work: it stays a row of its own after the fold, so
       // the fold's header does not pin over it and closing the fold does not take it away. Only a
@@ -152,6 +156,7 @@ function folds(segment: readonly ChatItem[], turn: ChatTurnState): boolean {
 function projectRows(items: readonly ChatItem[]): ChatRow[] {
   const rows: ChatRow[] = [];
   for (const item of items) {
+    if (item.kind === "user-request" && item.status === "pending") continue;
     if (item.kind === "tool-call") {
       rows.push({
         kind: "tool",
@@ -192,7 +197,7 @@ function activeAction(items: readonly ChatItem[]): {
  * every entry of the run except `group.terminalEntry` (`MessagesTimeline.logic.ts`), and a Corral
  * turn normally carries several messages because each text block is its own item
  * (`apps/server/src/chat/pi-projection.test.ts`).
- * A notice, an error and a request are never hidden: a request owns the keyboard.
+ * Pending requests live in the dock; their outcomes belong to the work.
  */
 function hiddenKeys(rows: readonly ChatRow[], terminals: ReadonlySet<string>): ReadonlySet<string> {
   const hidden = new Set<string>();
@@ -204,7 +209,12 @@ function hiddenKeys(rows: readonly ChatRow[], terminals: ReadonlySet<string>): R
     }
     if (row.kind !== "item") continue;
     const kind = row.item.kind;
-    if (kind === "tool-call" || kind === "reasoning" || kind === "assistant-message") {
+    if (
+      kind === "user-request" ||
+      kind === "tool-call" ||
+      kind === "reasoning" ||
+      kind === "assistant-message"
+    ) {
       hidden.add(row.key);
     }
   }

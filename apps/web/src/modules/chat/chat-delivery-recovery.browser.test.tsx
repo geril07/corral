@@ -157,7 +157,7 @@ test("blocked-send marker appears at Send when queue is empty, jumps to affected
               sends.push(text);
             }}
             onAbort={async () => undefined}
-            onRespond={async () => undefined}
+            onRespond={async () => ({ status: "answered" })}
             onChangeModel={() => undefined}
             onChangeReasoning={() => undefined}
           />
@@ -260,7 +260,7 @@ test("undelivered restore preserves existing composer draft and attachments with
               };
             }}
             onAbort={async () => undefined}
-            onRespond={async () => undefined}
+            onRespond={async () => ({ status: "answered" })}
             onChangeModel={() => undefined}
             onChangeReasoning={() => undefined}
           />
@@ -315,7 +315,7 @@ test("052: model-difference steer clarification opens at primary action and Esca
               sends.push({ text, mode });
             }}
             onAbort={async () => undefined}
-            onRespond={async () => undefined}
+            onRespond={async () => ({ status: "answered" })}
             onChangeModel={() => undefined}
             onChangeReasoning={() => undefined}
           />

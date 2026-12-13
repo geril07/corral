@@ -9,6 +9,8 @@ import type {
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import type {
+  ChatRespondOutput,
+  ChatDeclinePermissionsOutput,
   ChatForkOutput,
   ChatRewindOutput,
   ChatSendMode,
@@ -37,7 +39,8 @@ export interface ChatSessionHandle {
   abort: () => Promise<void>;
   /** Restarts the live watch after `chat.reload` replaced the server's frontend under it. */
   refresh: () => void;
-  respond: (requestId: string, value: ChatAnswer) => Promise<void>;
+  declinePermissions: (requestIds: string[]) => Promise<ChatDeclinePermissionsOutput>;
+  respond: (requestId: string, value: ChatAnswer) => Promise<ChatRespondOutput>;
   /** Runs the session on another model from its `models` list. */
   setModel: (
     model: ChatModelRef,
@@ -67,7 +70,11 @@ export interface ChatSessionHandle {
   closeSubagent: () => void;
   sendSubagent: (subagentId: string, text: string, mode: ChatSendMode) => Promise<void>;
   abortSubagent: (subagentId: string) => Promise<void>;
-  respondSubagent: (subagentId: string, requestId: string, value: ChatAnswer) => Promise<void>;
+  respondSubagent: (
+    subagentId: string,
+    requestId: string,
+    value: ChatAnswer,
+  ) => Promise<ChatRespondOutput>;
   /** Copies this conversation up to `seq` into a new task and returns it. */
   fork: (upToSeq: number, epoch: string, title?: string) => Promise<ChatForkOutput>;
   /** Removes this conversation after `keepUpToSeq`; the server rotates the epoch. */
@@ -196,10 +203,17 @@ export function useChatSession(
       setPendingAborts(new Set(abortPending.current));
     }
   }, [client, sessionId]);
+  const declinePermissions = useCallback(
+    async (requestIds: string[]) => {
+      if (sessionId === undefined) throw new Error("no chat session");
+      return client.connection.api.chat.declinePermissions({ sessionId, requestIds });
+    },
+    [client, sessionId],
+  );
   const respond = useCallback(
     async (requestId: string, value: ChatAnswer) => {
-      if (sessionId === undefined) return;
-      await client.connection.api.chat.respond({ sessionId, requestId, value });
+      if (sessionId === undefined) throw new Error("no chat session");
+      return client.connection.api.chat.respond({ sessionId, requestId, value });
     },
     [client, sessionId],
   );
@@ -224,8 +238,8 @@ export function useChatSession(
   );
   const respondSubagent = useCallback(
     async (targetSubagentId: string, requestId: string, value: ChatAnswer) => {
-      if (sessionId === undefined) return;
-      await client.connection.api.chat.respond({
+      if (sessionId === undefined) throw new Error("no chat session");
+      return client.connection.api.chat.respond({
         sessionId,
         subagentId: targetSubagentId,
         requestId,
@@ -329,6 +343,7 @@ export function useChatSession(
         aborting,
         refresh,
         respond,
+        declinePermissions,
         setModel,
         setReasoning,
         switchProvider,

@@ -2,7 +2,7 @@ import type { ChatStore } from "@corral/client/chat-store";
 import { useChatFeedback } from "./chat-feedback.tsx";
 import { ChatReadStatus } from "./chat-notices.tsx";
 import type { ChatAnswer, ChatSubagentDescriptor } from "@corral/protocol/chat";
-import type { ChatSendMode } from "@corral/protocol/rpc";
+import type { ChatSendMode, ChatRespondOutput } from "@corral/protocol/rpc";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useEnterGuard } from "../../common/hooks/use-enter-guard.ts";
 import {
@@ -19,6 +19,7 @@ import {
   StatusGlyph,
   Textarea,
 } from "../../common/ui/index.ts";
+import { useRequestDock } from "./chat-request.tsx";
 import { pendingRequest } from "./chat-rows.ts";
 import { ChatTimeline } from "./chat-timeline.tsx";
 import { chatTranscriptStore } from "./chat-transcript.ts";
@@ -138,7 +139,7 @@ export function ChatSubagentView({
   onSend?: ((subagentId: string, text: string, mode: ChatSendMode) => Promise<void>) | undefined;
   onAbort?: ((subagentId: string) => Promise<void>) | undefined;
   onRespond?:
-    | ((subagentId: string, requestId: string, value: ChatAnswer) => Promise<void>)
+    | ((subagentId: string, requestId: string, value: ChatAnswer) => Promise<ChatRespondOutput>)
     | undefined;
   /** A search hit inside this child conversation, loaded and highlighted like the main one. */
   reveal?: { readonly itemId: string; readonly seq: number; readonly nonce: number } | undefined;
@@ -165,7 +166,7 @@ export function ChatSubagentView({
   }, [reveal, store]);
 
   const interactive = subagent.origin === "corral_managed";
-  const request = interactive ? pendingRequest(snapshot.items) : undefined;
+  const request = pendingRequest(snapshot.items);
   const working = snapshot.state.turn === "working" || subagent.status === "running";
   const stopping = working && draft.trim() === "";
 
@@ -217,9 +218,9 @@ export function ChatSubagentView({
 
   const handleRespond = useCallback(
     async (requestId: string, value: ChatAnswer) => {
-      if (!interactive || onRespond === undefined) return;
+      if (!interactive || onRespond === undefined) throw new Error("No active subagent");
 
-      await onRespond(subagent.id, requestId, value);
+      return onRespond(subagent.id, requestId, value);
     },
     [interactive, onRespond, subagent.id],
   );
@@ -228,6 +229,16 @@ export function ChatSubagentView({
     composerRef.current?.focus();
   }, []);
 
+  const dock = useRequestDock(
+    interactive ? snapshot.items : [],
+    handleRespond,
+    () => {
+      store.setWatching(false);
+      store.setWatching(true);
+    },
+    sending,
+    focusComposerAfterAnswer,
+  );
   return (
     <LocalLinks files={files} texts={texts}>
       <div className="flex h-full min-h-0 flex-col">
@@ -252,12 +263,9 @@ export function ChatSubagentView({
             turnStartedAt={snapshot.state.turnStartedAt}
             turnEndedAt={snapshot.state.turnEndedAt}
             waiting={request !== undefined}
-            requestId={request?.id}
             memory={memory}
             expanded={expanded}
             onToggleFold={(key) => setExpanded(memory.toggle(key))}
-            onRespond={handleRespond}
-            onAnswered={focusComposerAfterAnswer}
             onAway={() => undefined}
             hasOlder={snapshot.hasOlder}
             loadingOlder={snapshot.loadingOlder}
@@ -292,6 +300,7 @@ export function ChatSubagentView({
                 }}
               >
                 <ComposerSurface>
+                  {dock.content}
                   <Textarea
                     frame="composer"
                     ref={composerRef}
@@ -301,9 +310,18 @@ export function ChatSubagentView({
                     rows={2}
                     spellCheck={false}
                     value={draft}
-                    onChange={(event) => setDraft(event.target.value)}
-                    onCompositionStart={guard.start}
-                    onCompositionEnd={guard.end}
+                    onChange={(event) => {
+                      dock.typed();
+                      setDraft(event.target.value);
+                    }}
+                    onCompositionStart={() => {
+                      dock.setComposing(true);
+                      guard.start();
+                    }}
+                    onCompositionEnd={() => {
+                      dock.setComposing(false);
+                      guard.end();
+                    }}
                     onKeyDown={(event) => {
                       if (event.key !== "Enter") {
                         guard.noteKey(event.key);

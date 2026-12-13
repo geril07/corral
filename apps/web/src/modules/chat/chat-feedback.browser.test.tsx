@@ -62,7 +62,7 @@ function chat(upload?: ChatAttachmentApi["upload"]) {
             preview: async () => "",
           }}
           onSend={onSend}
-          onRespond={async () => {}}
+          onRespond={async () => ({ status: "answered" })}
           onAbort={async () => {}}
           onChangeModel={() => {}}
           onChangeReasoning={() => {}}

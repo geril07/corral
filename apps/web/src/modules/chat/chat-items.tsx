@@ -1,5 +1,4 @@
 import type {
-  ChatAnswer,
   ChatAssistantMessage,
   ChatError,
   ChatModelRef,
@@ -39,7 +38,7 @@ import {
 import { formatTurnDuration } from "./chat-duration.ts";
 import { formatMessageTime, formatMessageTimeTooltip } from "./chat-timestamp.ts";
 import { AttachmentFileChip, AttachmentPreview, isImageAttachment } from "./chat-attachments.tsx";
-import { ChatRequestItem } from "./chat-request.tsx";
+import { RequestOutcome } from "./chat-request.tsx";
 import {
   toolAction,
   toolTarget,
@@ -819,6 +818,7 @@ function LiveTurnLabel({
   active: boolean;
 }) {
   const now = useNow(1000);
+  if (!active) return <>Waiting for input</>;
   const label = activeLabel ?? "Working";
   if (activeLabel !== null && startedAt !== null) {
     return (
@@ -942,11 +942,8 @@ export interface TranscriptRowProps {
   /** The folds the user opened, keyed by turn or group id. */
   expanded: ReadonlySet<string>;
   onToggleFold: (key: string) => void;
-  onRespond: (requestId: string, value: ChatAnswer) => Promise<void>;
-  onAnswered: (requestId: string) => void;
   /** The agent is blocked on the user, so a streaming reasoning row is not live work. */
   waiting: boolean;
-  focusedRequest?: string | undefined;
   /**
    * The assistant messages that show their actions row: a turn's answer, not its commentary
    * (`terminalAssistantIds`). Absent, no message shows one.
@@ -968,10 +965,7 @@ export function TranscriptRow({
   row,
   expanded,
   onToggleFold,
-  onRespond,
-  onAnswered,
   waiting,
-  focusedRequest,
   actionsFor,
   onRetrySwitch,
   onForkMessage,
@@ -1002,10 +996,7 @@ export function TranscriptRow({
               row={inner}
               expanded={expanded}
               onToggleFold={onToggleFold}
-              onRespond={onRespond}
-              onAnswered={onAnswered}
               waiting={waiting}
-              focusedRequest={focusedRequest}
               actionsFor={actionsFor}
               onRetrySwitch={onRetrySwitch}
               onForkMessage={onForkMessage}
@@ -1053,14 +1044,7 @@ export function TranscriptRow({
         />
       );
     case "user-request":
-      return (
-        <ChatRequestItem
-          item={item}
-          onRespond={(value) => onRespond(item.id, value)}
-          onAnswered={() => onAnswered(item.id)}
-          selected={item.id === focusedRequest}
-        />
-      );
+      return <RequestOutcome item={item} />;
     case "notice":
       return <NoticeItem item={item} />;
     case "error":

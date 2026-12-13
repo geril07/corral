@@ -224,6 +224,7 @@ export function TaskSessionSurface({
         onSendQueuedNow={chat.sendQueuedNow}
         onAbort={chat.abort}
         onRespond={chat.respond}
+        onDeclinePermissions={chat.declinePermissions}
         onChangeModel={onChangeModel}
         onChangeReasoning={onChangeReasoning}
         onChooseLevel={onChooseLevel}

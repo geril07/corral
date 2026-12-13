@@ -30,7 +30,7 @@ export async function measureTranscriptPerf(
         files={NO_FILES}
         onSend={async () => undefined}
         onAbort={async () => undefined}
-        onRespond={async () => undefined}
+        onRespond={async () => ({ status: "answered" })}
         onChangeModel={() => undefined}
         onChangeReasoning={() => undefined}
       />

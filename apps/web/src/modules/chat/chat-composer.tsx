@@ -1,3 +1,5 @@
+import { ChatSendInput, type ChatDeclinePermissionsOutput } from "@corral/protocol/rpc";
+import { useRequestDock, type Respond } from "./chat-request.tsx";
 import { ConfirmedModel } from "./confirmed-model.tsx";
 import {
   recoveryQueueEntries,
@@ -16,6 +18,7 @@ import type {
 } from "@corral/protocol/rpc";
 import {
   useCallback,
+  useLayoutEffect,
   useEffect,
   useRef,
   useState,
@@ -124,6 +127,8 @@ export interface ChatComposerProps {
   canChooseAgent: boolean;
   modelPickerAnchor?: Ref<HTMLButtonElement> | undefined;
   reasoningPickerAnchor?: Ref<HTMLButtonElement> | undefined;
+  onRespond: Respond;
+  onDeclinePermissions?: ((ids: string[]) => Promise<ChatDeclinePermissionsOutput>) | undefined;
   onSend: ChatSend;
   /** Removes one queue row; the answer says whether it was still there. */
   onCancelQueued?: ((id: string) => Promise<ChatCancelQueuedOutput>) | undefined;
@@ -324,6 +329,10 @@ export function ChatComposer({
   modelPickerAnchor,
   reasoningPickerAnchor,
   onSend,
+  onRespond,
+  onDeclinePermissions,
+  refreshRequests,
+  sessionId,
   onCancelQueued,
   editingQueued = false,
   onSaveQueuedEdit,
@@ -341,6 +350,8 @@ export function ChatComposer({
   attachments: attachmentApi,
   onRevealItem,
 }: ChatComposerProps & {
+  refreshRequests: (() => void) | undefined;
+  sessionId: string;
   state: ReturnType<typeof useComposerState>;
   snapshot: ChatStoreSnapshot;
   composerRef: Ref<HTMLTextAreaElement>;
@@ -364,6 +375,26 @@ export function ChatComposer({
   } = state;
   const [dragging, setDragging] = useState(false);
   const sending = submission.pending;
+  const dock = useRequestDock(snapshot.items, onRespond, refreshRequests, sending, focusComposer);
+  const permissionIds = dock.pending
+    .filter(
+      (item) =>
+        item.category === "permission" && (item.request === "select" || item.request === "confirm"),
+    )
+    .map((item) => item.id);
+  const redirect = permissionIds.includes(dock.current?.id ?? "");
+  const latest = useRef<{
+    sessionId: string;
+    draft: string;
+    pendingAttachments: PendingAttachment[];
+    permissionIds: string[];
+  } | null>(null);
+  useLayoutEffect(() => {
+    latest.current = { sessionId, draft, pendingAttachments, permissionIds };
+    return () => {
+      latest.current = null;
+    };
+  });
   // The prop is this client's optimistic copy and outranks a durable target that an earlier stage
   // call left behind. The workspace clears it when its own stage call settles, so the server value
   // becomes authoritative then; the per-session guard keeps an older response from clearing it.
@@ -548,7 +579,15 @@ export function ChatComposer({
   };
 
   const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
-    if (sendBlocked !== null || !state.connected || attachmentIssue) return;
+    if (
+      latest.current?.sessionId !== sessionId ||
+      dock.responding ||
+      sendBlocked !== null ||
+      !state.connected ||
+      attachmentIssue ||
+      (dock.current && !redirect)
+    )
+      return;
     const text = draft.trim();
     const attachmentIds = pendingAttachments.flatMap((entry) =>
       entry.attachment ? [entry.attachment.id] : [],
@@ -568,6 +607,47 @@ export function ChatComposer({
 
     await submission.run(async () => {
       try {
+        if (redirect) {
+          if (
+            latest.current?.sessionId !== sessionId ||
+            latest.current.draft !== submitted ||
+            latest.current.pendingAttachments !== pendingAttachments ||
+            !onDeclinePermissions ||
+            effectiveStaged ||
+            attachmentIds.length !== pendingAttachments.length ||
+            !ChatSendInput.safeParse({ sessionId, text, attachmentIds, mode }).success
+          ) {
+            dock.setNotice("Cannot send this instruction while permissions are pending.");
+            return;
+          }
+          dock.setNotice(undefined);
+          // No await between capturing the mounted composer's draft/files and declining.
+          let result: ChatDeclinePermissionsOutput;
+          try {
+            result = await onDeclinePermissions(permissionIds);
+          } catch (error) {
+            refreshRequests?.();
+            report("decline permissions", error);
+            return;
+          }
+          if (latest.current?.sessionId !== sessionId) return;
+
+          const closed = [...result.declinedIds, ...result.alreadyResolvedIds];
+          dock.finish(closed);
+          if (
+            result.newPendingPermissionIds.length ||
+            latest.current.permissionIds.some((id) => !permissionIds.includes(id)) ||
+            result.failedIds.length ||
+            permissionIds.some((id) => !closed.includes(id))
+          ) {
+            dock.setNotice(
+              result.failedIds[0]?.message ??
+                "Permissions changed. Review pending permissions before sending.",
+            );
+            refreshRequests?.();
+            return;
+          }
+        }
         if (effectiveStaged !== null && onSwitchProvider !== undefined) {
           await onSwitchProvider(
             effectiveStaged.target,
@@ -738,6 +818,7 @@ export function ChatComposer({
         }}
       >
         <ComposerSurface>
+          {dock.content}
           {pendingAttachments.length > 0 && (
             <div
               role="group"
@@ -763,8 +844,10 @@ export function ChatComposer({
             draft={draft}
             onChange={(text) => {
               setSteerChoice(null);
+              dock.typed();
               setDraft(text);
             }}
+            onComposing={dock.setComposing}
             onFiles={addFiles}
             onEnter={() => submit()}
             onEscape={
@@ -931,6 +1014,8 @@ export function ChatComposer({
                       aria-busy={sending || undefined}
                       disabled={
                         !hasContent ||
+                        dock.responding ||
+                        (!!dock.current && !redirect && !editingQueued) ||
                         sending ||
                         !state.connected ||
                         !!attachmentIssue ||

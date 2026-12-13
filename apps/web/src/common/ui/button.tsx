@@ -45,6 +45,7 @@ const buttonVariants = cva(
         "icon-lg": "size-9",
       },
       layout: {
+        choice: "h-auto min-h-7 max-w-full whitespace-normal wrap-anywhere",
         default: "",
         // A full-width row inside a scroll container rings inset, so the strip cannot clip it.
         tree: "min-w-0 flex-1 justify-start overflow-hidden text-left focus-visible:ring-inset",

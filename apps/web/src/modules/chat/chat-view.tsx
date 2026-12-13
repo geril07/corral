@@ -2,7 +2,7 @@ import type { ChatStore } from "@corral/client/chat-store";
 import { chatFeedback, ChatFeedbackContext, useChatFeedback } from "./chat-feedback.tsx";
 import { ChatReadStatus } from "./chat-notices.tsx";
 import type { ChatAnswer, ChatUserMessage } from "@corral/protocol/chat";
-import type { ChatSendMode } from "@corral/protocol/rpc";
+import type { ChatSendMode, ChatRespondOutput } from "@corral/protocol/rpc";
 import { useEffect, useMemo, useState, useSyncExternalStore, useCallback } from "react";
 import { toast } from "../../common/ui/index.ts";
 import { ChatAttachmentContext } from "./chat-attachments.tsx";
@@ -22,7 +22,6 @@ export interface ChatViewProps extends ChatComposerProps {
   connected?: boolean;
   onRefresh?: (() => void) | undefined;
   supportsAttachments?: boolean | undefined;
-  onRespond: (requestId: string, value: ChatAnswer) => Promise<void>;
   /** Retries a failed provider switch from the inline `provider-switch` divider. */
   onRetrySwitch?: (() => Promise<void>) | undefined;
   /** Local links of the messages: resolved against the task's workspace by the workspace. */
@@ -56,7 +55,7 @@ export interface ChatViewProps extends ChatComposerProps {
     | undefined;
   onAbortSubagent?: ((subagentId: string) => Promise<void>) | undefined;
   onRespondSubagent?:
-    | ((subagentId: string, requestId: string, value: ChatAnswer) => Promise<void>)
+    | ((subagentId: string, requestId: string, value: ChatAnswer) => Promise<ChatRespondOutput>)
     | undefined;
 }
 
@@ -238,7 +237,6 @@ function ChatSessionView({
       transcript={
         <ChatTimeline
           {...pane.timelineProps}
-          onRespond={onRespond}
           onRetrySwitch={onRetrySwitch}
           subagents={snapshot.subagents}
           onOpenSubagent={onOpenSubagent}
@@ -262,6 +260,9 @@ function ChatSessionView({
       />
       <ChatComposer
         {...composer}
+        onRespond={onRespond}
+        refreshRequests={onRefresh}
+        sessionId={sessionId}
         attachments={attachmentApi}
         state={state}
         snapshot={snapshot}

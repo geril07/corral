@@ -125,7 +125,7 @@ function LiveChat({ client, session }: { client: CorralClient; session: Session 
             await client.connection.api.chat.abort({ sessionId: session.id });
           }}
           onRespond={async (requestId, value) => {
-            await client.connection.api.chat.respond({ sessionId: session.id, requestId, value });
+            return client.connection.api.chat.respond({ sessionId: session.id, requestId, value });
           }}
           onChangeModel={() => setKind("model")}
           onChangeReasoning={() => setKind("reasoning")}

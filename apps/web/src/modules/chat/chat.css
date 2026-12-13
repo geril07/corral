@@ -108,3 +108,7 @@
   overflow: hidden;
   mask-image: linear-gradient(to bottom, black calc(100% - 1.75rem), transparent);
 }
+
+.chat-request-panel {
+  max-height: 35vh;
+}

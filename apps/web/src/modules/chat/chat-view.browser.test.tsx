@@ -1,6 +1,8 @@
+import type { ChatViewProps } from "./chat-view.tsx";
 import type { ChatAnswer, ChatItem, ChatStreamMessage, ChatToolCall } from "@corral/protocol/chat";
 import { resolveKeymap } from "@corral/client/resolve-keymap";
 import type {
+  ChatDeclinePermissionsOutput,
   ChatCancelQueuedOutput,
   ChatSendMode,
   ChatSendQueuedNowOutput,
@@ -61,6 +63,9 @@ interface Sent {
 }
 
 interface ChatActionHooks {
+  onRespond?: ChatViewProps["onRespond"];
+  onDeclinePermissions?: ChatViewProps["onDeclinePermissions"];
+  attachments?: ChatViewProps["attachments"];
   onSend?: (text: string, mode: ChatSendMode) => Promise<void>;
   onAbort?: () => Promise<void>;
   onCancelQueued?: (id: string) => Promise<ChatCancelQueuedOutput>;
@@ -102,8 +107,12 @@ async function renderChat(
             aborts.push(Date.now());
             await hooks.onAbort?.();
           }}
+          attachments={hooks.attachments}
+          onDeclinePermissions={hooks.onDeclinePermissions}
           onRespond={async (requestId, value) => {
+            if (hooks.onRespond) return hooks.onRespond(requestId, value);
             responded.push({ requestId, value });
+            return { status: "answered" };
           }}
           onChangeModel={openModel}
           onChangeReasoning={openReasoning}
@@ -137,7 +146,7 @@ test("renders a recorded stream: text, reasoning, folded tools, a diff, a notice
     .toMatchTextContent(/Waits on the condition instead of a fixed delay/);
 
   // The reasoning and the calls live inside the live turn's fold; open it.
-  await userEvent.click(page.getByRole("button", { name: /^Working/ }));
+  await userEvent.click(page.getByRole("button", { name: /^Waiting for input/ }));
 
   // The answer is Markdown with a highlighted code block and a list.
   await expect
@@ -477,6 +486,8 @@ test("answers a request by keyboard and hands the keyboard back to the composer"
     sequence: (chat.script.store.getSnapshot().sequence ?? 0) + 1,
     event: { type: "item", item: { ...request, status: "answered", answer: "session" } },
   });
+  await expect.element(page.getByText("Answered: session.test.ts")).not.toBeInTheDocument();
+  await page.getByRole("button", { name: /^Working/ }).click();
   await expect.element(page.getByText("Answered: session.test.ts")).toBeVisible();
   await expect.element(page.getByRole("radiogroup")).not.toBeInTheDocument();
 });
@@ -499,7 +510,12 @@ test("an input request answers with Enter and a pending editor with Ctrl+Enter",
 
   const field = page.getByRole("textbox", { name: "Commit message?" });
   await expect.element(field).toHaveFocus();
-  await userEvent.keyboard("fix: wait for the cookie{Enter}");
+  await userEvent.keyboard("fix: wait for the cookie");
+  field.element().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  field.element().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+  await userEvent.keyboard("{Enter}");
+  expect(chat.responded).toEqual([]);
+  await userEvent.keyboard("{Enter}");
   expect(chat.responded).toEqual([{ requestId: "q-input", value: "fix: wait for the cookie" }]);
 
   const editorRequest = {
@@ -1711,7 +1727,7 @@ function PrefixHarness({
         memory={memory}
         onSend={async () => {}}
         onAbort={onAbort}
-        onRespond={async () => {}}
+        onRespond={async () => ({ status: "answered" })}
         onChangeModel={() => {}}
         onChangeReasoning={() => {}}
       />
@@ -1841,7 +1857,6 @@ test.each([
       const viewport = scrollNode().getBoundingClientRect();
       const control = yes.element().getBoundingClientRect();
       expect(control.top).toBeGreaterThanOrEqual(viewport.top);
-      expect(control.bottom).toBeLessThanOrEqual(viewport.bottom);
       expect(control.bottom).toBeLessThanOrEqual(
         page.getByRole("textbox", { name: "Message" }).element().getBoundingClientRect().top,
       );
@@ -1856,7 +1871,7 @@ test.each([
       event: { type: "item", item: { ...request, status: "answered", answer: true } },
     });
     await expect.element(page.getByRole("textbox", { name: "Message" })).toHaveFocus();
-    await expect.element(page.getByText("Answered: Yes")).toBeVisible();
+    await expect.element(page.getByRole("radio")).not.toBeInTheDocument();
   },
 );
 
@@ -2664,16 +2679,12 @@ test("a truncated or live row's tooltip carries the whole target on keyboard foc
         row={{ kind: "tool", key: "t-run", call: running, label: "Running pnpm", action: "run" }}
         expanded={new Set()}
         onToggleFold={() => {}}
-        onRespond={async () => {}}
-        onAnswered={() => {}}
         waiting={false}
       />
       <TranscriptRow
         row={{ kind: "item", key: "t-read", item: read }}
         expanded={new Set()}
         onToggleFold={() => {}}
-        onRespond={async () => {}}
-        onAnswered={() => {}}
         waiting={false}
       />
     </div>,
@@ -2836,7 +2847,7 @@ test("quoting a selection puts a blockquote at the composer's caret", async () =
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().sequence).toBe(RECORDED_SEQUENCE));
 
   // This stream's text is the live turn's commentary, so the fold opens it first.
-  await userEvent.click(page.getByRole("button", { name: /^Working/ }));
+  await userEvent.click(page.getByRole("button", { name: /^Waiting for input/ }));
   const article = page.getByRole("article", { name: "Agent message" }).element();
   const paragraph = article.querySelector("p");
   if (paragraph === null) throw new Error("the answer has no paragraph");
@@ -2897,7 +2908,7 @@ test("another session's memory leaves the same transcript closed", async () => {
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
 
   // No memory means the live turn is one closed row: its calls are not rendered at all.
-  await expect.element(page.getByRole("button", { name: /^Working/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /^Waiting for input/ })).toBeVisible();
   expect(page.getByRole("button", { name: "Read src/auth.test.ts" }).elements()).toHaveLength(0);
 });
 
@@ -2977,7 +2988,7 @@ test("a streaming reasoning row is not live while the agent waits on the user", 
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
 
   // The reasoning lives inside the live fold; open it to read the row.
-  await userEvent.click(page.getByRole("button", { name: /^Working/ }));
+  await userEvent.click(page.getByRole("button", { name: /^Waiting for input/ }));
 
   // The stream is open, but nothing is being thought: the row is `Thought`, and quiet.
   const log = page.getByRole("log", { name: "Chat transcript" });
@@ -3019,8 +3030,6 @@ test("the live rows shimmer only when motion is allowed", async () => {
         row={{ kind: "working", key: "working", startedAt: null }}
         expanded={new Set()}
         onToggleFold={() => {}}
-        onRespond={async () => {}}
-        onAnswered={() => {}}
         waiting={false}
       />
       <TranscriptRow
@@ -3031,8 +3040,6 @@ test("the live rows shimmer only when motion is allowed", async () => {
         }}
         expanded={new Set()}
         onToggleFold={() => {}}
-        onRespond={async () => {}}
-        onAnswered={() => {}}
         waiting={false}
       />
     </div>,
@@ -3058,7 +3065,7 @@ test("the live rows shimmer only when motion is allowed", async () => {
   expect(getComputedStyle(thinkingSweep!).animationName).toBe("text-shimmer-window");
 });
 
-test("a live turn keeps its label and time but stops the shimmer while the agent waits", async () => {
+test("a blocked turn reports waiting instead of suggesting ongoing work", async () => {
   await render(
     <div className="h-screen w-full">
       <TranscriptRow
@@ -3074,20 +3081,12 @@ test("a live turn keeps its label and time but stops the shimmer while the agent
         }}
         expanded={new Set()}
         onToggleFold={() => {}}
-        onRespond={async () => {}}
-        onAnswered={() => {}}
         waiting
       />
     </div>,
   );
 
-  const base = document.querySelector('[data-slot="text-shimmer-base"]');
-  if (!(base instanceof HTMLElement)) throw new Error("the live label has no base layer");
-  // The request owns the keyboard; no action claims to be running, only the turn's time remains.
-  await expect.element(page.elementLocator(base)).toMatchTextContent(/^Working · \d+s$/);
-  expect(
-    document.querySelector('[data-component="text-shimmer"]')?.getAttribute("data-active"),
-  ).toBe("false");
+  await expect.element(page.getByText("Waiting for input")).toBeVisible();
 });
 
 test("a running call's label shimmers until the call finishes", async () => {
@@ -3106,8 +3105,6 @@ test("a running call's label shimmers until the call finishes", async () => {
         row={{ kind: "tool", key: "t-running", call, label: "Run pnpm test", action: "run" }}
         expanded={new Set()}
         onToggleFold={() => {}}
-        onRespond={async () => {}}
-        onAnswered={() => {}}
         waiting={false}
       />
     </div>,
@@ -3169,8 +3166,6 @@ test("a call's body is what it produced, not the arguments its row already names
           row={{ kind: "item", key: item.id, item }}
           expanded={new Set([run.id, write.id, patch.id])}
           onToggleFold={() => {}}
-          onRespond={async () => {}}
-          onAnswered={() => {}}
           waiting={false}
         />
       ))}
@@ -3239,8 +3234,6 @@ test("an open call pins under its open turn while the call's body scrolls past",
           row={turn}
           expanded={new Set(["turn:u1", "t-long"])}
           onToggleFold={() => {}}
-          onRespond={async () => {}}
-          onAnswered={() => {}}
           waiting={false}
         />
       </div>
@@ -3650,7 +3643,7 @@ test("a refused watch shows the store's failure and the view does not retry it i
         memory={memory}
         onSend={async () => {}}
         onAbort={async () => {}}
-        onRespond={async () => {}}
+        onRespond={async () => ({ status: "answered" })}
         onChangeModel={() => {}}
         onChangeReasoning={() => {}}
       />
@@ -3724,4 +3717,198 @@ test("without a driver list both composer controls are disabled", async () => {
   await expect.element(thinking).toHaveTextContent("Thinking");
   expect(chat.openReasoning).not.toHaveBeenCalled();
   expect(chat.openModel).not.toHaveBeenCalled();
+});
+
+const permission = {
+  kind: "user-request",
+  id: "p1",
+  category: "permission",
+  request: "select",
+  title: "Read file?",
+  target: "notes.md",
+  scope: "Workspace",
+  body: null,
+  placeholder: null,
+  prefill: null,
+  expiresAt: null,
+  status: "pending",
+  options: [
+    { label: "Allow once", value: "once", role: "primary" },
+    { label: "Allow for session", value: "session", role: "session" },
+    { label: "Deny", value: "no", role: "destructive" },
+  ],
+} satisfies ChatItem;
+const question = {
+  ...permission,
+  category: "question",
+  request: "input",
+  id: "question",
+  title: "Which branch?",
+  options: [],
+} satisfies ChatItem;
+const declined = {
+  declinedIds: [permission.id],
+  newPendingPermissionIds: [],
+  failedIds: [],
+  alreadyResolvedIds: [],
+};
+
+test("a request arriving mid-draft leaves typing alone; switching requests keeps each answer separate", async () => {
+  const decline = vi.fn<NonNullable<ChatViewProps["onDeclinePermissions"]>>(async () => declined);
+  const chat = await renderChat(recorded([]), { onDeclinePermissions: decline });
+  const message = page.getByRole("textbox", { name: "Message" });
+  await message.fill("ordinary draft");
+  chat.script.push({ type: "event", sequence: 1, event: { type: "item", item: question } });
+  const form = page.getByRole("form", { name: "Chat message" });
+  const field = form.getByRole("textbox", { name: question.title });
+  await expect.element(field).toBeVisible();
+  await expect.element(message).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(decline).not.toHaveBeenCalled();
+  await field.fill("feature");
+  chat.script.push({ type: "event", sequence: 2, event: { type: "item", item: permission } });
+  await expect.element(page.getByText("2 of 2")).toBeVisible();
+  await expect.element(field).toHaveFocus();
+  await form.getByRole("button", { name: "Previous" }).click();
+  await expect.element(page.getByText("1 of 2")).toBeVisible();
+  await form.getByRole("button", { name: "More options" }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Allow for session" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  expect(chat.responded).toEqual([]);
+  await expect.element(form.getByRole("radio", { name: "Allow once" })).toBeVisible();
+  await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+  await expect.element(form.getByRole("radio", { name: "Allow once" })).toHaveFocus();
+  await userEvent.keyboard("{End}{Home}{End}{Space}");
+  await expect.element(field).toHaveValue("feature");
+  await field.click();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(chat.responded).toEqual([
+      { requestId: "p1", value: "no" },
+      { requestId: "question", value: "feature" },
+    ]),
+  );
+  await expect.element(message).toHaveValue("ordinary draft");
+  expect(chat.sent).toEqual([]);
+});
+
+test.each(["already-resolved", "expired", "not-found"] as const)(
+  "a failed answer keeps text and a %s retry retires the form",
+  async (status) => {
+    const answer = vi
+      .fn<ChatViewProps["onRespond"]>()
+      .mockRejectedValueOnce(new Error("Answer refused"))
+      .mockResolvedValueOnce({ status });
+    await renderChat(recorded([], { items: [question] }), { onRespond: answer });
+    const field = page.getByRole("textbox", { name: question.title });
+    await field.fill("my branch");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("alert")).toHaveTextContent("Answer refused");
+    await expect.element(field).toHaveValue("my branch");
+    expect(page.getByText("Answer refused").elements()).toHaveLength(1);
+    await page.getByRole("button", { name: "Answer", exact: true }).click();
+    await expect.element(field).not.toBeInTheDocument();
+    await expect
+      .element(page.getByText(`${question.title}: ${status.replace("-", " ")}`))
+      .toBeVisible();
+  },
+);
+
+test.each(["success", "new permission", "decline failed", "send failed"])(
+  "redirect a permission: %s",
+  async (outcome) => {
+    const result = Promise.withResolvers<ChatDeclinePermissionsOutput>();
+    const decline = vi.fn<NonNullable<ChatViewProps["onDeclinePermissions"]>>(
+      (_ids: string[]) => result.promise,
+    );
+    const chat = await renderChat(recorded([], { items: [permission] }), {
+      onDeclinePermissions: decline,
+      onSend: async () => {
+        if (outcome === "send failed") throw new Error("Delivery failed");
+      },
+    });
+    const message = page.getByRole("textbox", { name: "Message" });
+    await message.fill("Do something else");
+    await userEvent.keyboard("{Enter}{Enter}");
+    expect(decline.mock.calls).toEqual([[[permission.id]]]);
+    expect(chat.sent).toEqual([]);
+    const changed = outcome === "new permission";
+    const failed = outcome === "decline failed";
+    if (changed)
+      chat.script.push({
+        type: "event",
+        sequence: 1,
+        event: { type: "item", item: { ...permission, id: "p2", title: "New permission?" } },
+      });
+    result.resolve({
+      ...declined,
+      declinedIds: failed ? [] : [permission.id],
+      newPendingPermissionIds: changed ? ["p2"] : [],
+      failedIds: failed ? [{ id: permission.id, message: "Could not decline" }] : [],
+    });
+    const blocked = changed || failed;
+    await vi.waitFor(() =>
+      expect(chat.sent).toEqual(blocked ? [] : [{ text: "Do something else", mode: "prompt" }]),
+    );
+    await vi.waitFor(() =>
+      expect(page.getByRole("radiogroup").elements()).toHaveLength(blocked ? 1 : 0),
+    );
+    await vi.waitFor(() =>
+      expect(page.getByText(/Permissions changed|Could not decline/).elements()).toHaveLength(
+        blocked ? 1 : 0,
+      ),
+    );
+    expect(
+      page
+        .getByRole("radiogroup", { name: changed ? "New permission?" : permission.title })
+        .elements(),
+    ).toHaveLength(blocked ? 1 : 0);
+    await expect.element(message).toHaveValue(outcome === "success" ? "" : "Do something else");
+  },
+);
+
+test("pending and failed uploads never decline a permission", async () => {
+  const decline = vi.fn<NonNullable<ChatViewProps["onDeclinePermissions"]>>(async () => declined);
+  const upload = Promise.withResolvers<never>();
+  await renderChat(recorded([], { items: [permission] }), {
+    onDeclinePermissions: decline,
+    attachments: { upload: () => upload.promise, preview: async () => "" },
+  });
+  const message = page.getByRole("textbox", { name: "Message" });
+  await message.fill("Use this instead");
+  const data = new DataTransfer();
+  data.items.add(new File(["draft"], "draft.txt"));
+  message
+    .element()
+    .dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
+  const send = page.getByRole("button", { name: "Send" });
+  await expect.element(send).toHaveAttribute("aria-description", "Preparing attachments.");
+  await userEvent.keyboard("{Enter}");
+  upload.reject(new Error("Upload refused"));
+  await expect
+    .element(send)
+    .toHaveAttribute("aria-description", "Retry or remove failed attachments.");
+  await userEvent.keyboard("{Enter}");
+  expect(decline).not.toHaveBeenCalled();
+});
+
+test("resolved requests stay inside the work fold as read-only outcomes", async () => {
+  const items: ChatItem[] = [
+    { kind: "user-message", id: "u", text: "Inspect files" },
+    { ...permission, status: "answered", answer: "session" },
+    { ...question, status: "dismissed" },
+    { ...question, id: "expired", title: "Which folder?", status: "expired" },
+  ];
+  await renderChat(recorded([], { items }));
+  const log = page.getByRole("log", { name: "Chat transcript" });
+  const fold = log.getByRole("button", { name: /^Worked/ });
+  await expect.element(fold).toBeVisible();
+  expect(log.getByText(/Answered|Dismissed|Expired/).elements()).toHaveLength(0);
+  await fold.click();
+  await expect.element(log.getByText("Answered: Allow for session")).toBeVisible();
+  await expect.element(log.getByText("Dismissed")).toBeVisible();
+  await expect.element(log.getByText("Expired")).toBeVisible();
+  expect(log.getByRole("radio").elements()).toHaveLength(0);
+  expect(log.getByRole("textbox").elements()).toHaveLength(0);
 });
