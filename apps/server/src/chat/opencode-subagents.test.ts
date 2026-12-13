@@ -125,7 +125,7 @@ test("child text and tool events reach the child timeline and update its status"
 });
 
 test("a child permission is a labeled parent request and its answer goes to the child", async () => {
-  const { timeline, tracker, state } = harness({
+  const { timeline, tracker, state, host } = harness({
     childrenByParent: new Map([[MAIN, [{ id: "ses_child", parentID: MAIN, title: "Explore" }]]]),
     history: new Map(),
     permissions: new Map(),
@@ -151,7 +151,10 @@ test("a child permission is a labeled parent request and its answer goes to the 
     title: "Explore: bash rm -rf build",
   });
   if (item?.kind !== "user-request") throw new Error("the bubbled request is missing");
+  expect(host.descriptor("ses_child")).toMatchObject({ status: "waiting", pendingRequestCount: 1 });
+  expect(host.activeCount()).toBe(1);
   expect(tracker.respond(item.id, "once")).toBe(true);
+  expect(host.descriptor("ses_child")).toMatchObject({ status: "running", pendingRequestCount: 0 });
   expect(state.replies).toEqual([{ childId: "ses_child", requestId: "perm-1", decision: "once" }]);
   expect(timeline.item(item.id)).toMatchObject({ status: "answered", answer: "once" });
 });

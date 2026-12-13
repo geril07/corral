@@ -172,6 +172,7 @@ export class ChatService {
   readonly #choices: ChatChoiceStore;
   readonly #selections: ChatSelectionManager;
   readonly #turns: TurnQueue;
+  #onSubagentActivity: (() => void) | undefined;
   readonly #onWorkspaceChange: ((sessionId: string) => void) | undefined;
   #onModelChanged: ((sessionId: string, model: ChatModelRef) => void) | undefined;
   readonly #preserveQueueOnStop = new Set<string>();
@@ -226,6 +227,10 @@ export class ChatService {
     return this.#registry[kind];
   }
 
+  setSubagentActivityHandler(handler: () => void): void {
+    this.#onSubagentActivity = handler;
+  }
+
   subagentHost(sessionId: string): ChatSubagentHost | undefined {
     return this.#subagents.get(sessionId);
   }
@@ -239,7 +244,7 @@ export class ChatService {
     const driver = this.#drivers.get(sessionId);
     if (driver === undefined || driver.closed) return Promise.resolve(null);
     return this.#serialize(sessionId, driver, async () =>
-      this.#turns.enqueue(sessionId, driver, text),
+      this.#turns.enqueue(sessionId, driver, text, undefined, Date.now(), true),
     );
   }
 
@@ -387,6 +392,7 @@ export class ChatService {
       sessionId,
       store: this.#timelines,
       root: timeline,
+      onActivity: () => this.#onSubagentActivity?.(),
       runId,
     });
     this.#subagents.set(sessionId, subagents);
@@ -765,7 +771,11 @@ export class ChatService {
     const live = this.#drivers.get(subject.sessionId);
     if (live !== undefined && !live.closed) live.timeline.flush();
     this.#subagents.get(subject.sessionId)?.flush();
-    return { subagents: this.#timelines.listSubagents(subject.sessionId) };
+    return {
+      subagents:
+        this.#subagents.get(subject.sessionId)?.list() ??
+        this.#timelines.listSubagents(subject.sessionId),
+    };
   }
 
   /**

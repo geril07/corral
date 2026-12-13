@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { ChatItem, ChatStreamMessage } from "./chat.ts";
+import { ChatItem, ChatStreamMessage, ChatSubagentDescriptor } from "./chat.ts";
 
 const assistant = { kind: "assistant-message", id: "a1", text: "Done", streaming: false };
 
@@ -184,4 +184,21 @@ test("a sequence must be a hole-free nonnegative integer where the stream needs 
       },
     }).success,
   ).toBe(false);
+});
+
+test("legacy child scope descriptors remain readable without run metadata", () => {
+  const legacy = {
+    id: "c",
+    parentSubagentId: null,
+    origin: "provider_native",
+    kind: "claude",
+    runId: null,
+    toolCallId: null,
+    title: null,
+    subtitle: null,
+    status: "completed",
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  expect(ChatSubagentDescriptor.parse(legacy)).toEqual(legacy);
 });

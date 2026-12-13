@@ -3,6 +3,7 @@ import { Button, Icon, StatusGlyph } from "../../common/ui/index.ts";
 
 const STATUS_LABEL: Readonly<Record<ChatSubagentDescriptor["status"], string>> = {
   running: "Running",
+  waiting: "Waiting",
   completed: "Completed",
   failed: "Failed",
   canceled: "Canceled",
@@ -10,6 +11,7 @@ const STATUS_LABEL: Readonly<Record<ChatSubagentDescriptor["status"], string>> =
 
 const STATUS_STATE = {
   running: "working",
+  waiting: "blocked",
   completed: "done",
   failed: "error",
   canceled: "idle",

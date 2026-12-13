@@ -53,18 +53,22 @@ export class ClaudeSubagentTracker implements ClaudeSubagentSink {
     return this.#notification(message);
   }
 
-  child(toolUseId: string): ClaudeProjection | undefined {
+  child(toolUseId: string, model?: string): ClaudeProjection | undefined {
     if (this.#ignored.has(toolUseId)) return undefined;
     const id =
       this.#byToolUse.get(toolUseId) ?? this.#byTask.get(toolUseId) ?? `claude:${toolUseId}`;
     const known = this.#projections.get(id);
-    if (known !== undefined) return known;
+    if (known !== undefined) {
+      if (model && this.#host.descriptor(id)?.model !== model) this.#host.update(id, { model });
+      return known;
+    }
     // A rebuilt transcript can carry a sidechain whose task frames are not in it. The spawning
     // tool use is still a stable child identity, so it becomes a descriptor with no title.
     const timeline = this.#host.open({
       id,
       kind: "claude",
       toolCallId: toolUseId,
+      model: model ?? null,
       title: null,
       subtitle: null,
       status: "running",
@@ -83,7 +87,7 @@ export class ClaudeSubagentTracker implements ClaudeSubagentSink {
   /** Called when the main turn ends: a foreground child cannot outlive it. */
   cancelForeground(): void {
     for (const descriptor of this.#host.list()) {
-      if (descriptor.status !== "running") continue;
+      if (descriptor.status !== "running" && descriptor.status !== "waiting") continue;
       // A Corral-managed child (#407) is Corral's, not the Claude turn's, to cancel.
       if (descriptor.origin !== "provider_native") continue;
       if (this.#background.get(descriptor.id) === true) continue;
@@ -120,6 +124,7 @@ export class ClaudeSubagentTracker implements ClaudeSubagentSink {
       parentSubagentId,
       kind: "claude",
       toolCallId: message.tool_use_id ?? null,
+      model: "model" in message && typeof message.model === "string" ? message.model : null,
       title: message.subagent_type ?? null,
       subtitle: message.description,
       status: "running",
@@ -162,7 +167,7 @@ export class ClaudeSubagentTracker implements ClaudeSubagentSink {
         : message.status === "failed"
           ? "failed"
           : "canceled";
-    this.#host.finish(id, status);
+    this.#host.update(id, { status, resultPreview: message.summary });
     return true;
   }
 }

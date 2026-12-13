@@ -1,4 +1,5 @@
 import type { ChatStreamMessage, ChatSubagentDescriptor } from "@corral/protocol/chat";
+import { redactHandoffText } from "./chat-handoff.ts";
 import type { ChatTimelineStore } from "./chat-timeline-store.ts";
 import { ChatTimeline } from "./timeline.ts";
 
@@ -17,6 +18,8 @@ export interface ChatSubagentInput {
   branch?: string | null;
   pendingRequestCount?: number;
   createdAt?: number;
+  model?: string | null;
+  startedAt?: number | null;
 }
 
 /**
@@ -34,6 +37,8 @@ export interface ChatSubagentHost {
   descriptor(id: string): ChatSubagentDescriptor | undefined;
   timeline(id: string): ChatTimeline | undefined;
   anyRunning(): boolean;
+  activeCount(): number;
+  setWaited(id: string, waited: boolean): void;
   list(): ChatSubagentDescriptor[];
   /** The child's live timeline, or undefined when this frontend never opened it. */
   watch(
@@ -52,6 +57,7 @@ export interface ChatSubagentHostOptions {
   root: ChatTimeline;
   runId: string | null;
   now?: () => number;
+  onActivity?: () => void;
 }
 
 export class SqliteChatSubagentHost implements ChatSubagentHost {
@@ -59,7 +65,9 @@ export class SqliteChatSubagentHost implements ChatSubagentHost {
   readonly #store: ChatTimelineStore;
   readonly #root: ChatTimeline;
   readonly #runId: string | null;
+  readonly #onActivity: (() => void) | undefined;
   readonly #now: () => number;
+  readonly #activeIds = new Set<string>();
   readonly #timelines = new Map<string, ChatTimeline>();
 
   constructor(options: ChatSubagentHostOptions) {
@@ -67,6 +75,7 @@ export class SqliteChatSubagentHost implements ChatSubagentHost {
     this.#store = options.store;
     this.#root = options.root;
     this.#runId = options.runId;
+    this.#onActivity = options.onActivity;
     this.#now = options.now ?? Date.now;
   }
 
@@ -82,7 +91,16 @@ export class SqliteChatSubagentHost implements ChatSubagentHost {
       toolCallId: input.toolCallId ?? existing?.toolCallId ?? null,
       title: input.title ?? existing?.title ?? null,
       subtitle: input.subtitle ?? existing?.subtitle ?? null,
-      status: input.status ?? existing?.status ?? "running",
+      status: existing?.status ?? input.status ?? "running",
+      startedAt: existing
+        ? (existing.startedAt ?? null)
+        : input.startedAt === undefined
+          ? now
+          : input.startedAt,
+      endedAt: existing?.endedAt ?? null,
+      resultPreview: existing?.resultPreview ?? null,
+      model: input.model ?? existing?.model ?? null,
+      stoppable: existing?.stoppable ?? false,
       ...(input.cwd !== undefined
         ? { cwd: input.cwd }
         : existing?.cwd !== undefined
@@ -101,13 +119,14 @@ export class SqliteChatSubagentHost implements ChatSubagentHost {
       createdAt: existing?.createdAt ?? input.createdAt ?? now,
       updatedAt: now,
     };
+    normalizeStatus(descriptor);
     const scope = this.#store.getOrCreateChildScope(
       this.sessionId,
       input.id,
       descriptor.origin,
       JSON.stringify(descriptor),
     );
-    this.#store.updateScopeDescriptor(scope.id, descriptor.origin, JSON.stringify(descriptor));
+    this.#persist(descriptor);
     let timeline = this.#timelines.get(input.id);
     if (timeline === undefined) {
       timeline = new ChatTimeline({
@@ -119,7 +138,7 @@ export class SqliteChatSubagentHost implements ChatSubagentHost {
       });
       this.#timelines.set(input.id, timeline);
     }
-    this.#root.putSubagent(descriptor);
+    this.#publish(descriptor, existing);
     return timeline;
   }
 
@@ -132,8 +151,32 @@ export class SqliteChatSubagentHost implements ChatSubagentHost {
       id,
       updatedAt: this.#now(),
     };
+    if (descriptor.origin === "provider_native" && !active(existing)) {
+      descriptor.resultPreview = existing.resultPreview;
+      descriptor.endedAt = existing.endedAt;
+      if (active(descriptor)) descriptor.status = existing.status;
+    }
+    normalizeStatus(descriptor);
+    if (!active(descriptor) && active(existing)) {
+      const timeline = this.timeline(id);
+      timeline?.flush();
+      descriptor.endedAt = patch.endedAt === undefined ? descriptor.updatedAt : patch.endedAt;
+      if (descriptor.origin === "provider_native") {
+        const last = timeline
+          ?.snapshot()
+          .items.findLast(
+            ({ item }) => item.kind === "assistant-message" || item.kind === "error",
+          )?.item;
+        descriptor.resultPreview = resultPreview(
+          last?.kind === "assistant-message" || last?.kind === "error"
+            ? last.text
+            : patch.resultPreview,
+        );
+      }
+      this.setWaited(id, false);
+    }
     this.#persist(descriptor);
-    this.#root.putSubagent(descriptor);
+    this.#publish(descriptor, existing);
     return descriptor;
   }
 
@@ -142,7 +185,10 @@ export class SqliteChatSubagentHost implements ChatSubagentHost {
   }
 
   descriptor(id: string): ChatSubagentDescriptor | undefined {
-    return this.#store.listSubagents(this.sessionId).find((entry) => entry.id === id);
+    return (
+      this.#root.subagents.find((entry) => entry.id === id) ??
+      this.#store.listSubagents(this.sessionId).find((entry) => entry.id === id)
+    );
   }
 
   timeline(id: string): ChatTimeline | undefined {
@@ -150,11 +196,30 @@ export class SqliteChatSubagentHost implements ChatSubagentHost {
   }
 
   anyRunning(): boolean {
-    return this.#store.listSubagents(this.sessionId).some((entry) => entry.status === "running");
+    return this.activeCount() > 0;
+  }
+
+  activeCount(): number {
+    return this.#activeIds.size;
+  }
+
+  setWaited(id: string, waited: boolean): void {
+    this.#root.setWaitedSubagent(id, waited);
+  }
+
+  #publish(descriptor: ChatSubagentDescriptor, previous?: ChatSubagentDescriptor): void {
+    const oldCount = this.activeCount();
+    if (active(descriptor)) this.#activeIds.add(descriptor.id);
+    else this.#activeIds.delete(descriptor.id);
+    this.#root.putSubagent(descriptor);
+    if (!active(descriptor) && (!previous || active(previous))) {
+      appendResult(this.#root, descriptor);
+    }
+    if (this.activeCount() !== oldCount) this.#onActivity?.();
   }
 
   list(): ChatSubagentDescriptor[] {
-    return this.#store.listSubagents(this.sessionId);
+    return [...this.#root.subagents];
   }
 
   watch(
@@ -188,11 +253,72 @@ export class SqliteChatSubagentHost implements ChatSubagentHost {
   close(): void {
     for (const timeline of this.#timelines.values()) timeline.close();
     this.#timelines.clear();
+    this.#activeIds.clear();
   }
 
   #persist(descriptor: ChatSubagentDescriptor): void {
     const scope = this.#store.getScope(this.sessionId, descriptor.id);
     if (scope === undefined) return;
-    this.#store.updateScopeDescriptor(scope.id, descriptor.origin, JSON.stringify(descriptor));
+    this.#store.updateScopeDescriptor(
+      scope.id,
+      descriptor.origin,
+      JSON.stringify({ ...descriptor, stoppable: false }),
+    );
   }
+}
+
+export function active(descriptor: ChatSubagentDescriptor): boolean {
+  return descriptor.status === "running" || descriptor.status === "waiting";
+}
+
+function normalizeStatus(descriptor: ChatSubagentDescriptor): void {
+  if (active(descriptor)) {
+    descriptor.status = (descriptor.pendingRequestCount ?? 0) > 0 ? "waiting" : "running";
+  } else {
+    descriptor.stoppable = false;
+    descriptor.pendingRequestCount = 0;
+  }
+}
+
+export function resultPreview(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const plain = redactHandoffText(text)
+    .replace(/^\s*(?:(?:#{1,6}|>|[-+*]|\d+\.)\s+)+/gm, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*+|`+|~~|__/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!plain || /^(?:\(no reply\)|\(no output\)|\.{3}|…)$/i.test(plain)) return null;
+  const chars = Array.from(plain);
+  return chars.length > 260 ? `${chars.slice(0, 259).join("").trimEnd()}…` : plain;
+}
+
+export function appendResult(root: ChatTimeline, descriptor: ChatSubagentDescriptor): void {
+  const {
+    status,
+    origin,
+    title,
+    model,
+    endedAt,
+    resultPreview,
+    id: subagentId,
+    kind: agentKind,
+  } = descriptor;
+  if (status === "running" || status === "waiting") return;
+  // Resumed child drivers can reuse message ids, so only the parent sequence advances reliably.
+  const id = `subagent-result:${subagentId}:${origin === "corral_managed" ? root.nextSeq : "native"}`;
+  if (root.activeItem(id)) return;
+  root.put({
+    kind: "subagent-result",
+    id,
+    subagentId,
+    origin,
+    agentKind,
+    title,
+    model,
+    status,
+    endedAt: endedAt ?? null,
+    resultPreview: resultPreview ?? null,
+    timestamp: endedAt ?? descriptor.updatedAt,
+  });
 }

@@ -205,6 +205,8 @@ export function enforceItemBudget(item: ChatItem): ChatItem {
       return enforceToolCallBudget(item);
     case "user-request":
       return enforceUserRequestBudget(item);
+    case "subagent-result":
+      return item;
     case "provider-switch":
       return item.error === undefined
         ? item

@@ -219,3 +219,21 @@ test("a task update moves a child between running, completed and canceled", () =
   projection.apply(taskNotification("task-1", "stopped"));
   expect(host.descriptor("toolu_1")?.status).toBe("canceled");
 });
+
+test("a repeated completion records one plain-text result with the child model", () => {
+  const { host, timeline, projection } = harness();
+  projection.apply(taskStarted({ type: "local_agent", toolUseId: "child" }));
+  projection.apply(sidechainText("child", "answer", "# **Found**\n> - [it](url) in `code`"));
+  projection.apply(taskNotification("task-1", "completed"));
+  projection.apply(taskNotification("task-1", "completed"));
+  expect(host.descriptor("child")).toMatchObject({
+    startedAt: 1000,
+    endedAt: 1000,
+    model: "claude-opus-5-5",
+    stoppable: false,
+    resultPreview: "Found it in code",
+  });
+  expect(timeline.snapshot().items).toMatchObject([
+    { item: { kind: "subagent-result", resultPreview: "Found it in code" } },
+  ]);
+});

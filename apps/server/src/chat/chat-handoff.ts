@@ -201,6 +201,8 @@ function formatHandoffEntry(item: ChatItem, workspacePath?: string | null): stri
       }
       return `Tool ${item.name} (${item.status})${pathPart}`;
     }
+    case "subagent-result":
+      return `Subagent ${item.title ?? item.subagentId} (${item.status}): ${item.resultPreview ?? ""}`;
     case "provider-switch":
       return `[Switched provider: ${item.fromKind}${formatModel(item.fromModel)} → ${item.toKind}${formatModel(item.toModel)}]`;
     case "reasoning":

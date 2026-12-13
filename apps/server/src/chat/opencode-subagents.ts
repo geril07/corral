@@ -94,7 +94,7 @@ export class OpenCodeSubagentTracker {
       return true;
     }
     child.projection.applyEvent({ type, data }, { replay });
-    this.#trackStatus(child, type, data);
+    this.#trackStatus(child, type, data, replay);
     return true;
   }
 
@@ -103,6 +103,7 @@ export class OpenCodeSubagentTracker {
     const pending = this.#bubbled.get(itemId);
     if (pending === undefined) return false;
     this.#bubbled.delete(itemId);
+    this.#syncPending(pending.childId);
     clearTimeout(pending.timer);
     const item = this.#mainTimeline.item(itemId);
     if (item?.kind === "user-request") {
@@ -176,6 +177,7 @@ export class OpenCodeSubagentTracker {
       id,
       parentSubagentId: parentId === this.#mainSessionId ? null : parentId,
       kind: "opencode",
+      model: modelOf(info) ?? null,
       toolCallId: null,
       title,
       subtitle: null,
@@ -191,7 +193,7 @@ export class OpenCodeSubagentTracker {
       const history = await this.#api.history(id);
       projection.loadHistory(history.messages);
       const status = statusFromHistory(history.messages);
-      if (status !== undefined) this.#host.update(id, { status });
+      if (status !== undefined) this.#host.update(id, { status, endedAt: null });
       if (history.truncated) {
         timeline.put({
           kind: "notice",
@@ -228,6 +230,7 @@ export class OpenCodeSubagentTracker {
         const pending = this.#bubbled.get(itemId);
         if (pending === undefined) return;
         this.#bubbled.delete(itemId);
+        this.#syncPending(pending.childId);
         const current = this.#mainTimeline.item(itemId);
         if (current?.kind === "user-request" && current.status === "pending") {
           this.#mainTimeline.put({ ...current, status: "expired" });
@@ -237,6 +240,14 @@ export class OpenCodeSubagentTracker {
     );
     timer.unref();
     this.#bubbled.set(itemId, { itemId, childId: child.id, requestId, timer });
+    this.#syncPending(child.id);
+  }
+
+  #syncPending(childId: string): void {
+    const pendingRequestCount = [...this.#bubbled.values()].filter(
+      (entry) => entry.childId === childId,
+    ).length;
+    this.#host.update(childId, { pendingRequestCount });
   }
 
   #closeBubbled(childId: string, requestId: string | undefined): void {
@@ -245,6 +256,7 @@ export class OpenCodeSubagentTracker {
     const pending = this.#bubbled.get(itemId);
     if (pending === undefined) return;
     this.#bubbled.delete(itemId);
+    this.#syncPending(pending.childId);
     clearTimeout(pending.timer);
     const item = this.#mainTimeline.item(itemId);
     if (item?.kind === "user-request" && item.status === "pending") {
@@ -253,10 +265,23 @@ export class OpenCodeSubagentTracker {
     }
   }
 
-  #trackStatus(child: ChildSession, type: string, data: Record<string, unknown>): void {
+  #trackStatus(
+    child: ChildSession,
+    type: string,
+    data: Record<string, unknown>,
+    replay: boolean,
+  ): void {
     const status = statusOf(type, data);
-    if (status === undefined) return;
-    this.#host.update(child.id, { status });
+    const model = modelOf(data);
+    if (status === undefined && !model) return;
+    const error =
+      stringOrUndefined(data["error"]) ?? stringOrUndefined(isRecord(data["error"])?.["message"]);
+    this.#host.update(child.id, {
+      ...(status && { status }),
+      ...(replay && status && status !== "running" && { endedAt: null }),
+      ...(model && { model }),
+      ...(error && { resultPreview: error }),
+    });
     if (status === "completed" || status === "failed" || status === "canceled") {
       // A finished child still has a live timeline until this frontend closes; leave it readable.
       child.timeline.flush();
@@ -315,4 +340,13 @@ function isRecord(value: unknown): JsonRecord | undefined {
 
 function stringOrUndefined(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+function modelOf(data: JsonRecord): string | undefined {
+  return (
+    stringOrUndefined(data["modelID"]) ??
+    stringOrUndefined(data["model"]) ??
+    stringOrUndefined(isRecord(data["model"])?.["id"]) ??
+    stringOrUndefined(isRecord(data["model"])?.["modelID"])
+  );
 }

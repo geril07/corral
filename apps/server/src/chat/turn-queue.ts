@@ -391,6 +391,7 @@ export class TurnQueue {
     text: string,
     attachmentIds?: readonly string[],
     acceptedAt = Date.now(),
+    internal = false,
   ): string {
     const control = this.#control(sessionId, driver);
     if (attachmentIds !== undefined && attachmentIds.length > 0) {
@@ -405,7 +406,7 @@ export class TurnQueue {
     // switch run on the target provider rather than the current one's model.
     if (!followsSwitch && control.selectionIssue !== null) throw issueError(control.selectionIssue);
     const message: ChatQueuedMessage = {
-      id: `queued:${newId()}`,
+      id: internal ? `completion:${newId()}` : `queued:${newId()}`,
       acceptedAt,
       text,
       ...(attachmentIds === undefined ? {} : { attachmentIds: [...attachmentIds] }),
@@ -468,7 +469,7 @@ export class TurnQueue {
   cancelQueued(sessionId: string, driver: ChatDriver, id: string): ChatCancelQueuedOutput {
     const control = this.#control(sessionId, driver);
     const entry = control.queue.find((candidate) => candidate.id === id);
-    if (entry === undefined) return { text: null, status: "not-found" };
+    if (entry === undefined || isInternal(entry)) return { text: null, status: "not-found" };
     if (
       (entry.status !== "queued" && entry.status !== "undelivered") ||
       control.attempt?.id === id
@@ -499,7 +500,8 @@ export class TurnQueue {
   ): ChatEditQueuedOutput {
     const control = this.#control(sessionId, driver);
     const entry = control.queue.find((candidate) => candidate.id === id);
-    if (entry === undefined) return { status: "unavailable", reason: "not-found" };
+    if (entry === undefined || isInternal(entry))
+      return { status: "unavailable", reason: "not-found" };
     if (entry.status !== "queued" || control.attempt?.id === id) {
       return { status: "unavailable", reason: "not-queued", currentStatus: entry.status };
     }
@@ -541,7 +543,8 @@ export class TurnQueue {
   ): Promise<ChatSendQueuedNowOutput> {
     const control = this.#control(sessionId, driver);
     const entry = control.queue.find((candidate) => candidate.id === id);
-    if (entry === undefined) return { status: "unavailable", reason: "not-found" };
+    if (entry === undefined || isInternal(entry))
+      return { status: "unavailable", reason: "not-found" };
     if (entry.status !== "queued" || control.attempt?.id === id) {
       return { status: "unavailable", reason: "not-queued", currentStatus: entry.status };
     }
@@ -815,11 +818,11 @@ export class TurnQueue {
       selectionIssue: control.selectionIssue,
       stagedSwitch: control.stagedSwitch,
       queue: control.queue
-        .filter((entry) => entry.status !== "completed")
+        .filter((entry) => entry.status !== "completed" && !isInternal(entry))
         .map((entry) => this.#publishedEntry(control.sessionId, entry)),
       sendBlocked: this.#sendBlocked(control),
       followUp: control.queue
-        .filter((entry) => entry.status === "queued")
+        .filter((entry) => entry.status === "queued" && !isInternal(entry))
         .map((entry) => entry.text),
     });
   }
@@ -1100,6 +1103,9 @@ export class TurnQueue {
     this.#publish(control);
     // The guard must exist before `send`: some drivers report working synchronously.
     let receipt: ChatSendReceipt;
+    const clearInternal = isInternal(entry)
+      ? driver.timeline.expectInternalPrompt(entry.text)
+      : undefined;
     try {
       const attachments =
         entry.attachmentIds === undefined || entry.attachmentIds.length === 0
@@ -1112,7 +1118,9 @@ export class TurnQueue {
         attachments,
         entry.acceptedAt ?? null,
       );
+      if (clearInternal) void receipt.outcome.then(clearInternal, clearInternal);
     } catch (error) {
+      clearInternal?.();
       this.#settleAttempt(control, attempt);
       this.#setQueueStatus(control, entry.id, "undelivered");
       this.#surfaceQueued(control, entry.id, `the message could not be sent: ${messageOf(error)}`);
@@ -1480,6 +1488,7 @@ export class TurnQueue {
 
   #surfaceEntry(control: TurnControl, entry: ChatQueuedMessage, reason?: string): void {
     if (control.driver.timeline.closed) return;
+    if (isInternal(entry)) return;
     const recovery =
       control.scope.kind === "pi"
         ? " Stop and restart this session to check the reopened agent; this interrupts running work."
@@ -1519,4 +1528,9 @@ function turnUnconfirmed(): ChatUnavailableError {
 
 function initialId(sessionId: string): string {
   return `initial:${sessionId}`;
+}
+
+// The queue id survives SQLite recovery without relying on user-controlled message content.
+function isInternal(entry: ChatQueuedMessage): boolean {
+  return entry.id.startsWith("completion:");
 }

@@ -238,7 +238,11 @@ function parseSubagentDescriptor(value: unknown): ChatSubagentDescriptor | null 
   if (typeof value !== "string") return null;
   try {
     const parsed = ChatSubagentDescriptor.safeParse(JSON.parse(value));
-    return parsed.success ? parsed.data : null;
+    if (!parsed.success) return null;
+    const descriptor = parsed.data;
+    if (descriptor.status === "running" && (descriptor.pendingRequestCount ?? 0) > 0)
+      descriptor.status = "waiting";
+    return descriptor;
   } catch {
     return null;
   }

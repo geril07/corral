@@ -18,6 +18,7 @@ import type { ChatItemWriteMeta, ChatTimelineStore } from "./chat-timeline-store
 export function emptyChatState(): ChatSessionState {
   return {
     turn: "idle",
+    waitingOnSubagents: null,
     turnStartedAt: null,
     turnEndedAt: null,
     steering: [],
@@ -84,6 +85,9 @@ export class ChatTimeline {
   #entries: ChatSequencedItem[] = [];
   #indexById = new Map<string, number>();
   /** Child descriptors of the main scope, seeded from SQLite and kept current by the host. */
+  #waited = new Set<string>();
+  #internalPrompts = new Set<string>();
+  #internalItemIds = new Set<string>();
   #subagents: ChatSubagentDescriptor[] = [];
   #hasEvicted = false;
   #events: { sequence: number; event: ChatEvent }[] = [];
@@ -219,8 +223,28 @@ export class ChatTimeline {
     };
   }
 
+  expectInternalPrompt(text: string): () => void {
+    this.#internalPrompts.add(text);
+    return () => this.#internalPrompts.delete(text);
+  }
+
+  setWaitedSubagent(id: string, waited: boolean): void {
+    if (this.#waited.has(id) === waited) return;
+    if (waited) this.#waited.add(id);
+    else this.#waited.delete(id);
+    if (this.#state.turn !== "working") this.setState({});
+  }
+
   /** Appends an item, or replaces the one with the same id in place, persists it, and streams it. */
   put(item: ChatItem, meta?: ChatItemWriteMeta): void {
+    // OpenCode echoes the optimistic prompt later with the same inbox id.
+    if (item.kind === "user-message") {
+      if (this.#internalItemIds.has(item.id)) return;
+      if (this.#internalPrompts.delete(item.text)) {
+        this.#internalItemIds.add(item.id);
+        return;
+      }
+    }
     const budgeted = enforceItemBudget(item);
     let storedItem = budgeted;
     let seq: number;
@@ -338,6 +362,13 @@ export class ChatTimeline {
   setState(patch: Partial<ChatSessionState>, options: { replay?: boolean } = {}): void {
     let turnUpdate: Extract<ChatEvent, { type: "state" }>["turnUpdate"];
     const next = { ...this.#state, ...patch };
+    next.waitingOnSubagents =
+      next.turn === "working" || this.#waited.size === 0
+        ? null
+        : {
+            startedAt: this.#state.waitingOnSubagents?.startedAt ?? this.#now(),
+            subagentIds: [...this.#waited],
+          };
     if (patch.turn !== undefined && patch.turn !== this.#state.turn) {
       const at = options.replay ? null : this.#now();
       if (patch.turn === "working") {

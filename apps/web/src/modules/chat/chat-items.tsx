@@ -1074,6 +1074,8 @@ export function TranscriptRow({
       return <NoticeItem item={item} />;
     case "error":
       return <ErrorItem item={item} />;
+    case "subagent-result":
+      return null;
     case "provider-switch":
       return (
         <ProviderSwitchItem

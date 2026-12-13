@@ -224,6 +224,7 @@ export class SessionRuntime {
       ...stored,
       terminalId: live?.terminalId ?? null,
       status: this.effectiveStatus(stored.id),
+      activeSubagentCount: this.chat.subagentHost(stored.id)?.activeCount() ?? 0,
       launchError: this.launchErrors.get(stored.id) ?? null,
       pendingFirstTurn: this.pendingFirstTurns.get(stored.id),
     };

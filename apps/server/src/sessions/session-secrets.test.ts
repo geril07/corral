@@ -154,6 +154,7 @@ function service(options: {
   const { terminals, created } = terminalRegistry();
   const launched: { env: Record<string, string>; sessionId: string }[] = [];
   const chat = {
+    subagentHost: () => undefined,
     hasDriver: () => true,
     cancelInitialSelection: () => undefined,
     capabilities: () => [],

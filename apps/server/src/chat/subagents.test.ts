@@ -83,6 +83,10 @@ test("child scopes persist with their descriptors and items, nested parents incl
   });
   first.put({ kind: "assistant-message", id: "sub-a", text: "Found it", streaming: false });
   host.update("toolu_1", { status: "completed" });
+  host.finish("toolu_1", "completed");
+  expect(rootTimeline.snapshot().items).toMatchObject([
+    { item: { kind: "subagent-result", endedAt: 1000, resultPreview: "Found it" } },
+  ]);
   host.open({
     id: "toolu_2",
     parentSubagentId: "toolu_1",
@@ -113,6 +117,16 @@ test("child scopes persist with their descriptors and items, nested parents incl
   const service = coldService(store2, () => {
     starts += 1;
   });
+  expect(service.history(subject, {}).items).toMatchObject([
+    {
+      item: {
+        kind: "subagent-result",
+        status: "completed",
+        endedAt: 1000,
+        resultPreview: "Found it",
+      },
+    },
+  ]);
   const listed = service.subagents(subject);
   expect(starts).toBe(0);
   expect(listed.subagents.map((entry) => entry.id)).toEqual(["toolu_1", "toolu_2"]);

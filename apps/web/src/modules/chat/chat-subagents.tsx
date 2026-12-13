@@ -29,6 +29,7 @@ import { subagentTitle } from "./subagent-card.tsx";
 
 const STATUS_LABEL: Readonly<Record<ChatSubagentDescriptor["status"], string>> = {
   running: "Running",
+  waiting: "Waiting",
   completed: "Completed",
   failed: "Failed",
   canceled: "Canceled",
@@ -36,6 +37,7 @@ const STATUS_LABEL: Readonly<Record<ChatSubagentDescriptor["status"], string>> =
 
 const STATUS_STATE = {
   running: "working",
+  waiting: "blocked",
   completed: "done",
   failed: "error",
   canceled: "idle",

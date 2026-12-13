@@ -70,6 +70,8 @@ function describeItem(item: ChatItem): string {
       if (item.answer !== undefined) parts.push(`Answer: ${String(item.answer)}`);
       return parts.join("\n\n");
     }
+    case "subagent-result":
+      return `Subagent ${item.title ?? item.subagentId} (${item.status}): ${item.resultPreview ?? ""}`;
     case "provider-switch": {
       const from = `${item.fromKind}${formatModel(item.fromModel)}`;
       const to = `${item.toKind}${formatModel(item.toModel)}`;

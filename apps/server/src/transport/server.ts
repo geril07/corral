@@ -365,6 +365,7 @@ export function startServer(options: {
     tools: sessionTools,
     delegation,
   });
+  chat.setSubagentActivityHandler(() => sessions.notifySessionActivity());
   delegation.setSessionActivityHandler(() => sessions.notifySessionActivity());
   chat.setModelChangedHandler((sessionId, model) =>
     sessions.recordChatModelChange(sessionId, model),

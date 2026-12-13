@@ -499,12 +499,23 @@ test("coalescing batching wakes idle parent once for concurrent completions and 
     expect(piHarness.bySession.get(first.subagentId)).toBeDefined();
     expect(piHarness.bySession.get(second.subagentId)).toBeDefined();
   });
+  const waiting = parentDriver.timeline.state.waitingOnSubagents;
+  expect(waiting?.subagentIds).toEqual([first.subagentId, second.subagentId]);
   piHarness.bySession.get(first.subagentId)!.settleWith("Result A");
+  expect(parentDriver.timeline.state.waitingOnSubagents).toEqual({
+    startedAt: waiting?.startedAt,
+    subagentIds: [second.subagentId],
+  });
   piHarness.bySession.get(second.subagentId)!.settleWith("Result B");
 
   await vi.waitFor(() => {
     expect(parentDriver.sentPrompts).toHaveLength(1);
   });
+  expect(parentDriver.timeline.state.waitingOnSubagents).toBeNull();
+  expect(parentDriver.timeline.snapshot().items.map(({ item }) => item.kind)).toEqual([
+    "subagent-result",
+    "subagent-result",
+  ]);
   expect(parentDriver.sentPrompts[0]).toContain("Result A");
   expect(parentDriver.sentPrompts[0]).toContain("Result B");
 
@@ -516,23 +527,27 @@ test("coalescing batching wakes idle parent once for concurrent completions and 
   await vi.waitFor(() => {
     expect(piHarness.bySession.get(third.subagentId)).toBeDefined();
   });
+  expect(parentDriver.timeline.state.waitingOnSubagents).toBeNull();
   piHarness.bySession.get(third.subagentId)!.settleWith("Result C");
 
   // Still working -> not dispatched yet!
   await new Promise((resolve) => setTimeout(resolve, 120));
   expect(parentDriver.sentPrompts).toHaveLength(1);
 
+  expect(parentDriver.timeline.state.queue).toEqual([]);
+  expect(parentDriver.timeline.state.followUp).toEqual([]);
   // Parent finishes its turn -> queued completion is delivered automatically.
   parentDriver.settleWith("Parent turn done");
   await vi.waitFor(() => {
     expect(parentDriver.sentPrompts).toHaveLength(2);
   });
   expect(parentDriver.sentPrompts[1]).toContain("Result C");
+  expect(JSON.stringify(parentDriver.timeline.snapshot())).not.toContain("<subagent-completion");
 });
 
 test("follow-up resumes a stopped child, cancel stops a running child, and parent stop cascades to all children", async () => {
   const { project } = await addProject(server);
-  const { api, session, token } = await createParentChat({ project, title: "Lifecycle" });
+  const { api, session, token, driver } = await createParentChat({ project, title: "Lifecycle" });
 
   const child1 = JSON.parse(
     textOf(
@@ -547,7 +562,19 @@ test("follow-up resumes a stopped child, cancel stops a running child, and paren
     expect(piHarness.bySession.get(child1.subagentId)?.sentPrompts).toEqual(["First pass"]);
   });
   const firstInstance = piHarness.bySession.get(child1.subagentId)!;
-  firstInstance.settleWith("Pass 1 done");
+  expect(driver.timeline.state.waitingOnSubagents ?? null).toBeNull();
+  firstInstance.settleWith("**Pass 1** done");
+  const results = () =>
+    driver.timeline
+      .snapshot()
+      .items.map(({ item }) => item)
+      .filter((item) => item.kind === "subagent-result");
+  const firstResult = results()[0];
+  expect(firstResult).toMatchObject({
+    status: "completed",
+    resultPreview: "Pass 1 done",
+    endedAt: expect.any(Number),
+  });
   // Simulate child process exiting after settling.
   firstInstance.exitSelf(null);
   expect(firstInstance.stopped).toBe(true);
@@ -576,6 +603,10 @@ test("follow-up resumes a stopped child, cancel stops a running child, and paren
   );
   expect(cancelResult).toEqual({ subagentId: child1.subagentId, status: "canceled" });
   expect(piHarness.bySession.get(child1.subagentId)?.stopped).toBe(true);
+  expect(results()).toEqual([
+    firstResult,
+    expect.objectContaining({ status: "canceled", resultPreview: null }),
+  ]);
 
   // Spawn another running child and stop the parent -> child must cascade-stop (no orphans).
   const child2 = JSON.parse(
@@ -717,9 +748,15 @@ test("RPC chat.send/abort/respond with subagentId works for corral_managed, trac
   await vi.waitFor(async () => {
     const listed = await api.chat.subagents({ sessionId: session.id });
     const desc = listed.subagents.find((entry) => entry.id === delegated.subagentId);
-    expect(desc?.pendingRequestCount).toBe(1);
+    expect(desc).toMatchObject({
+      pendingRequestCount: 1,
+      status: "waiting",
+      stoppable: true,
+      startedAt: expect.any(Number),
+    });
     const parentSession = (await sessionsOf(api)).find((entry) => entry.id === session.id);
     expect(parentSession?.status?.state).toBe("blocked");
+    expect(parentSession?.activeSubagentCount).toBe(1);
   });
 
   // Answer via chat.respond({ subagentId }) -> forwarded to child driver and pendingRequestCount clears.
@@ -733,7 +770,7 @@ test("RPC chat.send/abort/respond with subagentId works for corral_managed, trac
   await vi.waitFor(async () => {
     const listed = await api.chat.subagents({ sessionId: session.id });
     const desc = listed.subagents.find((entry) => entry.id === delegated.subagentId);
-    expect(desc?.pendingRequestCount).toBe(0);
+    expect(desc).toMatchObject({ pendingRequestCount: 0, status: "running" });
   });
 
   // Send a corrective prompt via chat.send({ subagentId }).
@@ -759,6 +796,8 @@ test("RPC chat.send/abort/respond with subagentId works for corral_managed, trac
     id: delegated.subagentId,
     origin: "corral_managed",
     title: "Managed Child",
+    stoppable: false,
+    status: "canceled",
     cwd: project.path,
     branch: null,
   });
@@ -774,4 +813,33 @@ test("RPC chat.send/abort/respond with subagentId works for corral_managed, trac
   expect(texts).toContain("Use strict mode");
 
   expect(claudeHarness.instances.length + piHarness.instances.length).toBe(launchCountBefore);
+});
+
+test("the parent waits only between turns and only for notifying children", async () => {
+  const { driver, token, api, session } = await createParentChat({ title: "Wait scope" });
+  driver.setWorking();
+  async function launch(prompt: string, notifyOnFinish: boolean): Promise<string> {
+    const result = JSON.parse(
+      textOf(await callTool(token, DELEGATE_TOOL, { prompt, kind: "pi", notifyOnFinish })),
+    );
+    await vi.waitFor(() =>
+      expect(piHarness.bySession.get(result.subagentId)?.sentPrompts).toEqual([prompt]),
+    );
+    return result.subagentId;
+  }
+  const first = await launch("A", true);
+  const second = await launch("B", true);
+  const silent = await launch("C", false);
+  expect(driver.timeline.state.waitingOnSubagents).toBeNull();
+  driver.settleWith("Ready");
+  const wait = driver.timeline.state.waitingOnSubagents;
+  expect(wait?.subagentIds).toEqual([first, second]);
+  await api.chat.abort({ sessionId: session.id, subagentId: first });
+  expect(driver.timeline.state.waitingOnSubagents).toEqual({
+    startedAt: wait?.startedAt,
+    subagentIds: [second],
+  });
+  driver.setWorking();
+  expect(driver.timeline.state.waitingOnSubagents).toBeNull();
+  expect(piHarness.bySession.get(silent)?.stopped).toBe(false);
 });

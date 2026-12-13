@@ -695,9 +695,14 @@ test("subagent snapshot entries and events keep the descriptors current", async 
       createdAt: 1,
       updatedAt: 1,
     };
-    chat.streams[0]!.push(snapshot(1, idle, [], { subagents: [running] }));
+    const waitingOnSubagents = { startedAt: 1, subagentIds: [running.id] };
+    chat.streams[0]!.push(
+      snapshot(1, { ...idle, waitingOnSubagents }, [], {
+        subagents: [{ ...running, startedAt: 1, model: "opus" }],
+      }),
+    );
     await waitFor(() => expect(chat.store.getSnapshot().loaded).toBe(true));
-    expect(chat.store.getSnapshot().subagents).toEqual([running]);
+    expect(chat.store.getSnapshot().state.waitingOnSubagents).toEqual(waitingOnSubagents);
 
     chat.streams[0]!.push(
       event(2, {
@@ -706,7 +711,22 @@ test("subagent snapshot entries and events keep the descriptors current", async 
       }),
     );
     await waitFor(() => expect(chat.store.getSnapshot().subagents[0]?.status).toBe("completed"));
-    expect(chat.store.getSnapshot().subagents).toHaveLength(1);
+    expect(chat.store.getSnapshot().subagents).toMatchObject([{ startedAt: 1, model: "opus" }]);
+    const result: ChatItem = {
+      kind: "subagent-result",
+      id: "result",
+      subagentId: running.id,
+      agentKind: running.kind,
+      origin: running.origin,
+      title: running.title,
+      status: "completed",
+      endedAt: 2,
+      resultPreview: "Done",
+    };
+    chat.streams[0]!.push(event(3, { type: "item", item: result }));
+    chat.streams[0]!.push(event(4, { type: "item", item: result }));
+    chat.streams[0]!.push(snapshot(5, idle, [result]));
+    await waitFor(() => expect(chat.store.getSnapshot().items).toEqual([result]));
   } finally {
     chat.store.close();
     for (const stream of chat.streams) stream.end();

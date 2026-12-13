@@ -406,6 +406,24 @@ export const ChatProviderSwitch = z.object({
 });
 export type ChatProviderSwitch = z.infer<typeof ChatProviderSwitch>;
 
+export const ChatSubagentOrigin = z.enum(["provider_native", "corral_managed"]);
+export type ChatSubagentOrigin = z.infer<typeof ChatSubagentOrigin>;
+
+export const ChatSubagentResultItem = z.object({
+  kind: z.literal("subagent-result"),
+  id: ChatItemId,
+  subagentId: z.string(),
+  origin: ChatSubagentOrigin,
+  agentKind: AgentKind,
+  title: z.string().nullable(),
+  model: z.string().nullable().optional(),
+  status: z.enum(["completed", "failed", "canceled"]),
+  endedAt: z.number().int().nonnegative().nullable(),
+  resultPreview: z.string().nullable(),
+  timestamp: z.number().int().nonnegative().optional(),
+});
+export type ChatSubagentResultItem = z.infer<typeof ChatSubagentResultItem>;
+
 export const ChatItem = z.discriminatedUnion("kind", [
   ChatUserMessage,
   ChatAssistantMessage,
@@ -415,6 +433,7 @@ export const ChatItem = z.discriminatedUnion("kind", [
   ChatNotice,
   ChatError,
   ChatProviderSwitch,
+  ChatSubagentResultItem,
 ]);
 export type ChatItem = z.infer<typeof ChatItem>;
 
@@ -460,7 +479,14 @@ export const ChatContextUsage = z.object({
 export type ChatContextUsage = z.infer<typeof ChatContextUsage>;
 
 /** Everything about a session that is not one item of its timeline. */
+export const ChatWaitingOnSubagents = z.object({
+  startedAt: z.number().int().nonnegative(),
+  subagentIds: z.array(z.string()).min(1),
+});
+export type ChatWaitingOnSubagents = z.infer<typeof ChatWaitingOnSubagents>;
+
 export const ChatSessionState = z.object({
+  waitingOnSubagents: ChatWaitingOnSubagents.nullable().optional(),
   turn: ChatTurnState,
   /**
    * Epoch milliseconds when the turn entered `working`, or `null` before the first turn. The
@@ -557,13 +583,18 @@ export type ChatSessionState = z.infer<typeof ChatSessionState>;
 export const ChatSubagentDescriptor = z.object({
   id: z.string().min(1),
   parentSubagentId: z.string().min(1).nullable(),
-  origin: z.enum(["provider_native", "corral_managed"]),
+  origin: ChatSubagentOrigin,
   kind: AgentKind,
   runId: z.string().min(1).nullable(),
   toolCallId: z.string().min(1).nullable(),
   title: z.string().min(1).nullable(),
   subtitle: z.string().min(1).nullable(),
-  status: z.enum(["running", "completed", "failed", "canceled"]),
+  status: z.enum(["running", "waiting", "completed", "failed", "canceled"]),
+  startedAt: z.number().int().nonnegative().nullable().optional(),
+  endedAt: z.number().int().nonnegative().nullable().optional(),
+  resultPreview: z.string().nullable().optional(),
+  model: z.string().nullable().optional(),
+  stoppable: z.boolean().optional(),
   /** Working directory of a Corral-managed subagent (its isolated worktree or the shared workspace). */
   cwd: z.string().min(1).nullable().optional(),
   /** Git branch of an isolated Corral-managed subagent worktree, or `null` when shared. */

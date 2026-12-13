@@ -637,6 +637,7 @@ export type LaunchSnapshot = z.infer<typeof LaunchSnapshot>;
  * resumed by `agentSessionId`.
  */
 export const Session = z.object({
+  activeSubagentCount: z.number().int().nonnegative().optional(),
   id: SessionId,
   taskId: TaskId,
   /** Absolute working directory this session started in and resumes in. */

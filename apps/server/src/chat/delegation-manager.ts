@@ -37,6 +37,8 @@ import type { ChatDriver, ChatWriterClaim } from "./chat-driver.ts";
 import { ChatRequestUnknownError, ChatUnavailableError, messageOf } from "./chat-errors.ts";
 import { redactHandoffText } from "./chat-handoff.ts";
 import type { ChatService } from "./chat-service.ts";
+import { active, appendResult, resultPreview } from "./subagent-host.ts";
+import { ChatTimeline } from "./timeline.ts";
 import type { OpenCodeServers } from "./opencode-server.ts";
 import type {
   ChatSubagentRunRecord,
@@ -144,6 +146,7 @@ interface LiveSubagent {
   /** When the latest ask joined a still-open wait, so a snooze can tell an existing ask from a new one. */
   pendingRequestAt: number | null;
   finalizedForTurn: boolean;
+  replyId: string | null;
 }
 
 interface PendingCompletion {
@@ -350,6 +353,11 @@ export class DelegationManager {
       toolCallId: null,
       title,
       subtitle: branch,
+      model: run.model,
+      startedAt: run.createdAt,
+      endedAt: null,
+      stoppable: false,
+      resultPreview: null,
       status: "running",
       cwd: run.cwd,
       branch: run.branch,
@@ -364,6 +372,8 @@ export class DelegationManager {
         parentSubagentId: null,
         origin: "corral_managed",
         kind: descriptor.kind,
+        model: run.model,
+        startedAt: run.createdAt,
         runId: descriptor.runId,
         toolCallId: null,
         title: descriptor.title,
@@ -442,12 +452,22 @@ export class DelegationManager {
           "Subagent is currently running; wait for it to finish or cancel it first.",
         );
       }
+      const continuing = !existing.activeTurn;
+      if (continuing) existing.replyId = null;
       existing.activeTurn = true;
       existing.sawWorking = false;
       existing.finalizedForTurn = false;
       existing.canceling = false;
       this.#runs.markActive(subagentId);
-      this.#updateDescriptor(sessionId, subagentId, { status: "running" });
+      if (continuing)
+        this.#updateDescriptor(sessionId, subagentId, {
+          status: "running",
+          startedAt: this.#now(),
+          endedAt: null,
+          resultPreview: null,
+          stoppable: true,
+        });
+      this.#chat.subagentHost(sessionId)?.setWaited(subagentId, run.notifyOnFinish);
       this.#onSessionActivity?.(sessionId);
       const receipt = existing.driver.send(trimmed, mode);
       void receipt.outcome.then((error) => {
@@ -464,13 +484,22 @@ export class DelegationManager {
     }
 
     this.#runs.markActive(subagentId);
-    this.#updateDescriptor(sessionId, subagentId, { status: "running" });
+    this.#updateDescriptor(sessionId, subagentId, {
+      status: "running",
+      startedAt: this.#now(),
+      endedAt: null,
+      resultPreview: null,
+      stoppable: false,
+    });
     this.#onSessionActivity?.(sessionId);
 
     const itemId = await this.#startChildDriver(run, parent.taskId, {
       how: "resume",
       prompt: trimmed,
       mode,
+    }).catch((error) => {
+      this.#failSubagent(sessionId, subagentId, messageOf(error));
+      throw error;
     });
     return itemId ?? `subagent:${subagentId}:${this.#now()}`;
   }
@@ -496,7 +525,7 @@ export class DelegationManager {
       await live.driver.stop().catch(() => undefined);
     }
     const descriptor = this.#descriptorOf(sessionId, subagentId);
-    if (descriptor?.status === "running") {
+    if (descriptor && active(descriptor)) {
       this.#finishSubagent(sessionId, subagentId, "canceled", options?.notify !== false);
     }
   }
@@ -557,7 +586,7 @@ export class DelegationManager {
     // Mark any remaining running descriptors as canceled without waking the parent.
     for (const run of this.#runs.list(sessionId)) {
       const descriptor = this.#descriptorOf(sessionId, run.subagentId);
-      if (descriptor?.status === "running") {
+      if (descriptor && active(descriptor)) {
         changed = true;
         this.#finishSubagent(sessionId, run.subagentId, "canceled", false);
       }
@@ -680,7 +709,19 @@ export class DelegationManager {
       id: subagentId,
       updatedAt: this.#now(),
     };
-    this.#chat.timelines.updateScopeDescriptor(scope.id, updated.origin, JSON.stringify(updated));
+    const store = this.#chat.timelines;
+    store.updateScopeDescriptor(scope.id, updated.origin, JSON.stringify(updated));
+    const root = store.getScope(sessionId);
+    if (root && active(existing) && !active(updated)) {
+      const timeline = new ChatTimeline({
+        scopeId: root.id,
+        epoch: root.epoch,
+        store,
+        runId: updated.runId,
+      });
+      appendResult(timeline, updated);
+      timeline.close();
+    }
   }
 
   #visibleModels(
@@ -893,6 +934,7 @@ export class DelegationManager {
     if (timeline === undefined) {
       throw new ChatUnavailableError("parent chat frontend is not live", "exited");
     }
+    host?.setWaited(run.subagentId, run.notifyOnFinish);
 
     const resolvedEnv = resolveLaunchEnv(
       run.launchSpec.env,
@@ -960,6 +1002,11 @@ export class DelegationManager {
       if (ocOwner !== null) void this.#openCodeServers.release(ocOwner);
     };
 
+    // Cancellation can win while the provider server or previous writer is releasing.
+    if (this.#runs.get(run.subagentId)?.endedAt !== null || timeline.closed) {
+      cleanup();
+      return undefined;
+    }
     const driver = registration.create({
       sessionId: run.subagentId,
       ...(run.acpAgentId === null ? {} : { acpAgentId: run.acpAgentId }),
@@ -1020,6 +1067,8 @@ export class DelegationManager {
     });
 
     const unsubscribeItems = timeline.observeItems((item) => {
+      if (liveEntry?.activeTurn && (item.kind === "assistant-message" || item.kind === "error"))
+        liveEntry.replyId = item.id;
       if (liveEntry !== undefined && item.kind === "user-request") {
         this.#syncPendingRequests(liveEntry);
       }
@@ -1045,8 +1094,10 @@ export class DelegationManager {
       pendingRequestCount: 0,
       pendingRequestAt: null,
       finalizedForTurn: false,
+      replyId: null,
     };
     this.#live.set(run.subagentId, liveEntry);
+    host?.update(run.subagentId, { stoppable: true });
 
     try {
       driver.start();
@@ -1121,6 +1172,8 @@ export class DelegationManager {
   #onChildState(entry: LiveSubagent, state: ChatSessionState): void {
     if (!entry.activeTurn || entry.finalizedForTurn) return;
     if (state.turn === "working") {
+      if (!entry.sawWorking && state.model)
+        this.#updateDescriptor(entry.sessionId, entry.subagentId, { model: state.model.id });
       entry.sawWorking = true;
       return;
     }
@@ -1181,7 +1234,7 @@ export class DelegationManager {
   #finishSubagent(
     sessionId: string,
     subagentId: string,
-    status: Exclude<ChatSubagentDescriptor["status"], "running">,
+    status: Exclude<ChatSubagentDescriptor["status"], "running" | "waiting">,
     allowNotify: boolean,
   ): void {
     const live = this.#live.get(subagentId);
@@ -1192,8 +1245,19 @@ export class DelegationManager {
       live.finalizedForTurn = true;
       if (!live.driver.closed) live.driver.timeline.flush();
     }
-    this.#runs.markEnded(subagentId, this.#now());
-    this.#updateDescriptor(sessionId, subagentId, { status, pendingRequestCount: 0 });
+    const current = this.#descriptorOf(sessionId, subagentId);
+    if (!current || !active(current)) return;
+    const endedAt = this.#now();
+    const reply =
+      live?.replyId === null ? null : this.#latestReply(sessionId, subagentId, live?.replyId);
+    this.#runs.markEnded(subagentId, endedAt);
+    this.#updateDescriptor(sessionId, subagentId, {
+      status,
+      endedAt,
+      resultPreview: resultPreview(reply),
+      stoppable: false,
+      pendingRequestCount: 0,
+    });
     this.#onSessionActivity?.(sessionId);
 
     if (!allowNotify) return;
@@ -1206,15 +1270,17 @@ export class DelegationManager {
       status,
       worktreePath: run.worktreePath,
       branch: run.branch,
-      reply: this.#latestReply(sessionId, subagentId),
+      reply,
     };
     this.#scheduleCompletionDelivery(sessionId, completion);
   }
 
-  #latestReply(sessionId: string, subagentId: string): string | null {
+  #latestReply(sessionId: string, subagentId: string, replyId?: string): string | null {
     const history = this.#chat.timelines.history(sessionId, { subagentId, limit: 100 });
     for (let i = history.items.length - 1; i >= 0; i -= 1) {
       const item: ChatItem = history.items[i]!.item;
+      if (replyId !== undefined && replyId !== item.id) continue;
+      if (item.kind === "user-message") break;
       if (item.kind === "assistant-message" && item.text.trim() !== "") {
         return boundSubagentText(item.text.trim());
       }

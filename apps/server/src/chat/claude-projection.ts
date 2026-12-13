@@ -50,7 +50,7 @@ export interface ClaudeSubagentSink {
     message: SDKTaskStartedMessage | SDKTaskUpdatedMessage | SDKTaskNotificationMessage,
   ): boolean;
   /** The projection for the child a sidechain message's `parent_tool_use_id` names. */
-  child(toolUseId: string): ClaudeProjection | undefined;
+  child(toolUseId: string, model?: string): ClaudeProjection | undefined;
   /** A user-ended main turn cancels foreground children; backgrounded ones keep running. */
   cancelForeground(): void;
   anyRunning(): boolean;
@@ -332,7 +332,11 @@ export class ClaudeProjection {
     // routed again from that child's own projection, never applied to the main loop's state.
     const parent = parentToolUseIdOf(message);
     if (parent !== null && parent !== this.#ownerToolUseId) {
-      return this.#subagents?.child(parent)?.apply(message) ?? [];
+      return (
+        this.#subagents
+          ?.child(parent, message.type === "assistant" ? message.message.model : undefined)
+          ?.apply(message) ?? []
+      );
     }
     switch (message.type) {
       case "system":

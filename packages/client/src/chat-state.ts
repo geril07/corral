@@ -244,7 +244,7 @@ function applyChatEvent(
         subagents:
           index === -1
             ? [...current.subagents, event.subagent]
-            : current.subagents.with(index, event.subagent),
+            : current.subagents.with(index, { ...current.subagents[index], ...event.subagent }),
       };
     }
   }
