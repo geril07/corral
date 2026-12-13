@@ -46,8 +46,6 @@ export interface ChatTimelineProps {
   onToggleFold: (key: string) => void;
   onRespond: (requestId: string, value: ChatAnswer) => Promise<void>;
   onAnswered: (requestId: string) => void;
-  /** A message action that failed says so in the pane's one failure line. */
-  onFailure: (message: string) => void;
   /**
    * The rows that arrived since the follow was released, or `null` while it holds. The control
    * that says so floats at the composer's top edge, which is the pane's to draw (`ScrollToEndButton`
@@ -131,8 +129,6 @@ function rowHasItem(row: TimelineRow, itemId: string): boolean {
       return row.item.id === itemId;
     case "tool":
       return row.call.id === itemId;
-    case "group":
-      return row.items.some((call) => call.id === itemId);
     case "turn":
       return row.rows.some((inner) => rowHasItem(inner, itemId));
     case "working":
@@ -165,7 +161,6 @@ export function ChatTimeline({
   onToggleFold,
   onRespond,
   onAnswered,
-  onFailure,
   onAway,
   scrollToEnd,
   hasOlder = false,
@@ -588,7 +583,6 @@ export function ChatTimeline({
               onToggleFold={toggleFold}
               onRespond={onRespond}
               onAnswered={onAnswered}
-              onFailure={onFailure}
               waiting={waiting}
               focusedRequest={revealedRequest === requestId ? requestId : undefined}
               actionsFor={actionsFor}
@@ -605,7 +599,6 @@ export function ChatTimeline({
       toggleFold,
       onRespond,
       onAnswered,
-      onFailure,
       waiting,
       revealedRequest,
       requestId,

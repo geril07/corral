@@ -127,7 +127,6 @@ export function ChatView({
         <ChatTimeline
           {...pane.timelineProps}
           onRespond={onRespond}
-          onFailure={state.setFailure}
           onRetrySwitch={onRetrySwitch}
           subagents={snapshot.subagents}
           onOpenSubagent={onOpenSubagent}

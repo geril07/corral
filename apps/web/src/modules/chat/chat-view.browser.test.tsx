@@ -7,12 +7,13 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { ChatViewHarness as ChatView } from "../../../test/chat-view-harness.tsx";
+import { Button, ToastProvider } from "../../common/ui/index.ts";
 import { measureTranscriptPerf } from "../../../test/chat-transcript-perf.tsx";
-import { stubClipboard } from "../../../test/clipboard.ts";
+import { removeClipboard, stubClipboard } from "../../../test/clipboard.ts";
 import type { ChatFiles } from "./local-links.tsx";
 import { chatTranscriptStore, type ChatTranscriptStore } from "./chat-transcript.ts";
 import { chatRows, type ChatRow } from "./chat-rows.ts";
-import { TranscriptRow } from "./chat-items.tsx";
+import { AssistantMessageItem, TranscriptRow, UserMessageItem } from "./chat-items.tsx";
 import { usePrefixMode } from "../keymap/index.ts";
 import { prefixThen } from "../../../test/real-client.ts";
 import {
@@ -73,29 +74,31 @@ async function renderChat(
   const openModel = vi.fn<() => void>();
   const openReasoning = vi.fn<() => void>();
   const screen = await render(
-    <div className="h-screen w-full">
-      <ChatView
-        store={script.store}
-        agent="pi"
-        followUp={options.followUp}
-        files={NO_FILES}
-        {...(options.memory === undefined ? {} : { memory: options.memory })}
-        onSend={async (text, mode) => {
-          sent.push({ text, mode });
-          await hooks.onSend?.(text, mode);
-        }}
-        onAbort={async () => {
-          aborts.push(Date.now());
-          await hooks.onAbort?.();
-        }}
-        onRespond={async (requestId, value) => {
-          responded.push({ requestId, value });
-        }}
-        onChangeModel={openModel}
-        onChangeReasoning={openReasoning}
-        {...(hooks.onCancelQueued === undefined ? {} : { onCancelQueued: hooks.onCancelQueued })}
-      />
-    </div>,
+    <ToastProvider>
+      <div className="h-screen w-full">
+        <ChatView
+          store={script.store}
+          agent="pi"
+          followUp={options.followUp}
+          files={NO_FILES}
+          {...(options.memory === undefined ? {} : { memory: options.memory })}
+          onSend={async (text, mode) => {
+            sent.push({ text, mode });
+            await hooks.onSend?.(text, mode);
+          }}
+          onAbort={async () => {
+            aborts.push(Date.now());
+            await hooks.onAbort?.();
+          }}
+          onRespond={async (requestId, value) => {
+            responded.push({ requestId, value });
+          }}
+          onChangeModel={openModel}
+          onChangeReasoning={openReasoning}
+          {...(hooks.onCancelQueued === undefined ? {} : { onCancelQueued: hooks.onCancelQueued })}
+        />
+      </div>
+    </ToastProvider>,
   );
   return { ...screen, script, sent, responded, aborts, openModel, openReasoning };
 }
@@ -110,8 +113,17 @@ test("renders a recorded stream: text, reasoning, folded tools, a diff, a notice
     .toBeVisible();
   await expect.element(page.getByRole("radio", { name: "auth.test.ts" })).toHaveFocus();
 
-  // User text is verbatim; the agent answer is Markdown with a highlighted code block and a list.
+  // User text is verbatim. The request ends the turn's work, so the text that introduced it is the
+  // turn's answer and is visible with the fold closed; the reasoning and the calls wait inside it.
   await expect.element(page.getByText("The auth test is flaky on CI. Fix it.")).toBeVisible();
+  await expect
+    .element(page.getByRole("article", { name: "Agent message" }))
+    .toMatchTextContent(/Waits on the condition instead of a fixed delay/);
+
+  // The reasoning and the calls live inside the live turn's fold; open it.
+  await userEvent.click(page.getByRole("button", { name: /^Working/ }));
+
+  // The answer is Markdown with a highlighted code block and a list.
   await expect
     .element(page.getByRole("article", { name: "Agent message" }))
     .toMatchTextContent(/Waits on the condition instead of a fixed delay/);
@@ -121,9 +133,6 @@ test("renders a recorded stream: text, reasoning, folded tools, a diff, a notice
     expect(token).not.toBeNull();
   });
 
-  // The reasoning and the tool group live inside the live turn's fold; open it.
-  await userEvent.click(page.getByRole("button", { name: /^Working/ }));
-
   // Reasoning is one collapsed row, `Thought` once it is no longer streaming.
   await expect.element(page.getByRole("button", { name: /Thought/ })).toBeVisible();
   await expect
@@ -132,11 +141,12 @@ test("renders a recorded stream: text, reasoning, folded tools, a diff, a notice
     )
     .not.toBeInTheDocument();
 
-  // Three consecutive finished calls fold into one verb summary; expanding shows each call.
-  const group = page.getByRole("button", { name: /^Ran 1 command, changed 1 file/ });
-  await expect.element(group).toBeVisible();
-  await userEvent.click(group);
-  await expect.element(page.getByRole("button", { name: /^Changed 1 file$/ })).toBeVisible();
+  // Each finished call keeps its own row: the turn is a flat chronology, with no verb summary.
+  await expect.element(page.getByRole("button", { name: "Read src/auth.test.ts" })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "pnpm vitest run src/auth.test.ts" }))
+    .toBeVisible();
+  expect(page.getByRole("button", { name: /^Ran 1 command/ }).elements()).toHaveLength(0);
   await userEvent.click(page.getByRole("button", { name: /^Changed 1 file$/ }));
   await expect.element(page.getByText("src/auth.test.ts").last()).toBeVisible();
   // The diff is a real rendered diff, not just a `diffs-container` error shell: the shadow root
@@ -163,7 +173,7 @@ test("renders a recorded stream: text, reasoning, folded tools, a diff, a notice
     .toBeVisible();
 });
 
-test("an answer shows its own model, while a selection change and a missing one do not", async () => {
+test("an answer offers its own model on request, while a selection change is not its model", async () => {
   const items: ChatItem[] = [
     { kind: "user-message", id: "u1", text: "First." },
     {
@@ -172,9 +182,16 @@ test("an answer shows its own model, while a selection change and a missing one 
       text: "From alpha.",
       streaming: false,
       model: { provider: "alpha", id: "a-1" },
+      receivedAt: Date.now(),
     },
     { kind: "user-message", id: "u2", text: "Second." },
-    { kind: "assistant-message", id: "a2", text: "No native model.", streaming: false },
+    {
+      kind: "assistant-message",
+      id: "a2",
+      text: "No native model.",
+      streaming: false,
+      receivedAt: Date.now(),
+    },
   ];
   const chat = await renderChat(
     recorded([], {
@@ -184,8 +201,24 @@ test("an answer shows its own model, while a selection change and a missing one 
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
 
-  await expect.element(page.getByText("alpha/a-1")).toBeVisible();
-  // The second answer has no per-answer model, so the current selection is not shown for it.
+  // The model is not a row of its own: it joins the answer's full date in the clock's tooltip.
+  expect(page.getByText("alpha/a-1").elements()).toHaveLength(0);
+  const firstAnswer = page.getByRole("article", { name: "Agent message" }).first();
+  await userEvent.hover(firstAnswer);
+  const clock = firstAnswer.element().parentElement?.querySelector("time");
+  if (clock === null || clock === undefined) throw new Error("the answer has no clock");
+  await userEvent.hover(page.elementLocator(clock));
+  const tooltip = page.getByRole("tooltip");
+  await expect.element(tooltip).toMatchTextContent(/alpha\/a-1/);
+  // The tooltip names the day the message arrived, not only the time the row shows.
+  await expect.element(tooltip).toMatchTextContent(new RegExp(String(new Date().getFullYear())));
+
+  const secondAnswer = page.getByRole("article", { name: "Agent message" }).last();
+  const secondClock = secondAnswer.element().parentElement?.querySelector("time");
+  if (secondClock === null || secondClock === undefined) throw new Error("the answer has no clock");
+  await userEvent.hover(secondAnswer);
+  await userEvent.hover(page.elementLocator(secondClock));
+  await expect.element(page.getByRole("tooltip")).not.toMatchTextContent(/beta\/b-2/);
   expect(page.getByText("beta/b-2").elements()).toHaveLength(0);
 
   chat.script.push({
@@ -196,10 +229,11 @@ test("an answer shows its own model, while a selection change and a missing one 
       state: workingChat({ model: { provider: "gamma", id: "c-3", name: "Gamma" } }),
     },
   });
+  // A session-level change is not an attribution of an answer already received.
   await vi.waitFor(() =>
     expect(page.getByRole("button", { name: "Model Gamma" }).elements()).toHaveLength(1),
   );
-  await expect.element(page.getByText("alpha/a-1")).toBeVisible();
+  expect(page.getByText("gamma/c-3").elements()).toHaveLength(0);
 });
 
 test("an unconfirmed turn is visible before a delayed working event", async () => {
@@ -267,6 +301,7 @@ test("the composer shows the next turn's choice while an answer keeps the model 
           text: "From the running model.",
           streaming: false,
           model: { provider: "stub", id: "stub-1" },
+          receivedAt: Date.now(),
         },
       ],
     }),
@@ -276,7 +311,14 @@ test("the composer shows the next turn's choice while an answer keeps the model 
   // The two facts are separate: the composer is on the next turn's choice, the answer on its own.
   await expect.element(page.getByRole("button", { name: "Model Stub Two" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Reasoning high" })).toBeVisible();
-  await expect.element(page.getByText("stub/stub-1")).toBeVisible();
+  // The answer's own model is its own request, not a second line under the text.
+  expect(page.getByText("stub/stub-1").elements()).toHaveLength(0);
+  const answer = page.getByRole("article", { name: "Agent message" });
+  await userEvent.hover(answer);
+  const clock = answer.element().parentElement?.querySelector("time");
+  if (clock === null || clock === undefined) throw new Error("the answer has no clock");
+  await userEvent.hover(page.elementLocator(clock));
+  await expect.element(page.getByRole("tooltip")).toMatchTextContent(/stub\/stub-1/);
 });
 
 test.each(["unavailable", "unconfirmed"] as const)(
@@ -1662,12 +1704,12 @@ test("expanding a fold near the end does not drag the tail back into view", asyn
   await userEvent.wheel(page.getByTestId("chat-timeline"), { delta: { y: -20 } });
   await vi.waitFor(() => expect(scrollNode().scrollTop).toBeLessThan(end - 10));
   const before = scrollNode().scrollTop;
-  const group = page.getByRole("button", { name: "Read 2 files" });
-  await expect.element(group).toBeVisible();
+  const call = page.getByRole("button", { name: "Read src/a.ts" });
+  await expect.element(call).toBeVisible();
   // A native click: `userEvent.click` scrolls the row into view first, which would move the list.
-  const groupElement = group.element();
-  if (!(groupElement instanceof HTMLElement)) throw new Error("the tool group is not a button");
-  groupElement.click();
+  const callElement = call.element();
+  if (!(callElement instanceof HTMLElement)) throw new Error("the tool row is not a button");
+  callElement.click();
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   // A layout change is not a data append: the tail must not re-pin over the user's position.
   expect(Math.abs(scrollNode().scrollTop - before)).toBeLessThan(2);
@@ -1718,8 +1760,14 @@ test("keyboard opening a focused fold just above the viewport keeps the reading 
 
 /** A fresh transcript per test: the list's item identities must not outlive one render. */
 const userAndAnswer = (): ChatItem[] => [
-  { kind: "user-message", id: "u1", text: "Fix the auth test." },
-  { kind: "assistant-message", id: "a1", streaming: false, text: "Done." },
+  { kind: "user-message", id: "u1", text: "Fix the auth test.", acceptedAt: Date.now() },
+  {
+    kind: "assistant-message",
+    id: "a1",
+    streaming: false,
+    text: "Done.",
+    receivedAt: Date.now(),
+  },
 ];
 
 const READ = (id: string, path: string): ChatItem => ({
@@ -1805,29 +1853,49 @@ test("a narrating turn folds to one row, keeps its last message and expands back
   await expect.element(page.getByText("Fixed.")).toBeVisible();
   expect(page.getByText("Let me read the test first.").elements()).toHaveLength(0);
   expect(page.getByText("Now the module.").elements()).toHaveLength(0);
-  expect(page.getByRole("button", { name: "Read 2 files" }).elements()).toHaveLength(0);
+  expect(page.getByRole("button", { name: "Read src/a.ts" }).elements()).toHaveLength(0);
 
   await userEvent.click(fold);
   await expect.element(fold).toHaveAttribute("aria-expanded", "true");
   await expect.element(page.getByText("Let me read the test first.")).toBeVisible();
   await expect.element(page.getByText("Now the module.")).toBeVisible();
-  const group = page.getByRole("button", { name: "Read 2 files" });
-  await expect.element(group).toBeVisible();
-  await userEvent.click(group);
+  // Each call is its own row: the first disclosure is the chronology, the second its result.
   await expect.element(page.getByRole("button", { name: "Read src/a.ts" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Read src/b.ts" })).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Read src/a.ts" }));
+  await expect.element(page.getByText("contents")).toBeVisible();
 
-  // Closing the fold hides the work again without losing the group's own disclosure.
+  // Closing the fold hides the work again without losing the call's own disclosure.
   await userEvent.click(fold);
-  expect(page.getByRole("button", { name: "Read 2 files" }).elements()).toHaveLength(0);
+  expect(page.getByRole("button", { name: "Read src/a.ts" }).elements()).toHaveLength(0);
   await userEvent.click(fold);
   await expect.element(page.getByRole("button", { name: "Read src/a.ts" })).toBeVisible();
+  await expect.element(page.getByText("contents")).toBeVisible();
 });
 
-test("the live turn is one Working row that opens to its work and becomes Worked", async () => {
+test("the live turn is one row naming its action, opens to its work and becomes Worked", async () => {
+  const readA: ChatToolCall = {
+    kind: "tool-call",
+    id: "t1",
+    name: "read",
+    arguments: '{"path":"src/a.ts"}',
+    status: "running",
+    output: "first file contents",
+    diff: null,
+  };
+  const readB: ChatToolCall = {
+    kind: "tool-call",
+    id: "t2",
+    name: "read",
+    arguments: '{"path":"src/b.ts","offset":123,"limit":20}',
+    status: "running",
+    output: null,
+    diff: null,
+  };
   const items: ChatItem[] = [
     { kind: "user-message", id: "u1", text: "Fix the auth test." },
-    READ("t1", "src/a.ts"),
+    readA,
+    readB,
   ];
   const startedAt = Date.now() - 12_000;
   const chat = await renderChat(
@@ -1835,20 +1903,48 @@ test("the live turn is one Working row that opens to its work and becomes Worked
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
 
-  // The live turn is one row with the turn's time; its work is behind the disclosure.
-  const live = page.getByRole("button", { name: /^Working for 1[2-4]s$/ });
+  // The live turn is one row naming the last action that started, with the whole turn's time.
+  // A running row adds its state to the accessible name, so the header is matched by its time.
+  const live = page.getByRole("button", { name: /^Reading src\/b\.ts · (1[2-9]|[2-9]\d)s$/ });
   await expect.element(live).toBeVisible();
   await expect.element(live).toHaveAttribute("aria-expanded", "false");
-  expect(page.getByRole("button", { name: "Read src/a.ts" }).elements()).toHaveLength(0);
+  expect(page.getByRole("button", { name: /^Read src\/a\.ts/ }).elements()).toHaveLength(0);
 
   await userEvent.click(live);
   await expect.element(live).toHaveAttribute("aria-expanded", "true");
+  await userEvent.click(page.getByRole("button", { name: "Reading src/b.ts, running" }));
+  await expect.element(page.getByText(/"offset": 123/)).toMatchTextContent(/"limit": 20/);
+  live.element().focus();
+  await expect
+    .element(page.getByRole("button", { name: /^Reading src\/a\.ts, running$/ }))
+    .toBeVisible();
+
+  // B finished first: the same row and clock name A again.
+  chat.script.push({
+    type: "event",
+    sequence: 1,
+    event: { type: "item", item: { ...readB, status: "done" } },
+  });
+  await expect
+    .element(page.getByRole("button", { name: /^Reading src\/a\.ts · (1[2-9]|[2-9]\d)s$/ }))
+    .toBeVisible();
+
+  // Every action finished while the turn continues: the row falls back to Working, still on the
+  // turn's own clock.
+  chat.script.push({
+    type: "event",
+    sequence: 2,
+    event: { type: "item", item: { ...readA, status: "done" } },
+  });
+  await expect
+    .element(page.getByRole("button", { name: /^Working · (1[2-9]|[2-9]\d)s$/ }))
+    .toHaveFocus();
   await expect.element(page.getByRole("button", { name: "Read src/a.ts" })).toBeVisible();
 
   // The same fold settles: the row says Worked for the turn and the work stays open.
   chat.script.push({
     type: "event",
-    sequence: 1,
+    sequence: 3,
     event: {
       type: "state",
       state: {
@@ -1864,6 +1960,106 @@ test("the live turn is one Working row that opens to its work and becomes Worked
   await expect.element(page.getByRole("button", { name: "Read src/a.ts" })).toBeVisible();
 });
 
+test("a fresh history opens a command's output in two clicks", async () => {
+  const items: ChatItem[] = [
+    { kind: "user-message", id: "u1", text: "Check the three files." },
+    READ("r1", "src/a.ts"),
+    READ("r2", "src/b.ts"),
+    READ("r3", "src/c.ts"),
+    {
+      kind: "tool-call",
+      id: "t-run",
+      name: "bash",
+      arguments: '{"command":"pnpm test"}',
+      status: "done",
+      output: "Tests  8 passed (8)",
+      diff: null,
+    },
+  ];
+  const chat = await renderChat(recorded([], { state: { ...IDLE_CHAT, turn: "settled" }, items }));
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+
+  // Closed, the turn is one row; nothing of its work is on screen.
+  await expect.element(page.getByRole("button", { name: "Worked" })).toBeVisible();
+  expect(page.getByText("Tests  8 passed (8)").elements()).toHaveLength(0);
+
+  // First click: the flat chronology — three paths and the command, each its own row.
+  await userEvent.click(page.getByRole("button", { name: "Worked" }));
+  await expect.element(page.getByRole("button", { name: "Read src/a.ts" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Read src/b.ts" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Read src/c.ts" })).toBeVisible();
+  const command = page.getByRole("button", { name: "pnpm test" });
+  await expect.element(command).toBeVisible();
+  expect(page.getByText("Tests  8 passed (8)").elements()).toHaveLength(0);
+
+  // Second click: that call's own result, in place.
+  await userEvent.click(command);
+  await expect.element(page.getByText("Tests  8 passed (8)")).toBeVisible();
+});
+
+test("a running call's output updates under its open row and survives the finish", async () => {
+  const startedAt = Date.now() - 5_000;
+  const running: ChatToolCall = {
+    kind: "tool-call",
+    id: "t-run",
+    name: "bash",
+    arguments: '{"command":"pnpm test"}',
+    status: "running",
+    output: "1 failed",
+    diff: null,
+  };
+  const items: ChatItem[] = [{ kind: "user-message", id: "u1", text: "Run the suite." }, running];
+  const chat = await renderChat(
+    recorded([], { state: workingChat({ turnStartedAt: startedAt }), items }),
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+
+  const heading = page.getByRole("button", { name: /^Running pnpm · \d+s$/ });
+  await expect.element(heading).toBeVisible();
+  await userEvent.hover(heading);
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent("pnpm test");
+  await userEvent.click(heading);
+  const command = page.getByRole("button", { name: "Running pnpm" });
+  await userEvent.click(command);
+  await expect.element(page.getByText("1 failed")).toBeVisible();
+
+  // Each replacement of the call updates the body in place, without closing it.
+  chat.script.push({
+    type: "event",
+    sequence: 1,
+    event: {
+      type: "item",
+      item: { ...running, output: "1 failed | 11 passed (12)" },
+    },
+  });
+  await expect.element(page.getByText("1 failed | 11 passed (12)")).toBeVisible();
+
+  // A finished call keeps the open body; the turn's header moves on to its duration.
+  chat.script.push(
+    {
+      type: "event",
+      sequence: 2,
+      event: { type: "item", item: { ...running, status: "done", output: "Tests  8 passed (8)" } },
+    },
+    {
+      type: "event",
+      sequence: 3,
+      event: {
+        type: "state",
+        state: {
+          ...IDLE_CHAT,
+          turn: "settled",
+          turnStartedAt: startedAt,
+          turnEndedAt: startedAt + 5_000,
+        },
+      },
+    },
+  );
+  await expect.element(page.getByRole("button", { name: "Worked for 5s" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "pnpm test" })).toHaveFocus();
+  await expect.element(page.getByText("Tests  8 passed (8)")).toBeVisible();
+});
+
 test("a live turn with nothing to hide is a plain Working row", async () => {
   const items: ChatItem[] = [
     { kind: "user-message", id: "u1", text: "Say hi." },
@@ -1877,12 +2073,12 @@ test("a live turn with nothing to hide is a plain Working row", async () => {
   // The base layer is the accessible text; the shimmer copy is hidden from assistive technology.
   await expect
     .poll(() => document.querySelector('[data-slot="text-shimmer-base"]')?.textContent)
-    .toMatch(/^Working for \d+s$/);
+    .toMatch(/^Working · \d+s$/);
   expect(page.getByRole("button", { name: /^Working/ }).elements()).toHaveLength(0);
   await expect.element(page.getByText("Hi", { exact: true })).toBeVisible();
 });
 
-test("a message's copy action is mounted, tabbable and revealed by hover or focus", async () => {
+test("a message's actions and time ride together, quiet until hover or keyboard focus", async () => {
   const chat = await renderChat(
     recorded([], { state: { ...IDLE_CHAT, turn: "settled" }, items: userAndAnswer() }),
   );
@@ -1890,26 +2086,364 @@ test("a message's copy action is mounted, tabbable and revealed by hover or focu
 
   const copies = page.getByRole("button", { name: "Copy message" });
   await vi.waitFor(() => expect(copies.elements()).toHaveLength(2));
-  const userRow = copies.first().element().parentElement;
-  if (userRow === null) throw new Error("the copy action has no row");
+  const actionsRow = copies.first().element().parentElement;
+  if (actionsRow === null) throw new Error("the copy action has no row");
   // Mounted but quiet until the message is hovered or the keyboard reaches the action.
-  expect(getComputedStyle(userRow).opacity).toBe("0");
+  expect(getComputedStyle(actionsRow).opacity).toBe("0");
   await expect.element(copies.first()).toHaveAttribute("tabindex", "0");
+  // The clock is part of the same row, before Copy as the user's wireframe places it.
+  const clock = actionsRow.querySelector("time");
+  if (clock === null) throw new Error("the message has no clock");
+  expect(clock.textContent).not.toBe("");
+  expect(clock.getBoundingClientRect().left).toBeLessThan(
+    copies.first().element().getBoundingClientRect().left,
+  );
 
-  await userEvent.hover(page.getByRole("article", { name: "Your message" }));
-  await vi.waitFor(() => expect(getComputedStyle(userRow).opacity).toBe("1"));
+  const bubble = page.getByRole("article", { name: "Your message" }).element();
+  const before = bubble.getBoundingClientRect();
+  await userEvent.hover(bubble);
+  await vi.waitFor(() => expect(getComputedStyle(actionsRow).opacity).toBe("1"));
 
-  // Keyboard focus reveals the same row, so a hover-only action is never the only way in. The log
-  // is the transcript's own tab stop; Tab reaches each message's action in DOM order.
+  // Revealing the row moves nothing: the text keeps its place and height, and the row sits beside
+  // the bubble rather than over it or under it.
+  const after = bubble.getBoundingClientRect();
+  expect(after.x).toBeCloseTo(before.x, 1);
+  expect(after.y).toBeCloseTo(before.y, 1);
+  expect(after.width).toBeCloseTo(before.width, 1);
+  expect(after.height).toBeCloseTo(before.height, 1);
+  const row = actionsRow.getBoundingClientRect();
+  expect(row.right).toBeLessThanOrEqual(before.left + 1);
+  expect(row.top).toBeCloseTo(before.top, 0);
+
+  // Keyboard focus reveals the same row with the pointer elsewhere, so a hover-only action is
+  // never the only way in. The log is the transcript's own tab stop; Tab reaches each message's
+  // action in DOM order.
+  await userEvent.hover(page.getByRole("textbox", { name: "Message" }));
+  await vi.waitFor(() => expect(getComputedStyle(actionsRow).opacity).toBe("0"));
   const log = page.getByRole("log", { name: "Chat transcript" });
   log.element().focus();
   await userEvent.keyboard("{Tab}");
+  await expect.element(page.elementLocator(clock)).toHaveFocus();
+  await expect
+    .element(page.getByRole("tooltip"))
+    .toMatchTextContent(new RegExp(String(new Date().getFullYear())));
+  await userEvent.keyboard("{Tab}");
   await expect.element(copies.first()).toHaveFocus();
+  await vi.waitFor(() => expect(getComputedStyle(actionsRow).opacity).toBe("1"));
+  // The icon explains itself on keyboard focus, not only on hover.
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent("Copy message");
   await userEvent.keyboard("{Tab}");
   const answerRow = copies.last().element().parentElement;
   if (answerRow === null) throw new Error("the answer's copy action has no row");
   await expect.element(copies.last()).toHaveFocus();
   await vi.waitFor(() => expect(getComputedStyle(answerRow).opacity).toBe("1"));
+});
+
+test("message controls fit alongside long text and remain reachable in a split pane", async () => {
+  const acceptedAt = Date.now() - 86_400_000;
+  const prompt = (text: string) => (
+    <UserMessageItem
+      item={{ kind: "user-message", id: text, text, acceptedAt }}
+      onFork={() => {}}
+      onRewind={() => {}}
+    />
+  );
+  const long = "abcdefgh".repeat(90);
+  await render(
+    <div className="overflow-auto" data-testid="pane">
+      {prompt("hello world")}
+      {prompt(long)}
+      <AssistantMessageItem
+        answer
+        item={{ kind: "assistant-message", id: "short", streaming: false, text: "Done." }}
+      />
+      <AssistantMessageItem
+        answer
+        item={{
+          kind: "assistant-message",
+          id: "a",
+          streaming: false,
+          text: long,
+          model: { provider: "alpha", id: "a-1" },
+        }}
+      />
+    </div>,
+  );
+  const pane = page.getByTestId("pane").element();
+  pane.style.width = "736px";
+  const articles = page.getByRole("article").elements();
+  const range = document.createRange();
+  range.selectNodeContents(page.getByText("hello world").element());
+  expect(range.getClientRects()).toHaveLength(1);
+  const copies = page.getByRole("button", { name: "Copy message" }).elements();
+  const measure = (width: number) => {
+    pane.style.width = `${width}px`;
+    expect(pane.scrollWidth).toBe(pane.clientWidth);
+    return articles.map((article, index) => {
+      const rect = article.getBoundingClientRect();
+      const actions = copies[index]!.parentElement!;
+      const box = actions.getBoundingClientRect();
+      expect(box.left).toBeGreaterThanOrEqual(pane.getBoundingClientRect().left);
+      expect(box.right).toBeLessThanOrEqual(pane.getBoundingClientRect().right + 1);
+      return { box, rect, actions };
+    });
+  };
+  for (const { box, rect } of measure(736).slice(0, 3)) {
+    expect(box.right <= rect.left || box.left >= rect.right).toBe(true);
+  }
+  const split = measure(320);
+  for (const { box, rect } of split) expect(box.top).toBeGreaterThanOrEqual(rect.bottom);
+  await vi.waitFor(() =>
+    expect(split.every(({ actions }) => getComputedStyle(actions).opacity === "1")).toBe(true),
+  );
+  copies.at(-1)!.focus();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent("alpha/a-1");
+  expect(copies.at(-1)!.parentElement!.querySelector("time")).toBeNull();
+});
+
+test("answer Markdown keeps the lane through completion, hover and focus", async () => {
+  const text = `${"A long paragraph. ".repeat(18)}\n\n\`\`\`ts\nconst value = "${"x".repeat(150)}";\n\`\`\``;
+  const tree = (streaming: boolean) => (
+    <div data-testid="lane" className="overflow-auto">
+      <AssistantMessageItem
+        answer
+        item={{ kind: "assistant-message", id: "a", streaming, text, receivedAt: Date.now() }}
+      />
+    </div>
+  );
+  const screen = await render(tree(true));
+  const lane = page.getByTestId("lane").element();
+  const answer = page.getByRole("article", { name: "Agent message" });
+  const measure = () => {
+    const article = answer.element();
+    expect(lane.scrollWidth).toBe(lane.clientWidth);
+    expect(article.querySelector("pre")).not.toBeNull();
+    return [
+      article,
+      article.querySelector("p")!,
+      article.querySelector('[data-streamdown="code-block"]')!,
+    ].map((node) => {
+      const rect = node.getBoundingClientRect();
+      expect(rect.width).toBeGreaterThanOrEqual(lane.clientWidth - 4);
+      return [rect.left, rect.width];
+    });
+  };
+  for (const width of [736, 580, 576, 320]) {
+    lane.style.width = `${width}px`;
+    await screen.rerender(tree(true));
+    const before = measure();
+    await screen.rerender(tree(false));
+    expect(measure()).toEqual(before);
+    await userEvent.hover(answer);
+    expect(measure()).toEqual(before);
+    await userEvent.unhover(answer);
+    const copy = page.getByRole("button", { name: "Copy message" }).element();
+    copy.focus();
+    expect(measure()).toEqual(before);
+    const controls = copy.parentElement!.getBoundingClientRect();
+    expect(controls.top).toBeGreaterThanOrEqual(answer.element().getBoundingClientRect().bottom);
+    expect(controls.bottom).toBeLessThanOrEqual(lane.getBoundingClientRect().bottom);
+  }
+});
+
+test("a long prompt folds its text behind one control and copies all of it", async () => {
+  const clipboard = stubClipboard(async () => undefined);
+  const prompt = Array.from({ length: 40 }, (_, index) => `Line ${index + 1} of the prompt.`).join(
+    "\n",
+  );
+  const chat = await renderChat(
+    recorded([], {
+      state: { ...IDLE_CHAT, turn: "settled" },
+      items: [{ kind: "user-message", id: "u1", text: prompt, acceptedAt: Date.now() }],
+    }),
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+
+  const bubble = page.getByRole("article", { name: "Your message" });
+  await expect.element(bubble).toBeVisible();
+  const lane = bubble.element().parentElement?.parentElement;
+  if (lane === null || lane === undefined) throw new Error("the message has no lane");
+  // The bubble takes at most four fifths of the column, so a long prompt does not become the lane.
+  expect(bubble.element().getBoundingClientRect().width).toBeLessThanOrEqual(
+    lane.getBoundingClientRect().width * 0.8 + 1,
+  );
+
+  const show = page.getByRole("button", { name: "Show full message" });
+  await expect.element(show).toBeVisible();
+  const body = bubble.element().querySelector("[data-user-message-body]");
+  if (!(body instanceof HTMLElement)) throw new Error("the prompt has no body");
+  await vi.waitFor(() => expect(body.clientHeight).toBeLessThan(body.scrollHeight));
+  const folded = body.clientHeight;
+  await expect.element(show).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(show);
+  await expect
+    .element(page.getByRole("button", { name: "Show less" }))
+    .toHaveAttribute("aria-expanded", "true");
+  await vi.waitFor(() => expect(body.clientHeight).toBeGreaterThan(folded * 2));
+
+  // Copy takes the whole prompt, never the visible part or a transfer wrapper.
+  await userEvent.hover(bubble);
+  await userEvent.click(page.getByRole("button", { name: "Copy message" }));
+  await vi.waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith(prompt));
+  clipboard.restore();
+});
+
+test("a long active path leaves the timer visible and is readable by keyboard", async () => {
+  const path = "src/".repeat(60) + "index.ts";
+  const items: ChatItem[] = [
+    { kind: "user-message", id: "u", text: "Read" },
+    {
+      kind: "tool-call",
+      id: "r",
+      name: "read",
+      arguments: JSON.stringify({ path }),
+      status: "running",
+      diff: null,
+      output: null,
+    },
+  ];
+  await renderChat(
+    recorded([], { state: workingChat({ turnStartedAt: Date.now() - 12000 }), items }),
+  );
+  const heading = page.getByRole("button", { name: /^Reading src/ });
+  await expect.element(heading).toBeVisible();
+  const timer = page
+    .getByText(/· \d+s$/)
+    .element()
+    .getBoundingClientRect();
+  const bounds = heading.element().getBoundingClientRect();
+  expect(timer.right).toBeLessThanOrEqual(bounds.right);
+  expect(timer.left).toBeGreaterThan(bounds.left);
+  page.getByRole("log").element().focus();
+  await userEvent.keyboard("{Tab}{Tab}");
+  await expect.element(heading).toHaveFocus();
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent(`Reading ${path}`);
+});
+
+test("keyboard hints keep both search terms and scope in a narrow turn", async () => {
+  const pattern = "very-long-query-".repeat(8);
+  const glob = "**/*.ts";
+  const path = `src/${"nested/".repeat(15)}tests`;
+  const items: ChatItem[] = [
+    { kind: "user-message", id: "u", text: "Find it" },
+    {
+      kind: "tool-call",
+      id: "search",
+      name: "grep",
+      arguments: JSON.stringify({ pattern, glob, path }),
+      status: "running",
+      output: null,
+      diff: null,
+    },
+  ];
+  await renderChat(recorded([], { state: workingChat({ turnStartedAt: Date.now() }), items }));
+  const log = page.getByRole("log").element();
+  log.style.width = "320px";
+  const header = page.getByRole("button", { name: /^Searching .* · / });
+  await expect.element(header).toBeVisible();
+  header.element().focus();
+  const tooltip = page.getByRole("tooltip");
+  await expect.element(tooltip).toMatchTextContent(pattern);
+  await expect.element(tooltip).toMatchTextContent(glob);
+  await expect.element(tooltip).toMatchTextContent(path);
+  await userEvent.keyboard("{Enter}");
+  const call = page.getByRole("button", { name: /^Searching .*, running$/ });
+  await expect.element(call).toBeVisible();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(call).toHaveFocus();
+  await expect.element(tooltip).toMatchTextContent(pattern);
+  await expect.element(tooltip).toMatchTextContent(glob);
+  await expect.element(tooltip).toMatchTextContent(path);
+});
+
+test("a truncated or live row's tooltip carries the whole target on keyboard focus", async () => {
+  const command = "pnpm test --filter @corral/web --reporter=verbose ./src/modules/chat";
+  const longPath =
+    "src/modules/chat/chat-view.browser.test.tsx.and-a-name-that-does-not-fit-in-any-lane-at-all";
+  const running: ChatToolCall = {
+    kind: "tool-call",
+    id: "t-run",
+    name: "bash",
+    arguments: JSON.stringify({ command }),
+    status: "running",
+    output: null,
+    diff: null,
+  };
+  const read: ChatToolCall = {
+    kind: "tool-call",
+    id: "t-read",
+    name: "read",
+    arguments: JSON.stringify({ path: longPath }),
+    status: "done",
+    output: "contents",
+    diff: null,
+  };
+  await render(
+    <div className="w-80">
+      <Button type="button">Start</Button>
+      <TranscriptRow
+        row={{ kind: "tool", key: "t-run", call: running, label: "Running pnpm", action: "run" }}
+        expanded={new Set()}
+        onToggleFold={() => {}}
+        onRespond={async () => {}}
+        onAnswered={() => {}}
+        waiting={false}
+      />
+      <TranscriptRow
+        row={{ kind: "item", key: "t-read", item: read }}
+        expanded={new Set()}
+        onToggleFold={() => {}}
+        onRespond={async () => {}}
+        onAnswered={() => {}}
+        waiting={false}
+      />
+    </div>,
+  );
+
+  // A running command's row names only its program; the tooltip holds what to run. Keyboard focus
+  // opens it, as it does on hover, so the full target does not need the mouse.
+  const runRow = page.getByRole("button", { name: "Running pnpm" });
+  await expect.element(runRow).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Start" }));
+  await userEvent.keyboard("{Tab}");
+  await expect.element(runRow).toHaveFocus();
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent(command);
+
+  // A path the row had to cut is complete in the tooltip, reached by focus alone.
+  const readRow = page.getByRole("button", { name: `Read ${longPath}` });
+  await expect.element(readRow).toBeVisible();
+  const readLabel = [...readRow.element().querySelectorAll("span")][1];
+  if (readLabel === undefined) throw new Error("the read row has no label");
+  expect(readLabel.scrollWidth).toBeGreaterThan(readLabel.clientWidth);
+  await userEvent.keyboard("{Tab}");
+  await expect.element(readRow).toHaveFocus();
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent(`Read ${longPath}`);
+});
+
+test("an answer shows no actions row while its text is still arriving", async () => {
+  const items: ChatItem[] = [
+    { kind: "user-message", id: "u1", text: "Say hi.", acceptedAt: Date.now() },
+    {
+      kind: "assistant-message",
+      id: "a1",
+      text: "Hi",
+      streaming: true,
+      receivedAt: Date.now(),
+      model: { provider: "alpha", id: "a-1" },
+    },
+  ];
+  const chat = await renderChat(
+    recorded([], { state: workingChat({ turnStartedAt: Date.now() - 3_000 }), items }),
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+
+  // Only the user's message carries actions; the streaming answer has no received time to claim.
+  await vi.waitFor(() =>
+    expect(page.getByRole("button", { name: "Copy message" }).elements()).toHaveLength(1),
+  );
+  const answer = page.getByRole("article", { name: "Agent message" }).element();
+  expect(answer.parentElement?.querySelector("time") ?? null).toBeNull();
 });
 
 test("only a turn's answer carries the actions row, so commentary leaves no gap", async () => {
@@ -1977,6 +2511,7 @@ test("copy writes the message's own text and answers with a check", async () => 
   const copies = page.getByRole("button", { name: "Copy message" });
   await vi.waitFor(() => expect(copies.elements()).toHaveLength(2));
   const answerCopy = copies.last();
+  await userEvent.hover(page.getByRole("article", { name: "Agent message" }));
   const glyph = () => answerCopy.element().querySelector("svg")?.innerHTML ?? "";
   const copyGlyph = glyph();
   expect(copyGlyph).not.toBe("");
@@ -1988,26 +2523,43 @@ test("copy writes the message's own text and answers with a check", async () => 
   clipboard.restore();
 });
 
-test("a refused copy says why above the composer", async () => {
-  const clipboard = stubClipboard(() =>
-    Promise.reject(new Error("The system denied clipboard access.")),
-  );
-  const chat = await renderChat(
-    recorded([], { state: { ...IDLE_CHAT, turn: "settled" }, items: userAndAnswer() }),
-  );
-  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+test.each(["missing", "denied"])(
+  "a %s clipboard raises one toast and leaves the composer's line alone",
+  async (failure) => {
+    const clipboard =
+      failure === "missing"
+        ? removeClipboard()
+        : stubClipboard(() => Promise.reject(new Error("The system denied clipboard access.")));
+    const chat = await renderChat(
+      recorded([], { state: { ...IDLE_CHAT, turn: "settled" }, items: userAndAnswer() }),
+    );
+    await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
 
-  await userEvent.click(page.getByRole("button", { name: "Copy message" }).last());
-  await expect
-    .element(page.getByRole("alert"))
-    .toHaveTextContent("The system denied clipboard access.");
-  clipboard.restore();
-});
+    await userEvent.hover(page.getByRole("article", { name: "Agent message" }));
+    await userEvent.click(page.getByRole("button", { name: "Copy message" }).last());
+    // A one-off failure belongs to the window's toast stack, naming the operation and the cause.
+    await expect
+      .element(
+        page.getByText(
+          failure === "missing"
+            ? /^Copy failed\./
+            : "Copy failed. The system denied clipboard access.",
+        ),
+      )
+      .toBeVisible();
+    expect(document.querySelectorAll('[data-slot="toast"]')).toHaveLength(1);
+    // Nothing is reported over the composer and no error enters the transcript.
+    expect(page.getByRole("alert").elements()).toHaveLength(0);
+    clipboard.restore();
+  },
+);
 
 test("quoting a selection puts a blockquote at the composer's caret", async () => {
   const chat = await renderChat();
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().sequence).toBe(RECORDED_SEQUENCE));
 
+  // This stream's text is the live turn's commentary, so the fold opens it first.
+  await userEvent.click(page.getByRole("button", { name: /^Working/ }));
   const article = page.getByRole("article", { name: "Agent message" }).element();
   const paragraph = article.querySelector("p");
   if (paragraph === null) throw new Error("the answer has no paragraph");
@@ -2055,20 +2607,21 @@ test("a session's own memory opens its folds", async () => {
   // The workspace keeps one memory per session; a tab switch mounts the pane again with it.
   const memory = chatTranscriptStore();
   memory.toggle("turn:u1");
-  memory.toggle("group:t1");
+  memory.toggle("t1");
   const chat = await renderChat(RECORDED_CHAT, {}, { memory });
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
 
-  await expect.element(page.getByRole("button", { name: "Changed 1 file" })).toBeVisible();
+  // Both the turn and the read's own body were left open, so its output is already visible.
+  await expect.element(page.getByText(/import \{ expect, it \}/)).toBeVisible();
 });
 
 test("another session's memory leaves the same transcript closed", async () => {
   const chat = await renderChat(RECORDED_CHAT, {}, { memory: chatTranscriptStore() });
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
 
-  // No memory means the live turn is one closed row: its group is not rendered at all.
+  // No memory means the live turn is one closed row: its calls are not rendered at all.
   await expect.element(page.getByRole("button", { name: /^Working/ })).toBeVisible();
-  expect(page.getByRole("button", { name: /^Ran 1 command/ }).elements()).toHaveLength(0);
+  expect(page.getByRole("button", { name: "Read src/auth.test.ts" }).elements()).toHaveLength(0);
 });
 
 test("a session's memory reopens the transcript on the row it was reading", async () => {
@@ -2191,7 +2744,6 @@ test("the live rows shimmer only when motion is allowed", async () => {
         onToggleFold={() => {}}
         onRespond={async () => {}}
         onAnswered={() => {}}
-        onFailure={() => {}}
         waiting={false}
       />
       <TranscriptRow
@@ -2204,7 +2756,6 @@ test("the live rows shimmer only when motion is allowed", async () => {
         onToggleFold={() => {}}
         onRespond={async () => {}}
         onAnswered={() => {}}
-        onFailure={() => {}}
         waiting={false}
       />
     </div>,
@@ -2240,6 +2791,7 @@ test("a live turn keeps its label and time but stops the shimmer while the agent
           rows: [],
           hidden: new Set<string>(),
           live: true,
+          activeLabel: "Read src/a.ts",
           startedAt: Date.now() - 12_000,
           endedAt: null,
         }}
@@ -2247,7 +2799,6 @@ test("a live turn keeps its label and time but stops the shimmer while the agent
         onToggleFold={() => {}}
         onRespond={async () => {}}
         onAnswered={() => {}}
-        onFailure={() => {}}
         waiting
       />
     </div>,
@@ -2255,8 +2806,8 @@ test("a live turn keeps its label and time but stops the shimmer while the agent
 
   const base = document.querySelector('[data-slot="text-shimmer-base"]');
   if (!(base instanceof HTMLElement)) throw new Error("the live label has no base layer");
-  await expect.element(page.elementLocator(base)).toMatchTextContent(/^Working for \d+s$/);
-  // The request owns the keyboard; the turn is open, but no work is happening.
+  // The request owns the keyboard; no action claims to be running, only the turn's time remains.
+  await expect.element(page.elementLocator(base)).toMatchTextContent(/^Working · \d+s$/);
   expect(
     document.querySelector('[data-component="text-shimmer"]')?.getAttribute("data-active"),
   ).toBe("false");
@@ -2280,7 +2831,6 @@ test("a running call's label shimmers until the call finishes", async () => {
         onToggleFold={() => {}}
         onRespond={async () => {}}
         onAnswered={() => {}}
-        onFailure={() => {}}
         waiting={false}
       />
     </div>,
@@ -2344,7 +2894,6 @@ test("a call's body is what it produced, not the arguments its row already names
           onToggleFold={() => {}}
           onRespond={async () => {}}
           onAnswered={() => {}}
-          onFailure={() => {}}
           waiting={false}
         />
       ))}
@@ -2368,8 +2917,8 @@ test("a call's body is what it produced, not the arguments its row already names
   await expect.element(page.getByText("Changed 2 files")).toBeVisible();
 });
 
-test("an open call pins under its open group while the call's body scrolls past", async () => {
-  const long: ChatItem = {
+test("an open call pins under its open turn while the call's body scrolls past", async () => {
+  const long: ChatToolCall = {
     kind: "tool-call",
     id: "t-long",
     name: "bash",
@@ -2378,7 +2927,7 @@ test("an open call pins under its open group while the call's body scrolls past"
     output: Array.from({ length: 60 }, (_, line) => `line ${line + 1}`).join("\n"),
     diff: null,
   };
-  const short: ChatItem = {
+  const short: ChatToolCall = {
     kind: "tool-call",
     id: "t-short",
     name: "bash",
@@ -2387,24 +2936,34 @@ test("an open call pins under its open group while the call's body scrolls past"
     output: "ok",
     diff: null,
   };
-  const group: ChatRow = {
-    kind: "group",
-    key: "group:t-long",
-    items: [long, short],
-    label: "Ran 2 commands",
-    action: "run",
-    failed: false,
+  const turn: ChatRow = {
+    kind: "turn",
+    key: "turn:u1",
+    rows: [
+      {
+        kind: "tool",
+        key: "t-long",
+        call: long,
+        label: "pnpm test --coverage",
+        action: "run",
+      },
+      { kind: "tool", key: "t-short", call: short, label: "pnpm lint", action: "run" },
+    ],
+    hidden: new Set(["t-long", "t-short"]),
+    live: false,
+    activeLabel: null,
+    startedAt: null,
+    endedAt: null,
   };
   const rendered = await render(
     <div className="h-40">
       <div data-testid="scroller" className="h-full overflow-y-auto">
         <TranscriptRow
-          row={group}
-          expanded={new Set(["group:t-long", "t-long"])}
+          row={turn}
+          expanded={new Set(["turn:u1", "t-long"])}
           onToggleFold={() => {}}
           onRespond={async () => {}}
           onAnswered={() => {}}
-          onFailure={() => {}}
           waiting={false}
         />
       </div>
@@ -2423,10 +2982,10 @@ test("an open call pins under its open group while the call's body scrolls past"
     Math.round(row(name).getBoundingClientRect().top - scroller.getBoundingClientRect().top);
 
   scroller.scrollTop = 100;
-  await vi.waitFor(() => expect(offset("Ran 2 commands")).toBe(0));
-  // The open call stacks under the group's pinned row rather than covering it.
-  const groupHeight = row("Ran 2 commands").getBoundingClientRect().height;
-  expect(Math.abs(offset("pnpm test --coverage") - groupHeight)).toBeLessThanOrEqual(1);
+  await vi.waitFor(() => expect(offset("Worked")).toBe(0));
+  // The open call stacks under the turn's pinned row rather than covering it.
+  const headerHeight = row("Worked").getBoundingClientRect().height;
+  expect(Math.abs(offset("pnpm test --coverage") - headerHeight)).toBeLessThanOrEqual(1);
 });
 
 test("opening a turn fold at the end keeps the row that was clicked where it is", async () => {

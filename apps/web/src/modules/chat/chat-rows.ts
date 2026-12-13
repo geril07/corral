@@ -1,11 +1,11 @@
 import type { ChatItem, ChatToolCall, ChatTurnState } from "@corral/protocol/chat";
 
 /**
- * One timeline row. A finished turn folds into one line (`Worked`), a run of finished tool calls
- * folds into one verb summary (`Read 4 files and ran 2 commands`), and a running call keeps its
- * own row because its output is still arriving. Both folds are projection work, as in T3
- * (`MessagesTimeline.logic.ts`, `turn-fold`/`work-toggle`) and OpenCode
- * (`session-ui/src/timeline/projection.ts`).
+ * One timeline row. A turn folds into one line: the action it is running while live, `Worked`
+ * once it settles. Inside the fold the work is a flat chronology — every call and every reasoning
+ * block keeps its own row, even identical calls in a row — so the first disclosure shows what
+ * happened and the second a chosen call's result. The projection is T3's
+ * (`MessagesTimeline.logic.ts`) without its verb groups.
  */
 export type ChatRow =
   | { kind: "item"; key: string; item: ChatItem }
@@ -20,28 +20,25 @@ export type ChatRow =
       label: string;
       action: ChatToolAction;
     }
-  /** A run of finished calls, summarised once, for the same reason. */
-  | {
-      kind: "group";
-      key: string;
-      items: readonly ChatToolCall[];
-      label: string;
-      action: ChatToolAction | "mixed";
-      failed: boolean;
-    }
   /**
-   * A finished turn: `rows` are all of its rows, and `hidden` names the ones its fold hides until
-   * it is expanded. The set is the projection's, not the renderer's: what a fold covers is a
-   * question about the turn, not about an item's kind.
+   * A turn: `rows` are all of its rows, and `hidden` names the ones its fold hides until it is
+   * expanded. The set is the projection's, not the renderer's: what a fold covers is a question
+   * about the turn, not about an item's kind.
    */
   | {
       kind: "turn";
       key: string;
       rows: readonly ChatRow[];
       hidden: ReadonlySet<string>;
-      /** The turn is still running: its header reads `Working` and its time ticks. */
+      /** The turn is still running: its header names its action and its time ticks. */
       live: boolean;
-      /** Epoch ms the turn entered `working`; only the last turn carries it. */
+      /**
+       * The last action that started and has not finished, as its row words it. The live header
+       * shows it; `null` between actions, where the header falls back to `Working`.
+       */
+      activeLabel: string | null;
+      activeTarget?: string;
+      /** Epoch ms the turn entered `working`, if recorded. */
       startedAt: number | null;
       /** Epoch ms it left `working`; `null` while it runs and before the first turn. */
       endedAt: number | null;
@@ -67,13 +64,8 @@ export function chatRows({
   turnEndedAt = null,
 }: ChatRowInput): ChatRow[] {
   const rows: ChatRow[] = [];
-  const firstTurn = items.findIndex(
-    (item) => item.kind === "user-message" || item.kind === "provider-switch",
-  );
-  const start = firstTurn === -1 ? items.length : firstTurn;
-  // A notice or an error before the first prompt belongs to no turn, but a run of calls still groups.
-  rows.push(...projectRows(items.slice(0, start)));
-  let index = start;
+  const terminals = terminalAssistantIds(items);
+  let index = 0;
   let liveTurn = false;
   while (index < items.length) {
     const item = items[index];
@@ -81,40 +73,45 @@ export function chatRows({
       index += 1;
       continue;
     }
-    if (item.kind === "provider-switch") {
-      rows.push({ kind: "item", key: item.id, item });
-      index += 1;
+    const end = nextTurnStart(items, index + 1);
+    // A page can begin mid-turn, and a switch can be followed by handoff notices, not a prompt.
+    if (item.kind !== "user-message" || item.steer) {
+      rows.push(...projectRows(items.slice(index, end)));
+      index = end;
       continue;
     }
-    const end = nextTurnStart(items, index + 1);
-    const segment = items.slice(index, end);
-    const [prompt, ...work] = segment;
-    // The prompt is never hidden: the fold covers the turn's work, not what asked for it.
-    if (prompt !== undefined) rows.push({ kind: "item", key: prompt.id, item: prompt });
-    // A steer is another user message, indistinguishable from a turn boundary in the contract.
+    rows.push({ kind: "item", key: item.id, item });
+    const work = items.slice(index + 1, end);
     const lastSegment = end === items.length;
-    // The last turn folds while it runs too: one `Working` row over its work, the same shape as
-    // `Worked`. Earlier turns in a working session have settled, so they fold as they will.
-    const live = lastSegment && turn === "working";
-    if (live || folds(work, lastSegment ? turn : "settled")) {
+    const timing = item.turn;
+    // State can advance before the next prompt arrives. Never restart a completed turn
+    // or combine timestamps from different working intervals.
+    const finished = timing?.endedAt !== undefined || timing?.outcome !== undefined;
+    const sameStart =
+      timing === undefined || turnStartedAt === null || timing.startedAt === turnStartedAt;
+    const current =
+      lastSegment && turn !== "idle" && sameStart && !(turn === "working" && finished);
+    const state = timing?.outcome ?? (current ? turn : "settled");
+    const live = state === "working";
+    if (live || folds(work, state)) {
       const turnRows = projectRows(work);
       // The turn's answer is not part of its work: it stays a row of its own after the fold, so
       // the fold's header does not pin over it and closing the fold does not take it away. Only a
       // lasting last row can move out without reordering what stays inside.
       const last = turnRows.at(-1);
-      const answer =
-        last?.kind === "item" && last.item.kind === "assistant-message" ? last : undefined;
+      const answer = last !== undefined && terminals.has(last.key) ? last : undefined;
       const foldedRows = answer === undefined ? turnRows : turnRows.slice(0, -1);
       rows.push({
         kind: "turn",
         key: `turn:${item.id}`,
         rows: foldedRows,
-        // Read from the whole turn: a commentary block must not become the kept message just
-        // because the answer moved out of the fold.
-        hidden: hiddenKeys(turnRows),
+        hidden: hiddenKeys(foldedRows, terminals),
         live,
-        startedAt: lastSegment ? turnStartedAt : null,
-        endedAt: lastSegment ? turnEndedAt : null,
+        // A settled turn's header is its duration, so only the live one names an action.
+        ...(live ? activeAction(work) : { activeLabel: null }),
+        startedAt: timing?.startedAt ?? (current ? turnStartedAt : null),
+        endedAt:
+          timing?.endedAt ?? (current && !live && turnStartedAt !== null ? turnEndedAt : null),
       });
       if (answer !== undefined) rows.push(answer);
       liveTurn ||= live;
@@ -133,16 +130,15 @@ export function chatRows({
 function nextTurnStart(items: readonly ChatItem[], from: number): number {
   for (let index = from; index < items.length; index += 1) {
     const item = items[index];
-    if (item?.kind === "user-message" || item?.kind === "provider-switch") return index;
+    if (item && isBoundary(item)) return index;
   }
   return items.length;
 }
 
-/**
- * A turn folds once it has ended: T3 folds a finished run and leaves the live one, an interrupted
- * one and a failed one open (`MessagesTimeline.logic.ts`). A turn with nothing to hide
- * (no finished call, no reasoning) is not folded at all.
- */
+function isBoundary(item: ChatItem): boolean {
+  return item.kind === "provider-switch" || (item.kind === "user-message" && !item.steer);
+}
+
 function folds(segment: readonly ChatItem[], turn: ChatTurnState): boolean {
   if (turn === "working" || turn === "aborted" || turn === "error") return false;
   return segment.some(
@@ -152,34 +148,11 @@ function folds(segment: readonly ChatItem[], turn: ChatTurnState): boolean {
   );
 }
 
-/** One turn's rows: runs of two or more finished calls become one summary; anything else is a row. */
+/** One turn's rows: a flat chronology, where every call keeps its own row. */
 function projectRows(items: readonly ChatItem[]): ChatRow[] {
   const rows: ChatRow[] = [];
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index];
-    if (item === undefined) continue;
+  for (const item of items) {
     if (item.kind === "tool-call") {
-      if (item.status !== "running") {
-        const run: ChatToolCall[] = [item];
-        while (true) {
-          const next = items[index + run.length];
-          if (next?.kind !== "tool-call" || next.status === "running") break;
-          run.push(next);
-        }
-        if (run.length > 1) {
-          const summary = toolGroupSummary(run);
-          rows.push({
-            kind: "group",
-            key: `group:${item.id}`,
-            items: run,
-            label: summary.label,
-            action: summary.action,
-            failed: run.some((call) => call.status === "error"),
-          });
-          index += run.length - 1;
-          continue;
-        }
-      }
       rows.push({
         kind: "tool",
         key: item.id,
@@ -195,6 +168,25 @@ function projectRows(items: readonly ChatItem[]): ChatRow[] {
 }
 
 /**
+ * T3 shows one live work row and names the entry that started last among those still active
+ * (`latestVisibleToolEntry`, `MessagesTimeline.logic.ts`). Item order is start order here: a
+ * later item replaced its entry in place, so the last running call or open reasoning stream is
+ * the most recently started one. When it finishes, the next one down the list is named again.
+ */
+function activeAction(items: readonly ChatItem[]): {
+  activeLabel: string | null;
+  activeTarget?: string;
+} {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item?.kind === "tool-call" && item.status === "running")
+      return { activeLabel: toolLabel(item), activeTarget: toolTarget(item) };
+    if (item?.kind === "reasoning" && item.streaming) return { activeLabel: "Thinking" };
+  }
+  return { activeLabel: null };
+}
+
+/**
  * What a finished turn's fold hides: its work rows and its messages, except the turn's terminal one
  * when that one could not move out of the fold (see `chatRows`) and stays visible in place. T3 hides
  * every entry of the run except `group.terminalEntry` (`MessagesTimeline.logic.ts`), and a Corral
@@ -202,14 +194,11 @@ function projectRows(items: readonly ChatItem[]): ChatRow[] {
  * (`apps/server/src/chat/pi-projection.test.ts`).
  * A notice, an error and a request are never hidden: a request owns the keyboard.
  */
-function hiddenKeys(rows: readonly ChatRow[]): ReadonlySet<string> {
-  const terminal = rows.findLast(
-    (row) => row.kind === "item" && row.item.kind === "assistant-message",
-  );
+function hiddenKeys(rows: readonly ChatRow[], terminals: ReadonlySet<string>): ReadonlySet<string> {
   const hidden = new Set<string>();
   for (const row of rows) {
-    if (row.key === terminal?.key) continue;
-    if (row.kind === "group" || row.kind === "tool") {
+    if (terminals.has(row.key)) continue;
+    if (row.kind === "tool") {
       hidden.add(row.key);
       continue;
     }
@@ -239,13 +228,27 @@ export function pendingRequest(items: readonly ChatItem[]) {
 export function terminalAssistantIds(items: readonly ChatItem[]): ReadonlySet<string> {
   const ids = new Set<string>();
   let terminal: string | undefined;
+  let text: string | undefined;
   for (const item of items) {
-    if (item.kind === "user-message") {
+    if (isBoundary(item)) {
       if (terminal !== undefined) ids.add(terminal);
       terminal = undefined;
+      text = undefined;
       continue;
     }
-    if (item.kind === "assistant-message") terminal = item.id;
+    if (item.kind === "assistant-message") {
+      terminal = item.id;
+      text = item.id;
+      continue;
+    }
+    // A request is not work: the agent stops and waits, so the last text it wrote is the turn's
+    // answer even when calls came between. Work after the request replaces it as usual.
+    if (item.kind === "user-request") {
+      terminal ??= text;
+      continue;
+    }
+    // Later work or a steer makes the preceding text commentary, even before an answer arrives.
+    if (item.kind !== "notice" && item.kind !== "error") terminal = undefined;
   }
   if (terminal !== undefined) ids.add(terminal);
   return ids;
@@ -254,7 +257,9 @@ export function terminalAssistantIds(items: readonly ChatItem[]): ReadonlySet<st
 /** What a call did, read from its shape: the protocol's names change with the agent. */
 export type ChatToolAction = "read" | "search" | "edit" | "run" | "other";
 
-const SEARCH_KEYS = ["pattern", "query", "regex", "grep", "glob", "include", "filePattern"];
+const QUERY_KEYS = ["pattern", "query", "regex", "grep"];
+const GLOB_KEYS = ["glob", "include", "filePattern"];
+const SEARCH_KEYS = [...QUERY_KEYS, ...GLOB_KEYS];
 const READ_KEYS = ["path", "file_path", "filePath", "file", "filename"];
 const EDIT_KEYS = ["edits", "oldText", "newText", "old_string", "new_string", "patch"];
 /**
@@ -315,22 +320,63 @@ function hasKey(record: Record<string, unknown> | undefined, keys: readonly stri
  * One call's action and label, remembered per call object: the timeline re-projects on every
  * streamed delta, and a call's arguments are the same string until the call itself changes.
  */
-const READ_CALLS = new WeakMap<ChatToolCall, { action: ChatToolAction; label: string }>();
+const READ_CALLS = new WeakMap<
+  ChatToolCall,
+  { action: ChatToolAction; label: string; target: string }
+>();
 
 /** What a call did, read from its shape: the protocol's names change with the agent. */
 export function toolAction(call: ChatToolCall): ChatToolAction {
   return readCall(call).action;
 }
 
-function readCall(call: ChatToolCall): { action: ChatToolAction; label: string } {
+function readCall(call: ChatToolCall): { action: ChatToolAction; label: string; target: string } {
   const known = READ_CALLS.get(call);
   if (known !== undefined) return known;
   const record = argumentRecord(call.arguments);
   const action = classify(call, record);
   const label = labelFor(call, action, record);
-  const read = { action, label };
+  const target =
+    action === "run"
+      ? firstText(record, RUN_KEYS)
+      : action === "edit"
+        ? (firstText(record, READ_KEYS) ?? call.diff?.text.match(/^\+\+\+ (.+)$/mu)?.[1])
+        : action === "search"
+          ? [
+              [firstText(record, QUERY_KEYS), firstText(record, GLOB_KEYS)]
+                .filter(Boolean)
+                .join(" · "),
+              firstText(record, SEARCH_TARGET_KEYS),
+            ]
+              .filter(Boolean)
+              .join(" in ") || label
+          : undefined;
+  const read = { action, label, target: target ?? label };
   READ_CALLS.set(call, read);
   return read;
+}
+
+export function toolTarget(call: ChatToolCall): string {
+  return readCall(call).target;
+}
+
+/** Leave out fields already shown verbatim by the command, file or patch view. */
+export function toolArguments(call: ChatToolCall, clipped: boolean, write: boolean): string {
+  const record = argumentRecord(call.arguments);
+  if (!record) return call.arguments.trim() === call.diff?.text.trim() ? "" : call.arguments.trim();
+  const action = toolAction(call);
+  const omitted =
+    action === "run"
+      ? RUN_KEYS
+      : write
+        ? [...READ_KEYS, ...WRITE_KEYS]
+        : call.diff !== null
+          ? [...EDIT_KEYS, ...WRITE_KEYS]
+          : action === "read" && !clipped
+            ? READ_KEYS
+            : [];
+  const rest = Object.entries(record).filter(([key]) => !omitted.includes(key));
+  return rest.length === 0 ? "" : JSON.stringify(Object.fromEntries(rest), null, 2);
 }
 
 function classify(call: ChatToolCall, record: Record<string, unknown> | undefined): ChatToolAction {
@@ -363,7 +409,7 @@ function labelFor(
 ): string {
   if (action === "read") {
     const path = firstString(record, READ_KEYS);
-    return path === undefined ? "Read file" : `Read ${path}`;
+    return `${call.status === "running" ? "Reading" : "Read"} ${path ?? "file"}`;
   }
   if (action === "run") {
     const command = firstString(record, RUN_KEYS) ?? oneLine(call.arguments);
@@ -372,16 +418,13 @@ function labelFor(
   }
   if (action === "edit") {
     const count = call.diff === null ? 1 : Math.max(patchFileCount(call.diff.text), 1);
-    return changedFilesLabel(count);
+    return `${call.status === "running" ? "Changing" : "Changed"} ${count} ${count === 1 ? "file" : "files"}`;
   }
   // T3's search sentence answers nothing when the call named neither a query nor a glob
   // (`toolActivity.ts` returns `undefined`), so the argument hint answers instead.
-  if (action === "search") return searchLabel(record) ?? summaryFor(call.arguments, record);
+  if (action === "search")
+    return searchLabel(record, call.status === "running") ?? summaryFor(call.arguments, record);
   return summaryFor(call.arguments, record);
-}
-
-function changedFilesLabel(count: number): string {
-  return `Changed ${count} ${count === 1 ? "file" : "files"}`;
 }
 
 /**
@@ -406,15 +449,19 @@ function patchFileCount(text: string): number {
  * that named none of them has no sentence — T3 answers `undefined` there too — and the caller
  * falls through to the argument hint.
  */
-export function searchLabel(record: Record<string, unknown> | undefined): string | undefined {
-  const query = firstString(record, ["pattern", "query", "regex", "grep"]);
-  const glob = firstString(record, ["glob", "include", "filePattern"]);
+export function searchLabel(
+  record: Record<string, unknown> | undefined,
+  running = false,
+): string | undefined {
+  const verb = running ? "Searching" : "Searched";
+  const query = firstString(record, QUERY_KEYS);
+  const glob = firstString(record, GLOB_KEYS);
   const target = searchTargetName(firstString(record, SEARCH_TARGET_KEYS));
-  if (query !== undefined && target !== undefined) return `Searched ${query} in ${target}`;
-  if (glob !== undefined && target !== undefined) return `Searched files ${glob} in ${target}`;
-  if (glob !== undefined) return `Searched files ${glob}`;
-  if (query !== undefined) return `Searched ${query}`;
-  if (target !== undefined) return `Searched in ${target}`;
+  if (query !== undefined && target !== undefined) return `${verb} ${query} in ${target}`;
+  if (glob !== undefined && target !== undefined) return `${verb} files ${glob} in ${target}`;
+  if (glob !== undefined) return `${verb} files ${glob}`;
+  if (query !== undefined) return `${verb} ${query}`;
+  if (target !== undefined) return `${verb} in ${target}`;
   return undefined;
 }
 
@@ -537,88 +584,4 @@ export function commandProgramName(command: string, depth = 0): string | undefin
     if (script !== undefined) return commandProgramName(script, depth + 1) ?? name;
   }
   return name === "" ? undefined : name;
-}
-
-/** One verb group of a folded run, with the words T3's group summary uses. */
-export interface ToolGroupSummary {
-  /** `Read 2 files and ran 1 command`, or `Performed 1 other action` when only one group fits. */
-  readonly label: string;
-  /** The group's glyph: its single action, or `mixed` for a run that did several things. */
-  readonly action: ChatToolAction | "mixed";
-}
-
-const ACTION_PRIORITY: Readonly<Record<ChatToolAction, number>> = {
-  run: 0,
-  edit: 0,
-  read: 1,
-  search: 1,
-  other: 2,
-};
-
-function actionCount(action: ChatToolAction, calls: readonly ChatToolCall[]): number {
-  if (action !== "edit") return calls.length;
-  const files = new Set<string>();
-  let withoutPath = 0;
-  for (const call of calls) {
-    // One call can carry a patch for several files, so its row's count is the patch's, not 1.
-    const count = call.diff === null ? 1 : Math.max(patchFileCount(call.diff.text), 1);
-    if (call.diff === null || call.diff.path === null) withoutPath += count;
-    else files.add(call.diff.path);
-  }
-  return files.size + withoutPath;
-}
-
-/** T3's `toolGroupActionLabel` (`presentation.ts`), in the actions this protocol can show. */
-const ACTION_LABELS: Readonly<Record<ChatToolAction, (count: number) => string>> = {
-  read: (count) => `Read ${count} ${count === 1 ? "file" : "files"}`,
-  edit: changedFilesLabel,
-  run: (count) => `Ran ${count} ${count === 1 ? "command" : "commands"}`,
-  // T3 keeps a web search and a code search apart by tool name (`search` vs `code-search` in
-  // `presentation.ts`); the contract's shape says only that a search happened, so the one
-  // noun covers both.
-  search: (count) => `Searched code ${count} ${count === 1 ? "time" : "times"}`,
-  other: (count) => `Used ${count} ${count === 1 ? "tool" : "tools"}`,
-};
-
-function actionLabel(action: ChatToolAction, count: number): string {
-  return ACTION_LABELS[action](count);
-}
-
-/**
- * The summary of a folded run (`summarizeToolGroup` in `presentation.ts`): at most two verb
- * groups, the loudest first, and the rest counted rather than listed.
- */
-export function toolGroupSummary(calls: readonly ChatToolCall[]): ToolGroupSummary {
-  const groups = new Map<ChatToolAction, ChatToolCall[]>();
-  for (const call of calls) {
-    const action = toolAction(call);
-    const group = groups.get(action);
-    if (group === undefined) groups.set(action, [call]);
-    else group.push(call);
-  }
-  const entries = [...groups].map(([action, members], order) => ({
-    action,
-    order,
-    count: members.length,
-    priority: ACTION_PRIORITY[action],
-  }));
-  const selected = entries
-    .toSorted((left, right) => left.priority - right.priority || left.order - right.order)
-    .slice(0, 2)
-    .toSorted((left, right) => left.order - right.order);
-  const labels = selected.map((group) =>
-    actionLabel(group.action, actionCount(group.action, groups.get(group.action) ?? [])),
-  );
-  const remaining = calls.length - selected.reduce((total, group) => total + group.count, 0);
-  if (remaining > 0) {
-    labels.push(`Performed ${remaining} other ${remaining === 1 ? "action" : "actions"}`);
-  }
-  const sentences = labels.map((label, index) =>
-    index === 0 ? label : `${label.charAt(0).toLowerCase()}${label.slice(1)}`,
-  );
-  const label =
-    sentences.length < 3
-      ? sentences.join(" and ")
-      : `${sentences.slice(0, -1).join(", ")}, and ${sentences.at(-1) ?? ""}`;
-  return { label, action: groups.size === 1 ? (entries[0]?.action ?? "other") : "mixed" };
 }

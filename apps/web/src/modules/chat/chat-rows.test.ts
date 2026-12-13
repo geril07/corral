@@ -7,7 +7,6 @@ import {
   searchLabel,
   toolAction,
   toolCommand,
-  toolGroupSummary,
   toolLabel,
   toolSummary,
   toolWrite,
@@ -35,8 +34,6 @@ const readCall = (id: string): ChatToolCall =>
   call(id, "done", { arguments: '{"path":"src/a.ts"}' });
 const runCall = (id: string): ChatToolCall =>
   call(id, "done", { arguments: '{"command":"pnpm test"}' });
-const editCall = (id: string): ChatToolCall =>
-  call(id, "done", { diff: { path: "src/a.ts", text: "--- a\n+++ b\n" } });
 
 const message = (id: string, text: string): ChatItem => ({
   kind: "assistant-message",
@@ -48,16 +45,32 @@ const message = (id: string, text: string): ChatItem => ({
 const settled = { turn: "settled" } as const;
 const working = { turn: "working" } as const;
 
-test("consecutive finished tool calls fold; a running call stays its own row", () => {
+test("every call keeps its own row, finished or still running", () => {
   expect(
     chatRows({
       items: [call("a", "done"), call("b", "error"), call("c", "running")],
       ...settled,
     }),
   ).toEqual([
-    expect.objectContaining({ kind: "group", key: "group:a" }),
+    expect.objectContaining({ kind: "tool", key: "a" }),
+    expect.objectContaining({ kind: "tool", key: "b" }),
     expect.objectContaining({ kind: "tool", key: "c" }),
   ]);
+});
+
+test("identical calls in a row stay separate rows, with no verb summary", () => {
+  const rows = chatRows({
+    items: [user("u1"), readCall("t1"), readCall("t2"), runCall("t3"), user("u2")],
+    ...settled,
+  });
+  const fold = rows[1];
+  if (fold?.kind !== "turn") throw new Error("the turn did not fold");
+  expect(fold.rows.map((row) => [row.kind, row.key])).toEqual([
+    ["tool", "t1"],
+    ["tool", "t2"],
+    ["tool", "t3"],
+  ]);
+  expect([...fold.hidden]).toEqual(["t1", "t2", "t3"]);
 });
 
 test("a single finished call is not a group", () => {
@@ -82,8 +95,8 @@ test("a finished turn folds its work and leaves its answer as the row after it",
   expect(rows.map((row) => row.key)).toEqual(["u1", "turn:u1", "a1", "u2"]);
   const fold = rows[1];
   if (fold?.kind !== "turn") throw new Error("the turn did not fold");
-  expect(fold.rows.map((row) => row.key)).toEqual(["group:t1"]);
-  expect([...fold.hidden]).toEqual(["group:t1"]);
+  expect(fold.rows.map((row) => row.key)).toEqual(["t1", "t2"]);
+  expect([...fold.hidden]).toEqual(["t1", "t2"]);
 });
 
 test("a narrating turn folds its intermediate messages and keeps only the last one", () => {
@@ -133,6 +146,71 @@ test("a notice, an error and a request inside a turn are never hidden", () => {
   expect([...fold.hidden]).toEqual(["t1"]);
 });
 
+test("an answer followed by a pending request stays visible outside the fold's work", () => {
+  const request: ChatItem = {
+    kind: "user-request",
+    id: "q1",
+    request: "confirm",
+    title: "Proceed?",
+    body: null,
+    options: [],
+    placeholder: null,
+    prefill: null,
+    expiresAt: null,
+    status: "pending",
+  };
+  const items = [user("u1"), call("t1", "done"), message("a1", "Ready to continue."), request];
+  expect([...terminalAssistantIds(items)]).toEqual(["a1"]);
+  for (const turn of [working.turn, settled.turn]) {
+    const rows = chatRows({ items, turn });
+    const fold = rows[1];
+    if (fold?.kind !== "turn") throw new Error("the turn did not fold");
+    // The request is not work, so it does not turn the text that introduced it into commentary.
+    expect([...fold.hidden]).toEqual(["t1"]);
+    expect(fold.rows.map((row) => row.key)).toEqual(["t1", "a1", "q1"]);
+  }
+  // A driver can emit its call before the dialog (pi streams the text, calls a tool, then asks),
+  // and that call still belongs to the work the request's answer sits above.
+  const between = [user("u1"), message("a1", "Ready to continue."), call("t1", "done"), request];
+  expect([...terminalAssistantIds(between)]).toEqual(["a1"]);
+  const rows = chatRows({ items: between, ...settled });
+  const fold = rows[1];
+  if (fold?.kind !== "turn") throw new Error("the turn did not fold");
+  expect([...fold.hidden]).toEqual(["t1"]);
+  expect(fold.rows.map((row) => row.key)).toEqual(["a1", "t1", "q1"]);
+});
+
+test("work after a request invalidates the earlier text and makes a later answer terminal", () => {
+  const request: ChatItem = {
+    kind: "user-request",
+    id: "q1",
+    request: "confirm",
+    title: "Proceed?",
+    body: null,
+    options: [],
+    placeholder: null,
+    prefill: null,
+    expiresAt: null,
+    status: "answered",
+    answer: true,
+  };
+  const items: ChatItem[] = [
+    user("u1"),
+    call("t1", "done"),
+    message("a1", "Should I run the tests?"),
+    request,
+    call("t2", "done"),
+    message("a2", "They pass."),
+  ];
+  expect([...terminalAssistantIds(items)]).toEqual(["a2"]);
+  const rows = chatRows({ items, ...settled });
+  expect(rows.map((row) => row.key)).toEqual(["u1", "turn:u1", "a2"]);
+  const fold = rows[1];
+  if (fold?.kind !== "turn") throw new Error("the turn did not fold");
+  expect(fold.rows.map((row) => row.key)).toEqual(["t1", "a1", "q1", "t2"]);
+  expect([...fold.hidden]).toEqual(["t1", "a1", "t2"]);
+});
+
 test("a settled turn with nothing to hide stays unfolded", () => {
   const answer: ChatItem = { kind: "assistant-message", id: "a1", text: "Hi.", streaming: false };
   expect(chatRows({ items: [user("u1"), answer], ...settled })).toEqual([
@@ -141,14 +219,71 @@ test("a settled turn with nothing to hide stays unfolded", () => {
   ]);
 });
 
-test("the live turn folds its work under one Working row", () => {
+test("the live turn folds its work under one row naming its action", () => {
   const rows = chatRows({ items: [user("u1"), call("t1", "done")], ...working });
   expect(rows.map((row) => row.kind)).toEqual(["item", "turn"]);
   const fold = rows[1];
   if (fold?.kind !== "turn") throw new Error("the live turn did not fold");
-  expect(fold).toMatchObject({ key: "turn:u1", live: true, startedAt: null, endedAt: null });
+  expect(fold).toMatchObject({
+    key: "turn:u1",
+    live: true,
+    activeLabel: null,
+    startedAt: null,
+    endedAt: null,
+  });
   expect(fold.rows.map((row) => row.key)).toEqual(["t1"]);
   expect([...fold.hidden]).toEqual(["t1"]);
+});
+
+test("the live row names the action that started last and is still running", () => {
+  const rows = chatRows({
+    items: [
+      user("u1"),
+      call("a", "running", { arguments: '{"path":"src/a.ts"}' }),
+      call("b", "running", { arguments: '{"command":"pnpm test"}' }),
+    ],
+    ...working,
+  });
+  const fold = rows[1];
+  if (fold?.kind !== "turn") throw new Error("the live turn did not fold");
+  // B started after A, so the one line names B.
+  expect(fold.activeLabel).toBe("Running pnpm");
+
+  // B finished first; A is still active, so the same label and clock name A again.
+  const afterB = chatRows({
+    items: [
+      user("u1"),
+      call("a", "running", { arguments: '{"path":"src/a.ts"}' }),
+      call("b", "done", { arguments: '{"command":"pnpm test"}' }),
+    ],
+    ...working,
+  });
+  const live = afterB[1];
+  if (live?.kind !== "turn") throw new Error("the live turn did not fold");
+  expect(live.activeLabel).toBe("Reading src/a.ts");
+
+  // Every action has finished while the turn continues: the row falls back to `Working`.
+  const idle = chatRows({
+    items: [user("u1"), call("a", "done"), call("b", "done")],
+    ...working,
+  });
+  const settledWork = idle[1];
+  if (settledWork?.kind !== "turn") throw new Error("the live turn did not fold");
+  expect(settledWork.activeLabel).toBeNull();
+});
+
+test("an open reasoning stream is the live row's action", () => {
+  const thinking: ChatItem = {
+    kind: "reasoning",
+    id: "r1",
+    text: "Weighing the two fixes.",
+    streaming: true,
+  };
+  const rows = chatRows({ items: [user("u1"), call("a", "running"), thinking], ...working });
+  const fold = rows[1];
+  if (fold?.kind !== "turn") throw new Error("the live turn did not fold");
+  // Reasoning started after the call, so it is the most recent active action.
+  expect(fold.activeLabel).toBe("Thinking");
 });
 
 test("a live turn with nothing to hide is a plain Working row", () => {
@@ -177,8 +312,10 @@ test("a working session with no prompt yet keeps a plain Working row", () => {
 test("an aborted or failed turn does not fold, so the stopped work stays visible", () => {
   for (const turn of ["aborted", "error"] as const) {
     expect(
-      chatRows({ items: [user("u1"), call("t1", "done")], turn }).map((row) => row.kind),
-    ).toEqual(["item", "tool"]);
+      chatRows({ items: [user("u1"), call("a", "done"), call("b", "done")], turn }).map(
+        (row) => row.kind,
+      ),
+    ).toEqual(["item", "tool", "tool"]);
   }
 });
 
@@ -214,6 +351,7 @@ test("a streaming reasoning row is hidden inside the live fold", () => {
   const fold = rows[1];
   if (fold?.kind !== "turn") throw new Error("the live turn did not fold");
   expect([...fold.hidden]).toEqual(["r1"]);
+  expect(fold.activeLabel).toBe("Thinking");
 
   // A running call joins the same fold: the turn is one row whatever it is doing.
   const withCall = chatRows({ items: [user("u1"), thinking, call("t1", "running")], ...working });
@@ -221,9 +359,11 @@ test("a streaming reasoning row is hidden inside the live fold", () => {
   const callFold = withCall[1];
   if (callFold?.kind !== "turn") throw new Error("the live turn did not fold");
   expect([...callFold.hidden]).toEqual(["r1", "t1"]);
+  // The call started after the reasoning, so it is the row's action.
+  expect(callFold.activeLabel).toBe("Reading t1.ts");
 });
 
-test("the last turn carries the server's times; an earlier turn does not", () => {
+test("only the current prompt can borrow session times when prompt timing is absent", () => {
   const rows = chatRows({
     items: [
       user("u1"),
@@ -240,6 +380,101 @@ test("the last turn carries the server's times; an earlier turn does not", () =>
   const folds = rows.filter((row) => row.kind === "turn");
   expect(folds[0]).toMatchObject({ startedAt: null, endedAt: null, live: false });
   expect(folds[1]).toMatchObject({ startedAt: 1_000, endedAt: 5_000, live: false });
+});
+
+test("history uses recorded intervals and keeps interrupted work open after another turn starts", () => {
+  const items: ChatItem[] = [];
+  for (const outcome of ["settled", "aborted", "error"] as const) {
+    items.push(
+      {
+        kind: "user-message",
+        id: outcome,
+        text: outcome,
+        acceptedAt: 10,
+        turn: { startedAt: 100, endedAt: 200, outcome },
+      },
+      readCall(`read-${outcome}`),
+    );
+  }
+  const rows = chatRows({ items, turn: "working", turnStartedAt: 300 });
+  expect(rows.map((row) => row.key)).toEqual([
+    "settled",
+    "turn:settled",
+    "aborted",
+    "read-aborted",
+    "error",
+    "read-error",
+    "working",
+  ]);
+  expect(rows[1]).toMatchObject({ startedAt: 100, endedAt: 200, live: false });
+  expect(rows.at(-1)).toMatchObject({ startedAt: 300 });
+});
+
+test("a steer stays visible inside the same timed turn and later work invalidates commentary", () => {
+  const steer: ChatItem = {
+    kind: "user-message",
+    id: "s",
+    steer: true,
+    acceptedAt: 200,
+    text: "also test",
+  };
+  const items: ChatItem[] = [
+    { kind: "user-message", id: "u", text: "fix", turn: { startedAt: 100 } },
+    readCall("first"),
+    message("note", "Looking."),
+    steer,
+  ];
+  expect([...terminalAssistantIds(items)]).toEqual([]);
+  items.push(message("more", "Testing."), call("test", "running"));
+  expect([...terminalAssistantIds(items)]).toEqual([]);
+  const rows = chatRows({ items, ...working });
+  expect(rows.map((row) => row.key)).toEqual(["u", "turn:u"]);
+  const fold = rows[1];
+  if (fold?.kind !== "turn") throw new Error("missing live fold");
+  expect(fold.startedAt).toBe(100);
+  expect(fold.rows.map((row) => row.key)).toEqual(["first", "note", "s", "more", "test"]);
+  expect(fold.rows.filter((row) => !fold.hidden.has(row.key))).toEqual([
+    { kind: "item", key: "s", item: steer },
+  ]);
+  const done = [...items.slice(0, -1), readCall("test"), message("answer", "Done.")];
+  expect([...terminalAssistantIds(done)]).toEqual(["answer"]);
+  expect(
+    chatRows({ items: done, ...settled, turnStartedAt: 100, turnEndedAt: 400 })[1],
+  ).toMatchObject({
+    key: "turn:u",
+    startedAt: 100,
+    endedAt: 400,
+    live: false,
+  });
+});
+
+test("a partial page and provider handoff never manufacture a prompt or absorb an earlier answer", () => {
+  const items: ChatItem[] = [
+    { kind: "user-message", id: "s", text: "continue", steer: true },
+    readCall("old"),
+    message("answer", "Done."),
+    {
+      kind: "provider-switch",
+      id: "switch",
+      fromKind: "pi",
+      toKind: "claude",
+      fromModel: null,
+      toModel: null,
+      handoff: { includedItems: 3, omittedItems: 0, truncated: false, charCount: 42 },
+    },
+    { kind: "notice", id: "notice", text: "Ready." },
+    readCall("new"),
+  ];
+  expect([...terminalAssistantIds(items)]).toEqual(["answer"]);
+  expect(chatRows({ items, ...working }).map((row) => row.key)).toEqual([
+    "s",
+    "old",
+    "answer",
+    "switch",
+    "notice",
+    "new",
+    "working",
+  ]);
 });
 
 test("an action is read from the call's shape, never its name", () => {
@@ -310,11 +545,6 @@ test("a patch that changed several files counts them in its row", () => {
   ].join("\n");
   const both = call("a", "done", { diff: { path: null, text: twoFiles } });
   expect(toolLabel(both)).toBe("Changed 2 files");
-  // A folded run counts the files its patches touched, not the calls it made.
-  expect(toolGroupSummary([both, editCall("b")])).toEqual({
-    label: "Changed 3 files",
-    action: "edit",
-  });
 });
 
 test("a turn's answer is the message that carries its actions, not its commentary", () => {
@@ -357,29 +587,6 @@ test("a whole-file write is its path and its text, with the file's own line brea
     toolWrite(call("c", "done", { arguments: '{"old_string":"a","new_string":"b"}' })),
   ).toBeUndefined();
   expect(toolWrite(call("d", "done", { arguments: "not json" }))).toBeUndefined();
-});
-
-test("a folded run counts its verbs and names at most two of them", () => {
-  expect(toolGroupSummary([readCall("1"), readCall("2")])).toEqual({
-    label: "Read 2 files",
-    action: "read",
-  });
-  expect(toolGroupSummary([runCall("1"), editCall("2"), readCall("3")])).toEqual({
-    label: "Ran 1 command, changed 1 file, and performed 1 other action",
-    action: "mixed",
-  });
-  expect(toolGroupSummary([runCall("1"), runCall("2"), runCall("3")])).toEqual({
-    label: "Ran 3 commands",
-    action: "run",
-  });
-});
-
-test("two edits to one file count once", () => {
-  const patch = { path: "src/a.ts", text: "--- a\n+++ b\n" };
-  expect(
-    toolGroupSummary([call("1", "done", { diff: patch }), call("2", "done", { diff: patch })])
-      .label,
-  ).toBe("Changed 1 file");
 });
 
 test("a command's program is found past assignments, wrappers and a shell's -c", () => {

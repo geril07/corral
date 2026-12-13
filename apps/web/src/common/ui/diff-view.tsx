@@ -1,5 +1,5 @@
 import { FileDiff } from "@pierre/diffs/react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { Button } from "./button.tsx";
 import { diffFiles } from "./diff-lines.ts";
@@ -7,6 +7,19 @@ import { useDarkTheme } from "./diff-theme.ts";
 
 /** The changed-file preview folds after this many diff line boxes. */
 const FOLD_LINES = 20;
+
+/**
+ * `@pierre/diffs` reads its type through custom properties on an ancestor. 13 px at the base scale
+ * and rem, so the diff follows the interface scale like the prose beside it instead of staying at
+ * the renderer's 13 px default when the text scale changes.
+ */
+const DIFF_METRICS: CSSProperties & {
+  "--diffs-font-size": string;
+  "--diffs-line-height": string;
+} = {
+  "--diffs-font-size": "0.8125rem",
+  "--diffs-line-height": "1.25rem",
+};
 
 /**
  * A tool result's unified diff, rendered by `@pierre/diffs` on the highlighter Streamdown uses.
@@ -22,13 +35,13 @@ export function DiffView({ text }: { text: string }) {
     // Text no diff renderer can read still shows as the text it is: the pane stays, and the
     // change is readable instead of the whole transcript falling to an error boundary.
     return (
-      <pre className="m-0 max-h-64 overflow-auto p-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+      <pre className="m-0 max-h-64 overflow-auto p-2 font-mono text-body whitespace-pre-wrap text-foreground">
         {text}
       </pre>
     );
   }
   return (
-    <div className="flex min-w-0 flex-col">
+    <div className="flex min-w-0 flex-col" style={DIFF_METRICS}>
       {files.map((file, index) => (
         <DiffFile
           key={file.cacheKey ?? `${file.name}:${index}`}
@@ -52,6 +65,9 @@ function diffOptions(dark: boolean) {
     // The chat lane is 46 rem, so a long line wraps instead of scrolling sideways.
     overflow: "wrap" as const,
     hunkSeparators: "line-info" as const,
+    // The renderer paints numbers at the code size; the chat ramp gives secondary figures 12 px.
+    // rem inside the shadow root still resolves against the document's scaled root size.
+    unsafeCSS: "[data-column-number] { font-size: 0.75rem; }",
   };
 }
 
@@ -81,7 +97,7 @@ function DiffFile({
       <div className="flex items-baseline gap-2 border-b border-border/60 px-2 py-1.5">
         <span
           data-testid="diff-file-name"
-          className="min-w-0 truncate font-mono text-xs text-foreground"
+          className="min-w-0 truncate font-mono text-body text-foreground"
         >
           {file.name}
         </span>

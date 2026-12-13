@@ -26,20 +26,25 @@ import {
   Button,
   DiffView,
   DisclosureIcon,
+  Hint,
   Icon,
   IconButton,
   Markdown,
   StatusGlyph,
   TextShimmer,
   buttonVariants,
+  toast,
   useTruncatedText,
   type IconName,
 } from "../../common/ui/index.ts";
 import { formatTurnDuration } from "./chat-duration.ts";
+import { formatMessageTime, formatMessageTimeTooltip } from "./chat-timestamp.ts";
 import { AttachmentFileChip, AttachmentPreview, isImageAttachment } from "./chat-attachments.tsx";
 import { ChatRequestItem } from "./chat-request.tsx";
 import {
   toolAction,
+  toolTarget,
+  toolArguments,
   toolCommand,
   toolLabel,
   toolWrite,
@@ -55,13 +60,12 @@ const COPIED_MS = 1200;
  * The glyph of each action, from T3's `toolGroupSummaryIconName` in
  * `TimelineWorkEntryRow.logic.ts`.
  */
-const ACTION_ICON: Readonly<Record<ChatToolAction | "mixed", IconName>> = {
+const ACTION_ICON: Readonly<Record<ChatToolAction, IconName>> = {
   read: "read",
   search: "find",
   edit: "edit",
   run: "terminal",
   other: "diagnostics",
-  mixed: "hammer",
 };
 
 /**
@@ -78,6 +82,7 @@ function ActivityRow({
   running = false,
   numeric = false,
   ariaLabel,
+  hint,
   onClick,
 }: {
   icon?: IconName | undefined;
@@ -91,6 +96,8 @@ function ActivityRow({
   /** A label that carries a duration: the digits keep one width while the clock ticks. */
   numeric?: boolean;
   ariaLabel?: string | undefined;
+  /** What the row's truncated words could not carry; the kit tooltip shows it on hover and focus. */
+  hint?: string | undefined;
   onClick?: (() => void) | undefined;
 }) {
   const content = (
@@ -109,7 +116,7 @@ function ActivityRow({
         ref={labelRef}
         className={[
           "min-w-0 truncate text-left text-muted-foreground",
-          numeric ? "tabular-nums" : "",
+          numeric ? "flex tabular-nums" : "",
         ].join(" ")}
       >
         {label}
@@ -144,7 +151,7 @@ function ActivityRow({
       </div>
     );
   }
-  return (
+  const button = (
     <Button
       variant="activity"
       layout="activity"
@@ -156,10 +163,21 @@ function ActivityRow({
       {content}
     </Button>
   );
+  return (
+    <Hint
+      content={
+        hint === undefined ? undefined : (
+          <span className="font-mono whitespace-pre-wrap wrap-anywhere">{hint}</span>
+        )
+      }
+    >
+      {button}
+    </Hint>
+  );
 }
 
-/** A shallower pinned header paints over the ones it holds: turn fold, then group, then call. */
-const STACK_Z = ["z-30", "z-20", "z-10"] as const;
+/** A shallower pinned header paints over the ones it holds: turn fold, then call. */
+const STACK_Z = ["z-30", "z-20"] as const;
 
 function stackZ(depth: number): string {
   return STACK_Z[depth] ?? "z-10";
@@ -168,7 +186,7 @@ function stackZ(depth: number): string {
 /**
  * Where a pinned header sits and how deep it is in the stack. A nested header pins below its
  * parent, and the outermost paints over the ones it holds: an outgoing call's header must slide
- * under the group's header, not over it.
+ * under the turn's header, not over it.
  */
 const StickyStackContext = createContext<{ top: number; depth: number }>({ top: 0, depth: 0 });
 
@@ -224,18 +242,44 @@ function StickySection({
   );
 }
 
+function MessageTime({ at, model }: { at: number | undefined; model: ChatModelRef | undefined }) {
+  if (at === undefined) {
+    return model === undefined ? null : (
+      <Hint content={modelLabel(model)}>
+        <span role="img" tabIndex={0} aria-label={modelLabel(model)}>
+          <Icon name="models" />
+        </span>
+      </Hint>
+    );
+  }
+  return (
+    <Hint
+      content={
+        <span className="flex flex-col gap-0.5 text-left">
+          <span>{formatMessageTimeTooltip(at)}</span>
+          {model !== undefined && (
+            <span className="text-muted-foreground">{modelLabel(model)}</span>
+          )}
+        </span>
+      }
+    >
+      <time dateTime={new Date(at).toISOString()} tabIndex={0} className="min-w-0 truncate">
+        {formatMessageTime(at)}
+      </time>
+    </Hint>
+  );
+}
+
+/** A failed copy is one toast in the window's stack; the message keeps the text it could not write. */
+function reportCopyFailure(error: unknown) {
+  toast.add({ title: `Copy failed. ${describeError(error)}`, type: "error" });
+}
+
 /**
- * The message's actions, under it and revealed by hover or keyboard focus but always tabbable
- * (`TimelineAssistantRows.tsx`: `opacity-0 ... focus-within:opacity-100 group-hover:opacity-100`).
- * Copy is T3's `MessageCopyButton`: raw text, the icon turns into a check, no toast.
+ * `Copy message`, from T3's `MessageCopyButton`: raw text, the glyph becomes a check, no toast on
+ * success. A message without text offers no copy at all, so nothing can copy an empty line.
  */
-function MessageActions({
-  text,
-  onFailure,
-}: {
-  text: string;
-  onFailure: (message: string) => void;
-}) {
+function CopyMessageButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return undefined;
@@ -243,21 +287,57 @@ function MessageActions({
     return () => clearTimeout(timer);
   }, [copied]);
   return (
-    <div className="flex items-center gap-1 opacity-0 transition-opacity duration-200 group-hover/message:opacity-100 focus-within:opacity-100 motion-reduce:transition-none">
-      <IconButton
-        label="Copy message"
-        icon={copied ? "status-done" : "copy"}
-        size="icon-xs"
-        variant="ghost"
-        layout="message"
-        onClick={() => {
-          void navigator.clipboard.writeText(text).then(
-            () => setCopied(true),
-            // A refused clipboard is a sentence above the composer, as a refused send is.
-            (error: unknown) => onFailure(describeError(error)),
-          );
-        }}
-      />
+    <IconButton
+      label="Copy message"
+      icon={copied ? "status-done" : "copy"}
+      size="icon-xs"
+      variant="ghost"
+      layout="message"
+      onClick={() => {
+        void Promise.resolve()
+          .then(() => navigator.clipboard.writeText(text))
+          .then(() => setCopied(true), reportCopyFailure);
+      }}
+    />
+  );
+}
+
+export function MessageActions({
+  at,
+  model,
+  text,
+  time = "start",
+  extra,
+  className = "",
+}: {
+  /** The recorded instant, absent when the server did not record one for this message. */
+  at?: number | undefined;
+  /** The answer's own provider/model, offered in the clock's tooltip. */
+  model?: ChatModelRef | undefined;
+  /** The message's own text; absent or blank means no Copy. */
+  text?: string | undefined;
+  /** Where the clock sits: the user's convention or the answer's. */
+  time?: "start" | "end";
+  /** More message actions, in the order they follow Copy. */
+  extra?: ReactNode;
+  className?: string;
+}) {
+  const copyable = text !== undefined && text.trim() !== "";
+  const actions = extra !== undefined && extra !== null && extra !== false;
+  if (at === undefined && model === undefined && !copyable && !actions) return null;
+  return (
+    <div
+      className={[
+        "chat-message-actions pointer-events-none flex min-w-0 max-w-full items-center gap-1 text-xs text-muted-foreground opacity-0 tabular-nums transition-opacity duration-200 motion-reduce:transition-none",
+        "group-hover/message:pointer-events-auto group-hover/message:opacity-100",
+        "focus-within:pointer-events-auto focus-within:opacity-100",
+        className,
+      ].join(" ")}
+    >
+      {time === "start" && at !== undefined && <MessageTime at={at} model={model} />}
+      {copyable && <CopyMessageButton text={text} />}
+      {extra}
+      {time === "end" && <MessageTime at={at} model={model} />}
     </div>
   );
 }
@@ -269,51 +349,129 @@ export function visibleUserText(text: string): string {
   return stripped.length > 0 ? stripped : text;
 }
 
-/** User text is what the user typed; it is not Markdown and keeps its line breaks. */
+/** The folded body's bound, in rem, and the multiplier that makes opening it worth a control. */
+const FOLDED_BODY_REM = 11;
+const FOLD_RATIO = 2;
+
+/**
+ * T3's `useTallEnoughToFold`: a prompt folds only when opening it would at least double what is on
+ * screen, so a message a line over the bound does not hide behind a control that reveals nothing.
+ * The observer measures the unclipped body, so the folded state cannot feed back into its height.
+ */
+function useTallEnoughToFold(enabled: boolean) {
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
+  const [tall, setTall] = useState(false);
+  useLayoutEffect(() => {
+    if (!enabled || element === null) return undefined;
+    const measure = () => {
+      const rootSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const rem = Number.isFinite(rootSize) && rootSize > 0 ? rootSize : 16;
+      setTall(element.offsetHeight >= FOLDED_BODY_REM * FOLD_RATIO * rem);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element, enabled]);
+  return { observe: setElement, tall: enabled && tall };
+}
+
+/**
+ * The user's own words: not Markdown, line breaks kept, at most 80% of the column, and folded
+ * after its first screenful with T3's `Show full message`. Copy always takes the whole text, even
+ * from the folded state. The history actions keep the behavior they had — Fork and Rewind still
+ * open their own confirmations — and only their presentation moved into this row.
+ */
 export function UserMessageItem({
   item,
-  onFailure,
   onFork,
   onRewind,
 }: {
   item: ChatUserMessage;
-  onFailure: (message: string) => void;
   onFork?: ((item: ChatUserMessage) => void) | undefined;
   onRewind?: ((item: ChatUserMessage) => void) | undefined;
 }) {
   const displayText = visibleUserText(item.text);
   const attachments = item.attachments ?? [];
+  const hasText = displayText.length > 0;
+  const [expanded, setExpanded] = useState(false);
+  const { observe, tall } = useTallEnoughToFold(hasText);
+  const folded = tall && !expanded;
   return (
-    <div className="group/message flex flex-col items-end gap-1">
-      <article
-        aria-label="Your message"
-        className="flex max-w-xl flex-col gap-1.5 rounded-xl bg-layer-01 px-3 py-2 text-sm whitespace-pre-wrap"
-      >
-        {attachments.length > 0 && (
-          <div className="flex flex-wrap justify-end gap-1.5">
-            {attachments.map((attachment) =>
-              isImageAttachment(attachment) ? (
-                <AttachmentPreview key={attachment.id} attachment={attachment} />
-              ) : (
-                <AttachmentFileChip key={attachment.id} attachment={attachment} />
-              ),
-            )}
-          </div>
-        )}
-        {displayText.length > 0 && <span>{displayText}</span>}
-      </article>
-      <div className="flex items-center gap-1 pe-1">
-        {onFork !== undefined && (
-          <Button variant="ghost" size="sm" onClick={() => onFork(item)}>
-            Fork from here
-          </Button>
-        )}
-        {onRewind !== undefined && (
-          <Button variant="ghost" size="sm" onClick={() => onRewind(item)}>
-            Rewind to here
-          </Button>
-        )}
-        <MessageActions text={displayText} onFailure={onFailure} />
+    <div className="group/message chat-user-message w-full">
+      <div className="chat-user-line">
+        <article
+          aria-label="Your message"
+          className="chat-user-bubble flex min-w-0 flex-col gap-1.5 rounded-xl bg-layer-01 px-3 py-2 text-sm break-words whitespace-pre-wrap"
+        >
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {attachments.map((attachment) =>
+                isImageAttachment(attachment) ? (
+                  <AttachmentPreview key={attachment.id} attachment={attachment} />
+                ) : (
+                  <AttachmentFileChip key={attachment.id} attachment={attachment} />
+                ),
+              )}
+            </div>
+          )}
+          {hasText && (
+            <div className="flex min-w-0 flex-col items-end">
+              {/* The clamp and the measured content are separate elements, so the fold's own
+                    height cannot feed back into the measurement that decides to fold. */}
+              <div
+                className={folded ? "chat-user-body-fold w-full" : "w-full"}
+                data-user-message-body
+              >
+                <div ref={observe} data-user-message-content>
+                  {displayText}
+                </div>
+              </div>
+              {tall && (
+                <div className="mt-1.5 flex justify-end">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    aria-expanded={expanded}
+                    onClick={() => setExpanded((value) => !value)}
+                  >
+                    {expanded ? "Show less" : "Show full message"}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </article>
+        <MessageActions
+          at={item.acceptedAt}
+          text={displayText}
+          className="chat-user-actions"
+          extra={
+            <>
+              {onRewind !== undefined && (
+                <IconButton
+                  label="Rewind to here"
+                  icon="reset"
+                  size="icon-xs"
+                  variant="ghost"
+                  layout="message"
+                  onClick={() => onRewind(item)}
+                />
+              )}
+              {onFork !== undefined && (
+                <IconButton
+                  label="Fork from here"
+                  icon="branch"
+                  size="icon-xs"
+                  variant="ghost"
+                  layout="message"
+                  onClick={() => onFork(item)}
+                />
+              )}
+            </>
+          }
+        />
       </div>
     </div>
   );
@@ -321,39 +479,41 @@ export function UserMessageItem({
 
 /**
  * The agent's message, rendered as streaming Markdown by the kit's Streamdown wrapper. A turn's
- * answer sits at the turn's own edge, where its `Worked` header is, and carries the actions row;
- * the commentary inside the fold stays in the work column, beside the rows it narrates. Only the
- * answer takes the actions row: it reserves height, and one under every message would open a gap
- * in the middle of a turn's work.
+ * answer sits at the turn's own edge, where its `Worked` header is; the commentary inside the fold
+ * stays in the work column, beside the rows it narrates. Only a finished answer takes the actions
+ * row: while it streams there is no received time to show, and one under every intermediate block
+ * would open a gap in the middle of a turn's work.
  */
 export function AssistantMessageItem({
   item,
   answer,
-  onFailure,
 }: {
   item: ChatAssistantMessage;
   answer: boolean;
-  onFailure: (message: string) => void;
 }) {
   const links = useMarkdownLinks();
   return (
     <div
-      className={["group/message flex flex-col gap-1 py-1", answer ? "ps-0.5" : "ms-8"].join(" ")}
+      className={[
+        "group/message relative flex flex-col gap-2 pt-1",
+        answer ? "chat-answer ps-0.5" : "ms-8 pb-1",
+      ].join(" ")}
     >
-      {/* A selection inside this message can be quoted into the composer (`SelectionAction`). */}
-      <article aria-label="Agent message" data-selection-action>
-        <Markdown text={item.text} streaming={item.streaming} links={links} />
-      </article>
-      {answer && (item.model !== undefined || !item.streaming) && (
-        <div className="flex items-center gap-2 px-1">
-          {item.model !== undefined && (
-            <p className="m-0 min-w-0 truncate text-xs text-muted-foreground">
-              {modelLabel(item.model)}
-            </p>
-          )}
-          {!item.streaming && <MessageActions text={item.text} onFailure={onFailure} />}
-        </div>
-      )}
+      <div className={answer ? "chat-answer-line" : undefined}>
+        {/* A selection inside this message can be quoted into the composer (`SelectionAction`). */}
+        <article className="min-w-0 w-full" aria-label="Agent message" data-selection-action>
+          <Markdown text={item.text} streaming={item.streaming} links={links} />
+        </article>
+        {answer && !item.streaming && (
+          <MessageActions
+            at={item.receivedAt}
+            model={item.model}
+            text={item.text}
+            time="end"
+            className="justify-end pe-1"
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -423,6 +583,7 @@ export function ToolCallItem({
   // A running command's label is only the program name, and a long one truncates; either way the
   // row cannot carry the command, so the body repeats it in full.
   const { observe: observeLabel, clipped } = useTruncatedText(label);
+  const fullTarget = toolTarget(call);
   return (
     <StickySection
       open={expanded}
@@ -443,16 +604,17 @@ export function ToolCallItem({
                 ? `${label}, running`
                 : label
           }
+          hint={clipped || running || fullTarget !== label ? fullTarget : undefined}
           onClick={onToggle}
         />
       }
     >
-      {expanded && <ToolCallBody item={call} action={action} showCommand={clipped || running} />}
+      {expanded && <ToolCallBody item={call} action={action} abbreviated={clipped || running} />}
     </StickySection>
   );
 }
 
-const CARD_TEXT_CLASS = "m-0 max-h-64 overflow-auto p-2 font-mono text-xs whitespace-pre-wrap";
+const CARD_TEXT_CLASS = "m-0 max-h-64 overflow-auto p-2 font-mono text-body whitespace-pre-wrap";
 
 /**
  * One expanded body, drawn as a card: a header bar that names its subject — the command, the file —
@@ -480,7 +642,7 @@ function ToolCard({
       {title !== undefined && (
         <p
           className={[
-            "m-0 border-b px-2 py-1.5 font-mono text-xs break-words whitespace-pre-wrap",
+            "m-0 border-b px-2 py-1.5 font-mono text-body break-words whitespace-pre-wrap",
             failed ? "border-destructive/40 text-destructive" : "border-border/60 text-foreground",
           ].join(" ")}
         >
@@ -527,60 +689,34 @@ function CardText({
   );
 }
 
-/**
- * What the call returned, rendered by what it did rather than by the driver's name. A card's header
- * carries what the row's label cannot: the whole command when the row truncates it or the call is
- * still running, the file a change or a write touched. A read or a search names its path or query
- * in the row itself, so its card is the result alone, and an unclassified call has its arguments
- * as the body because nothing else describes it.
- */
 function ToolCallBody({
   item,
   action,
-  showCommand,
+  abbreviated,
 }: {
   item: ChatToolCall;
   action: ChatToolAction;
-  showCommand: boolean;
+  abbreviated: boolean;
 }) {
   const output = item.output?.trim() ?? "";
   const failed = item.status === "error";
-  const bodyClass = "ms-8 my-1 flex flex-col gap-2";
-  if (action === "run") {
-    const command = showCommand ? toolCommand(item) : undefined;
-    if (command === undefined && output === "") return null;
-    return (
-      <div className={bodyClass}>
-        <ToolCard title={command} failed={failed}>
-          {output !== "" && <CardText text={output} tone={failed ? "error" : "result"} />}
-        </ToolCard>
-      </div>
-    );
-  }
-  if (item.diff !== null) {
-    return (
-      <div className={bodyClass}>
-        {/* The patch names each file it touched, so the card adds no header of its own. */}
-        <ToolCard failed={failed}>
-          <DiffView text={item.diff.text} />
-          {failed && output !== "" && <CardText text={output} tone="error" divided />}
-        </ToolCard>
-      </div>
-    );
-  }
-  // A write's arguments are the file's whole new text, so the card shows that under the path
-  // instead of the JSON envelope around it. An edit that does not carry a whole file keeps its
-  // arguments as text, as an unclassified call does.
-  const write = action === "edit" ? toolWrite(item) : undefined;
-  const text =
-    write?.text ?? (action === "edit" || action === "other" ? item.arguments.trim() : "");
-  if (text === "" && output === "") return null;
+  const command = action === "run" ? toolCommand(item) : undefined;
+  const write = action === "edit" && item.diff === null ? toolWrite(item) : undefined;
+  const title = write?.path ?? (abbreviated || command !== toolLabel(item) ? command : undefined);
+  const args = toolArguments(item, abbreviated, write !== undefined);
+  if (!title && !args && !output && !write && !item.diff) return null;
   return (
-    <div className={bodyClass}>
-      <ToolCard title={write?.path} failed={failed}>
-        {text !== "" && <CardText text={text} tone="content" />}
-        {output !== "" && (
-          <CardText text={output} tone={failed ? "error" : "result"} divided={text !== ""} />
+    <div className="ms-8 my-1 flex min-w-0 flex-col gap-2">
+      <ToolCard title={title} failed={failed}>
+        {args !== "" && <CardText text={args} tone="content" />}
+        {write && <CardText text={write.text} tone="content" divided={args !== ""} />}
+        {item.diff && <DiffView text={item.diff.text} />}
+        {output !== "" && output !== item.diff?.text.trim() && output !== write?.text.trim() && (
+          <CardText
+            text={output}
+            tone={failed ? "error" : "result"}
+            divided={args !== "" || !!write || !!item.diff}
+          />
         )}
       </ToolCard>
     </div>
@@ -588,62 +724,8 @@ function ToolCallBody({
 }
 
 /**
- * A run of finished calls folds into one verb summary — `Read 4 files and ran 2 commands` — until
- * expanded (`presentation.ts`, `TimelineWorkGroupRows.tsx`). Its entries are listed without
- * a second indent: they are the group's own rows, not a body under one of them.
- */
-export function ToolGroupItem({
-  items,
-  label,
-  action,
-  failed,
-  expanded,
-  onToggle,
-  expandedFolds,
-  onToggleFold,
-}: {
-  items: readonly ChatToolCall[];
-  /** The projection's summary of the run, computed once where the row is built. */
-  label: string;
-  action: ChatToolAction | "mixed";
-  failed: boolean;
-  expanded: boolean;
-  onToggle: () => void;
-  expandedFolds: ReadonlySet<string>;
-  onToggleFold: (key: string) => void;
-}) {
-  return (
-    <StickySection
-      open={expanded}
-      header={
-        <ActivityRow
-          icon={ACTION_ICON[action]}
-          label={label}
-          expanded={expanded}
-          failed={failed}
-          ariaLabel={failed ? `${label}, tool call failed` : label}
-          onClick={onToggle}
-        />
-      }
-    >
-      {expanded &&
-        items.map((item) => (
-          <ToolCallItem
-            key={item.id}
-            call={item}
-            label={toolLabel(item)}
-            action={toolAction(item)}
-            expanded={expandedFolds.has(item.id)}
-            onToggle={() => onToggleFold(item.id)}
-          />
-        ))}
-    </StickySection>
-  );
-}
-
-/**
- * A turn folds to one line: `Working` while it runs, `Worked` once it has settled. The label
- * carries the turn's time when the server sent one — T3's words and format
+ * A turn folds to one line: the action it is running while live, `Worked` once it has settled. The
+ * label carries the turn's time when the server sent one — T3's words and format
  * (`MessagesTimeline.logic.ts`, `orchestrationTiming.ts`). What it hides is the projection's
  * answer (`chat-rows.ts`, `hiddenKeys`): the turn's work and its intermediate messages. The turn's
  * answer is the row after this one, so a pinned header never holds over text that is not work.
@@ -654,6 +736,8 @@ export function TurnFoldItem({
   expanded,
   onToggle,
   live,
+  activeLabel,
+  activeTarget,
   startedAt,
   endedAt,
   waiting,
@@ -663,6 +747,9 @@ export function TurnFoldItem({
   expanded: boolean;
   onToggle: () => void;
   live: boolean;
+  /** The action still running, as its own row words it; `null` between actions. */
+  activeLabel: string | null;
+  activeTarget: string | undefined;
   startedAt: number | null;
   endedAt: number | null;
   /** The agent waits on the user, so the turn is open but no work is happening. */
@@ -672,15 +759,25 @@ export function TurnFoldItem({
 }) {
   // A settled fold reads its end once; only a running turn mounts the ticking label.
   const duration = live || startedAt === null || endedAt === null ? null : endedAt - startedAt;
+  const target = waiting ? null : (activeTarget ?? activeLabel);
   return (
     <StickySection
       open={expanded && collapsible}
       header={
         <ActivityRow
           label={
-            live ? <LiveTurnLabel startedAt={startedAt} active={!waiting} /> : workedLabel(duration)
+            live ? (
+              <LiveTurnLabel
+                activeLabel={waiting ? null : activeLabel}
+                startedAt={startedAt}
+                active={!waiting}
+              />
+            ) : (
+              workedLabel(duration)
+            )
           }
           expanded={collapsible ? expanded : undefined}
+          hint={live && target !== null ? target : undefined}
           onClick={collapsible ? onToggle : undefined}
           numeric
         />
@@ -699,19 +796,44 @@ export function WorkingItem({
   startedAt: number | null;
   waiting: boolean;
 }) {
-  return <ActivityRow label={<LiveTurnLabel startedAt={startedAt} active={!waiting} />} numeric />;
+  return (
+    <ActivityRow
+      label={<LiveTurnLabel activeLabel={null} startedAt={startedAt} active={!waiting} />}
+      numeric
+    />
+  );
 }
 
 /**
  * The live label, in its own component so the clock re-renders one text node instead of the fold
- * and every row inside it (`useNow` is a state tick, not a DOM write). `active` is false while the
- * agent waits on the user: the label and its time stay, the shimmer does not claim work.
+ * and every row inside it (`useNow` is a state tick, not a DOM write). The running action comes
+ * from the projection and the time is the whole turn's: switching action never restarts the clock,
+ * and with nothing active the row falls back to `Working`. `active` is false while the agent waits
+ * on the user: the label and its time stay, the shimmer does not claim work.
  */
-function LiveTurnLabel({ startedAt, active }: { startedAt: number | null; active: boolean }) {
+function LiveTurnLabel({
+  activeLabel,
+  startedAt,
+  active,
+}: {
+  activeLabel: string | null;
+  startedAt: number | null;
+  active: boolean;
+}) {
   const now = useNow(1000);
-  const label =
-    startedAt === null ? "Working" : `Working for ${formatTurnDuration(now - startedAt)}`;
-  return <TextShimmer text={label} active={active} />;
+  const label = activeLabel ?? "Working";
+  if (activeLabel !== null && startedAt !== null) {
+    return (
+      <>
+        <span className="truncate">
+          <TextShimmer text={label} active={active} />
+        </span>
+        <span className="shrink-0 whitespace-pre">{` · ${formatTurnDuration(now - startedAt)}`}</span>
+      </>
+    );
+  }
+  const text = startedAt === null ? label : `${label} · ${formatTurnDuration(now - startedAt)}`;
+  return <TextShimmer text={text} active={active} />;
 }
 
 function workedLabel(durationMs: number | null): string {
@@ -814,8 +936,6 @@ export interface TranscriptRowProps {
   onToggleFold: (key: string) => void;
   onRespond: (requestId: string, value: ChatAnswer) => Promise<void>;
   onAnswered: (requestId: string) => void;
-  /** A message action that failed says so in the pane's one failure line. */
-  onFailure: (message: string) => void;
   /** The agent is blocked on the user, so a streaming reasoning row is not live work. */
   waiting: boolean;
   focusedRequest?: string | undefined;
@@ -833,8 +953,8 @@ export interface TranscriptRowProps {
 }
 
 /**
- * One projected row. A turn fold and a tool group both recurse through here, so a fold's contents
- * are the same rows the timeline would have shown.
+ * One projected row. A turn fold recurses through here, so a fold's contents are the same rows the
+ * timeline would have shown.
  */
 export function TranscriptRow({
   row,
@@ -842,7 +962,6 @@ export function TranscriptRow({
   onToggleFold,
   onRespond,
   onAnswered,
-  onFailure,
   waiting,
   focusedRequest,
   actionsFor,
@@ -860,6 +979,8 @@ export function TranscriptRow({
         expanded={open}
         onToggle={() => onToggleFold(row.key)}
         live={row.live}
+        activeLabel={row.activeLabel}
+        activeTarget={row.activeTarget}
         startedAt={row.startedAt}
         endedAt={row.endedAt}
         waiting={waiting}
@@ -875,7 +996,6 @@ export function TranscriptRow({
               onToggleFold={onToggleFold}
               onRespond={onRespond}
               onAnswered={onAnswered}
-              onFailure={onFailure}
               waiting={waiting}
               focusedRequest={focusedRequest}
               actionsFor={actionsFor}
@@ -886,20 +1006,6 @@ export function TranscriptRow({
           ) : null,
         )}
       </TurnFoldItem>
-    );
-  }
-  if (row.kind === "group") {
-    return (
-      <ToolGroupItem
-        items={row.items}
-        label={row.label}
-        action={row.action}
-        failed={row.failed}
-        expanded={expanded.has(row.key)}
-        onToggle={() => onToggleFold(row.key)}
-        expandedFolds={expanded}
-        onToggleFold={onToggleFold}
-      />
     );
   }
   if (row.kind === "tool") {
@@ -916,22 +1022,9 @@ export function TranscriptRow({
   const { item } = row;
   switch (item.kind) {
     case "user-message":
-      return (
-        <UserMessageItem
-          item={item}
-          onFailure={onFailure}
-          onFork={onForkMessage}
-          onRewind={onRewindMessage}
-        />
-      );
+      return <UserMessageItem item={item} onFork={onForkMessage} onRewind={onRewindMessage} />;
     case "assistant-message":
-      return (
-        <AssistantMessageItem
-          item={item}
-          answer={actionsFor?.has(item.id) === true}
-          onFailure={onFailure}
-        />
-      );
+      return <AssistantMessageItem item={item} answer={actionsFor?.has(item.id) === true} />;
     case "reasoning":
       return (
         <ReasoningItem

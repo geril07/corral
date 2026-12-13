@@ -312,14 +312,14 @@ const FIXTURES: readonly Fixture[] = [
     label: "Running a command",
     state: { ...BASE_STATE, turn: "working" },
     items: [PROMPT, REASONING_DONE, RUNNING, ANSWER_LIVE],
-    expanded: ["t-run"],
+    expanded: ["turn:u1", "t-run"],
   },
   {
     id: "finished",
     label: "Finished turn",
     state: { ...BASE_STATE, turn: "settled", turnEndedAt: ENDED_AT },
     items: [PROMPT, REASONING_DONE, READ, RUN, EDIT, ANSWER],
-    expanded: ["turn:u1", "group:t-read", "t-edit"],
+    expanded: ["turn:u1", "t-read", "t-edit"],
   },
   {
     id: "write",
@@ -361,7 +361,7 @@ const FIXTURES: readonly Fixture[] = [
     label: "Long group",
     state: { ...BASE_STATE, turn: "settled", turnEndedAt: ENDED_AT },
     items: [PROMPT, ...longGroup(), ANSWER],
-    expanded: ["turn:u1", "group:g-run-1", "g-run-3", "g-run-4"],
+    expanded: ["turn:u1", "g-run-1", "g-run-3", "g-run-4"],
   },
   {
     id: "long-transcript",

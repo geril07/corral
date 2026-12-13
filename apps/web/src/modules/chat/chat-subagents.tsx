@@ -254,7 +254,6 @@ export function ChatSubagentView({
             onToggleFold={(key) => setExpanded(memory.toggle(key))}
             onRespond={handleRespond}
             onAnswered={focusComposerAfterAnswer}
-            onFailure={setFailure}
             onAway={() => undefined}
             hasOlder={snapshot.hasOlder}
             loadingOlder={snapshot.loadingOlder}

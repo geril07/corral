@@ -178,6 +178,8 @@ test("Fork from here creates a new task with the copied conversation and leaves 
   await renderApp(newClient(), [seeded.href]);
   await expect.element(page.getByText("zebrafork second prompt")).toBeVisible();
 
+  // A message's actions stay quiet until its message is hovered or holds the keyboard.
+  await userEvent.hover(page.getByText("zebrafork first prompt"));
   await page.getByRole("button", { name: "Fork from here" }).first().click();
 
   await expect.element(page.getByRole("heading", { name: "Alpha (fork)" })).toBeVisible();
@@ -192,6 +194,7 @@ test("Rewind to here confirms the conversation-only change and returns the promp
   await renderApp(newClient(), [seeded.href]);
   await expect.element(page.getByText("zebrarewind second prompt")).toBeVisible();
 
+  await userEvent.hover(page.getByText("zebrarewind second prompt"));
   await page.getByRole("button", { name: "Rewind to here" }).nth(1).click();
   await expect
     .element(page.getByText("Rewinds conversation history only; workspace files are unchanged."))

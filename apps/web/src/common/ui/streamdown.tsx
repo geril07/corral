@@ -65,7 +65,7 @@ export function Markdown({
     [anchor],
   );
   return (
-    <div className="text-sm leading-relaxed">
+    <div data-markdown className="text-sm leading-relaxed">
       <Streamdown
         mode={streaming ? "streaming" : "static"}
         parseIncompleteMarkdown={streaming}

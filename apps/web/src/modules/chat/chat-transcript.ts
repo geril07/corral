@@ -10,7 +10,7 @@ export interface ChatTranscriptMemory {
   anchor: ChatTranscriptAnchor | undefined;
   /** Whether the view was at the end when it was left, so coming back resumes the end follow. */
   atEnd: boolean;
-  /** Keys of the folds the user opened (`turn:<id>`, `group:<id>`, and a row's own id). */
+  /** Keys of the folds the user opened (`turn:<id>` and a row's own id). */
   expanded: ReadonlySet<string>;
 }
 

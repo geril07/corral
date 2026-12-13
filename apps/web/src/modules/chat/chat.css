@@ -25,3 +25,79 @@
   outline: 2px solid color-mix(in oklab, var(--color-ring) 70%, transparent);
   outline-offset: 3px;
 }
+
+.chat-user-message,
+.chat-answer {
+  container-type: inline-size;
+}
+
+.chat-user-line {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.chat-user-bubble {
+  max-width: 80%;
+  overflow-wrap: anywhere;
+}
+
+.chat-user-actions {
+  flex: none;
+  max-width: 45%;
+}
+
+/* Wrap the controls, never the text around them. A wrapped row is itself the turn gap. */
+.chat-answer-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  column-gap: 0.5rem;
+}
+
+.chat-answer-line > article {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.chat-answer-line > .chat-message-actions {
+  margin-inline-start: auto;
+}
+
+@container (max-width: 36rem) {
+  .chat-user-line {
+    display: flex;
+    flex-direction: column;
+    align-items: end;
+    gap: 0.25rem;
+  }
+
+  .chat-answer-line > article {
+    width: 100%;
+  }
+
+  .chat-user-actions {
+    max-width: 100%;
+  }
+
+  .chat-message-actions {
+    opacity: 1;
+    pointer-events: auto;
+    flex-wrap: wrap;
+  }
+}
+
+@media (hover: none), (any-pointer: coarse) {
+  .chat-message-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* A folded prompt keeps its first screenful and fades the rest; the control below restores it. */
+.chat-user-body-fold {
+  max-height: 11rem;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black calc(100% - 1.75rem), transparent);
+}
