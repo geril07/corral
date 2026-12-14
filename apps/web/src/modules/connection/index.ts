@@ -2,6 +2,7 @@ export {
   CorralClientProvider,
   useConnection,
   useCorralClient,
+  useOptionalCorralClient,
 } from "../../common/hooks/client-context.tsx";
 export { ConnectionBanner, type ConnectionBannerProps } from "./connection-banner.tsx";
 export { isDesktopHost } from "./host.ts";

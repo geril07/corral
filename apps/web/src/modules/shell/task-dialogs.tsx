@@ -11,14 +11,10 @@ import {
 } from "../chat/index.ts";
 import { AgentLaunchPicker, launchSelectionOfTarget, retryTargetOf } from "../sessions/index.ts";
 import { RenameDialog, type RenameTarget } from "../workspace/index.ts";
-import { stageSwitchWithSettle } from "./stage-switch.ts";
 import type { ChatDriverInfo } from "./task-session-surface.tsx";
 import type { TaskTabGroup, TaskTabLayout } from "./task-tabs.ts";
 
 export type DialogOrigin = "menu" | "key";
-
-/** Latest stage call per session, so a slow earlier response cannot clear a newer optimistic target. */
-const stageRequests = new Map<string, number>();
 
 export type DialogState =
   | { kind: "chat-model"; session: Session }
@@ -68,7 +64,7 @@ export function TaskDialogs({
   capabilitiesFailed,
   retryCapabilities,
   stagedSwitches,
-  setStagedSwitch,
+  onStageSwitch,
   companionSessionId,
   onRetriedFirstTurn,
   onRewindConfirmed,
@@ -91,7 +87,7 @@ export function TaskDialogs({
   capabilitiesFailed: boolean;
   retryCapabilities: () => void;
   stagedSwitches: ReadonlyMap<string, StagedProviderSwitch>;
-  setStagedSwitch: (sessionId: string, next: StagedProviderSwitch | null) => void;
+  onStageSwitch: (sessionId: string, next: StagedProviderSwitch | null) => Promise<void>;
   companionSessionId: string | undefined;
   onRetriedFirstTurn: (session: Session) => void;
   onRewindConfirmed: (session: Session, itemId: string, epoch: string) => Promise<void>;
@@ -153,15 +149,8 @@ export function TaskDialogs({
               stagedSwitch={stagedSwitches.get(liveSession.id) ?? null}
               onStageSwitch={async (next) => {
                 // The picker awaits this so a refused stage stays at the attempted row; the
-                // helper still drops the optimistic copy once the server value is authoritative.
-                await stageSwitchWithSettle({
-                  sessionId: liveSession.id,
-                  next,
-                  pending: stageRequests,
-                  set: setStagedSwitch,
-                  request: (target) =>
-                    client.connection.api.chat.stageSwitch({ sessionId: liveSession.id, target }),
-                });
+                // shared helper still drops the optimistic copy once the server value wins.
+                await onStageSwitch(liveSession.id, next);
               }}
               levelsSupported={driver?.reasoningLevels ?? false}
               variantsSupported={driver?.variants ?? false}

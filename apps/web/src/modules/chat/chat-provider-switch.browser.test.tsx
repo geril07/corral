@@ -1,5 +1,6 @@
 import { createChatStore, type ChatStore } from "@corral/client/chat-store";
 import type { ConnectionState } from "@corral/client/connection-state";
+import type { CorralClient } from "@corral/client/corral-client";
 import { Store } from "@corral/client/store";
 import type {
   ChatItem,
@@ -8,6 +9,7 @@ import type {
   ChatStreamMessage,
   ChatSwitchTarget,
 } from "@corral/protocol/chat";
+import type { AgentSettings } from "@corral/protocol/config";
 import type { ChatSendMode } from "@corral/protocol/rpc";
 import { useState } from "react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
@@ -15,6 +17,7 @@ import { page } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { ChatViewHarness as ChatView } from "../../../test/chat-view-harness.tsx";
 import { IDLE_CHAT } from "../../../test/recorded-chat.ts";
+import { CorralClientProvider } from "../connection/index.ts";
 import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
 import type { ChatFiles } from "./local-links.tsx";
 
@@ -25,6 +28,142 @@ const NO_FILES: ChatFiles = {
   },
   open: async () => undefined,
 };
+
+const AGENTS = Object.fromEntries(
+  ["claude", "codex", "pi", "opencode", "antigravity", "acp", "shell"].map((kind) => [
+    kind,
+    { enabled: { value: true, source: "default" }, command: { value: kind, source: "default" } },
+  ]),
+) as unknown as AgentSettings;
+
+const RUNNING_CLAUDE: ChatSessionState = {
+  ...IDLE_CHAT,
+  model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+  models: [
+    {
+      provider: "anthropic",
+      id: "claude-sonnet",
+      name: "Claude Sonnet",
+      reasoningLevels: ["low", "medium", "high"],
+    },
+  ],
+  modelsStatus: "ready",
+  reasoning: "medium",
+  reasoningLevels: ["low", "medium", "high"],
+  reasoningStatus: "ready",
+  selection: null,
+};
+
+const STAGED_OPENCODE: StagedProviderSwitch = {
+  key: "native:opencode",
+  label: "OpenCode",
+  target: {
+    kind: "opencode",
+    profileId: null,
+    profileRevision: null,
+    model: { provider: "openai", id: "luna" },
+    level: null,
+    variant: { kind: "named", name: "balanced" },
+  },
+};
+
+function fakeClient(catalogImpl?: (kind: string) => Promise<unknown>) {
+  const preferences = new Store<{ loaded: boolean; items: [] }>({ loaded: true, items: [] });
+  const failure = new Store<undefined>(undefined);
+  const connection = new Store<ConnectionState>({ status: "connected" });
+  const catalog = vi.fn<(input: { scope: { kind: string } }) => Promise<unknown>>(
+    async (input) =>
+      catalogImpl?.(input.scope.kind) ?? {
+        models: [],
+        status: "ready" as const,
+        fetchedAt: null,
+        message: null,
+      },
+  );
+  const thinking = vi.fn<() => Promise<{ level: null; variant: null }>>(async () => ({
+    level: null,
+    variant: null,
+  }));
+  const setModel = vi.fn<() => Promise<void>>(async () => undefined);
+  const setReasoning = vi.fn<() => Promise<void>>(async () => undefined);
+  const stageSwitch = vi.fn<() => Promise<void>>(async () => undefined);
+  const client = {
+    config: new Store({ config: { agents: AGENTS }, profiles: [] }),
+    tasks: new Store({ tasks: [] }),
+    projects: new Store({ projects: [] }),
+    connection: {
+      state: connection,
+      api: {
+        server: {
+          info: vi.fn<() => Promise<{ features: string[] }>>(async () => ({
+            features: ["models.progress.v1"],
+          })),
+        },
+        models: { catalog, thinking },
+        chat: { stageSwitch, setModel, setReasoning },
+      },
+    },
+    modelPreferences: {
+      subscribe: preferences.subscribe,
+      getSnapshot: preferences.getSnapshot,
+      failure: { subscribe: failure.subscribe, getSnapshot: failure.getSnapshot },
+      retry: () => undefined,
+      close: () => undefined,
+    },
+  } as unknown as CorralClient;
+  return { client, catalog, setModel, setReasoning, stageSwitch };
+}
+
+const NO_SEND = async () => undefined;
+
+function StagedHarness({
+  client,
+  store,
+  initialStaged,
+  onStage,
+  onCancel,
+  onChooseLevel,
+  onSwitchProvider,
+  onSend = NO_SEND,
+}: {
+  client: CorralClient;
+  store: ChatStore;
+  initialStaged: StagedProviderSwitch;
+  onStage: (next: StagedProviderSwitch | null) => Promise<void> | void;
+  onCancel: () => void;
+  onChooseLevel: (level: string) => void;
+  onSwitchProvider: (target: ChatSwitchTarget, text: string, mode?: ChatSendMode) => Promise<void>;
+  onSend?: (text: string, mode: ChatSendMode) => Promise<void>;
+}) {
+  const [staged, setStaged] = useState<StagedProviderSwitch | null>(initialStaged);
+  return (
+    <CorralClientProvider client={client}>
+      <ChatView
+        store={store}
+        agent="claude"
+        followUp
+        files={NO_FILES}
+        onSend={onSend}
+        onAbort={async () => undefined}
+        onRespond={async () => ({ status: "answered" })}
+        onChangeModel={() => undefined}
+        onChangeReasoning={() => undefined}
+        onChooseLevel={onChooseLevel}
+        stagedSwitch={staged}
+        onStageSwitch={async (next) => {
+          await onStage(next);
+          setStaged(next);
+        }}
+        onCancelStagedSwitch={() => {
+          onCancel();
+          setStaged(null);
+        }}
+        onSwitchProvider={onSwitchProvider}
+        modelContext={{ taskId: "task-staged" }}
+      />
+    </CorralClientProvider>
+  );
+}
 
 const stores: ChatStore[] = [];
 afterEach(() => {
@@ -382,4 +521,189 @@ test("failed provider-switch divider displays inline error and Retry recovers cl
   await expect
     .element(page.getByRole("button", { name: "Retry switch", exact: true }))
     .not.toBeInTheDocument();
+});
+
+test("the composer's level menu shows and edits the staged target's variants without writing the running agent", async () => {
+  const { client, catalog, setModel, setReasoning } = fakeClient(async (kind) => {
+    if (kind !== "opencode") throw new Error(`unexpected catalog read for ${kind}`);
+    return {
+      models: [
+        { provider: "openai", id: "other", name: "Other", variants: ["other-only"] },
+        { provider: "openai", id: "luna", name: "Luna", variants: ["balanced", "max"] },
+      ],
+      status: "ready" as const,
+      fetchedAt: 1,
+      message: null,
+    };
+  });
+  const { store, pushState } = createControlledStore([], {
+    ...RUNNING_CLAUDE,
+    stagedSwitch: STAGED_OPENCODE.target,
+  });
+  const stageCalls: Array<StagedProviderSwitch | null> = [];
+  const switchCalls: Array<{ target: ChatSwitchTarget; text: string; mode?: ChatSendMode }> = [];
+  const chooseLevel = vi.fn<(level: string) => void>();
+  const sent: string[] = [];
+  await render(
+    <StagedHarness
+      client={client}
+      store={store}
+      initialStaged={STAGED_OPENCODE}
+      onStage={(next) => {
+        stageCalls.push(next);
+        if (next !== null) pushState({ ...RUNNING_CLAUDE, stagedSwitch: next.target });
+      }}
+      onCancel={() => {
+        pushState({ ...RUNNING_CLAUDE, stagedSwitch: null });
+      }}
+      onChooseLevel={chooseLevel}
+      onSwitchProvider={async (target, text, mode) => {
+        switchCalls.push({ target, text, ...(mode === undefined ? {} : { mode }) });
+      }}
+      onSend={async (text) => {
+        sent.push(text);
+      }}
+    />,
+  );
+
+  await vi.waitFor(() => expect(catalog).toHaveBeenCalled());
+  const trigger = page.getByRole("button", { name: "Variant balanced" });
+  await expect.element(trigger).toBeEnabled();
+  expect(page.getByRole("button", { name: "Reasoning medium" }).elements()).toHaveLength(0);
+  await trigger.click();
+  const menu = page.getByRole("menu");
+  await expect.element(menu).toBeVisible();
+  const options = page
+    .getByRole("menuitemradio")
+    .elements()
+    .map((element) => element.textContent?.trim());
+  expect(options).toEqual(["Default", "balanced", "max"]);
+
+  await page.getByRole("menuitemradio", { name: "max", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Variant max" })).toBeVisible();
+  expect(stageCalls).toHaveLength(1);
+  expect(stageCalls[0]?.target).toEqual({
+    ...STAGED_OPENCODE.target,
+    level: null,
+    variant: { kind: "named", name: "max" },
+  });
+  expect(chooseLevel).not.toHaveBeenCalled();
+  expect(setModel).not.toHaveBeenCalled();
+  expect(setReasoning).not.toHaveBeenCalled();
+
+  const composer = page.getByRole("textbox", { name: "Message" });
+  await composer.fill("Run on the staged variant");
+  await page.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(switchCalls).toHaveLength(1));
+  expect(switchCalls[0]).toEqual({
+    target: {
+      ...STAGED_OPENCODE.target,
+      level: null,
+      variant: { kind: "named", name: "max" },
+    },
+    text: "Run on the staged variant",
+    mode: "prompt",
+  });
+  expect(sent).toEqual([]);
+});
+
+test("cancelling the staged switch restores the running agent's level menu", async () => {
+  const { client } = fakeClient(async (kind) => {
+    if (kind !== "opencode") throw new Error(`unexpected catalog read for ${kind}`);
+    return {
+      models: [{ provider: "openai", id: "luna", name: "Luna", variants: ["balanced", "max"] }],
+      status: "ready" as const,
+      fetchedAt: 1,
+      message: null,
+    };
+  });
+  const { store, pushState } = createControlledStore([], {
+    ...RUNNING_CLAUDE,
+    stagedSwitch: STAGED_OPENCODE.target,
+  });
+  const chooseLevel = vi.fn<(level: string) => void>();
+  await render(
+    <StagedHarness
+      client={client}
+      store={store}
+      initialStaged={STAGED_OPENCODE}
+      onStage={() => undefined}
+      onCancel={() => {
+        pushState({ ...RUNNING_CLAUDE, stagedSwitch: null });
+      }}
+      onChooseLevel={chooseLevel}
+      onSwitchProvider={async () => undefined}
+    />,
+  );
+
+  const stagedTrigger = page.getByRole("button", { name: "Variant balanced" });
+  await expect.element(stagedTrigger).toBeEnabled();
+  await page.getByRole("button", { name: "Cancel provider switch" }).click();
+  await expect.element(stagedTrigger).not.toBeInTheDocument();
+
+  const runningTrigger = page.getByRole("button", { name: "Reasoning medium" });
+  await expect.element(runningTrigger).toBeEnabled();
+  await runningTrigger.click();
+  const options = page
+    .getByRole("menuitemradio")
+    .elements()
+    .map((element) => element.textContent?.trim());
+  expect(options).toEqual(["low", "medium", "high"]);
+  await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
+  expect(chooseLevel).toHaveBeenCalledWith("high");
+});
+
+test("the staged level menu shows no options while its catalog is loading or unavailable", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const loading = fakeClient((kind) => {
+    if (kind !== "opencode") throw new Error(`unexpected catalog read for ${kind}`);
+    return pending.promise;
+  });
+  const loadingStore = createControlledStore([], {
+    ...RUNNING_CLAUDE,
+    stagedSwitch: STAGED_OPENCODE.target,
+  });
+  const screen = await render(
+    <StagedHarness
+      client={loading.client}
+      store={loadingStore.store}
+      initialStaged={STAGED_OPENCODE}
+      onStage={() => undefined}
+      onCancel={() => undefined}
+      onChooseLevel={() => undefined}
+      onSwitchProvider={async () => undefined}
+    />,
+  );
+
+  const trigger = page.getByRole("button", { name: "Variant balanced" });
+  await expect.element(trigger).toBeDisabled();
+  await expect.element(trigger).toHaveAttribute("aria-busy", "true");
+  await vi.waitFor(() => expect(loading.catalog).toHaveBeenCalled());
+  expect(page.getByRole("button", { name: "Reasoning medium" }).elements()).toHaveLength(0);
+  await screen.unmount();
+
+  const failing = fakeClient((kind) => {
+    if (kind !== "opencode") throw new Error(`unexpected catalog read for ${kind}`);
+    return Promise.reject(new Error("catalog unavailable"));
+  });
+  const failingStore = createControlledStore([], {
+    ...RUNNING_CLAUDE,
+    stagedSwitch: STAGED_OPENCODE.target,
+  });
+  await render(
+    <StagedHarness
+      client={failing.client}
+      store={failingStore.store}
+      initialStaged={STAGED_OPENCODE}
+      onStage={() => undefined}
+      onCancel={() => undefined}
+      onChooseLevel={() => undefined}
+      onSwitchProvider={async () => undefined}
+    />,
+  );
+  await vi.waitFor(() => expect(failing.catalog).toHaveBeenCalled());
+  const unavailableTrigger = page.getByRole("button", { name: "Variant balanced" });
+  await expect.element(unavailableTrigger).toBeDisabled();
+  expect(unavailableTrigger.element().getAttribute("aria-busy")).toBeNull();
+  expect(page.getByRole("button", { name: "Reasoning medium" }).elements()).toHaveLength(0);
 });

@@ -56,6 +56,7 @@ import { useChatDrafts } from "./use-chat-drafts.ts";
 import { useCompanionSplit, useTaskTabLayout } from "./use-task-tabs.ts";
 import { useTaskShortcuts } from "./use-task-shortcuts.ts";
 import { useTaskTabActions } from "./use-task-tab-actions.ts";
+import { stageRequests, stageSwitchWithSettle } from "./stage-switch.ts";
 import {
   activeTab,
   addTab,
@@ -188,6 +189,18 @@ export function useTaskWorkspace({
       return updated;
     });
   }, []);
+  const stageSessionSwitch = useCallback(
+    async (sessionId: string, next: StagedProviderSwitch | null) => {
+      await stageSwitchWithSettle({
+        sessionId,
+        next,
+        pending: stageRequests,
+        set: setStagedSwitch,
+        request: (target) => client.connection.api.chat.stageSwitch({ sessionId, target }),
+      });
+    },
+    [client, setStagedSwitch],
+  );
   // Scroll offset and open folds per session, beside the draft: a tab switch unmounts the pane.
   const [transcriptMemory, setTranscriptMemory] = useState<
     ReadonlyMap<string, ChatTranscriptStore>
@@ -855,11 +868,9 @@ export function useTaskWorkspace({
         stagedSwitch={stagedSwitches.get(session.id) ?? null}
         stagedProfiles={profiles}
         stagedAcpAgents={config.acpAgents}
+        onStageSwitch={(next) => stageSessionSwitch(session.id, next)}
         onCancelStagedSwitch={() => {
-          setStagedSwitch(session.id, null);
-          void client.connection.api.chat
-            .stageSwitch({ sessionId: session.id, target: null })
-            .catch(report);
+          void stageSessionSwitch(session.id, null).catch(report);
         }}
         onRetryFirstTurn={() => {
           setFailure(undefined);
@@ -954,7 +965,7 @@ export function useTaskWorkspace({
       capabilitiesFailed={capabilitiesFailed}
       retryCapabilities={retryCapabilities}
       stagedSwitches={stagedSwitches}
-      setStagedSwitch={setStagedSwitch}
+      onStageSwitch={stageSessionSwitch}
       companionSessionId={companionSession?.id}
       onRetriedFirstTurn={focusSessionPane}
       onRewindConfirmed={confirmRewind}

@@ -7,6 +7,7 @@ import { useAttempt } from "../../common/hooks/use-attempt.ts";
 import { useChatFeedback } from "./chat-feedback.tsx";
 import { type ChatSwitchTarget } from "@corral/protocol/chat";
 import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
+import type { ModelContext } from "@corral/protocol/models";
 import type {
   AgentKind,
   ChatCancelQueuedOutput,
@@ -54,8 +55,11 @@ import {
 import {
   variantChoiceKey,
   variantChoiceLabel,
+  variantChoiceOf,
   variantPickerKeys,
 } from "../../common/chat-variants.ts";
+import { useOptionalCorralClient } from "../connection/index.ts";
+import { useModelCatalog } from "../settings/index.ts";
 import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
 import { stagedSwitchOf } from "./chat-choice-dialog.tsx";
 import { ChatContextMeter } from "./chat-context.tsx";
@@ -153,8 +157,12 @@ export interface ChatComposerProps {
   /** Configured names for a server-restored staged target. */
   stagedProfiles?: readonly LaunchProfile[] | undefined;
   stagedAcpAgents?: Readonly<Record<string, AcpAgentDefinition>> | undefined;
+  /** Stages (or clears, with `null`) a provider switch for the next message. */
+  onStageSwitch?: ((staged: StagedProviderSwitch | null) => Promise<void> | void) | undefined;
   /** Cancels the staged provider switch and reverts to the current provider. */
   onCancelStagedSwitch?: (() => void) | undefined;
+  /** The task or project whose workspace resolves a staged target's model catalog. */
+  modelContext?: ModelContext | undefined;
   /** Explicitly retries an undelivered provider-switch row with its captured payload. */
   onRetryQueuedSwitch?: ((id: string) => Promise<void>) | undefined;
   /** Executes a staged provider switch when the user submits their next message. */
@@ -305,6 +313,185 @@ export function useComposerState(
   };
 }
 
+interface LevelOption {
+  value: string;
+  label: string;
+}
+
+const EMPTY_MODEL_CONTEXT: ModelContext = {};
+
+function levelLabel(variants: boolean, value: string | null | undefined): string {
+  return (
+    (variants ? (value == null ? undefined : variantChoiceLabel(value)) : value) ??
+    (variants ? "Variant" : "Thinking")
+  );
+}
+
+function ReasoningDropdown({
+  variants,
+  levelValue,
+  options,
+  loading = false,
+  anchor,
+  onChangeReasoning,
+  onChoose,
+  focusComposer,
+}: {
+  variants: boolean;
+  levelValue: string | null | undefined;
+  options: readonly LevelOption[];
+  loading?: boolean | undefined;
+  anchor?: Ref<HTMLButtonElement> | undefined;
+  onChangeReasoning: () => void;
+  onChoose?: ((value: string) => void) | undefined;
+  focusComposer: () => void;
+}) {
+  const reasoning = levelLabel(variants, levelValue);
+  const { observe, clipped } = useTruncatedText(reasoning);
+  return (
+    <DropdownMenu>
+      <DropdownMenuButton
+        buttonRef={anchor}
+        aria-label={
+          variants
+            ? `Variant ${reasoning}`
+            : reasoning === "Thinking"
+              ? reasoning
+              : `Reasoning ${reasoning}`
+        }
+        aria-busy={loading || undefined}
+        disabled={options.length === 0}
+      >
+        <span ref={observe} className="min-w-0 truncate" title={clipped ? reasoning : undefined}>
+          {reasoning}
+        </span>
+        <Icon name="collapse" size="chrome" />
+      </DropdownMenuButton>
+      <DropdownMenuContent side="top" align="start" sideOffset={6}>
+        <DropdownMenuRadioGroup
+          value={levelValue ?? ""}
+          onValueChange={(value) => {
+            if (onChoose === undefined) {
+              onChangeReasoning();
+              return;
+            }
+            onChoose(value);
+            // The menu hands focus back to its trigger; the user was typing.
+            window.setTimeout(focusComposer, 0);
+          }}
+        >
+          {options.map((option) => (
+            <DropdownMenuRadioItem key={option.value} value={option.value} closeOnClick>
+              {option.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function stagedLevelValue(staged: StagedProviderSwitch, variants: boolean): string | undefined {
+  if (variants) {
+    const variant = staged.target.variant;
+    return variant === undefined ? undefined : variantChoiceKey(variant);
+  }
+  return staged.target.level ?? undefined;
+}
+
+function StagedLevelMenu(props: {
+  staged: StagedProviderSwitch;
+  variants: boolean;
+  context: ModelContext;
+  anchor?: Ref<HTMLButtonElement> | undefined;
+  onChangeReasoning: () => void;
+  onChoose?: ((value: string) => void) | undefined;
+  focusComposer: () => void;
+}) {
+  const levelValue = stagedLevelValue(props.staged, props.variants);
+  const client = useOptionalCorralClient();
+  if (client === undefined) {
+    return (
+      <ReasoningDropdown
+        variants={props.variants}
+        levelValue={levelValue}
+        options={[]}
+        anchor={props.anchor}
+        onChangeReasoning={props.onChangeReasoning}
+        onChoose={props.onChoose}
+        focusComposer={props.focusComposer}
+      />
+    );
+  }
+  return <StagedCatalogLevelMenu {...props} levelValue={levelValue} />;
+}
+
+function StagedCatalogLevelMenu({
+  staged,
+  variants,
+  context,
+  levelValue,
+  anchor,
+  onChangeReasoning,
+  onChoose,
+  focusComposer,
+}: {
+  staged: StagedProviderSwitch;
+  variants: boolean;
+  context: ModelContext;
+  levelValue: string | undefined;
+  anchor?: Ref<HTMLButtonElement> | undefined;
+  onChangeReasoning: () => void;
+  onChoose?: ((value: string) => void) | undefined;
+  focusComposer: () => void;
+}) {
+  const target = staged.target;
+  const model = target.model;
+  const catalog = useModelCatalog(
+    {
+      scope: { kind: target.kind, profileId: target.profileId },
+      context,
+      ...(target.profileRevision === null
+        ? {}
+        : { expectedProfileRevision: target.profileRevision }),
+    },
+    model !== null,
+  );
+  const row =
+    model === null || catalog.catalog === undefined
+      ? undefined
+      : catalog.catalog.models.find(
+          (candidate) =>
+            candidate.provider === model.provider &&
+            candidate.id === model.id &&
+            candidate.stale !== true,
+        );
+  const ready =
+    catalog.catalog !== undefined &&
+    (catalog.catalog.status === "ready" || catalog.catalog.status === "partial");
+  const options: LevelOption[] =
+    !ready || row === undefined
+      ? []
+      : variants
+        ? variantPickerKeys(row.variants).map((key) => ({
+            value: key,
+            label: variantChoiceLabel(key),
+          }))
+        : (row.reasoningLevels ?? []).map((level) => ({ value: level, label: level }));
+  return (
+    <ReasoningDropdown
+      variants={variants}
+      levelValue={levelValue}
+      options={options}
+      loading={model !== null && catalog.loading && !catalog.disconnected}
+      anchor={anchor}
+      onChangeReasoning={onChangeReasoning}
+      onChoose={onChoose}
+      focusComposer={focusComposer}
+    />
+  );
+}
+
 export function ChatComposer({
   state,
   snapshot,
@@ -337,7 +524,9 @@ export function ChatComposer({
   stagedSwitch = null,
   stagedProfiles,
   stagedAcpAgents,
+  onStageSwitch,
   onCancelStagedSwitch,
+  modelContext = EMPTY_MODEL_CONTEXT,
   onRetryQueuedSwitch,
   onSwitchProvider,
   attachments: attachmentApi,
@@ -437,9 +626,6 @@ export function ChatComposer({
       : sameModel
         ? snapshot.state.reasoning
         : null;
-  const reasoning =
-    (variants ? (levelValue == null ? undefined : variantChoiceLabel(levelValue)) : levelValue) ??
-    (variants ? "Variant" : "Thinking");
   const levelOptions = variants
     ? variantPickerKeys(
         chosen === null
@@ -450,7 +636,6 @@ export function ChatComposer({
       ).map((key) => ({ value: key, label: variantChoiceLabel(key) }))
     : snapshot.state.reasoningLevels.map((level) => ({ value: level, label: level }));
   const levelsLoading = !variants && snapshot.state.reasoningStatus === "loading";
-  const { observe: observeReasoning, clipped: clippedReasoning } = useTruncatedText(reasoning);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const working = snapshot.state.turn === "working";
   // OpenCode's submit control: a running turn with nothing typed (and nothing attached) offers
@@ -569,6 +754,17 @@ export function ChatComposer({
     } catch (error) {
       report("retry provider switch", error, `retry provider switch:${id}`);
     }
+  };
+
+  const chooseStagedLevel = (staged: StagedProviderSwitch, variantMode: boolean, value: string) => {
+    if (onStageSwitch === undefined) return;
+    const { variant: _previousVariant, ...base } = staged.target;
+    const target: ChatSwitchTarget = variantMode
+      ? { ...base, level: null, variant: variantChoiceOf(value) }
+      : { ...base, level: value };
+    void Promise.resolve(onStageSwitch({ ...staged, target })).catch((error) => {
+      report("change staged reasoning", error);
+    });
   };
 
   const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
@@ -911,49 +1107,37 @@ export function ChatComposer({
                   disabled={!canChooseAgent && snapshot.state.models.length === 0}
                   onClick={onChangeModel}
                 />
-                <DropdownMenu>
-                  <DropdownMenuButton
-                    buttonRef={reasoningPickerAnchor}
-                    aria-label={
-                      variants
-                        ? `Variant ${reasoning}`
-                        : reasoning === "Thinking"
-                          ? reasoning
-                          : `Reasoning ${reasoning}`
+                {effectiveStaged !== null ? (
+                  <StagedLevelMenu
+                    staged={effectiveStaged}
+                    variants={effectiveStaged.target.kind === "opencode"}
+                    context={modelContext}
+                    anchor={reasoningPickerAnchor}
+                    onChangeReasoning={onChangeReasoning}
+                    onChoose={
+                      onStageSwitch === undefined
+                        ? undefined
+                        : (value) =>
+                            chooseStagedLevel(
+                              effectiveStaged,
+                              effectiveStaged.target.kind === "opencode",
+                              value,
+                            )
                     }
-                    aria-busy={levelsLoading || undefined}
-                    disabled={levelOptions.length === 0}
-                  >
-                    <span
-                      ref={observeReasoning}
-                      className="min-w-0 truncate"
-                      title={clippedReasoning ? reasoning : undefined}
-                    >
-                      {reasoning}
-                    </span>
-                    <Icon name="collapse" size="chrome" />
-                  </DropdownMenuButton>
-                  <DropdownMenuContent side="top" align="start" sideOffset={6}>
-                    <DropdownMenuRadioGroup
-                      value={levelValue ?? ""}
-                      onValueChange={(value) => {
-                        if (onChooseLevel === undefined) {
-                          onChangeReasoning();
-                          return;
-                        }
-                        onChooseLevel(value);
-                        // The menu hands focus back to its trigger; the user was typing.
-                        window.setTimeout(focusComposer, 0);
-                      }}
-                    >
-                      {levelOptions.map((option) => (
-                        <DropdownMenuRadioItem key={option.value} value={option.value} closeOnClick>
-                          {option.label}
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                    focusComposer={focusComposer}
+                  />
+                ) : (
+                  <ReasoningDropdown
+                    variants={variants}
+                    levelValue={levelValue}
+                    options={levelOptions}
+                    loading={levelsLoading}
+                    anchor={reasoningPickerAnchor}
+                    onChangeReasoning={onChangeReasoning}
+                    onChoose={onChooseLevel}
+                    focusComposer={focusComposer}
+                  />
+                )}
               </>
             )}
             <span className="ml-auto flex items-center gap-1">

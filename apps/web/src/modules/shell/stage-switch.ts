@@ -8,6 +8,9 @@ import type { StagedProviderSwitch } from "../chat/index.ts";
  */
 const STAGE_SETTLE_TIMEOUT_MS = 10_000;
 
+/** Latest stage call per session, shared by every composer surface that stages the same switch. */
+export const stageRequests = new Map<string, number>();
+
 /**
  * Stages a target and drops the local optimistic copy when the call settles. The server publishes
  * the durable value, so a later render reads that value even when another client changed it in

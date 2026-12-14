@@ -14,6 +14,10 @@ export function CorralClientProvider({
   return <ClientContext value={client}>{children}</ClientContext>;
 }
 
+export function useOptionalCorralClient(): CorralClient | undefined {
+  return useContext(ClientContext);
+}
+
 export function useCorralClient(): CorralClient {
   const client = useContext(ClientContext);
   if (!client) throw new Error("no CorralClient in this tree");
