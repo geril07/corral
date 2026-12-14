@@ -69,6 +69,16 @@ separate concerns.
 Extend an existing test or table before adding another case. Avoid repeating a scenario through
 wrappers, callers or additional environments.
 
+## Test scratch
+
+Each suite coordinator creates one run directory under `os.tmpdir()/corral-test-<uid>/runs/`
+(`test/temp-root.ts`), with `run.json` recording the owning pid, boot and process start time. Node
+workers get `TMPDIR` inside the run, so `os.tmpdir()` fixtures land under it; browser fixtures
+resolve their directories from the run the global setup assigns. Only the coordinator deletes its
+run, and the next coordinator's sweep reclaims runs whose owner is positively gone — another boot,
+an exited pid or a reused pid — never by age alone. Fixtures use `os.tmpdir()` or the run directory,
+never a fixed shared path.
+
 ## Frontend tests
 
 Find controls through accessible roles, names and labels where possible. Use stable hooks when

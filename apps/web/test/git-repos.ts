@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { testRunSubdir } from "../../../test/temp-root.ts";
 
 /** Where this run's repositories live; the global setup deletes it at the end. */
-export const REPOS_DIR = join(tmpdir(), `corral-web-repos-${process.pid}`);
+const reposDir = () => testRunSubdir("repos");
 
 function git(cwd: string, ...args: string[]) {
   execFileSync("git", args, {
@@ -32,8 +32,8 @@ export function createGitRepo(
   branches: string[] = [],
   files: Record<string, string> = {},
 ): string {
-  mkdirSync(REPOS_DIR, { recursive: true });
-  const dir = mkdtempSync(join(REPOS_DIR, `${name}-`));
+  mkdirSync(reposDir(), { recursive: true });
+  const dir = mkdtempSync(join(reposDir(), `${name}-`));
   git(dir, "init", "-b", "main");
   writeFileSync(join(dir, "README.md"), "hello\n");
   for (const [file, content] of Object.entries(files)) {
@@ -46,10 +46,6 @@ export function createGitRepo(
   return dir;
 }
 
-export function removeGitRepos() {
-  rmSync(REPOS_DIR, { recursive: true, force: true });
-}
-
 /**
  * A repository on `main` whose `origin` is a local **bare** repository in the same temp root: the
  * remote the commit/push/pull-request flow writes to. Nothing here
@@ -59,8 +55,8 @@ export function createGitRepoWithRemote(
   _context: unknown,
   name: string,
 ): { repo: string; origin: string } {
-  mkdirSync(REPOS_DIR, { recursive: true });
-  const root = mkdtempSync(join(REPOS_DIR, `${name}-`));
+  mkdirSync(reposDir(), { recursive: true });
+  const root = mkdtempSync(join(reposDir(), `${name}-`));
   const seed = join(root, "seed");
   mkdirSync(seed);
   git(seed, "init", "-b", "main");

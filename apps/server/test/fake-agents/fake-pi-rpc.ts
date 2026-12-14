@@ -1,9 +1,15 @@
 import { spawn } from "node:child_process";
 import { z } from "zod";
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRecord } from "../../src/chat/pi-record.ts";
+
+/** The fake pi's journal home; every fixture points it at its own run, never a shared directory. */
+export function piRpcHome(): string {
+  const home = process.env["FAKE_PI_RPC_HOME"];
+  if (home === undefined) throw new Error("the fake pi needs FAKE_PI_RPC_HOME");
+  return home;
+}
 
 /**
  * A stand-in for `pi --mode rpc`: strict JSONL on stdin/stdout, one scripted turn, and a journal
@@ -42,7 +48,7 @@ import { isRecord } from "../../src/chat/pi-record.ts";
 export function startFakePiRpc(argv: readonly string[]): void {
   const sessionId =
     argValue(argv, "--session-id") ?? argValue(argv, "--session") ?? `fake-${process.pid}`;
-  const home = process.env["FAKE_PI_RPC_HOME"] ?? join(tmpdir(), "fake-pi-rpc");
+  const home = piRpcHome();
   const safeSessionId = sessionId.replace(/[^A-Za-z0-9._-]/g, "_");
   const journalPath = join(home, `${safeSessionId}.json`);
   // The model and level each accepted prompt/steer ran on, and every model/level command: a test
