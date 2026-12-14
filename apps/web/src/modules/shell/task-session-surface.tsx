@@ -52,6 +52,7 @@ export interface TaskSessionSurfaceProps {
   stagedSwitch: StagedProviderSwitch | null;
   stagedProfiles: readonly LaunchProfile[];
   stagedAcpAgents: Readonly<Record<string, AcpAgentDefinition>>;
+  onStageSwitch: (next: StagedProviderSwitch | null) => Promise<void>;
   onCancelStagedSwitch: () => void;
   /** Sends a kept first turn once; the workspace reports a refusal beside the pane. */
   onRetryFirstTurn?: (() => void) | undefined;
@@ -166,6 +167,7 @@ export function TaskSessionSurface({
   stagedSwitch,
   stagedProfiles,
   stagedAcpAgents,
+  onStageSwitch,
   onCancelStagedSwitch,
   onRetryFirstTurn,
   onChangeFirstTurnTarget,
@@ -245,7 +247,9 @@ export function TaskSessionSurface({
         stagedSwitch={stagedSwitch}
         stagedProfiles={stagedProfiles}
         stagedAcpAgents={stagedAcpAgents}
+        onStageSwitch={onStageSwitch}
         onCancelStagedSwitch={onCancelStagedSwitch}
+        modelContext={{ taskId: session.taskId }}
         onRetryQueuedSwitch={chat.retryQueuedSwitch}
         onSwitchProvider={chat.switchProvider}
         onRetrySwitch={chat.retrySwitch}
