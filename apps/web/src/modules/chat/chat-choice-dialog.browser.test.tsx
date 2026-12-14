@@ -304,13 +304,14 @@ test("the current option closes when identical and reports a refusal in its own 
   const onSetReasoning = vi.fn<() => Promise<void>>(async () => {
     throw new Error("the server refused this level");
   });
+  const onClose = vi.fn<() => void>();
   await render(
     <Harness
       client={client}
       onSetModel={onSetModel}
       onSetReasoning={onSetReasoning}
       onStageSwitch={async () => undefined}
-      onClose={() => undefined}
+      onClose={onClose}
       staged={null}
     />,
   );
@@ -318,20 +319,17 @@ test("the current option closes when identical and reports a refusal in its own 
   const dialog = page.getByRole("dialog", { name: "Chat model" });
   await expect.element(dialog).toBeVisible();
   await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
-  // Already selected: confirming it is a close, not another write.
-  await dialog.getByRole("button", { name: /^low/ }).click();
-  expect(onSetReasoning).not.toHaveBeenCalled();
 
   await page.getByRole("button", { name: /^high/ }).click();
-  expect(onSetReasoning).toHaveBeenCalledTimes(1);
   await expect
-    .element(
-      page
-        .getByRole("dialog", { name: "Chat model" })
-        .getByRole("group", { name: "Thinking levels" })
-        .getByRole("alert"),
-    )
+    .element(page.getByRole("group", { name: "Thinking levels" }).getByRole("alert"))
     .toHaveTextContent("the server refused this level");
+  expect(onSetReasoning).toHaveBeenCalledTimes(1);
+
+  // Already selected: confirming it is a close, not another write.
+  await page.getByRole("button", { name: /^low/ }).click();
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(onSetReasoning).toHaveBeenCalledTimes(1);
 });
 
 test("a late catalog reply never replaces the list of the instance now browsed", async () => {
@@ -441,7 +439,8 @@ test("confirming the identical model row closes without a write", async () => {
   await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
   await dialog.getByRole("option", { name: /Stub One/ }).click();
   expect(onSetModel).not.toHaveBeenCalled();
-  expect(onClose).toHaveBeenCalledTimes(1);
+  // The picker closes through its exit animation before reporting the close.
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
 });
 
 test("a candidate's option commits its model and level in one action", async () => {
@@ -467,7 +466,7 @@ test("a candidate's option commits its model and level in one action", async () 
   await expect.element(dialog).toBeVisible();
   await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
   await dialog.getByRole("option", { name: /Stub Two/ }).hover();
-  await dialog.getByRole("button", { name: "high", exact: true }).click();
+  await page.getByRole("button", { name: "high", exact: true }).click();
   expect(onSetModel).toHaveBeenCalledTimes(1);
   expect(onSetModel.mock.calls[0]?.[0]).toEqual({ provider: "stub", id: "stub-2" });
   expect(onSetModel.mock.calls[0]?.[1]).toBe("high");
