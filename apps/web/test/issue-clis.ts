@@ -8,16 +8,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fakeCliScript } from "../../server/test/fake-cli-script.ts";
+import { testRunSubdir } from "../../../test/temp-root.ts";
 
-// Named by process, like the repositories and fake agents: the Vite config and the global setup
-// load this module in one process, while browser tests reach it through custom commands.
-const root = join(tmpdir(), `corral-web-issue-clis-${process.pid}`);
-const bin = join(root, "bin");
-const noIssueClis = join(root, "no-issue-clis");
-const logFile = join(root, "calls.jsonl");
+// The Vite config and the global setup load this module separately in one process, so paths
+// resolve from the run directory the global setup assigns rather than module state.
+const issueRoot = () => testRunSubdir("issue-clis");
+const logFile = () => join(issueRoot(), "calls.jsonl");
 
 /**
  * Writes fake `gh` and `glab` executables and puts them first on the server's PATH, so no browser
@@ -31,6 +29,9 @@ export function createFakeIssueCliBin(binDir: string): void {
 }
 
 export function useFakeIssueClis() {
+  const root = issueRoot();
+  const bin = join(root, "bin");
+  const noIssueClis = join(root, "no-issue-clis");
   createFakeIssueCliBin(bin);
   mkdirSync(noIssueClis, { recursive: true });
   // A PATH for "the CLI is missing" that still lets git create a plain task.
@@ -42,7 +43,7 @@ export function useFakeIssueClis() {
   process.env["PATH"] = `${bin}${delimiter}${originalPath}`;
   process.env["FAKE_ISSUE_PATH"] = process.env["PATH"];
   process.env["FAKE_ISSUE_NO_CLI_PATH"] = noIssueClis;
-  process.env["FAKE_ISSUE_LOG"] = logFile;
+  process.env["FAKE_ISSUE_LOG"] = logFile();
   process.env["FAKE_ISSUE_MODE"] = "ok";
   process.env["FAKE_ISSUE_RESPONSE"] = "";
   process.env["FAKE_ISSUE_STDERR"] = "";
@@ -51,19 +52,19 @@ export function useFakeIssueClis() {
   process.env["FAKE_PR_URL"] = "https://forge.invalid/acme/app/pull/7";
   process.env["FAKE_PR_VIEW"] = "";
   process.env["FAKE_PR_CHECKS"] = "[]";
-  return () => rmSync(root, { recursive: true, force: true });
 }
 
 export function issueCliCalls(): unknown[] {
-  if (!existsSync(logFile)) return [];
-  return readFileSync(logFile, "utf8")
+  const path = logFile();
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8")
     .split("\n")
     .filter((line) => line !== "")
     .map((line): unknown => JSON.parse(line));
 }
 
 export function clearIssueCliCalls(): void {
-  rmSync(logFile, { force: true });
+  rmSync(logFile(), { force: true });
 }
 
 /** `missing`: git, sh and node only; `with`: the fake gh/glab are first. */

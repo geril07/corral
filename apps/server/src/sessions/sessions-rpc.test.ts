@@ -1,7 +1,6 @@
 import { Session, Task } from "@corral/protocol/rpc";
 import { workspaceMissingMessage } from "@corral/protocol/workspace";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
 import { z } from "zod";
@@ -108,7 +107,7 @@ test("a second agent session on one task is refused", async () => {
 
 test("an agent that is not on PATH fails with AGENT_NOT_FOUND and leaves nothing behind", async () => {
   const { api, task } = await addTask(server, "Missing");
-  vi.stubEnv("PATH", await mkdtemp(join(tmpdir(), "corral-empty-path-")));
+  vi.stubEnv("PATH", await mkdtemp(join(server.scratchDir, "empty-path-")));
 
   await expect(
     api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE }),

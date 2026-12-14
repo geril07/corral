@@ -35,13 +35,12 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claudeTranscriptExists, writeClaudeTranscript } from "../claude-transcripts.ts";
 import { writeRollout } from "../rollouts.ts";
 import { isRecord } from "../json.ts";
 import { runFakeOpenCodeServer } from "./fake-opencode-server.ts";
-import { startFakePiRpc } from "./fake-pi-rpc.ts";
+import { piRpcHome, startFakePiRpc } from "./fake-pi-rpc.ts";
 
 const FAKE_CODEX_MODELS = [
   {
@@ -716,7 +715,7 @@ function argumentValue(args: readonly string[], flag: string): string | undefine
  * `<id>.overlap.json` appears only if a second one starts while it can still be signalled.
  */
 function notePiFrontend(sessionId: string): void {
-  const home = process.env["FAKE_PI_RPC_HOME"] ?? join(tmpdir(), "fake-pi-rpc");
+  const home = piRpcHome();
   const safe = sessionId.replace(/[^A-Za-z0-9._-]/g, "_");
   mkdirSync(home, { recursive: true });
   const livePath = join(home, `${safe}.live.json`);

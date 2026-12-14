@@ -1,19 +1,15 @@
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { testRunSubdir } from "../../../test/temp-root.ts";
 
 const FAKE_BIN = join(import.meta.dirname, "../../server/test/fake-agents/bin");
-// Named by process, like the repositories (git-repos.ts): the config and the global setup load this module separately.
-const root = join(tmpdir(), `corral-web-agents-${process.pid}`);
-const logFile = join(root, "launches.jsonl");
-const openCodeLog = join(root, "opencode-server.jsonl");
-const openCodeState = join(root, "opencode-state");
 
 /**
  * Puts the fake agents first on the server's `PATH` and gives Codex and Claude Code private config directories, so
  * that no test can start a real agent or touch `~/.codex` or `~/.claude`. The server runs in this process.
  */
 export function useFakeAgents() {
+  const root = testRunSubdir("agents");
   mkdirSync(join(root, "codex"), { recursive: true });
   mkdirSync(join(root, "claude"), { recursive: true });
   mkdirSync(join(root, "opencode"), { recursive: true });
@@ -23,19 +19,19 @@ export function useFakeAgents() {
   process.env["OPENCODE_CONFIG_DIR"] = join(root, "opencode");
   process.env["OPENCODE_CONFIG_CONTENT"] = "";
   process.env["FAKE_CLAUDE_TRANSCRIPT"] = "lazy";
-  process.env["FAKE_AGENT_LOG"] = logFile;
-  process.env["FAKE_OPENCODE_LOG"] = openCodeLog;
-  process.env["FAKE_OPENCODE_STATE"] = openCodeState;
+  process.env["FAKE_AGENT_LOG"] = join(root, "launches.jsonl");
+  process.env["FAKE_OPENCODE_LOG"] = join(root, "opencode-server.jsonl");
+  process.env["FAKE_OPENCODE_STATE"] = join(root, "opencode-state");
+  process.env["FAKE_PI_RPC_HOME"] = join(root, "pi-rpc");
   process.env["FAKE_CODEX_ROLLOUT"] = "eager";
-  return () => rmSync(root, { recursive: true, force: true });
 }
 
 export function agentLaunches(): unknown[] {
-  return readJournal(logFile);
+  return readJournal(join(testRunSubdir("agents"), "launches.jsonl"));
 }
 
 export function openCodeJournal(): unknown[] {
-  return readJournal(openCodeLog);
+  return readJournal(join(testRunSubdir("agents"), "opencode-server.jsonl"));
 }
 
 function readJournal(path: string): unknown[] {
