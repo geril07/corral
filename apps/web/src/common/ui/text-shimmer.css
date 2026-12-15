@@ -3,9 +3,8 @@
  * OpenCode's text shimmer (`packages/ui/src/typography/text-shimmer`), reduced to one label.
  *
  * The label is drawn twice: a quiet base, and a bright copy seen through a soft window that
- * travels across it. The window and the text inside it move in opposite directions by the same
- * amount, so the text stays put while the highlight travels; both are transforms, which the
- * compositor runs, where an animated background position repaints the text on every frame.
+ * travels across it. The bright copy stays put in layout and only the mask window moves, so its
+ * glyphs cannot subpixel-snap against the base while a transform animation runs.
  */
 
   [data-component="text-shimmer"] {
@@ -72,18 +71,14 @@
     display: block;
     pointer-events: none;
     user-select: none;
-    mask-image: linear-gradient(
-      90deg,
-      transparent calc(50% - var(--text-shimmer-spread)),
-      #000 50%,
-      transparent calc(50% + var(--text-shimmer-spread))
-    );
-    -webkit-mask-image: linear-gradient(
-      90deg,
-      transparent calc(50% - var(--text-shimmer-spread)),
-      #000 50%,
-      transparent calc(50% + var(--text-shimmer-spread))
-    );
+    mask-image: linear-gradient(90deg, transparent, #000 50%, transparent);
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 50%, transparent);
+    mask-repeat: no-repeat;
+    -webkit-mask-repeat: no-repeat;
+    mask-size: calc(2 * var(--text-shimmer-spread)) 100%;
+    -webkit-mask-size: calc(2 * var(--text-shimmer-spread)) 100%;
+    mask-position: calc(-1 * var(--text-shimmer-gutter)) 0;
+    -webkit-mask-position: calc(-1 * var(--text-shimmer-gutter)) 0;
   }
 
   [data-component="text-shimmer"] [data-slot="text-shimmer-sweep-text"] {
@@ -94,8 +89,7 @@
     color: var(--text-shimmer-peak-color);
   }
 
-  [data-component="text-shimmer"] [data-slot="text-shimmer-sweep"],
-  [data-component="text-shimmer"] [data-slot="text-shimmer-sweep-text"] {
+  [data-component="text-shimmer"] [data-slot="text-shimmer-sweep"] {
     animation-duration: var(--text-shimmer-duration);
     animation-iteration-count: infinite;
     animation-timing-function: linear;
@@ -107,29 +101,17 @@
     animation-name: text-shimmer-window;
   }
 
-  [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-sweep-text"] {
-    animation-name: text-shimmer-text;
-  }
-
   /* The window is one spread wider than the text on each side, so its percentages carry the spread
-   back out. */
+   back out. Mask position moves the window without transforming the text inside it. */
   @keyframes text-shimmer-window {
     0% {
-      translate: calc(-50% + var(--text-shimmer-spread) - var(--text-shimmer-gutter)) 0;
+      mask-position: calc(-1 * var(--text-shimmer-gutter)) 0;
+      -webkit-mask-position: calc(-1 * var(--text-shimmer-gutter)) 0;
     }
 
     100% {
-      translate: calc(50% - var(--text-shimmer-spread) + var(--text-shimmer-gutter)) 0;
-    }
-  }
-
-  @keyframes text-shimmer-text {
-    0% {
-      translate: calc(50% + var(--text-shimmer-gutter)) 0;
-    }
-
-    100% {
-      translate: calc(-50% - var(--text-shimmer-gutter)) 0;
+      mask-position: calc(100% + var(--text-shimmer-gutter)) 0;
+      -webkit-mask-position: calc(100% + var(--text-shimmer-gutter)) 0;
     }
   }
 
@@ -146,8 +128,7 @@
       display: none;
     }
 
-    [data-component="text-shimmer"] [data-slot="text-shimmer-sweep"],
-    [data-component="text-shimmer"] [data-slot="text-shimmer-sweep-text"] {
+    [data-component="text-shimmer"] [data-slot="text-shimmer-sweep"] {
       animation: none !important;
     }
   }

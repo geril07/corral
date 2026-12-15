@@ -1,32 +1,55 @@
 import type { ChatStore } from "@corral/client/chat-store";
 import { describeError } from "@corral/client/rpc-errors";
 import type {
+  ChatModel,
   ChatModelRef,
   ChatRememberedChoice,
   ChatSwitchTarget,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import { CHAT_MODEL_UNCONFIRMED } from "@corral/protocol/chat";
-import type { ModelContext } from "@corral/protocol/models";
-import { modelKey } from "@corral/protocol/models";
-import { useModelMenu } from "../settings/index.ts";
+import {
+  modelKey,
+  modelVisible,
+  orderModels,
+  setModelFavorite,
+  type ModelContext,
+  type ModelPolicy,
+} from "@corral/protocol/models";
 import type { AcpAgentDefinition, AgentSettings, LaunchProfile } from "@corral/protocol/config";
 import type { AgentKind, LaunchSnapshot } from "@corral/protocol/rpc";
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useCorralClient } from "../connection/index.ts";
 import { ModelPicker, type ModelPickerHandle, type PickerModel } from "../../common/ui/index.ts";
+import {
+  orderByTargetOrder,
+  policyForPreferences,
+  useModelCatalogs,
+  useModelPreferencesStore,
+  useModelTargetOrder,
+  type ModelCatalogState,
+  type ModelCatalogTarget,
+} from "../settings/index.ts";
 import {
   CHAT_SUPPORT_CHECK_FAILED,
   CHAT_SUPPORT_CHECK_PENDING,
   CONFIGURED_DEFAULT,
+  FAVORITES_KEY,
+  hasVisibleFavorite,
+  isFavorite,
   launchKey,
   launchName,
   launchOptions,
   launchPickerInstances,
   launchScope,
+  pickerModelKey,
+  pickerTargets,
+  railInstances,
   type LaunchSelection,
+  type PickerTarget,
 } from "../sessions/index.ts";
 import {
+  thinkingLevelLabel,
   variantChoiceKey,
   variantChoiceLabel,
   variantChoiceOf,
@@ -94,7 +117,7 @@ export interface ChatChoiceDialogProps {
   agents: AgentSettings;
   /** The configured local ACP agents this chat may switch to, by id. */
   acpAgents?: Readonly<Record<string, AcpAgentDefinition>> | undefined;
-  /** The workspace a browsed instance's catalog is discovered in. */
+  /** The workspace this chat's catalog is discovered in. */
   context?: ModelContext | undefined;
   /** Agent kinds that have a structured chat driver in this server build. */
   chatDriverKinds?: readonly AgentKind[] | undefined;
@@ -124,9 +147,73 @@ export interface ChatChoiceDialogProps {
   onClose: () => void;
 }
 
+const EMPTY_ACP: Readonly<Record<string, AcpAgentDefinition>> = {};
+const EMPTY_CONTEXT: ModelContext = {};
+
+function displayName(model: { name: string; id: string }): string {
+  const name = model.name.trim();
+  return name === "" ? model.id : name;
+}
+
+function menuForTarget(
+  catalogState: ModelCatalogState | undefined,
+  policy: ModelPolicy,
+  loaded: boolean,
+  failure: unknown,
+  disconnected: boolean,
+  retryPreferences: () => void,
+) {
+  const catalog = catalogState?.catalog;
+  const all = catalog?.models ?? [];
+  const favorite = (model: { provider: string | null; id: string }) => isFavorite(policy, model);
+  const models = loaded
+    ? orderModels(
+        policy,
+        all.filter((model) => modelVisible(policy, model)),
+      )
+    : [];
+  const unavailable = failure
+    ? "Could not load model preferences."
+    : disconnected
+      ? "Disconnected. Reconnect to load models."
+      : undefined;
+  const status = catalog?.status;
+  const partial = status === "partial";
+  const hasInventory = all.length > 0;
+  const refreshable = !unavailable && hasInventory && (status === "ready" || status === "partial");
+  const catalogRetry =
+    !disconnected && (status === "error" || status === "stale" || (partial && !hasInventory))
+      ? () => catalogState?.refresh()
+      : undefined;
+  return {
+    all,
+    models,
+    favorite,
+    catalog,
+    catalogReady: catalog !== undefined && status !== "error" && status !== "stale",
+    catalogUsable: status === "ready" || status === "partial",
+    pickerLoading: !unavailable && (!loaded || Boolean(catalogState?.loading)),
+    partial: !unavailable && partial && !hasInventory,
+    refreshInventory: refreshable ? () => catalogState?.refresh() : undefined,
+    refreshHint: partial ? (catalog?.message ?? undefined) : undefined,
+    pickerStatus:
+      unavailable ??
+      (status === "error" ||
+      status === "unsupported" ||
+      status === "stale" ||
+      (partial && !hasInventory)
+        ? (catalog?.message ?? undefined)
+        : undefined),
+    pickerRetry: failure ? retryPreferences : catalogRetry,
+    refreshing: catalogState?.refreshing ?? false,
+    disconnected,
+  };
+}
+
 /**
- * Changes the model and reasoning level of the running chat itself. It never launches: starting
- * another chat belongs to the task's own agent actions, so every other agent is refused here.
+ * Changes the model and reasoning level of the running chat, or stages a switch to another
+ * structured-chat provider/profile for the next message. Rail clicks only browse catalogs;
+ * activating a row commits or stages the choice.
  */
 export function ChatChoiceDialog({
   store,
@@ -135,8 +222,8 @@ export function ChatChoiceDialog({
   launch,
   profiles,
   agents,
-  acpAgents = {},
-  context = {},
+  acpAgents = EMPTY_ACP,
+  context = EMPTY_CONTEXT,
   chatDriverKinds,
   stagedSwitch = null,
   onStageSwitch,
@@ -161,109 +248,214 @@ export function ChatChoiceDialog({
   // The prop is the local optimistic copy and outranks a durable target from an earlier stage
   // call; the workspace clears it when its own stage call settles, so the server value wins then.
   const effectiveStaged = stagedSwitch ?? serverStaged ?? null;
-  const current: LaunchSelection = {
-    kind: agent,
-    model: launch?.model ?? "",
-    profile: launch?.profile
-      ? { ...launch.profile, model: launch.model, provider: launch.provider }
-      : null,
-    acpAgent:
-      launch?.acpAgentId == null
-        ? null
-        : {
-            id: launch.acpAgentId,
-            label: acpAgents[launch.acpAgentId]?.label ?? launch.acpAgentId,
-          },
-  };
+  const current = useMemo<LaunchSelection>(
+    () => ({
+      kind: agent,
+      model: launch?.model ?? "",
+      profile: launch?.profile
+        ? { ...launch.profile, model: launch.model, provider: launch.provider }
+        : null,
+      acpAgent:
+        launch?.acpAgentId == null
+          ? null
+          : {
+              id: launch.acpAgentId,
+              label: acpAgents[launch.acpAgentId]?.label ?? launch.acpAgentId,
+            },
+    }),
+    [agent, launch, acpAgents],
+  );
   const currentKey = launchKey(current);
   const client = useCorralClient();
   const connection = useSyncExternalStore(
     client.connection.state.subscribe,
     client.connection.state.getSnapshot,
   );
+  const preferenceStore = useModelPreferencesStore();
+  const targetOrder = useModelTargetOrder();
   const [failure, setFailure] = useState<{ message: string; disconnected: boolean }>();
   const [failureAt, setFailureAt] = useState<"model" | "level">("model");
   // The option the user just activated, so pending and refusal feedback stays at that row.
   const [pendingOption, setPendingOption] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const options = launchOptions(profiles, agents, acpAgents).filter(
-    (option) =>
-      chatDriverKinds === undefined ||
-      option.kind === agent ||
-      chatDriverKinds.includes(option.kind),
+  const driverSet = useMemo(
+    () => (chatDriverKinds === undefined ? undefined : new Set(chatDriverKinds)),
+    [chatDriverKinds],
   );
-  // A profile this build no longer lists still names the running chat's own agent.
-  if (!options.some((option) => launchKey(option) === currentKey)) options.unshift(current);
-  const driverSet = chatDriverKinds === undefined ? undefined : new Set(chatDriverKinds);
-  const pickerInstances = launchPickerInstances(options);
-  // A PTY-only agent has no structured chat entry; its terminal flow is separate.
-  const instances = pickerInstances;
-  // The picker opens on the staged target when there is one, else the running agent. Rail
-  // activation only changes which catalog is shown; it never stages or clears a switch.
+  const options = useMemo(() => {
+    const filtered = launchOptions(profiles, agents, acpAgents).filter(
+      (option) => driverSet === undefined || option.kind === agent || driverSet.has(option.kind),
+    );
+    // A profile this build no longer lists still names the running chat's own agent.
+    if (!filtered.some((option) => launchKey(option) === currentKey)) filtered.unshift(current);
+    return orderByTargetOrder(filtered, targetOrder.order, (option) => launchScope(option));
+  }, [profiles, agents, acpAgents, driverSet, agent, currentKey, current, targetOrder.order]);
+  const pickerInstances = useMemo(() => launchPickerInstances(options), [options]);
+  const targets = useMemo(
+    () => pickerTargets(options, pickerInstances),
+    [options, pickerInstances],
+  );
+  const preferenceTargets = useMemo(
+    () => targets.filter((target) => target.option.kind !== "acp"),
+    [targets],
+  );
+  const currentTarget = targets.find((target) => target.key === currentKey) ?? targets[0]!;
   const committedKey = effectiveStaged?.key ?? currentKey;
-  const [browsedKey, setBrowsedKey] = useState(committedKey);
-  const browseOption = options.find((option) => launchKey(option) === browsedKey);
-  const browseSelection: LaunchSelection =
-    browseOption === undefined || browsedKey === currentKey
-      ? current
-      : { ...browseOption, model: "", expectedModel: undefined, thinking: undefined };
-  const browseScope = launchScope(browseSelection);
-  const browsingCommitted = browsedKey === committedKey;
-  const browsingRunning = browsedKey === currentKey;
-  const browserHasDriver = driverSet === undefined || driverSet.has(browseSelection.kind);
-  const menu = useModelMenu(
-    {
-      scope: browseScope,
-      context,
-      ...(browseSelection.acpAgent ? { acpAgentId: browseSelection.acpAgent.id } : {}),
-      expectedProfileRevision: browsingRunning
-        ? current.profile?.revision
-        : browseSelection.profile?.revision,
-    },
-    browsingRunning
-      ? {
-          scope: launchScope(current),
-          context,
-          ...(current.profile ? { profileRevision: current.profile.revision } : {}),
-          models: state.models,
-        }
-      : undefined,
-  );
-  // A completed read is distinct from a read that has not happened: `memory` with no value means
-  // the preview resolved with no remembered choice, and the click must still guard against a
-  // concurrent change from another client.
-  const [preview, setPreview] = useState<{
-    key: string;
-    browser: string;
-    memory: ChatRememberedChoice;
-  } | null>(null);
-  const previewSequence = useRef(0);
+  const committedTarget = targets.find((target) => target.key === committedKey) ?? currentTarget;
+  const [browsedKey, setBrowsedKey] = useState(() => {
+    // When a provider switch is already staged, open directly on the staged target so the user
+    // sees what the next turn will actually use.
+    if (effectiveStaged !== null) return committedKey;
+    const snapshotPrefs = client.modelPreferences.getSnapshot();
+    const edits = client.modelPreferences.edits?.getSnapshot() ?? new Map();
+    if (!snapshotPrefs.loaded) return currentKey;
+    const anyFavorite = targets.some(
+      (target) =>
+        target.option.kind !== "acp" &&
+        hasVisibleFavorite(policyForPreferences(snapshotPrefs, edits, target.scope)),
+    );
+    return anyFavorite ? FAVORITES_KEY : currentKey;
+  });
+  const [query, setQuery] = useState("");
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const interacted = useRef(false);
+  const initialResolved = useRef(false);
+  const initialFavoritesChecked = useRef(false);
   const mounted = useRef(false);
-  // A confirmed choice closes the card through its exit animation; unmounting the host here would
-  // drop the dialog the moment the click lands.
-  const picker = useRef<ModelPickerHandle>(null);
-  const closePicker = () => {
-    if (picker.current) picker.current.close();
-    else onClose();
-  };
-  useLayoutEffect(() => {
+  useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
     };
   }, []);
-  // A disconnect blocks writes client-side; the connection banner stays the authority. The
-  // transient refusal is derived away once the connection returns, so a deliberate retry can go
-  // through without clearing an unrelated refusal from a connected attempt.
-  const failureMessage =
-    failure === undefined
-      ? undefined
-      : failure.disconnected && connection.status === "connected"
-        ? undefined
-        : failure.message;
-  // The chooser marks the next turn's choice, which is what a click here changes; the running
-  // model stays visible on the answers that used it. With a staged switch, the staged target is
-  // the committed choice, so its catalog and levels are the ones to show.
+  const [preview, setPreview] = useState<{
+    key: string;
+    scopeKey: string;
+    memory: ChatRememberedChoice;
+  } | null>(null);
+  const previewSequence = useRef(0);
+  const picker = useRef<ModelPickerHandle>(null);
+  const closePicker = () => {
+    if (picker.current) picker.current.close();
+    else onClose();
+  };
+
+  const favoritesTab = browsedKey === FAVORITES_KEY;
+  const searching = query.trim() !== "";
+  const combined = favoritesTab || searching;
+  const focusedCommitted = combined || browsedKey === committedKey;
+  const tabTarget = targets.find((target) => target.key === browsedKey) ?? committedTarget;
+  const browsingRunning = tabTarget.key === currentKey;
+  const committedRunning = committedTarget.key === currentKey;
+  const prefsLoaded = preferenceStore.state.loaded;
+  const prefsFailure = preferenceStore.failure;
+  const policies = useMemo(() => {
+    const map = new Map<string, ModelPolicy>();
+    for (const target of targets) {
+      map.set(
+        target.scopeKey,
+        policyForPreferences(preferenceStore.state, preferenceStore.edits, target.scope),
+      );
+    }
+    return map;
+  }, [targets, preferenceStore.state, preferenceStore.edits]);
+  const policyFor = (target: PickerTarget): ModelPolicy =>
+    policies.get(target.scopeKey) ??
+    policyForPreferences(preferenceStore.state, preferenceStore.edits, target.scope);
+  const favoriteTargetKeys = useMemo(() => {
+    if (!preferenceStore.state.loaded) return [];
+    return preferenceTargets
+      .filter((target) =>
+        hasVisibleFavorite(
+          policyForPreferences(preferenceStore.state, preferenceStore.edits, target.scope),
+        ),
+      )
+      .map((target) => target.scopeKey);
+  }, [preferenceTargets, preferenceStore.state, preferenceStore.edits]);
+  const activeScopeKeys = useMemo(() => {
+    const active = new Set<string>();
+    active.add(currentTarget.scopeKey);
+    active.add(committedTarget.scopeKey);
+    if (!combined) active.add(tabTarget.scopeKey);
+    if (favoritesTab) for (const scopeKey of favoriteTargetKeys) active.add(scopeKey);
+    if (searching) for (const target of preferenceTargets) active.add(target.scopeKey);
+    return active;
+  }, [
+    currentTarget,
+    committedTarget,
+    tabTarget,
+    combined,
+    favoritesTab,
+    favoriteTargetKeys,
+    searching,
+    preferenceTargets,
+  ]);
+  const catalogTargets: ModelCatalogTarget[] = useMemo(() => {
+    const seen = new Set<string>();
+    const list: ModelCatalogTarget[] = [];
+    for (const target of targets) {
+      if (seen.has(target.catalogKey)) continue;
+      seen.add(target.catalogKey);
+      list.push({
+        key: target.catalogKey,
+        scope: target.scope,
+        ...(target.option.acpAgent ? { acpAgentId: target.option.acpAgent.id } : {}),
+        expectedProfileRevision: target.option.profile?.revision,
+        active: activeScopeKeys.has(target.scopeKey),
+        ...(target.key === currentKey
+          ? {
+              known: {
+                scope: target.scope,
+                context,
+                profileRevision: current.profile?.revision,
+                ...(target.option.acpAgent ? { acpAgentId: target.option.acpAgent.id } : {}),
+                models: state.models,
+              },
+            }
+          : {}),
+      });
+    }
+    return list;
+  }, [targets, activeScopeKeys, currentKey, context, current.profile?.revision, state.models]);
+  const catalogs = useModelCatalogs(catalogTargets, context);
+  const disconnected = catalogTargets.some((target) => catalogs.get(target.key)?.disconnected);
+  const menuFor = (target: PickerTarget | undefined) => {
+    const actual = target ?? currentTarget;
+    return menuForTarget(
+      catalogs.get(actual.catalogKey),
+      policyFor(actual),
+      prefsLoaded,
+      prefsFailure,
+      disconnected,
+      preferenceStore.retry,
+    );
+  };
+  const supportsVariantsForTarget = (target: PickerTarget) =>
+    target.key === currentKey ? variantsSupported : target.option.kind === "opencode";
+  const supportsLevelsForTarget = (target: PickerTarget) =>
+    target.key === currentKey ? levelsSupported : target.option.kind !== "codex";
+  const choiceOfFor = (
+    target: PickerTarget,
+    model: { reasoningLevels?: string[] | undefined; variants?: string[] | undefined } | undefined,
+  ) =>
+    supportsVariantsForTarget(target)
+      ? variantPickerKeys(model?.variants)
+      : supportsLevelsForTarget(target)
+        ? (model?.reasoningLevels ?? [])
+        : [];
+  const blockedForTarget = (target: PickerTarget) =>
+    connection.status !== "connected" ||
+    (driverSet !== undefined && !driverSet.has(target.option.kind));
+
+  const menu = menuFor(tabTarget);
+  const committedMenu = menuFor(committedTarget);
+  const browserHasDriver = driverSet === undefined || driverSet.has(tabTarget.option.kind);
+  const committedVariants = supportsVariantsForTarget(committedTarget);
+  const committedLevelsSupported = supportsLevelsForTarget(committedTarget);
+  const catalogReady = committedMenu.catalogReady;
+  const writeBlocked = blockedForTarget(committedTarget);
+  const tabMenu = menu;
+
   const selection = state.selection ?? null;
   const stagedModel = effectiveStaged?.target.model ?? null;
   const stagedLevel = effectiveStaged?.target.level ?? null;
@@ -275,152 +467,287 @@ export function ChatChoiceDialog({
     state.model !== null &&
     chatModelKey(selection.model) === chatModelKey(state.model);
   const committedEntry =
-    reported === undefined || !browsingCommitted
+    reported === undefined
       ? undefined
-      : menu.all.find((model) => chatModelKey(model) === reported && model.stale !== true);
-  // A selected model absent from a successful list is unconfirmed, not removed: plugins may still
-  // be settling. A retained row marked stale is visible but is not that confirmation.
+      : committedMenu.all.find((model) => chatModelKey(model) === reported && model.stale !== true);
   const unconfirmedModel =
-    browsingRunning &&
+    committedRunning &&
     effectiveStaged === null &&
     selection !== null &&
     committedEntry === undefined &&
     !sameModel;
   const currentEntry =
     committedEntry ??
-    (!browsingRunning
-      ? undefined
-      : reported !== undefined && state.model !== null && reported === chatModelKey(state.model)
-        ? state.model
-        : undefined);
-  const browsingVariants = browsingRunning
-    ? variantsSupported
-    : browseSelection.kind === "opencode";
-  const browsingLevels = browsingRunning ? levelsSupported : browseSelection.kind !== "codex";
-  const choiceOf = (
-    model: { reasoningLevels?: string[] | undefined; variants?: string[] | undefined } | undefined,
-  ) =>
-    browsingVariants
-      ? variantPickerKeys(model?.variants)
-      : browsingLevels
-        ? (model?.reasoningLevels ?? [])
-        : [];
-  const displayName = (model: { name: string; id: string }): string => {
-    const name = model.name.trim();
-    return name === "" ? model.id : name;
-  };
-  const catalogReady =
-    menu.catalog !== undefined &&
-    menu.catalog.status !== "error" &&
-    menu.catalog.status !== "stale";
-  const writeBlocked = !browserHasDriver || connection.status !== "connected";
-  const models: PickerModel[] = menu.models.map((model) => ({
-    key: chatModelKey(model),
-    name: displayName(model),
-    provider: model.provider ?? undefined,
-    searchText: model.id,
-    detail: model.stale === true ? "Not in the latest live list" : undefined,
-    current: browsingCommitted && chatModelKey(model) === reported,
-    disabled:
-      writeBlocked ||
-      model.stale === true ||
-      (browsingRunning
-        ? !modelSwitchSupported ||
-          state.modelsStatus === "error" ||
-          state.modelsStatus === "loading"
-        : menu.catalog?.status === "stale" || menu.catalog?.status === "error"),
-    favorite: menu.favorite(model),
-    levels: choiceOf(model),
-  }));
-  // A policy that hides the chosen model must not hide that the chat is on it.
-  const chosenName =
-    committedEntry?.name ??
-    (committedModel !== null &&
+    (committedRunning &&
+    reported !== undefined &&
     state.model !== null &&
-    chatModelKey(committedModel) === chatModelKey(state.model)
-      ? state.model.name
-      : committedModel?.id);
+    reported === chatModelKey(state.model)
+      ? state.model
+      : undefined);
+  const failureMessage =
+    failure === undefined
+      ? undefined
+      : failure.disconnected && connection.status === "connected"
+        ? undefined
+        : failure.message;
+
+  const records = new Map<
+    string,
+    {
+      target: PickerTarget;
+      model: ChatModel;
+      disabled: boolean;
+      key: string;
+    }
+  >();
+  const rowsFor = (target: PickerTarget, modelList: readonly ChatModel[]): PickerModel[] => {
+    const targetPolicy = policyFor(target);
+    const targetMenu = menuFor(target);
+    const running = target.key === currentKey;
+    const blocked = blockedForTarget(target);
+    const stale = targetMenu.catalog?.status === "stale" || targetMenu.catalog?.status === "error";
+    const currentDisabled =
+      blocked ||
+      !modelSwitchSupported ||
+      state.modelsStatus === "error" ||
+      state.modelsStatus === "loading";
+    const disabledBase = running ? currentDisabled : blocked || stale;
+    return modelList.map((model) => {
+      const key = pickerModelKey(target.scopeKey, model);
+      const disabled = disabledBase || model.stale === true;
+      records.set(key, { target, model, disabled, key });
+      const variants = supportsVariantsForTarget(target);
+      return {
+        key,
+        source: target.instance,
+        name: displayName(model),
+        provider: model.provider ?? undefined,
+        providerName: model.providerName,
+        searchText: model.id,
+        detail: model.stale === true ? "Not in the latest live list" : undefined,
+        current:
+          focusedCommitted &&
+          target.key === committedTarget.key &&
+          reported !== undefined &&
+          chatModelKey(model) === reported,
+        disabled,
+        favorite: isFavorite(targetPolicy, model),
+        levels: choiceOfFor(target, model),
+        levelTitle: variants ? "Variant" : "Thinking",
+        levelLabel: variants ? variantChoiceLabel : thinkingLevelLabel,
+        default: false,
+      };
+    });
+  };
+  const visibleForTarget = (target: PickerTarget) => menuFor(target).models;
+  const favoriteModelsForTarget = (target: PickerTarget) => {
+    const targetPolicy = policyFor(target);
+    const favorites = new Set(
+      targetPolicy.favorites
+        .filter((favorite) => modelVisible(targetPolicy, favorite))
+        .map((favorite) => modelKey(favorite)),
+    );
+    return menuFor(target).models.filter((model) => favorites.has(modelKey(model)));
+  };
+  const searchModels = preferenceTargets.flatMap((target) =>
+    rowsFor(target, visibleForTarget(target)),
+  );
+  const favoriteModels = preferenceTargets.flatMap((target) =>
+    rowsFor(target, favoriteModelsForTarget(target)),
+  );
+
+  const targetModels: PickerModel[] = rowsFor(tabTarget, tabMenu.models);
+  // A committed target whose chosen model is hidden or unconfirmed still shows that choice in
+  // its own target tab; combined lists show only reported rows.
   if (
-    browsingCommitted &&
-    committedModel &&
-    !menu.models.some((model) => chatModelKey(model) === chatModelKey(committedModel)) &&
-    reported !== undefined
-  )
-    models.unshift({
-      key: reported,
-      name: displayName({ name: chosenName ?? reported, id: reported }),
+    !combined &&
+    browsedKey === committedKey &&
+    committedModel !== null &&
+    reported !== undefined &&
+    focusedCommitted &&
+    !tabMenu.models.some((model) => chatModelKey(model) === reported)
+  ) {
+    const key = pickerModelKey(committedTarget.scopeKey, committedModel);
+    const variants = supportsVariantsForTarget(committedTarget);
+    const entry = committedEntry;
+    targetModels.unshift({
+      key,
+      source: committedTarget.instance,
+      name: displayName({ name: entry?.name ?? committedModel.id, id: committedModel.id }),
       provider: committedModel.provider ?? undefined,
       searchText: committedModel.id,
       detail:
-        unconfirmedModel || (!browsingRunning && committedEntry === undefined)
+        unconfirmedModel || entry === undefined
           ? "Current · not confirmed"
-          : committedEntry === undefined
-            ? "Current"
-            : "Current · hidden by filter",
+          : "Current · hidden by filter",
       current: true,
       disabled: true,
-      favorite: menu.favorite(committedModel),
-      levels: choiceOf(committedEntry),
+      favorite: isFavorite(policyFor(committedTarget), committedModel),
+      levels: choiceOfFor(committedTarget, entry),
+      levelTitle: variants ? "Variant" : "Thinking",
+      levelLabel: variants ? variantChoiceLabel : thinkingLevelLabel,
     });
-  // A provider with no enumerable models still supports an explicit native launch; it is a
-  // center-column choice, never something a rail click stages.
+  }
+  // An instance whose catalog returned nothing (or is stale) still accepts a native launch; it is
+  // a center-column choice, never something a rail click stages.
   if (
+    !combined &&
     !browsingRunning &&
-    browseOption !== undefined &&
     browserHasDriver &&
-    (menu.models.length === 0 || menu.catalog?.status === "stale") &&
-    !menu.pickerLoading
-  )
-    models.push({
+    (tabMenu.models.length === 0 || tabMenu.catalog?.status === "stale") &&
+    !tabMenu.pickerLoading
+  ) {
+    targetModels.push({
       key: NATIVE_CHOICE_KEY,
+      source: tabTarget.instance,
       name: CONFIGURED_DEFAULT,
       detail: "Native defaults",
-      disabled: writeBlocked,
+      disabled: blockedForTarget(tabTarget),
     });
-  // The levels are the committed model's, not the running one's: a staged target may be another
-  // provider, and offering the running model's levels would be a choice it cannot take.
-  const levels = !browsingCommitted
+  }
+
+  const displayedModels = combined ? (searching ? searchModels : favoriteModels) : targetModels;
+  const favoriteTargetsForChecks = preferenceTargets.filter((target) =>
+    favoriteTargetKeys.includes(target.scopeKey),
+  );
+  const combinedRelevantTargets = searching
+    ? preferenceTargets
+    : favoritesTab
+      ? favoriteTargetsForChecks
+      : [];
+  const combinedStates = combinedRelevantTargets.map((target) => catalogs.get(target.catalogKey));
+  const combinedPending =
+    prefsLoaded &&
+    combinedStates.some(
+      (targetState) =>
+        targetState !== undefined && targetState.loading && !targetState.disconnected,
+    );
+  const combinedFailedState = combinedStates.find(
+    (targetState) =>
+      targetState?.catalog !== undefined &&
+      (targetState.catalog.status === "error" ||
+        targetState.catalog.status === "stale" ||
+        targetState.catalog.status === "unsupported"),
+  );
+  const runningStatus =
+    connection.status !== "connected"
+      ? "Disconnected. Reconnect to load models."
+      : state.modelsStatus === "error"
+        ? "Could not load the model list."
+        : state.modelsStatus === "loading"
+          ? "Loading models…"
+          : unconfirmedModel
+            ? CHAT_MODEL_UNCONFIRMED
+            : undefined;
+  const combinedStatus =
+    prefsFailure !== undefined
+      ? "Could not load model preferences."
+      : (combinedFailedState?.catalog?.message ??
+        (favoritesTab || searching ? runningStatus : undefined));
+  const combinedRetry =
+    prefsFailure !== undefined
+      ? preferenceStore.retry
+      : combinedFailedState !== undefined
+        ? () => combinedFailedState.refresh()
+        : undefined;
+  const pickerLoading = combined
+    ? (prefsFailure === undefined && !prefsLoaded) ||
+      (displayedModels.length === 0 && combinedPending)
+    : false;
+  const checking = combined
+    ? combinedStates.some((targetState) => targetState?.refreshing === true)
+    : menu.refreshing;
+  const refreshCombined = () => {
+    for (const targetState of combinedStates) {
+      if (
+        targetState?.catalog !== undefined &&
+        (targetState.catalog.status === "ready" ||
+          targetState.catalog.status === "partial" ||
+          targetState.catalog.status === "stale" ||
+          targetState.catalog.status === "error" ||
+          targetState.catalog.status === "unsupported")
+      )
+        targetState.refresh();
+    }
+  };
+  const onRefresh = combined
+    ? refreshCombined
+    : browsingRunning
+      ? onRefreshModels !== undefined
+        ? () => void refreshRunning()
+        : menu.refreshInventory
+      : menu.refreshInventory;
+  const refreshHint = combined ? undefined : menu.refreshHint;
+  const partial = combined ? false : menu.partial;
+  const capabilitiesStatus = chatCapabilitiesUnknown
+    ? chatCapabilitiesFailed
+      ? CHAT_SUPPORT_CHECK_FAILED
+      : CHAT_SUPPORT_CHECK_PENDING
+    : undefined;
+  const capabilitiesStatusShown =
+    state.modelsStatus !== "error" && state.modelsStatus !== "loading";
+  const modelStatus = combined
+    ? combinedStatus
+    : browsingRunning
+      ? (runningStatus ?? capabilitiesStatus)
+      : menu.pickerStatus;
+  const loading = combined ? pickerLoading : !browsingRunning && menu.pickerLoading;
+
+  const levels = !focusedCommitted
     ? []
-    : browsingVariants
+    : committedVariants
       ? unconfirmedModel || (effectiveStaged === null && selection !== null && !sameModel)
-        ? choiceOf(committedEntry)
-        : choiceOf(currentEntry)
+        ? choiceOfFor(committedTarget, committedEntry)
+        : choiceOfFor(committedTarget, currentEntry)
       : (currentEntry?.reasoningLevels ??
         (reported !== undefined && state.model !== null && reported === chatModelKey(state.model)
           ? state.reasoningLevels
           : []));
-  // A plain click on another model leaves the level or variant out, so the server applies the
-  // remembered one. Read it for the highlighted candidate in the browsed instance, and keep only a
-  // response for the latest row; the request is scoped and reads no catalog.
-  const previewsSupported = catalogReady && (browsingLevels || browsingVariants);
+  const previewsSupportedFor = (target: PickerTarget) => {
+    const menu = menuFor(target);
+    return (
+      menu.catalogReady && (supportsLevelsForTarget(target) || supportsVariantsForTarget(target))
+    );
+  };
   const reportHighlight = (key: string | null) => {
+    setHighlight(key);
     const sequence = ++previewSequence.current;
-    if (key === null || (browsingCommitted && key === reported) || !previewsSupported) {
+    if (key === null) {
       setPreview(null);
       return;
     }
-    const model = menu.all.find((candidate) => chatModelKey(candidate) === key);
-    if (model === undefined) {
+    const record = records.get(key);
+    if (record === undefined) {
       setPreview(null);
       return;
     }
-    const offered = choiceOf(model);
-    // A model with no selectable reasoning level has nothing to preview; variants always have the
-    // native Default, so that branch still reads the remembered choice.
-    if (!browsingVariants && offered.length === 0) {
+    if (
+      focusedCommitted &&
+      record.target.key === committedTarget.key &&
+      reported !== undefined &&
+      chatModelKey(record.model) === reported
+    ) {
       setPreview(null);
       return;
     }
+    if (!previewsSupportedFor(record.target)) {
+      setPreview(null);
+      return;
+    }
+    const offered = choiceOfFor(record.target, record.model);
+    if (!supportsVariantsForTarget(record.target) && offered.length === 0) {
+      setPreview(null);
+      return;
+    }
+    const scope = record.target.scope;
+    const model = { provider: record.model.provider, id: record.model.id };
+    const acpAgentId = record.target.option.acpAgent?.id;
     void client.connection.api.models
-      .thinking({
-        scope: browseScope,
-        ...(browseSelection.acpAgent ? { acpAgentId: browseSelection.acpAgent.id } : {}),
-        model: { provider: model.provider, id: model.id },
-      })
+      .thinking({ scope, ...(acpAgentId === undefined ? {} : { acpAgentId }), model })
       .then(
         (memory) => {
           if (!mounted.current || previewSequence.current !== sequence) return;
-          setPreview({ key, browser: browsedKey, memory });
+          setPreview({ key, scopeKey: record.target.scopeKey, memory });
         },
         () => {
           if (mounted.current && previewSequence.current === sequence) setPreview(null);
@@ -428,36 +755,27 @@ export function ChatChoiceDialog({
       );
   };
   const previewLevel: { key: string; level: string } | null = (() => {
-    if (
-      preview === null ||
-      preview.browser !== browsedKey ||
-      !previewsSupported ||
-      typeof preview.memory !== "object" ||
-      preview.memory === null
-    )
+    if (preview === null || typeof preview.memory !== "object" || preview.memory === null)
       return null;
-    const model = menu.all.find((candidate) => chatModelKey(candidate) === preview.key);
-    if (model === undefined) return null;
-    const offered = choiceOf(model);
-    const level = browsingVariants
+    const record = records.get(preview.key);
+    if (record === undefined || record.target.scopeKey !== preview.scopeKey) return null;
+    if (!previewsSupportedFor(record.target)) return null;
+    const offered = choiceOfFor(record.target, record.model);
+    const level = supportsVariantsForTarget(record.target)
       ? variantChoiceKey(preview.memory.variant)
       : (preview.memory.level ?? undefined);
     return level !== undefined && offered.includes(level) ? { key: preview.key, level } : null;
   })();
-  // A level the live driver has not confirmed is stored, but it is not the choice a turn would
-  // run on; marking it as selected here would claim it was applied.
   const selectionIssue = state.selectionIssue ?? null;
   const selectedLevel = (() => {
-    if (!browsingCommitted || selectionIssue !== null) return undefined;
+    if (!focusedCommitted || selectionIssue !== null) return undefined;
     if (effectiveStaged !== null) {
-      if (browsingVariants)
+      if (committedVariants)
         return stagedVariant === undefined ? undefined : variantChoiceKey(stagedVariant);
       return stagedLevel ?? undefined;
     }
-    if (browsingVariants) {
+    if (committedVariants) {
       if (selection?.variant !== undefined) return variantChoiceKey(selection.variant);
-      // An untouched selection leaves the native variant alone only on the same model; another
-      // model starts from its own Default and has no prediction to show here.
       return unconfirmedModel || (selection !== null && !sameModel)
         ? undefined
         : variantChoiceKey(state.variant);
@@ -484,19 +802,20 @@ export function ChatChoiceDialog({
     }
   };
   const stagedSwitchFor = (
+    target: PickerTarget,
     model: ChatModelRef | null,
     level: string | null,
     variant: ChatVariantChoice | undefined,
   ): StagedProviderSwitch => ({
-    key: browsedKey,
-    label: launchName(browseSelection),
+    key: target.key,
+    label: launchName(target.option),
     target: {
-      kind: browseSelection.kind,
-      profileId: browseSelection.profile?.id ?? null,
-      profileRevision: browseSelection.profile?.revision ?? null,
-      ...(browseSelection.acpAgent === null || browseSelection.acpAgent === undefined
+      kind: target.option.kind,
+      profileId: target.option.profile?.id ?? null,
+      profileRevision: target.option.profile?.revision ?? null,
+      ...(target.option.acpAgent === null || target.option.acpAgent === undefined
         ? {}
-        : { acpAgentId: browseSelection.acpAgent.id }),
+        : { acpAgentId: target.option.acpAgent.id }),
       model,
       level,
       ...(variant === undefined ? {} : { variant }),
@@ -507,6 +826,7 @@ export function ChatChoiceDialog({
     throw new Error("not connected to the server");
   };
   const commitStaged = (
+    target: PickerTarget,
     model: ChatModelRef | null,
     level: string | null,
     variant?: ChatVariantChoice,
@@ -514,7 +834,7 @@ export function ChatChoiceDialog({
   ) =>
     apply(async () => {
       connected();
-      await onStageSwitch?.(stagedSwitchFor(model, level, variant));
+      await onStageSwitch?.(stagedSwitchFor(target, model, level, variant));
       if (mounted.current) closePicker();
     }, at);
   const commitRunning = (
@@ -533,12 +853,13 @@ export function ChatChoiceDialog({
       if (mounted.current) closePicker();
     }, at);
   const chosenMemory = (
+    target: PickerTarget,
     model: { provider: string | null; id: string },
     key: string,
   ): ChatRememberedChoice | undefined => {
-    if (preview !== null && preview.browser === browsedKey && preview.key === key)
+    if (preview !== null && preview.scopeKey === target.scopeKey && preview.key === key)
       return preview.memory;
-    const entry = menu.catalog?.rememberedThinking?.find(
+    const entry = menuFor(target).catalog?.rememberedThinking?.find(
       (candidate) => modelKey(candidate.model) === modelKey(model),
     );
     return entry === undefined
@@ -546,17 +867,19 @@ export function ChatChoiceDialog({
       : { level: entry.level ?? null, variant: entry.variant ?? null };
   };
   const chosenLevel = (
+    target: PickerTarget,
     model: { provider: string | null; id: string; reasoningLevels?: string[] | undefined },
     key: string,
   ): string | undefined => {
-    const level = chosenMemory(model, key)?.level ?? undefined;
+    const level = chosenMemory(target, model, key)?.level ?? undefined;
     return level !== undefined && (model.reasoningLevels ?? []).includes(level) ? level : undefined;
   };
   const chosenVariant = (
+    target: PickerTarget,
     model: { provider: string | null; id: string; variants?: string[] | undefined },
     key: string,
   ): ChatVariantChoice | undefined => {
-    const memory = chosenMemory(model, key);
+    const memory = chosenMemory(target, model, key);
     if (memory === undefined || memory.variant === null) return undefined;
     const offered = variantPickerKeys(model.variants);
     return offered.includes(variantChoiceKey(memory.variant)!) ? memory.variant : undefined;
@@ -564,29 +887,30 @@ export function ChatChoiceDialog({
   const chooseModel = (key: string) => {
     if (busy) return;
     if (key === NATIVE_CHOICE_KEY) {
-      if (!browsingRunning) void commitStaged(null, null);
+      if (!browsingRunning) void commitStaged(tabTarget, null, null);
       else closePicker();
       return;
     }
-    const model = menu.all.find((candidate) => chatModelKey(candidate) === key);
-    if (!model || model.stale === true) return;
-    // Confirming the identical committed choice closes without a session write; reselecting it
-    // still makes it the shared default model.
-    if (browsingCommitted && key === reported) {
+    const record = records.get(key);
+    if (record === undefined) return;
+    const { target, model } = record;
+    if (model.stale === true || record.disabled) return;
+    const isRunningTarget = target.key === currentKey;
+    const sameCommitted =
+      target.key === committedTarget.key &&
+      reported !== undefined &&
+      chatModelKey(model) === reported;
+    if (sameCommitted) {
       const memory = client.modelMemory;
-      if (
-        memory !== undefined &&
-        (browseSelection.kind !== "acp" || browseSelection.acpAgent != null)
-      ) {
+      const acpAgent = target.option.acpAgent;
+      if (memory !== undefined && (target.option.kind !== "acp" || acpAgent != null)) {
         void memory
           .remember({
             target: {
-              kind: browseSelection.kind,
-              profileId: browseSelection.profile?.id ?? null,
-              profileRevision: browseSelection.profile?.revision ?? null,
-              ...(browseSelection.kind === "acp" && browseSelection.acpAgent
-                ? { acpAgentId: browseSelection.acpAgent.id }
-                : {}),
+              kind: target.option.kind,
+              profileId: target.option.profile?.id ?? null,
+              profileRevision: target.option.profile?.revision ?? null,
+              ...(target.option.kind === "acp" && acpAgent ? { acpAgentId: acpAgent.id } : {}),
               model: { provider: model.provider, id: model.id },
             },
           })
@@ -596,25 +920,24 @@ export function ChatChoiceDialog({
       return;
     }
     const ref = { provider: model.provider, id: model.id };
-    // A plain click uses the remembered level or variant the highlight previewed. The guard makes
-    // a concurrent change from another client a visible refusal rather than a silent substitution.
-    const expectedMemory =
-      browsingRunning && preview !== null && preview.key === key && previewsSupported
-        ? preview.memory
-        : undefined;
-    if (browsingRunning) {
+    if (isRunningTarget) {
+      const expectedMemory =
+        preview !== null && preview.key === key && previewsSupportedFor(target)
+          ? preview.memory
+          : undefined;
       void commitRunning(ref, undefined, undefined, expectedMemory);
       return;
     }
+    const targetVariants = supportsVariantsForTarget(target);
     void commitStaged(
+      target,
       ref,
-      browsingVariants ? null : (chosenLevel(model, key) ?? null),
-      browsingVariants ? chosenVariant(model, key) : undefined,
+      targetVariants ? null : (chosenLevel(target, model, key) ?? null),
+      targetVariants ? chosenVariant(target, model, key) : undefined,
     );
   };
   const chooseLevel = (level: string) => {
-    if (!browsingCommitted) return;
-    // Re-confirming the option already in effect is a close, not another write.
+    if (!focusedCommitted) return;
     if (level === selectedLevel) {
       closePicker();
       return;
@@ -622,57 +945,196 @@ export function ChatChoiceDialog({
     const model = effectiveStaged !== null ? stagedModel : (currentEntry ?? null);
     if (model === null) return;
     const ref = { provider: model.provider, id: model.id };
-    const variant = browsingVariants ? variantChoiceOf(level) : undefined;
+    const variant = committedVariants ? variantChoiceOf(level) : undefined;
     setPendingOption(level);
-    if (effectiveStaged !== null || !browsingRunning) {
-      void commitStaged(ref, browsingVariants ? null : level, variant, "level").finally(() =>
-        setPendingOption(undefined),
-      );
+    if (effectiveStaged !== null || !committedRunning) {
+      void commitStaged(
+        committedTarget,
+        ref,
+        committedVariants ? null : level,
+        variant,
+        "level",
+      ).finally(() => setPendingOption(undefined));
       return;
     }
     void apply(async () => {
       connected();
-      if (browsingVariants) await onSetModel(ref, undefined, variant);
+      if (committedVariants) await onSetModel(ref, undefined, variant);
       else await onSetReasoning(level);
-      if (effectiveStaged !== null) await onStageSwitch?.(null);
       if (mounted.current) closePicker();
     }, "level").finally(() => setPendingOption(undefined));
   };
   const chooseModelLevel = (key: string, level: string) => {
-    const model = menu.all.find((candidate) => chatModelKey(candidate) === key);
-    if (!model || model.stale === true) return;
-    if (browsingCommitted && key === reported && level === selectedLevel) {
+    const record = records.get(key);
+    if (record === undefined) return;
+    const { target, model } = record;
+    if (model.stale === true || record.disabled) return;
+    const isRunningTarget = target.key === currentKey;
+    if (isRunningTarget && !modelSwitchSupported) return;
+    const targetVariants = supportsVariantsForTarget(target);
+    const targetLevels = supportsLevelsForTarget(target);
+    if (!targetVariants && !targetLevels) return;
+    if (
+      focusedCommitted &&
+      target.key === committedTarget.key &&
+      reported !== undefined &&
+      chatModelKey(model) === reported &&
+      level === selectedLevel
+    ) {
       closePicker();
       return;
     }
     const ref = { provider: model.provider, id: model.id };
-    const variant = browsingVariants ? variantChoiceOf(level) : undefined;
+    const variant = targetVariants ? variantChoiceOf(level) : undefined;
     setPendingOption(level);
-    if (browsingRunning) {
+    if (isRunningTarget) {
       void commitRunning(
         ref,
-        browsingVariants ? undefined : level,
+        targetVariants ? undefined : level,
         variant,
         undefined,
         "level",
       ).finally(() => setPendingOption(undefined));
       return;
     }
-    void commitStaged(ref, browsingVariants ? null : level, variant, "level").finally(() =>
+    void commitStaged(target, ref, targetVariants ? null : level, variant, "level").finally(() =>
       setPendingOption(undefined),
     );
   };
-  // An unanswered `chat.capabilities` is not a driver that declared "no": say which it is, and
-  // offer the check again in the same list instead of calling the control unsupported.
-  const capabilitiesStatus = chatCapabilitiesUnknown
-    ? chatCapabilitiesFailed
-      ? CHAT_SUPPORT_CHECK_FAILED
-      : CHAT_SUPPORT_CHECK_PENDING
-    : undefined;
-  // The list status prefers the live catalog's own loading/failure sentence, so a capabilities
-  // Retry must not appear next to it: that button would retry a status the dialog is not showing.
-  const capabilitiesStatusShown =
-    state.modelsStatus !== "error" && state.modelsStatus !== "loading";
+  const onFavorite = (key: string) => {
+    interacted.current = true;
+    const record = records.get(key);
+    if (record === undefined) return;
+    const currentPolicy = policyForPreferences(
+      preferenceStore.state,
+      preferenceStore.edits,
+      record.target.scope,
+    );
+    void preferenceStore.mutate(record.target.scope, (policy) =>
+      setModelFavorite(policy, record.model, !isFavorite(currentPolicy, record.model)),
+    );
+  };
+
+  const browse = (next: string) => {
+    interacted.current = true;
+    if (next === browsedKey) return;
+    previewSequence.current += 1;
+    setPreview(null);
+    setFailure(undefined);
+    setHighlight(null);
+    setBrowsedKey(next);
+  };
+  const search = (next: string) => {
+    if (next.trim() !== "") interacted.current = true;
+    setQuery(next);
+  };
+
+  const anyVisibleFavorite = prefsLoaded && favoriteTargetKeys.length > 0;
+  useEffect(() => {
+    if (effectiveStaged !== null || interacted.current || initialResolved.current || !prefsLoaded)
+      return;
+    initialResolved.current = true;
+    setBrowsedKey(anyVisibleFavorite ? FAVORITES_KEY : currentKey);
+  }, [effectiveStaged, prefsLoaded, anyVisibleFavorite, currentKey]);
+  useEffect(() => {
+    if (
+      effectiveStaged !== null ||
+      interacted.current ||
+      browsedKey !== FAVORITES_KEY ||
+      !prefsLoaded ||
+      initialFavoritesChecked.current
+    )
+      return;
+    const targetsWithFavorites = favoriteTargetsForChecks;
+    if (targetsWithFavorites.length === 0) return;
+    const states = targetsWithFavorites.map((target) => catalogs.get(target.catalogKey));
+    if (states.some((targetState) => targetState === undefined)) return;
+    if (
+      states.some(
+        (targetState) =>
+          (targetState!.loading || targetState!.refreshing) && !targetState!.disconnected,
+      )
+    )
+      return;
+    initialFavoritesChecked.current = true;
+    const usable = targetsWithFavorites.some((target) => {
+      const targetState = catalogs.get(target.catalogKey);
+      if (!targetState || targetState.catalog === undefined) return false;
+      if (targetState.catalog.status !== "ready" && targetState.catalog.status !== "partial")
+        return false;
+      const targetPolicy = policyFor(target);
+      return (targetState.catalog.models ?? []).some(
+        (model) => modelVisible(targetPolicy, model) && isFavorite(targetPolicy, model),
+      );
+    });
+    if (!usable) setBrowsedKey(currentKey);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the referenced values are the initial check's inputs; policyFor is derived from preferenceStore.
+  }, [
+    browsedKey,
+    prefsLoaded,
+    catalogs,
+    favoriteTargetsForChecks,
+    currentKey,
+    preferenceStore.state,
+    preferenceStore.edits,
+  ]);
+
+  const refreshRunning = () =>
+    apply(async () => {
+      try {
+        await onRefreshModels?.();
+      } catch {
+        // The catalog status owns the error, so a later successful refresh clears it.
+      }
+    });
+  const statusTarget = highlightedRecordTarget(highlight, records) ?? committedTarget;
+  const statusMenu = menuFor(statusTarget);
+  const reasoningStatus =
+    capabilitiesStatus ??
+    (selectionIssue !== null
+      ? selectionIssue.variant !== undefined
+        ? `The selected variant is ${
+            selectionIssue.reason === "unavailable" ? "no longer available" : "unconfirmed"
+          }. Choose another variant.`
+        : selectionIssue.reason === "unavailable"
+          ? "The selected thinking level is no longer available. Choose another level."
+          : "The selected thinking level could not be confirmed. Choose another level."
+      : committedVariants
+        ? undefined
+        : !committedLevelsSupported
+          ? "This agent does not support changing reasoning."
+          : state.reasoningStatus === "error" &&
+              committedRunning &&
+              !(state.modelsStatus === "ready" && currentEntry?.reasoningLevels !== undefined)
+            ? "Could not load reasoning levels."
+            : statusMenu.catalogReady
+              ? undefined
+              : supportsVariantsForTarget(statusTarget)
+                ? "Variants have not been confirmed."
+                : "Reasoning levels have not been confirmed.");
+  const levelsPending =
+    committedRunning &&
+    focusedCommitted &&
+    !committedVariants &&
+    state.reasoningStatus === "loading" &&
+    !(state.modelsStatus === "ready" && currentEntry?.reasoningLevels !== undefined);
+  const onRetryStatus = combined
+    ? (combinedRetry ??
+      (runningStatus === CHAT_MODEL_UNCONFIRMED ||
+      state.modelsStatus === "error" ||
+      state.modelsStatus === "loading"
+        ? () => void refreshRunning()
+        : capabilitiesStatus !== undefined && capabilitiesStatusShown
+          ? onRetryChatCapabilities
+          : undefined))
+    : browsingRunning
+      ? state.modelsStatus === "error" || unconfirmedModel || state.modelsStatus === "loading"
+        ? () => void refreshRunning()
+        : chatCapabilitiesUnknown && chatCapabilitiesFailed && capabilitiesStatusShown
+          ? onRetryChatCapabilities
+          : undefined
+      : menu.pickerRetry;
+
   return (
     <ModelPicker
       ref={picker}
@@ -682,107 +1144,51 @@ export function ChatChoiceDialog({
       anchor={anchor}
       restoreFocus="composer"
       focus={kind === "model" ? "search" : "thinking"}
-      instances={instances}
+      instances={railInstances(targets)}
       instance={browsedKey}
-      onInstance={(key) => {
-        if (key === browsedKey) return;
-        previewSequence.current += 1;
-        setPreview(null);
-        setFailure(undefined);
-        setBrowsedKey(key);
-      }}
-      models={!browsingRunning && menu.pickerLoading ? [] : models}
+      onInstance={browse}
+      models={combined && pickerLoading ? [] : displayedModels}
+      searchModels={searchModels}
+      onSearch={search}
       onModel={chooseModel}
-      checking={!browsingRunning && menu.refreshing}
-      onRefresh={menu.refreshInventory}
-      refreshHint={menu.refreshHint}
-      partial={!browsingRunning && menu.partial}
-      loading={!browsingRunning && menu.pickerLoading}
-      modelStatus={
-        !browsingRunning
-          ? menu.pickerStatus
-          : connection.status !== "connected"
-            ? "Disconnected. Reconnect to load models."
-            : state.modelsStatus === "error"
-              ? "Could not load the model list."
-              : state.modelsStatus === "loading"
-                ? "Loading models…"
-                : unconfirmedModel
-                  ? CHAT_MODEL_UNCONFIRMED
-                  : capabilitiesStatus
-      }
+      onFavorite={onFavorite}
+      checking={checking}
+      onRefresh={onRefresh}
+      refreshHint={refreshHint}
+      partial={partial}
+      loading={loading}
+      modelStatus={modelStatus}
       onRetryModels={
-        browsingRunning &&
-        (state.modelsStatus === "error" || unconfirmedModel) &&
-        onRefreshModels !== undefined
-          ? () =>
-              void apply(async () => {
-                try {
-                  await onRefreshModels();
-                } catch {
-                  // The catalog status owns the error, so a later successful refresh clears it.
-                }
-              })
-          : undefined
+        combined
+          ? undefined
+          : browsingRunning
+            ? (state.modelsStatus === "error" || unconfirmedModel) && onRefreshModels !== undefined
+              ? () => void refreshRunning()
+              : undefined
+            : menu.pickerRetry
       }
       levels={levels}
       level={selectedLevel}
-      levelTitle={browsingVariants ? "Variant" : "Thinking"}
-      levelLabel={browsingVariants ? variantChoiceLabel : undefined}
+      levelTitle={committedVariants ? "Variant" : "Thinking"}
+      levelLabel={committedVariants ? variantChoiceLabel : thinkingLevelLabel}
       previewLevel={previewLevel}
       onHighlightModel={reportHighlight}
       onLevel={
-        browsingCommitted &&
+        focusedCommitted &&
         browserHasDriver &&
         !writeBlocked &&
         catalogReady &&
-        (browsingVariants ? modelSwitchSupported : browsingLevels) &&
+        (committedVariants
+          ? !committedRunning || modelSwitchSupported
+          : committedLevelsSupported) &&
         levels.length > 0
           ? chooseLevel
           : undefined
       }
-      onModelLevel={
-        browserHasDriver &&
-        !writeBlocked &&
-        catalogReady &&
-        (browsingLevels || browsingVariants) &&
-        (browsingRunning ? modelSwitchSupported : true)
-          ? chooseModelLevel
-          : undefined
-      }
-      levelsPending={
-        browsingRunning &&
-        !browsingVariants &&
-        state.reasoningStatus === "loading" &&
-        !(state.modelsStatus === "ready" && currentEntry?.reasoningLevels !== undefined)
-      }
-      onRetryStatus={
-        browsingRunning
-          ? chatCapabilitiesUnknown && chatCapabilitiesFailed && capabilitiesStatusShown
-            ? onRetryChatCapabilities
-            : undefined
-          : menu.pickerRetry
-      }
-      reasoningStatus={
-        capabilitiesStatus ??
-        (selectionIssue !== null
-          ? selectionIssue.variant !== undefined
-            ? `The selected variant is ${
-                selectionIssue.reason === "unavailable" ? "no longer available" : "unconfirmed"
-              }. Choose another variant.`
-            : selectionIssue.reason === "unavailable"
-              ? "The selected thinking level is no longer available. Choose another level."
-              : "The selected thinking level could not be confirmed. Choose another level."
-          : browsingVariants
-            ? undefined
-            : !browsingLevels
-              ? "This agent does not support changing reasoning."
-              : state.reasoningStatus === "error" &&
-                  browsingRunning &&
-                  !(state.modelsStatus === "ready" && currentEntry?.reasoningLevels !== undefined)
-                ? "Could not load reasoning levels."
-                : undefined)
-      }
+      onModelLevel={connection.status === "connected" ? chooseModelLevel : undefined}
+      levelsPending={levelsPending}
+      onRetryStatus={onRetryStatus}
+      reasoningStatus={reasoningStatus}
       error={failureAt === "model" ? failureMessage : undefined}
       levelError={failureAt === "level" ? failureMessage : undefined}
       pendingLevel={pendingOption}
@@ -790,4 +1196,11 @@ export function ChatChoiceDialog({
       onClose={onClose}
     />
   );
+}
+
+function highlightedRecordTarget<T extends { target: PickerTarget }>(
+  highlight: string | null,
+  records: Map<string, T>,
+): PickerTarget | undefined {
+  return (highlight === null ? undefined : records.get(highlight)?.target) ?? undefined;
 }

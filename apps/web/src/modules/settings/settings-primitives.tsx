@@ -9,10 +9,12 @@ import { SETTINGS_SECTIONS, type SettingsSectionId } from "./settings-sections.t
 export function SettingsSection({
   id,
   current,
+  action,
   children,
 }: {
   id: SettingsSectionId;
   current: SettingsSectionId;
+  action?: ReactNode;
   children: ReactNode;
 }) {
   const section = SETTINGS_SECTIONS[id];
@@ -25,14 +27,19 @@ export function SettingsSection({
       className="settings-section flex grow shrink-0 flex-col gap-chrome-section"
     >
       <header className="flex flex-col gap-chrome mb-chrome">
-        <h2
-          id={heading}
-          tabIndex={-1}
-          className="settings-section-title m-0 text-foreground text-title leading-5 font-title"
-        >
-          {section.title}
-        </h2>
-        <p className="m-0 text-muted-foreground text-body leading-5">{section.description}</p>
+        <div className="flex items-center gap-1">
+          <h2
+            id={heading}
+            tabIndex={-1}
+            className="settings-section-title m-0 text-foreground text-title leading-5 font-title"
+          >
+            {section.title}
+          </h2>
+          {action}
+        </div>
+        {id !== "providers" && (
+          <p className="m-0 text-muted-foreground text-body leading-5">{section.description}</p>
+        )}
       </header>
       {children}
     </section>

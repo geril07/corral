@@ -210,9 +210,9 @@ test("both chat picker chords apply on a running chat, and the picker closes whe
   await prefixShifted("m");
   await expect.element(reasoningDialog()).toBeVisible();
   // The level list is the highlighted row's portaled submenu, not part of the card.
-  await page.getByRole("button", { name: "high", exact: true }).click();
+  await page.getByRole("button", { name: "High", exact: true }).click();
   await expect.element(reasoningDialog()).not.toBeInTheDocument();
-  await expect.element(page.getByRole("button", { name: "Reasoning high" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Reasoning High" })).toBeVisible();
 
   // Open the model picker again, then let the chat stop under it: the dialog closes and no stale
   // dialog keeps the prefix disarmed.

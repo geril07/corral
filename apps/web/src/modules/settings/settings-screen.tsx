@@ -1,32 +1,19 @@
+import type { ModelContext } from "@corral/protocol/models";
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import {
-  Button,
-  DestructiveTaskDialog,
-  DialogActions,
-  Icon,
-  IconButton,
-  Input,
-  Kbd,
-  TaskDialog,
-} from "../../common/ui/index.ts";
+import { Button, Icon, IconButton, Input, Kbd, TaskDialog } from "../../common/ui/index.ts";
 import { useCorralClient } from "../connection/index.ts";
 import { useConfig } from "../keymap/index.ts";
 import { AppearanceSection } from "./appearance-section.tsx";
-import { AgentsSection } from "./agents.tsx";
+import { AgentSettingsSection } from "./agent-settings-section.tsx";
 import { DevicesSection } from "./devices-section.tsx";
 import { DiagnosticsSection } from "./diagnostics-section.tsx";
 import { KeyboardSection } from "./keyboard-section.tsx";
-import { ModelManagement } from "./model-management.tsx";
-import { ProfileList } from "./profile-list.tsx";
 import { ProjectsSection } from "./projects-section.tsx";
 import { SETTINGS_GROUPS, SETTINGS_SECTIONS, type SettingsSectionId } from "./settings-sections.ts";
 import { searchSettings, settingsSearchItems, type SettingsSearchItem } from "./settings-search.ts";
-import { SettingsCard, SettingsSection, SettingsRow } from "./settings-primitives.tsx";
+import { SettingsSection } from "./settings-primitives.tsx";
 import { useSettingsActivity } from "./settings-activity.tsx";
 import { NamingSection, SnoozeSection, TaskDefaultsSection } from "./task-sections.tsx";
-
-const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 const panelId = (id: SettingsSectionId) => `settings-panel-${id}`;
 
@@ -35,37 +22,19 @@ function revealResult(row: HTMLLIElement | null) {
   row?.scrollIntoView({ block: "nearest" });
 }
 
-function firstPanelControl(id: SettingsSectionId) {
-  return document.getElementById(panelId(id))?.querySelector<HTMLElement>(FOCUSABLE) ?? null;
-}
-
-export interface SettingsNavigationGuard {
-  cancel: () => void;
-  proceed: () => void;
-}
-
 export function SettingsScreen({
   onClose,
   projectTarget,
-  onDirtyChange,
-  onBusyChange,
-  onBusyCloseRefused,
-  busyNotice,
-  navigationGuard,
+  context = {},
 }: {
   onClose: () => void;
   /** A project path: opens Projects with that project selected. */
   projectTarget?: string | undefined;
-  onDirtyChange?: (dirty: boolean) => void;
-  onBusyChange?: (busy: boolean) => void;
-  /** The routed screen records a refused close so it survives the immediate navigation reset. */
-  onBusyCloseRefused?: (() => void) | undefined;
-  busyNotice?: boolean | undefined;
-  /** The routed screen passes the pending history navigation. */
-  navigationGuard?: SettingsNavigationGuard | undefined;
+  /** The workspace the model catalogs are discovered in; server home when absent. */
+  context?: ModelContext | undefined;
 }) {
   const client = useCorralClient();
-  const { config, profiles, problems } = useConfig();
+  const { config, profiles } = useConfig();
   const registerSettings = useSettingsActivity()?.register;
   useLayoutEffect(() => registerSettings?.(), [registerSettings]);
   const projectState = useSyncExternalStore(client.projects.subscribe, client.projects.getSnapshot);
@@ -75,14 +44,9 @@ export function SettingsScreen({
   const [selectedProjectPath, setSelectedProjectPath] = useState<string | undefined>(
     () => projectTarget,
   );
-  const [modelsDirty, setModelsDirty] = useState(false);
-  const [modelsBusy, setModelsBusy] = useState(false);
-  const [localBusyNotice, setLocalBusyNotice] = useState(false);
-  const [closing, setClosing] = useState(false);
   const [query, setQuery] = useState("");
   const [activeResult, setActiveResult] = useState(0);
   const [reveal, setReveal] = useState<{ id: string; nonce: number }>();
-  const lastFocused = useRef<HTMLElement | null>(null);
   const searchField = useRef<HTMLInputElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const positions = useRef(new Map<SettingsSectionId, number>());
@@ -157,18 +121,6 @@ export function SettingsScreen({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  useLayoutEffect(() => {
-    const remember = (event: FocusEvent) => {
-      const target = event.target;
-      if (!(target instanceof HTMLElement)) return;
-      // The confirm is the thing being dismissed; its controls are never the return target.
-      if (target.closest('[data-slot="alert-dialog-content"]')) return;
-      lastFocused.current = target;
-    };
-    document.addEventListener("focusin", remember, true);
-    return () => document.removeEventListener("focusin", remember, true);
-  }, []);
-
   const changeQuery = (next: string) => {
     setQuery(next);
     setActiveResult(0);
@@ -204,41 +156,6 @@ export function SettingsScreen({
     }
   };
 
-  const confirmOpen = (closing || navigationGuard !== undefined) && modelsDirty && !modelsBusy;
-  const refusedBusy = busyNotice ?? localBusyNotice;
-  /** The dialog's X and Escape ask here; a draft or an in-flight save keeps the dialog open. */
-  const requestClose = () => {
-    if (modelsBusy) {
-      setLocalBusyNotice(true);
-      onBusyCloseRefused?.();
-      return false;
-    }
-    if (modelsDirty) {
-      setClosing(true);
-      return false;
-    }
-    return true;
-  };
-  const keepEditing = () => {
-    setClosing(false);
-    navigationGuard?.cancel();
-  };
-  const discard = () => {
-    setClosing(false);
-    if (navigationGuard) navigationGuard.proceed();
-    else onClose();
-  };
-  const finalFocus = () => {
-    const target = lastFocused.current;
-    if (
-      target?.isConnected &&
-      target.closest('[data-slot="dialog-content"]') &&
-      !target.closest("[hidden]")
-    )
-      return target;
-    return firstPanelControl(current);
-  };
-
   const initialFocus =
     projectTarget !== undefined
       ? () => document.getElementById("settings-projects-selected")
@@ -249,15 +166,9 @@ export function SettingsScreen({
       title="Settings"
       layout="settings"
       onClose={onClose}
-      beforeClose={requestClose}
       initialFocus={initialFocus}
       closeLabel="Close settings"
     >
-      {modelsBusy && refusedBusy && (
-        <div role="status" className="shrink-0 border-b border-border px-5 py-2 text-xs">
-          The save must finish before Settings can close.
-        </div>
-      )}
       <div className="flex flex-auto min-h-0 min-w-0">
         <nav
           aria-label="Settings categories"
@@ -378,7 +289,10 @@ export function SettingsScreen({
           ref={content}
           className="settings-content flex flex-auto flex-col min-w-0 min-h-0 me-chrome-row overflow-y-auto overscroll-contain"
         >
-          <div className="settings-page flex w-full grow shrink-0 flex-col gap-chrome-section mx-auto">
+          <div
+            data-section={current}
+            className="settings-page flex w-full grow shrink-0 flex-col gap-chrome-section mx-auto"
+          >
             <SettingsSection id="appearance" current={current}>
               <AppearanceSection />
             </SettingsSection>
@@ -397,26 +311,7 @@ export function SettingsScreen({
             <SettingsSection id="naming" current={current}>
               <NamingSection />
             </SettingsSection>
-            <SettingsSection id="profiles" current={current}>
-              <ProfileList profiles={profiles} problems={problems} />
-            </SettingsSection>
-            <SettingsSection id="agents" current={current}>
-              <AgentsSection />
-            </SettingsSection>
-            <SettingsSection id="models" current={current}>
-              <ModelsSection
-                active={current === "models"}
-                onDirty={(dirty) => {
-                  setModelsDirty(dirty);
-                  onDirtyChange?.(dirty);
-                }}
-                onBusy={(busy) => {
-                  setModelsBusy(busy);
-                  if (!busy) setLocalBusyNotice(false);
-                  onBusyChange?.(busy);
-                }}
-              />
-            </SettingsSection>
+            <AgentSettingsSection current={current} context={context} />
             <SettingsSection id="projects" current={current}>
               <ProjectsSection
                 selectedPath={selectedProjectPath}
@@ -429,48 +324,6 @@ export function SettingsScreen({
           </div>
         </div>
       </div>
-      {confirmOpen && (
-        <DestructiveTaskDialog
-          title="Discard unsaved model preferences?"
-          description="Model preferences, including visibility and favorites, have not been saved."
-          onClose={keepEditing}
-          finalFocus={finalFocus}
-        >
-          <DialogActions>
-            <Button variant="outline" autoFocus onClick={keepEditing}>
-              Keep editing
-            </Button>
-            <Button variant="destructive" onClick={discard}>
-              Discard and close
-            </Button>
-          </DialogActions>
-        </DestructiveTaskDialog>
-      )}
     </TaskDialog>
-  );
-}
-
-function ModelsSection({
-  active,
-  onDirty,
-  onBusy,
-}: {
-  active: boolean;
-  onDirty: (dirty: boolean) => void;
-  onBusy: (busy: boolean) => void;
-}) {
-  return (
-    <>
-      <SettingsCard>
-        <SettingsRow
-          id="settings-models-preferences"
-          title="Shared preferences"
-          description="Visibility, favorites and order for one agent or profile; the server keeps them"
-        />
-      </SettingsCard>
-      <div className="settings-model-panel flex flex-auto flex-col">
-        <ModelManagement active={active} onDirty={onDirty} onBusy={onBusy} />
-      </div>
-    </>
   );
 }

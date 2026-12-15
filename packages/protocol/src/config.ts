@@ -523,6 +523,7 @@ export const ProfileInput = z.object({
   args: z.array(z.string()).optional(),
   enabled: z.boolean().optional(),
 });
+export type ProfileInput = z.infer<typeof ProfileInput>;
 
 export const TaskSettingsPatch = z.object({
   agent: z.string().nullable().optional(),

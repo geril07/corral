@@ -54,6 +54,8 @@ const buttonVariants = cva(
         default: "",
         // A full-width row inside a scroll container rings inset, so the strip cannot clip it.
         tree: "min-w-0 flex-1 justify-start overflow-hidden text-left focus-visible:ring-inset",
+        agent:
+          "h-12 min-w-0 flex-1 justify-start overflow-hidden ps-1 pe-2 text-left focus-visible:ring-inset",
         navigation:
           "w-full min-w-0 justify-start overflow-hidden text-left focus-visible:ring-inset",
         // Rail geometry stays fixed as interface type scales.

@@ -75,6 +75,34 @@ test("shared preferences watch/save conflict and survive restart without native 
   expect(records).toHaveLength(2);
 });
 
+test("shared target order saves with revision checks and preserves model preferences", async () => {
+  const api = await server.rpc();
+  const order = [
+    { kind: "opencode" as const, profileId: null },
+    { kind: "claude" as const, profileId: null },
+    { kind: "pi" as const, profileId: "work" },
+  ];
+  expect(await api.models.targetOrder()).toEqual({ revision: 0, order: [] });
+  const first = await api.models.save({ scope, revision: 0, policy: defaultModelPolicy() });
+  const saved = await api.models.saveTargetOrder({ revision: 0, order });
+  expect(saved.order).toEqual(order);
+  expect(saved.revision).toBeGreaterThan(0);
+  await expect(
+    api.models.saveTargetOrder({ revision: 0, order: order.slice(0, 1) }),
+  ).rejects.toMatchObject({ code: "MODEL_PREFERENCES_CHANGED" });
+  const file = join(server.configDir, "models.json");
+  expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({
+    preferences: [{ scope: { kind: "pi" }, policy: defaultModelPolicy() }],
+    targetOrder: order,
+  });
+  const next = await api.models.save({
+    ...first,
+    policy: { ...defaultModelPolicy(), deny: [{ type: "provider", provider: "hidden" }] },
+  });
+  expect(next.revision).not.toBe(first.revision);
+  expect((await api.models.targetOrder()).order).toEqual(order);
+});
+
 test("external model config replacement is watched and invalidates an outstanding editor", async () => {
   const api = await server.rpc();
   const first = await api.models.save({ scope, revision: 0, policy: defaultModelPolicy() });
@@ -355,11 +383,18 @@ test("OpenCode probes its own server, gets enabled provider/model identities and
   expect(catalog.models).toEqual([
     {
       provider: "stub",
+      providerName: "Stub Provider",
       id: "stub-model",
       name: "Stub Model",
       variants: ["balanced", "high", "custom", "Default"],
     },
-    { provider: "other", id: "other-model", name: "Other Model", variants: [] },
+    {
+      provider: "other",
+      providerName: "Other Provider",
+      id: "other-model",
+      name: "Other Model",
+      variants: [],
+    },
   ]);
   expect(JSON.stringify(catalog)).not.toContain("overlay-secret");
   const journal = await readFile(agents.openCodeLog, "utf8");

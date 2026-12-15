@@ -448,6 +448,8 @@ export type ChatTurnState = z.infer<typeof ChatTurnState>;
 export const ChatModel = ChatModelRef.extend({
   /** Display name; equals `id` when the agent has no separate one. */
   name: z.string().min(1),
+  /** Human-readable provider name from the agent catalog; clients fall back to `provider`. */
+  providerName: z.string().min(1).optional(),
   /** Absent when unknown; an empty array means the model has no selectable reasoning levels. */
   reasoningLevels: z.array(z.string()).optional(),
   /**

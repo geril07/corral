@@ -32,6 +32,7 @@ import {
 } from "../../common/ui/index.ts";
 import type { ModelContext } from "@corral/protocol/models";
 import {
+  thinkingLevelLabel,
   variantChoiceKey,
   variantChoiceLabel,
   variantChoiceOf,
@@ -773,7 +774,7 @@ function TaskLevelMenu({
                 ? variantChoiceLabel(option)
                 : option === DEFAULT_LEVEL_KEY
                   ? "Default"
-                  : option}
+                  : thinkingLevelLabel(option)}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>

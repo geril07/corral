@@ -339,7 +339,13 @@ test("a failed model load has its own sentence and Retry, not loading, empty or 
   expect(page.getByRole("button", { name: "Retry", exact: true }).elements()).toHaveLength(0);
 
   await screen.rerender(picker({ modelStatus: "Could not load models." }));
-  await expect.element(page.getByText("Could not load models.")).toBeVisible();
+  const failed = page.getByText("Could not load models.");
+  await expect.element(failed).toBeVisible();
+  const list = document.querySelector<HTMLElement>(".model-picker-list")!;
+  expect(failed.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    list.getBoundingClientRect().bottom - 1.5,
+  );
+  expect(page.getByText("No models found.").elements()).toHaveLength(0);
   const retry = page.getByRole("button", { name: "Retry", exact: true });
   await expect.element(retry).toBeVisible();
   retry.element().focus();
@@ -507,7 +513,7 @@ test("virtual model and instance lists navigate beyond mounted rows", async () =
   await expect.element(last).toHaveAttribute("aria-checked", "true");
   // The keyboard follows the selection, so Space acts on the instance just chosen, not the old one.
   await expect.element(last).toHaveFocus();
-  await userEvent.keyboard("Space");
+  await userEvent.keyboard(" ");
   await expect.element(last).toHaveAttribute("aria-checked", "true");
   const scroller = rail.element().querySelector<HTMLElement>(".model-picker-rail-list");
   if (!scroller) throw new Error("Instance scroller missing");
@@ -713,7 +719,12 @@ test("loading, empty and unsupported states are distinguishable", async () => {
     />,
   );
   const dialog = page.getByRole("dialog", { name: "Models" });
-  await expect.element(page.getByText("No models found.")).toBeVisible();
+  const empty = page.getByText("No models found.");
+  await expect.element(empty).toBeVisible();
+  expect(
+    empty.element().getBoundingClientRect().bottom <=
+      document.querySelector<HTMLElement>(".model-picker-list")!.getBoundingClientRect().top + 1.5,
+  ).toBe(true);
   // With no model to hang a submenu on there is nothing to explain in a second card.
   expect(document.querySelector(".model-picker-levels-popover")).toBeNull();
   await page.getByRole("combobox", { name: "Search models" }).fill("nothing");
@@ -949,6 +960,29 @@ test("favorites from two providers keep every row in their own runs", async () =
   expect(page.getByText("Bravo", { exact: true }).elements()).toHaveLength(2);
 });
 
+test("an empty favorites view shows its message above the list", async () => {
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[
+        { key: "favorites", kind: "favorites", name: "Favorites" },
+        { key: "pi", kind: "pi", name: "Pi" },
+      ]}
+      instance="favorites"
+      onInstance={() => {}}
+      models={[]}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const message = page.getByText("No favorites yet");
+  await expect.element(message).toBeVisible();
+  expect(
+    message.element().getBoundingClientRect().bottom <=
+      document.querySelector<HTMLElement>(".model-picker-list")!.getBoundingClientRect().top + 1.5,
+  ).toBe(true);
+});
+
 test("the bottom status strip spans the model column at compact width and larger text", async () => {
   const original = { width: window.innerWidth, height: window.innerHeight };
   const fontSize = document.documentElement.style.fontSize;
@@ -974,8 +1008,12 @@ test("the bottom status strip spans the model column at compact width and larger
     expect(status).not.toBeNull();
     const regionBox = region.getBoundingClientRect();
     const statusBox = status.getBoundingClientRect();
+    const listBox = document
+      .querySelector<HTMLElement>(".model-picker-list")!
+      .getBoundingClientRect();
     expect(Math.abs(statusBox.left - regionBox.left)).toBeLessThan(1.5);
     expect(Math.abs(statusBox.right - regionBox.right)).toBeLessThan(1.5);
+    expect(statusBox.top).toBeGreaterThanOrEqual(listBox.bottom - 1.5);
   } finally {
     document.documentElement.style.fontSize = fontSize;
     await page.viewport(original.width, original.height);

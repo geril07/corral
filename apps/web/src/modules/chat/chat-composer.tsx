@@ -53,6 +53,7 @@ import {
   type ChatAttachmentApi,
 } from "./chat-attachments.tsx";
 import {
+  thinkingLevelLabel,
   variantChoiceKey,
   variantChoiceLabel,
   variantChoiceOf,
@@ -382,8 +383,13 @@ const EMPTY_MODEL_CONTEXT: ModelContext = {};
 
 function levelLabel(variants: boolean, value: string | null | undefined): string {
   return (
-    (variants ? (value == null ? undefined : variantChoiceLabel(value)) : value) ??
-    (variants ? "Variant" : "Thinking")
+    (variants
+      ? value == null
+        ? undefined
+        : variantChoiceLabel(value)
+      : value == null
+        ? undefined
+        : thinkingLevelLabel(value)) ?? (variants ? "Variant" : "Thinking")
   );
 }
 
@@ -539,7 +545,10 @@ function StagedCatalogLevelMenu({
             value: key,
             label: variantChoiceLabel(key),
           }))
-        : (row.reasoningLevels ?? []).map((level) => ({ value: level, label: level }));
+        : (row.reasoningLevels ?? []).map((level) => ({
+            value: level,
+            label: thinkingLevelLabel(level),
+          }));
   return (
     <ReasoningDropdown
       variants={variants}
@@ -585,8 +594,8 @@ export function ChatComposer({
   onChangeReasoning,
   onChooseLevel,
   stagedSwitch = null,
-  stagedProfiles,
-  stagedAcpAgents,
+  stagedProfiles = [],
+  stagedAcpAgents = {},
   onStageSwitch,
   onCancelStagedSwitch,
   modelContext = EMPTY_MODEL_CONTEXT,
@@ -740,7 +749,10 @@ export function ChatComposer({
         value: key,
         label: variantChoiceLabel(key),
       }))
-    : snapshot.state.reasoningLevels.map((level) => ({ value: level, label: level }));
+    : snapshot.state.reasoningLevels.map((level) => ({
+        value: level,
+        label: thinkingLevelLabel(level),
+      }));
   const levelsLoading = !variants && snapshot.state.reasoningStatus === "loading";
   const levelsKnownEmpty =
     !variants &&
@@ -800,7 +812,7 @@ export function ChatComposer({
     ? variantChoiceKey(snapshot.state.variant)
     : (snapshot.state.reasoning ?? undefined);
   const levelText = (key: string | undefined) =>
-    key === undefined ? undefined : variants ? variantChoiceLabel(key) : key;
+    key === undefined ? undefined : variants ? variantChoiceLabel(key) : thinkingLevelLabel(key);
   const nextLevel = levelText(nextLevelKey);
   const runningLevel = levelText(runningLevelKey);
   const nextModel = chosenName ?? nextChoice?.model.id ?? "the selected model";

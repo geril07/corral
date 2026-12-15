@@ -15,6 +15,65 @@
     padding: 32px 40px 64px;
   }
 
+  .settings-content:has(> [data-section="agents"]) {
+    overflow: hidden;
+  }
+
+  .settings-page[data-section="agents"] {
+    max-width: 1040px;
+    height: 100%;
+    padding-block: 1.5rem;
+  }
+
+  #settings-panel-agents {
+    min-height: 0;
+    flex: 1;
+  }
+
+  .agent-settings-layout {
+    container-type: inline-size;
+    min-height: 0;
+    flex: 1;
+  }
+
+  .agent-settings-grid {
+    display: grid;
+    grid-template-columns: minmax(12rem, 30%) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    height: 100%;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+  }
+
+  .agent-settings-targets {
+    overflow-y: auto;
+    border-inline-end: 1px solid var(--border);
+  }
+
+  @container (max-width: 580px) {
+    .agent-settings-grid {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto auto;
+      overflow-y: auto;
+    }
+
+    .agent-settings-targets {
+      border-inline-end: none;
+      border-bottom: 1px solid var(--border);
+    }
+  }
+
+  #settings-agents-models {
+    outline: none;
+  }
+
+  #settings-agents-models:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 4px;
+    border-radius: 8px;
+  }
+
   .settings-section-title {
     letter-spacing: -0.04px;
     outline: none;

@@ -109,16 +109,16 @@ test("the last explicitly selected model and each model's thinking survive new t
   // Select Pi Stub Two · high in a new task, then reopen the app on a fresh client.
   await openTaskDraftForProject(project.name);
   await pickModel("Stub Two");
-  await pickLevel("high");
+  await pickLevel("High");
   await closeDraft();
 
   let app = await freshApp(first);
   await openTaskDraftForProject(project.name);
-  await expectDraft("stub/stub-2", "high");
+  await expectDraft("stub/stub-2", "High");
 
   // Select Pi Stub One · medium; the last selected model and its own thinking are remembered.
   await pickModel("Stub One");
-  await pickLevel("medium");
+  await pickLevel("Medium");
   await closeDraft();
 
   app = await freshApp(app);
@@ -127,19 +127,19 @@ test("the last explicitly selected model and each model's thinking survive new t
   await page.getByRole("button", { name: /Old Luna conversation/ }).click();
   await expect.element(page.getByRole("button", { name: "Model Stub Two" })).toBeVisible();
   await expect
-    .element(page.getByRole("button", { name: "Reasoning Default (medium)" }))
+    .element(page.getByRole("button", { name: "Reasoning Default (Medium)" }))
     .toBeVisible();
   await openTaskDraftForProject(project.name);
-  await expectDraft("stub/stub-1", "medium");
+  await expectDraft("stub/stub-1", "Medium");
   await closeDraft();
 
   // Changing the old conversation's thinking to high updates only Stub Two's preference, not the
   // remembered model.
   await page.getByRole("button", { name: /Old Luna conversation/ }).click();
   await expect.element(page.getByRole("button", { name: "Model Stub Two" })).toBeVisible();
-  await page.getByRole("button", { name: "Reasoning Default (medium)" }).click();
-  await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
-  await expect.element(page.getByRole("button", { name: "Reasoning high" })).toBeVisible();
+  await page.getByRole("button", { name: "Reasoning Default (Medium)" }).click();
+  await page.getByRole("menuitemradio", { name: "High", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Reasoning High" })).toBeVisible();
   await expect
     .poll(async () =>
       app.client.connection.api.models.thinking({
@@ -151,20 +151,20 @@ test("the last explicitly selected model and each model's thinking survive new t
 
   app = await freshApp(app);
   await openTaskDraftForProject(project.name);
-  await expectDraft("stub/stub-1", "medium");
+  await expectDraft("stub/stub-1", "Medium");
 
   // Explicitly selecting Stub Two restores its remembered high preference.
   await pickModel("Stub Two");
-  await expectDraft("stub/stub-2", "high");
+  await expectDraft("stub/stub-2", "High");
 
   // The new selection and its thinking survive another client restart.
   app = await freshApp(app);
   await openTaskDraftForProject(project.name);
-  await expectDraft("stub/stub-2", "high");
+  await expectDraft("stub/stub-2", "High");
 
   // Selecting Stub One again restores its own remembered medium preference.
   await pickModel("Stub One");
-  await expectDraft("stub/stub-1", "medium");
+  await expectDraft("stub/stub-1", "Medium");
   await app.unmount();
 }, 60_000);
 
@@ -247,7 +247,7 @@ test("explicitly selecting Default clears that model's remembered thinking level
 
   await openTaskDraftForProject(project.name);
   await pickModel("Stub Two");
-  await pickLevel("high");
+  await pickLevel("High");
   await reasoningButton().click();
   await page.getByRole("menuitemradio", { name: "Default", exact: true }).click();
   await expect
@@ -261,6 +261,6 @@ test("explicitly selecting Default clears that model's remembered thinking level
   await expect
     .element(composer().getByRole("button", { name: "Reasoning Default", exact: true }))
     .toBeVisible();
-  expect(composer().getByRole("button", { name: "Reasoning high" }).elements()).toHaveLength(0);
+  expect(composer().getByRole("button", { name: "Reasoning High" }).elements()).toHaveLength(0);
   await next.unmount();
 }, 60_000);

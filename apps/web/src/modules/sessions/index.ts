@@ -33,6 +33,16 @@ export {
   type LaunchThinking,
   type AgentLaunchChoice,
 } from "./launch-choice.ts";
+export {
+  FAVORITES_KEY,
+  hasVisibleFavorite,
+  isFavorite,
+  pickerModelKey,
+  pickerTargets,
+  railInstances,
+  visibleTargetModels,
+  type PickerTarget,
+} from "./picker-favorites.ts";
 export { describeLaunchError } from "./launch-error.ts";
 export {
   launchModelRef,

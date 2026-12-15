@@ -232,7 +232,10 @@ export class ModelCatalogService {
         .filter(
           (model) =>
             !secrets.some(
-              (secret) => model.id.includes(secret) || model.provider?.includes(secret),
+              (secret) =>
+                model.id.includes(secret) ||
+                model.provider?.includes(secret) ||
+                model.providerName?.includes(secret),
             ),
         )
         .map((model) => {
@@ -243,6 +246,14 @@ export class ModelCatalogService {
               (name, secret) => name.replaceAll(secret, "[redacted]"),
               model.name,
             ),
+            ...(model.providerName === undefined
+              ? {}
+              : {
+                  providerName: secrets.reduce(
+                    (name, secret) => name.replaceAll(secret, "[redacted]"),
+                    model.providerName,
+                  ),
+                }),
           };
           if (
             model.reasoningLevels !== undefined &&

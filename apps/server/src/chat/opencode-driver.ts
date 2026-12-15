@@ -9,6 +9,7 @@ import { CHAT_MODEL_UNCONFIRMED } from "@corral/protocol/chat";
 import type { ChatSendMode, AgentStatus } from "@corral/protocol/rpc";
 import { readFileSync } from "node:fs";
 import { OpenCodeVariantNames } from "../models/opencode-variants.ts";
+import { openCodeProviderNames, withProviderName } from "../models/opencode-providers.ts";
 import {
   ChatModelUnsupportedError,
   ChatNativeSessionNotFoundError,
@@ -660,7 +661,11 @@ export class OpenCodeDriver implements ChatDriver {
   async #catalog(
     deadline?: number,
   ): Promise<{ models: ChatModel[]; windows: Map<string, number> }> {
-    return catalogOf(await this.#json("GET", "/api/model", undefined, undefined, deadline));
+    const [models, providers] = await Promise.all([
+      this.#json("GET", "/api/model", undefined, undefined, deadline),
+      this.#json("GET", "/api/provider", undefined, undefined, deadline).catch(() => undefined),
+    ]);
+    return catalogOf(models, openCodeProviderNames(providers));
   }
 
   /** Connect, hydrate, and keep the stream alive until the frontend stops or the server dies. */
@@ -1244,7 +1249,10 @@ function recordField(value: unknown, key: string): unknown {
  * and `modelID` (2.2.5), or only `id` (2.3.2); a message's ref uses `id`, which is the key that
  * has to match. `GET /api/model` lists chat models unless asked otherwise.
  */
-function catalogOf(body: unknown): { models: ChatModel[]; windows: Map<string, number> } {
+function catalogOf(
+  body: unknown,
+  providerNames: ReadonlyMap<string, string> = new Map(),
+): { models: ChatModel[]; windows: Map<string, number> } {
   const models: ChatModel[] = [];
   const windows = new Map<string, number>();
   for (const entry of arrayField(body, "data") ?? []) {
@@ -1254,12 +1262,17 @@ function catalogOf(body: unknown): { models: ChatModel[]; windows: Map<string, n
     if (recordField(entry, "enabled") === false) continue;
     const name = stringField(entry, "name");
     const variants = variantNames(recordField(entry, "variants"));
-    models.push({
-      provider,
-      id,
-      name: name === undefined || name === "" ? id : name,
-      ...(variants === undefined ? {} : { variants }),
-    });
+    models.push(
+      withProviderName(
+        {
+          provider,
+          id,
+          name: name === undefined || name === "" ? id : name,
+          ...(variants === undefined ? {} : { variants }),
+        },
+        providerNames,
+      ),
+    );
     const context = recordField(recordField(entry, "limit"), "context");
     if (typeof context !== "number" || !Number.isInteger(context) || context <= 0) continue;
     windows.set(`${provider}/${id}`, context);

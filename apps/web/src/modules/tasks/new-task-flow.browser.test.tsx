@@ -83,8 +83,8 @@ test("the first pi chat message uses the model and thinking selected before crea
   const levelButton = composer().getByRole("button", { name: /^Reasoning/ });
   await expect.element(levelButton).toBeEnabled();
   await levelButton.click();
-  await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
-  await expect.element(levelButton).toHaveAccessibleName("Reasoning high");
+  await page.getByRole("menuitemradio", { name: "High", exact: true }).click();
+  await expect.element(levelButton).toHaveAccessibleName("Reasoning High");
   const sessionsBefore = client.sessions.getSnapshot().sessions.length;
   await picker(/^Agent /).click();
   await models.getByRole("option", { name: /Stub One/ }).click();
@@ -92,7 +92,7 @@ test("the first pi chat message uses the model and thinking selected before crea
   await picker(/^Agent /).click();
   await models.getByRole("option", { name: /Stub Two/ }).click();
   // Selecting the model again restores the thinking remembered for that model.
-  await expect.element(levelButton).toHaveAccessibleName("Reasoning high");
+  await expect.element(levelButton).toHaveAccessibleName("Reasoning High");
   expect(client.sessions.getSnapshot().sessions).toHaveLength(sessionsBefore);
   await promptField().fill("First selected turn");
   await userEvent.keyboard("{Enter}");
@@ -100,7 +100,7 @@ test("the first pi chat message uses the model and thinking selected before crea
     .element(page.getByRole("log", { name: "Chat transcript" }))
     .toMatchTextContent("First selected turn");
   await expect.element(page.getByRole("button", { name: "Model Stub Two" })).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Reasoning high" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Reasoning High" })).toBeVisible();
   const task = client.tasks
     .getSnapshot()
     .tasks.find((entry) => entry.title === "First selected turn");
@@ -109,7 +109,7 @@ test("the first pi chat message uses the model and thinking selected before crea
   await picker(/^Agent /).click();
   await models.getByRole("radio", { name: "Pi", exact: true }).click();
   await models.getByRole("option", { name: /Stub Two/ }).click();
-  await expect.element(composer().getByRole("button", { name: "Reasoning high" })).toBeVisible();
+  await expect.element(composer().getByRole("button", { name: "Reasoning High" })).toBeVisible();
 });
 
 test("a new Claude task offers its discovered model and effort before the first message", async () => {
@@ -125,8 +125,8 @@ test("a new Claude task offers its discovered model and effort before the first 
   const levelButton = composer().getByRole("button", { name: /^Reasoning/ });
   await expect.element(levelButton).toBeEnabled();
   await levelButton.click();
-  await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
-  await expect.element(levelButton).toHaveAccessibleName("Reasoning high");
+  await page.getByRole("menuitemradio", { name: "High", exact: true }).click();
+  await expect.element(levelButton).toHaveAccessibleName("Reasoning High");
   expect(client.sessions.getSnapshot().sessions).toHaveLength(sessionsBefore);
 });
 
@@ -321,7 +321,7 @@ test("the rail, arrows and 1-9 only browse the catalog; the draft changes on a m
   await userEvent.keyboard("{ArrowDown}{ArrowUp}");
   claude.element().focus();
   await userEvent.keyboard("{Enter}");
-  await userEvent.keyboard("Space");
+  await userEvent.keyboard(" ");
   expect(dialog.getByRole("radio", { name: "Claude", exact: true })).toBeChecked();
   expect(dialog.getByRole("radio", { name: "Pi", exact: true })).not.toBeChecked();
   await userEvent.keyboard("{Escape}");
@@ -413,31 +413,33 @@ test("warm rail visits and reopening keep the inventory and options while RPCs a
   const list = () => dialog.getByRole("listbox", { name: "Models" }).element();
   const search = dialog.getByRole("combobox", { name: "Search models" });
   const refresh = option("Refresh");
-  await expect.element(level("level-0")).toBeVisible();
+  await expect.element(level("Level-0")).toBeVisible();
   await rail("OpenCode").click();
-  await expect.element(level("variant-0")).toBeVisible();
+  await expect.element(level("Variant-0")).toBeVisible();
   try {
-    await search.fill("model");
+    await search.fill("opencode");
     await userEvent.keyboard("{ArrowDown}");
-    await expect.element(level("variant-1")).toBeVisible();
+    await expect.element(level("Variant-1")).toBeVisible();
     await refresh.click();
     await expect.element(refresh).toHaveAttribute("aria-busy", "true");
     // A refresh RPC for the browsed instance leaves its rows and highlighted option usable.
-    await expect.element(level("variant-1")).toBeVisible();
+    await expect.element(level("Variant-1")).toBeVisible();
     manual.resolve();
+    gate.resolve();
     await expect.element(refresh).not.toHaveAttribute("aria-busy");
-    await expect.element(level("variant-1")).toBeVisible();
+    await expect.element(level("Variant-1")).toBeVisible();
+    await search.fill("");
     await rail("Pi").click();
-    expect(level("level-0").element()).toBeVisible();
+    expect(level("Level-0").element()).toBeVisible();
     await rail("OpenCode").click();
-    expect(level("variant-0").element()).toBeVisible();
+    expect(level("Variant-0").element()).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
     await picker(/^Agent /).click();
-    expect(level("level-0").element()).toBeVisible();
+    expect(level("Level-0").element()).toBeVisible();
     expect(list().textContent).toContain("pi model");
-    // One manual probe; a warm revisit must not force another refresh.
-    expect(reads.filter((read) => read.endsWith(":refresh"))).toHaveLength(1);
+    // One manual probe per searched target; a warm revisit must not force another refresh.
+    expect(reads.filter((read) => read.endsWith(":refresh"))).toHaveLength(2);
   } finally {
     manual.resolve();
     gate.resolve();
@@ -507,7 +509,7 @@ test("a candidate's thinking option launches its model and level while the saved
     .toHaveAttribute("aria-busy", "true");
   expect(dialog.element()).not.toHaveTextContent("Loading models…");
   await candidate.hover();
-  const high = page.getByRole("button", { name: /^high/ });
+  const high = page.getByRole("button", { name: /^High/ });
   await expect.element(high).toBeVisible();
   // No prior model click: the option is the whole choice.
   await high.click();
@@ -515,7 +517,7 @@ test("a candidate's thinking option launches its model and level while the saved
   await expect
     .element(composer().getByRole("button", { name: "Agent Pi · stub/stub-2" }))
     .toBeVisible();
-  await expect.element(composer().getByRole("button", { name: "Reasoning high" })).toBeVisible();
+  await expect.element(composer().getByRole("button", { name: "Reasoning High" })).toBeVisible();
   expect(client.tasks.getSnapshot().tasks).toEqual([]);
 
   // The draft must carry the model as its launch value, not only as a display label.
@@ -549,7 +551,7 @@ test("a pinned profile's catalog row is shown once and marked Default", async ()
   await picker(/^Agent /).click();
   const dialog = page.getByRole("dialog", { name: "Agent and model" });
   await dialog.getByRole("radio", { name: /pi work/ }).click();
-  const configured = dialog.getByRole("option", { name: /^Stub One · stub · Default$/ });
+  const configured = dialog.getByRole("option", { name: /^Stub One · pi work · stub · Default$/ });
   await expect.element(configured).toBeVisible();
   // No second raw-ID row, and the ID is not rendered beside the label.
   expect(dialog.getByRole("option", { name: /stub-1/ }).elements()).toHaveLength(0);

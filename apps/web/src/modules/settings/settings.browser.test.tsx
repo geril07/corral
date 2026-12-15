@@ -1,5 +1,4 @@
 import type { CorralClient } from "@corral/client/corral-client";
-import { createHashHistory } from "@tanstack/react-router";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
@@ -8,8 +7,6 @@ import { writeConfig } from "../../../test/config-command.ts";
 import { prefixThen, realServerClients } from "../../../test/real-client.ts";
 import { App, renderApp } from "../../../test/render-app.tsx";
 import { createGitRepo } from "../../../test/git-repo.ts";
-import { App as RootApp } from "../../../src/app/app.tsx";
-import { createAppHistory } from "../../../src/app/history.ts";
 import { openTaskDraftForProject, promptField } from "../../../test/task-flows.tsx";
 
 const { newClient } = realServerClients();
@@ -67,14 +64,10 @@ const settingsRailButton = (name: string) =>
   page
     .getByRole("navigation", { name: "Settings categories" })
     .getByRole("button", { name, exact: true });
-const modelEditor = () => page.getByRole("region", { name: "Models", exact: true });
-const modelCheckbox = (name: string) => modelEditor().getByRole("checkbox", { name, exact: true });
-const discardConfirm = () =>
-  page.getByRole("alertdialog", { name: "Discard unsaved model preferences?" });
+const providersNav = () => page.getByRole("navigation", { name: "Providers", exact: true });
+const modelList = () => page.getByRole("region", { name: "Models", exact: true });
+const modelSwitch = (name: string) => modelList().getByRole("switch", { name, exact: true });
 const settingsDialog = () => page.getByRole("dialog", { name: "Settings", exact: true });
-const focusInSettings = () => settingsDialog().element().contains(document.activeElement);
-const closeRefusal = () =>
-  page.getByRole("status").filter({ hasText: "The save must finish before Settings can close." });
 
 async function renderSettings(client: CorralClient, initialEntries = ["/settings"]) {
   await render(<App client={client} initialEntries={initialEntries} />);
@@ -114,42 +107,6 @@ async function appWithTaskViaApi(client: CorralClient, title: string) {
   return { client, repo, rendered, project, task };
 }
 
-/** The real hash history, so browser Back and Forward go through popstate where blockers run. */
-async function renderHashApp(client: CorralClient, entries: string[]) {
-  const original = window.location.href;
-  window.history.replaceState({}, "", `/#${entries[0]}`);
-  const history = createHashHistory();
-  for (const entry of entries.slice(1)) {
-    history.push(entry);
-    history.flush();
-  }
-  const rendered = await render(<RootApp client={client} history={history} />);
-  return {
-    ...rendered,
-    history,
-    restore: () => {
-      history.destroy();
-      window.history.replaceState({}, "", original);
-    },
-  };
-}
-
-/** The app history, so a browser-created entry (no TanStack state) is exercised too. */
-async function renderBrowserEntryApp(client: CorralClient) {
-  const original = window.location.href;
-  window.history.replaceState({}, "", "/#/");
-  const history = createAppHistory();
-  const rendered = await render(<RootApp client={client} history={history} />);
-  return {
-    ...rendered,
-    history,
-    restore: () => {
-      history.destroy();
-      window.history.replaceState({}, "", original);
-    },
-  };
-}
-
 /** Holds the next models.save until the test releases it, then saves or fails. */
 function holdNextSave(
   client: ReturnType<typeof newClient>,
@@ -161,12 +118,16 @@ function holdNextSave(
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let held = true;
   const gatedModels = new Proxy(api.models, {
     get(target, property, receiver) {
       if (property === "save")
         return async (input: Parameters<typeof save>[0]) => {
-          await gate;
-          if (outcome === "reject") throw new Error("save refused by test");
+          if (held) {
+            held = false;
+            await gate;
+            if (outcome === "reject") throw new Error("save refused by test");
+          }
           return save(input);
         };
       return Reflect.get(target, property, receiver);
@@ -182,17 +143,6 @@ function holdNextSave(
     }),
   });
   return { release };
-}
-
-/** A draft the server does not have: select only Stub Two. */
-async function makeModelsDirty() {
-  await section("Models");
-  await expect.element(modelCheckbox("Show Stub Two · stub")).toBeVisible();
-  await modelEditor().getByRole("button", { name: "Only selected", exact: true }).click();
-  await modelCheckbox("Show Stub Two · stub").click();
-  await expect
-    .element(modelEditor().getByRole("button", { name: "Save", exact: true }))
-    .toBeEnabled();
 }
 
 test("the settings surface shows effective keys, profiles with reference names, and the file's problems", async () => {
@@ -216,32 +166,50 @@ test("the settings surface shows effective keys, profiles with reference names, 
   await expect.element(keys).toMatchTextContent(/Settings\s*alt\+a o/);
   await expect.element(keys).toMatchTextContent("Prefix");
 
-  const profiles = await section("Profiles");
-  await expect.element(profiles).toMatchTextContent("Claude gateway");
-  await expect.element(profiles).toMatchTextContent("claude-gateway");
-  await expect.element(profiles).toMatchTextContent("model claude-sonnet-4-5");
-  await expect.element(profiles).toMatchTextContent("model; gateway via env");
-  await expect.element(profiles).toMatchTextContent("Codex work");
-  await expect.element(profiles).toMatchTextContent("provider openai");
-  await expect.element(profiles).toMatchTextContent("model and native provider");
-  await expect.element(profiles).toMatchTextContent("OpenCode team");
-  await expect.element(profiles).toMatchTextContent("environment only");
-  await expect.element(profiles).not.toMatchTextContent("Broken");
+  const providers = await section("Providers");
+  await expect
+    .element(providersNav().getByRole("button", { name: "Claude gateway", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(providersNav().getByRole("button", { name: "Codex work", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(providersNav().getByRole("button", { name: "OpenCode team", exact: true }))
+    .toBeVisible();
+  expect(
+    providersNav().getByRole("button", { name: "Broken", exact: true }).elements(),
+  ).toHaveLength(0);
 
-  await profiles.getByRole("button", { name: "environment references for Claude gateway" }).click();
-  await expect.element(profiles).toMatchTextContent("ANTHROPIC_AUTH_TOKEN");
-  await expect.element(profiles).toMatchTextContent("from server variable");
-  await expect.element(profiles).toMatchTextContent("CLAUDE_SERVER_TOKEN");
-  await profiles.getByRole("button", { name: "environment references for OpenCode team" }).click();
-  await expect.element(profiles).toMatchTextContent("SECRET_TOKEN");
-  await expect.element(profiles).toMatchTextContent("from stored secret");
-  await expect.element(profiles).toMatchTextContent("team-key");
+  await providersNav().getByRole("button", { name: "Claude gateway", exact: true }).click();
+  await expect
+    .element(providers.getByRole("textbox", { name: "Display name" }))
+    .toHaveValue("Claude gateway");
+  await expect
+    .element(providers.getByRole("textbox", { name: "Variable name 1" }))
+    .toHaveValue("ANTHROPIC_AUTH_TOKEN");
+  await expect
+    .element(providers.getByRole("combobox", { name: "Variable source 1" }))
+    .toHaveTextContent("Server variable");
+  await expect
+    .element(providers.getByRole("textbox", { name: "Server variable name 1" }))
+    .toHaveValue("CLAUDE_SERVER_TOKEN");
+
+  await providersNav().getByRole("button", { name: "OpenCode team", exact: true }).click();
+  await expect
+    .element(providers.getByRole("textbox", { name: "Variable name 2" }))
+    .toHaveValue("SECRET_TOKEN");
+  await expect
+    .element(providers.getByRole("combobox", { name: "Variable source 2" }))
+    .toHaveTextContent("Stored secret");
+  await expect
+    .element(providers.getByRole("textbox", { name: "Stored secret name 2" }))
+    .toHaveValue("team-key");
 
   await section("Keyboard");
-  await section("Profiles");
+  await section("Providers");
   await expect
-    .element(profiles.getByRole("button", { name: "environment references for Claude gateway" }))
-    .toHaveAttribute("aria-expanded", "true");
+    .element(providers.getByRole("textbox", { name: "Display name" }))
+    .toHaveValue("OpenCode team");
 
   const config = await section("Diagnostics");
   await expect.element(config).toMatchTextContent(client.config.getSnapshot().path);
@@ -458,7 +426,7 @@ test("a project table whose path is not an added project says so on its own page
   expect(unknownRow?.querySelector(".settings-source")?.textContent).toBe("project");
 });
 
-test("the Agents section names each agent, its command, whether it is found and its chat support", async () => {
+test("the Providers section names each agent, its command, whether it is found and its chat support", async () => {
   const client = newClient();
   await writeConfig({
     agents: { pi: { command: "/nonexistent/pi" }, claude: { enabled: false } },
@@ -468,29 +436,36 @@ test("the Agents section names each agent, its command, whether it is found and 
     expect(client.config.getSnapshot().config.agents.pi.command.value).toBe("/nonexistent/pi"),
   );
 
-  const agents = await section("Agents");
+  const providers = await section("Providers");
   // A command that is not there is reported, and Settings says so instead of claiming a launch.
+  await providersNav().getByRole("button", { name: "Pi", exact: true }).click();
+  await expect.element(providers).toMatchTextContent("global command");
+  await expect.element(providers).toMatchTextContent("not found");
+  await expect.element(providers).toMatchTextContent("chat driver");
   await expect
-    .element(agents)
-    .toMatchTextContent(
-      sequence("pi", "/nonexistent/pi", "global command", "not found", "chat driver"),
-    );
+    .element(providers.getByRole("textbox", { name: "Command" }))
+    .toHaveValue("/nonexistent/pi");
   // Disabled in the file, found on the host, and shown as chat by this build's driver.
+  await providersNav().getByRole("button", { name: "Claude", exact: true }).click();
+  await expect.element(providers).toMatchTextContent("default command");
+  await expect.element(providers).toMatchTextContent("found");
+  await expect.element(providers).toMatchTextContent("chat driver");
   await expect
-    .element(agents)
-    .toMatchTextContent(
-      sequence("claude", "claude", "default command", "found", "chat driver", "disabled"),
-    );
+    .element(providersNav().getByRole("switch", { name: "Enable Claude", exact: true }))
+    .not.toBeChecked();
   // This build ships no chat driver for codex, so Settings reports it as terminal only.
-  await expect
-    .element(agents)
-    .toMatchTextContent(sequence("codex", "codex", "default command", "found", "terminal only"));
-  await expect.element(agents).toMatchTextContent("an absolute path that replaces the PATH lookup");
+  await providersNav().getByRole("button", { name: "Codex", exact: true }).click();
+  await expect.element(providers).toMatchTextContent("default command");
+  await expect.element(providers).toMatchTextContent("found");
+  await expect.element(providers).toMatchTextContent("terminal only");
 
   await writeConfig(null);
   await vi.waitFor(() =>
     expect(client.config.getSnapshot().config.agents.claude.enabled.value).toBe(true),
   );
+  await expect
+    .element(providersNav().getByRole("switch", { name: "Enable Claude", exact: true }))
+    .toBeChecked();
 });
 
 test("the task sections wait for the server's config instead of showing built-in values", async () => {
@@ -575,10 +550,13 @@ test("config changes update the surface while it stays open", async () => {
   });
   await vi.waitFor(() => expect(client.config.getSnapshot().profiles[0]?.id).toBe("live"));
 
-  const profiles = await section("Profiles");
-  await expect.element(profiles).toMatchTextContent("Live profile");
-  await expect.element(profiles).toMatchTextContent("model and provider (model required)");
-  await expect.element(profiles).not.toMatchTextContent("Claude gateway");
+  await section("Providers");
+  await expect
+    .element(providersNav().getByRole("button", { name: "Live profile", exact: true }))
+    .toBeVisible();
+  expect(
+    providersNav().getByRole("button", { name: "Claude gateway", exact: true }).elements(),
+  ).toHaveLength(0);
   await expect.element(await section("Diagnostics")).toMatchTextContent("No problems");
 });
 
@@ -628,280 +606,65 @@ test("the sidebar entry opens settings; Escape and Back return to the same task 
   await expect.element(settingsButton()).toHaveFocus();
 });
 
-test("a dirty Models draft refuses X and Escape until Keep editing or Discard", async () => {
+test("model visibility and favorite toggles save immediately and Settings closes without a prompt", async () => {
   const client = newClient();
   await writeConfig({ tasks: { agent: "pi" } });
-  const { rendered } = await appWithTaskViaApi(client, "Dirty settings");
+  const { rendered } = await appWithTaskViaApi(client, "Live model settings");
   await settingsButton().click();
   await expect.element(settingsHeading()).toBeVisible();
-  await makeModelsDirty();
+  await section("Providers");
+  await providersNav().getByRole("button", { name: "Pi", exact: true }).click();
 
-  // X / "Close settings": the confirm takes focus on Keep editing and the URL stays put.
+  const toggle = modelSwitch("Show Stub Two · stub/stub-2 in the model picker");
+  const star = modelList().getByRole("button", {
+    name: "Favorite Stub One · stub/stub-1",
+    exact: true,
+  });
+  await expect.element(toggle).toBeChecked();
+  await toggle.click();
+  await expect.element(toggle).not.toBeChecked();
+  await star.click();
+  await expect.element(star).toHaveAttribute("aria-pressed", "true");
+
+  // Changes apply immediately: closing via X returns straight to the task with no confirm dialog.
   await page.getByRole("button", { name: "Close settings" }).click();
-  await expect.element(discardConfirm()).toBeVisible();
-  await expect.element(discardConfirm()).toMatchTextContent("visibility and favorites");
-  await expect
-    .element(discardConfirm().getByRole("button", { name: "Keep editing", exact: true }))
-    .toHaveFocus();
-  expect(rendered.history.location.pathname).toBe("/settings");
-  await discardConfirm().getByRole("button", { name: "Keep editing", exact: true }).click();
-  await expect.element(discardConfirm()).not.toBeInTheDocument();
-  await expect.element(settingsHeading()).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Close settings" })).toHaveFocus();
-  await expect
-    .element(modelEditor().getByRole("button", { name: "Save", exact: true }))
-    .toBeEnabled();
-  await vi.waitFor(() => expect(focusInSettings()).toBe(true));
-
-  // Escape opens the same confirm; a second Escape closes only the confirm.
-  await userEvent.keyboard("{Escape}");
-  await expect.element(discardConfirm()).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(discardConfirm()).not.toBeInTheDocument();
-  await expect.element(settingsHeading()).toBeVisible();
-  expect(rendered.history.location.pathname).toBe("/settings");
-  await expect
-    .element(modelEditor().getByRole("button", { name: "Save", exact: true }))
-    .toBeEnabled();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(discardConfirm()).toBeVisible();
-  await discardConfirm().getByRole("button", { name: "Keep editing", exact: true }).click();
-
-  // Discard closes without a second prompt and returns to the task.
-  await page.getByRole("button", { name: "Close settings" }).click();
-  await expect.element(discardConfirm()).toBeVisible();
-  await discardConfirm().getByRole("button", { name: "Discard and close", exact: true }).click();
   await expect.element(settingsHeading()).not.toBeInTheDocument();
-  await expect.element(discardConfirm()).not.toBeInTheDocument();
-  await expect
-    .element(page.getByRole("button", { name: /Dirty settings/ }))
-    .toHaveAttribute("aria-current", "true");
+  expect(page.getByRole("alertdialog").elements()).toHaveLength(0);
   expect(rendered.history.location.pathname).toBe("/");
+
+  // Reopening Settings shows the persisted changes from the server.
+  await settingsButton().click();
+  await expect.element(settingsHeading()).toBeVisible();
+  await section("Providers");
+  await providersNav().getByRole("button", { name: "Pi", exact: true }).click();
+  await expect.element(toggle).not.toBeChecked();
+  await expect.element(star).toHaveAttribute("aria-pressed", "true");
+
+  // Escape also closes cleanly without a discard guard.
+  await userEvent.keyboard("{Escape}");
+  await expect.element(settingsHeading()).not.toBeInTheDocument();
+  expect(page.getByRole("alertdialog").elements()).toHaveLength(0);
 });
 
-test("a dirty Models draft refuses browser Back at /settings until Keep editing or Discard", async () => {
+test("a failed model toggle shows an error with Retry and keeps the server state on retry", async () => {
   const client = newClient();
   await writeConfig({ tasks: { agent: "pi" } });
-  const { history, restore } = await renderHashApp(client, ["/", "/settings"]);
-  try {
-    await expect.element(settingsHeading()).toBeVisible();
-    await makeModelsDirty();
+  await renderSettings(client);
+  await section("Providers");
+  await providersNav().getByRole("button", { name: "Pi", exact: true }).click();
 
-    history.back();
-    await expect.element(discardConfirm()).toBeVisible();
-    await discardConfirm().getByRole("button", { name: "Keep editing", exact: true }).click();
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    await expect.element(settingsHeading()).toBeVisible();
-    await expect.element(modelCheckbox("Show Stub Two · stub")).toHaveFocus();
-    await expect
-      .element(modelEditor().getByRole("button", { name: "Save", exact: true }))
-      .toBeEnabled();
-    // The popstate revert runs after the pending navigation resolves; it settles at /settings.
-    await vi.waitFor(() => expect(window.location.hash).toMatch(/^#\/settings/));
+  const toggle = modelSwitch("Show Stub Two · stub/stub-2 in the model picker");
+  await expect.element(toggle).toBeChecked();
+  const { release } = holdNextSave(client, "reject");
+  await toggle.click();
+  release();
 
-    history.back();
-    await expect.element(discardConfirm()).toBeVisible();
-    await discardConfirm().getByRole("button", { name: "Discard and close", exact: true }).click();
-    await expect.element(settingsHeading()).not.toBeInTheDocument();
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    await vi.waitFor(() => expect(window.location.hash).toBe("#/"));
-  } finally {
-    restore();
-  }
-});
-
-test("a dirty Models draft refuses browser Forward and stays at /settings", async () => {
-  const client = newClient();
-  await writeConfig({ tasks: { agent: "pi" } });
-  const { history, restore } = await renderHashApp(client, ["/settings", "/"]);
-  try {
-    history.back();
-    await expect.element(settingsHeading()).toBeVisible();
-    await makeModelsDirty();
-
-    history.forward();
-    await expect.element(discardConfirm()).toBeVisible();
-    await discardConfirm().getByRole("button", { name: "Keep editing", exact: true }).click();
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    await expect.element(settingsHeading()).toBeVisible();
-    await vi.waitFor(() => expect(window.location.hash).toMatch(/^#\/settings/));
-  } finally {
-    restore();
-  }
-});
-
-async function assertBrowserCreatedForward(width: number, height: number) {
-  await page.viewport(width, height);
-  const client = newClient();
-  await writeConfig({ tasks: { agent: "pi" } });
-  const { history, restore, unmount } = await renderBrowserEntryApp(client);
-  let finalHash = "";
-  try {
-    await settingsButton().click();
-    await expect.element(settingsHeading()).toBeVisible();
-    expect(history.location.pathname).toBe("/settings");
-
-    // The address-bar equivalent: a native fragment entry has no TanStack state.
-    window.location.hash = "#/";
-    await expect.element(settingsHeading()).not.toBeInTheDocument();
-    await vi.waitFor(() => expect(window.location.hash).toBe("#/"));
-
-    history.back();
-    await expect.element(settingsHeading()).toBeVisible();
-    await makeModelsDirty();
-    const checkbox = modelCheckbox("Show Stub Two · stub");
-    const save = modelEditor().getByRole("button", { name: "Save", exact: true });
-    await expect.element(checkbox).toHaveFocus();
-
-    history.forward();
-    await expect.element(discardConfirm()).toBeVisible();
-    await discardConfirm().getByRole("button", { name: "Keep editing", exact: true }).click();
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    await expect.element(settingsHeading()).toBeVisible();
-    await vi.waitFor(() => expect(window.location.hash).toMatch(/^#\/settings/));
-    expect(history.location.pathname).toBe("/settings");
-    await expect.element(checkbox).toBeChecked();
-    await expect.element(checkbox).toHaveFocus();
-    await expect
-      .element(modelEditor().getByRole("status").filter({ hasText: "Unsaved changes" }))
-      .toBeVisible();
-    await expect.element(save).toBeEnabled();
-
-    // Repeated Forward after Keep editing is the same blocked traversal, not a buried entry.
-    history.forward();
-    await expect.element(discardConfirm()).toBeVisible();
-    await discardConfirm().getByRole("button", { name: "Keep editing", exact: true }).click();
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    await expect.element(settingsHeading()).toBeVisible();
-    await vi.waitFor(() => expect(window.location.hash).toMatch(/^#\/settings/));
-    expect(history.location.pathname).toBe("/settings");
-    await expect.element(save).toBeEnabled();
-
-    // Discard proceeds once to the forward entry and closes without a second prompt.
-    history.forward();
-    await expect.element(discardConfirm()).toBeVisible();
-    await discardConfirm().getByRole("button", { name: "Discard and close", exact: true }).click();
-    await expect.element(settingsHeading()).not.toBeInTheDocument();
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    await vi.waitFor(() => expect(window.location.hash).toBe("#/"));
-
-    // A clean Forward closes normally, with no discard confirm.
-    history.back();
-    await expect.element(settingsHeading()).toBeVisible();
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    history.forward();
-    await expect.element(settingsHeading()).not.toBeInTheDocument();
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    await vi.waitFor(() => expect(window.location.hash).toBe("#/"));
-    finalHash = window.location.hash;
-  } finally {
-    await unmount();
-    restore();
-  }
-  return finalHash;
-}
-
-test("a browser-created Forward entry keeps /settings on Keep editing at 1024 and 1920", async () => {
-  const originalViewport = { width: window.innerWidth, height: window.innerHeight };
-  try {
-    expect(await assertBrowserCreatedForward(1024, 640)).toBe("#/");
-    expect(await assertBrowserCreatedForward(1920, 1080)).toBe("#/");
-  } finally {
-    await page.viewport(originalViewport.width, originalViewport.height);
-  }
-});
-
-test("a close request during an in-flight save is refused and keeps the draft", async () => {
-  const client = newClient();
-  await writeConfig({ tasks: { agent: "pi" } });
-  const { history, restore } = await renderHashApp(client, ["/", "/settings"]);
-  try {
-    await expect.element(settingsHeading()).toBeVisible();
-    await makeModelsDirty();
-
-    const { release } = holdNextSave(client);
-    const saveButton = modelEditor().getByRole("button", { name: "Save", exact: true });
-    await saveButton.click();
-    await expect.element(saveButton).toBeDisabled();
-    await expect
-      .element(modelEditor().getByRole("status").filter({ hasText: "Saving…" }))
-      .toHaveTextContent("Saving…");
-    await expect
-      .element(modelEditor().getByRole("status").filter({ hasText: "Unsaved changes" }))
-      .not.toBeInTheDocument();
-
-    // A history close is refused and reset immediately, not held until the save settles.
-    history.back();
-    await expect.element(settingsHeading()).toBeVisible();
-    await expect.element(closeRefusal()).toHaveLength(1);
-    await vi.waitFor(() => expect(window.location.hash).toBe("#/settings"));
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    await expect.element(modelCheckbox("Show Stub Two · stub")).toBeChecked();
-
-    await page.getByRole("button", { name: "Close settings" }).click();
-    await expect.element(closeRefusal()).toHaveLength(1);
-    await expect.element(settingsHeading()).toBeVisible();
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-
-    await userEvent.keyboard("{Escape}");
-    await expect.element(closeRefusal()).toHaveLength(1);
-    await expect.element(settingsHeading()).toBeVisible();
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    await expect
-      .element(modelEditor().getByRole("button", { name: "Save", exact: true }))
-      .toBeDisabled();
-
-    release();
-    await expect.element(modelEditor().getByText("Saved ·", { exact: false })).toBeVisible();
-    expect(window.location.hash).toBe("#/settings");
-    await expect.element(closeRefusal()).not.toBeInTheDocument();
-    history.back();
-    await expect.element(settingsHeading()).not.toBeInTheDocument();
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-  } finally {
-    restore();
-  }
-});
-
-test("a failed save leaves no held history close and no discard confirm", async () => {
-  const client = newClient();
-  await writeConfig({ tasks: { agent: "pi" } });
-  const { history, restore } = await renderHashApp(client, ["/", "/settings"]);
-  try {
-    await expect.element(settingsHeading()).toBeVisible();
-    await makeModelsDirty();
-    const { release } = holdNextSave(client, "reject");
-    const saveButton = modelEditor().getByRole("button", { name: "Save", exact: true });
-    await saveButton.click();
-    await expect.element(saveButton).toBeDisabled();
-
-    history.back();
-    await expect.element(settingsHeading()).toBeVisible();
-    await expect.element(closeRefusal()).toHaveLength(1);
-    await vi.waitFor(() => expect(window.location.hash).toBe("#/settings"));
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    await expect.element(modelCheckbox("Show Stub Two · stub")).toBeChecked();
-
-    release();
-    await expect.element(modelEditor()).toMatchTextContent("Could not save.");
-    await expect.element(closeRefusal()).not.toBeInTheDocument();
-    expect(window.location.hash).toBe("#/settings");
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    await expect.element(modelCheckbox("Show Stub Two · stub")).toBeChecked();
-    await expect.element(saveButton).toBeEnabled();
-
-    // After settle, a new Back is a normal dirty close, not the earlier busy refusal.
-    history.back();
-    await expect.element(discardConfirm()).toBeVisible();
-    await expect
-      .element(discardConfirm().getByRole("button", { name: "Keep editing", exact: true }))
-      .toHaveFocus();
-    await discardConfirm().getByRole("button", { name: "Keep editing", exact: true }).click();
-    await expect.element(discardConfirm()).not.toBeInTheDocument();
-    await vi.waitFor(() => expect(window.location.hash).toBe("#/settings"));
-  } finally {
-    restore();
-  }
+  const alert = modelList().getByRole("alert").first();
+  await expect.element(alert).toBeVisible();
+  await expect.element(toggle).toBeChecked();
+  await alert.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect.element(alert).not.toBeInTheDocument();
+  await expect.element(toggle).not.toBeChecked();
 });
 
 test("settings preserve a draft and its caret, pause background keys and keep appearance on this device", async () => {
@@ -1204,7 +967,7 @@ test("the sidebar groups every section and `/` focuses search before Escape clos
   await renderSettings(client);
   const nav = page.getByRole("navigation", { name: "Settings categories" });
   await Promise.all(
-    ["General", "Tasks", "Agents", "Models", "Code", "Diagnostics"].map(async (heading) => {
+    ["General", "Tasks", "Providers", "Code", "Diagnostics"].map(async (heading) => {
       await expect.element(nav.getByRole("heading", { name: heading, exact: true })).toBeVisible();
     }),
   );
@@ -1312,14 +1075,14 @@ test("the dialog never scrolls: the content column is its one inset scroller", a
   try {
     await page.viewport(1024, 640);
     await renderSettings(client);
-    await section("Models");
+    await section("Keyboard");
     const dialog = settingsDialog().element();
     const content = document.querySelector<HTMLElement>(".settings-content");
     if (content === null) throw new Error("no settings scroller");
     // The open animation scales the popup; measure its settled box.
     await vi.waitFor(() => expect(dialog.getAnimations({ subtree: true })).toHaveLength(0));
 
-    // At the 1024x640 minimum window the Models page is taller than the column.
+    // At the 1024x640 minimum window the Keyboard page is taller than the column.
     await vi.waitFor(() => expect(content.scrollHeight).toBeGreaterThan(content.clientHeight));
     expect(dialog.scrollHeight).toBeLessThanOrEqual(dialog.clientHeight);
     expect(document.documentElement.scrollHeight).toBeLessThanOrEqual(
@@ -1344,18 +1107,12 @@ test("the dialog never scrolls: the content column is its one inset scroller", a
 
     // A wheel over the page moves the column and nothing else.
     const heading = page
-      .getByRole("region", { name: "Models", exact: true })
-      .getByRole("heading", { name: "Models" });
+      .getByRole("region", { name: "Keyboard", exact: true })
+      .getByRole("heading", { name: "Keyboard" });
     await userEvent.wheel(heading, { delta: { y: 120 } });
     await vi.waitFor(() => expect(content.scrollTop).toBeGreaterThan(0));
     expect(dialog.scrollTop).toBe(0);
     expect(window.scrollY).toBe(0);
-
-    // On a tall window the Models page fits the column, so nothing scrolls at all there.
-    await page.viewport(1920, 1080);
-    await vi.waitFor(() => expect(dialog.getBoundingClientRect().height).toBeGreaterThan(900));
-    expect(content.scrollHeight).toBeLessThanOrEqual(content.clientHeight);
-    expect(dialog.scrollHeight).toBeLessThanOrEqual(dialog.clientHeight);
   } finally {
     await page.viewport(original.width, original.height);
   }

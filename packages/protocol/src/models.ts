@@ -128,15 +128,68 @@ export function setProviderVisible(
         ],
   };
 }
-export function toggleModelFavorite(policy: ModelPolicy, model: ModelRef): ModelPolicy {
+/** Set individual visibility for the reported inventory; never creates a whole-provider rule. */
+export function setModelsVisible(
+  policy: ModelPolicy,
+  models: readonly ModelRef[],
+  visible: boolean,
+): ModelPolicy {
+  return models.reduce((next, model) => setModelVisible(next, model, visible), policy);
+}
+/**
+ * Switch the default for unreported models while preserving every reported row's on/off state
+ * and existing whole-provider rules. Exclusions always win; provider inclusions stay saved.
+ */
+export function setModelMode(
+  policy: ModelPolicy,
+  mode: ModelPolicy["mode"],
+  models: readonly ModelRef[],
+): ModelPolicy {
+  if (policy.mode === mode) return policy;
+  let next: ModelPolicy = { ...policy, mode };
+  for (const model of models) {
+    const visible = modelVisible(policy, model);
+    if (visible) {
+      if (!next.allow.some((rule) => matchesModel(rule, model)))
+        next = {
+          ...next,
+          allow: [...next.allow, { type: "model", provider: model.provider, id: model.id }],
+        };
+    } else if (!next.deny.some((rule) => matchesModel(rule, model))) {
+      next = {
+        ...next,
+        deny: [...next.deny, { type: "model", provider: model.provider, id: model.id }],
+      };
+    }
+  }
+  return next;
+}
+export function setModelFavorite(
+  policy: ModelPolicy,
+  model: ModelRef,
+  favorite: boolean,
+): ModelPolicy {
   const key = modelKey(model);
+  const present = policy.favorites.some((m) => modelKey(m) === key);
+  if (favorite === present) return policy;
   return {
     ...policy,
-    favorites: policy.favorites.some((m) => modelKey(m) === key)
-      ? policy.favorites.filter((m) => modelKey(m) !== key)
-      : [...policy.favorites, { provider: model.provider, id: model.id }],
+    favorites: favorite
+      ? [...policy.favorites, { provider: model.provider, id: model.id }]
+      : policy.favorites.filter((m) => modelKey(m) !== key),
   };
 }
+export function toggleModelFavorite(policy: ModelPolicy, model: ModelRef): ModelPolicy {
+  const key = modelKey(model);
+  return setModelFavorite(policy, model, !policy.favorites.some((m) => modelKey(m) === key));
+}
+/** Target order of the settings list and the model picker rail, shared per server. */
+export const ModelTargetOrder = z.object({
+  /** Opaque content revision; zero names an empty saved order. */
+  revision: z.number().int().nonnegative(),
+  order: z.array(ModelScope).max(1000),
+});
+export type ModelTargetOrder = z.infer<typeof ModelTargetOrder>;
 
 /** No client-supplied filesystem path or environment; context names an existing project/task. */
 export const ModelContext = z.object({
@@ -225,6 +278,19 @@ export const modelsContract = {
   save: authenticated
     .input(ModelPreferences)
     .output(ModelPreferences)
+    .errors({
+      MODEL_PREFERENCES_CHANGED: { status: 409 },
+      MODEL_PREFERENCES_CONFIG_INVALID: { status: 422 },
+    }),
+  targetOrder: authenticated.output(ModelTargetOrder),
+  saveTargetOrder: authenticated
+    .input(
+      z.object({
+        revision: z.number().int().nonnegative(),
+        order: z.array(ModelScope).max(1000),
+      }),
+    )
+    .output(ModelTargetOrder)
     .errors({
       MODEL_PREFERENCES_CHANGED: { status: 409 },
       MODEL_PREFERENCES_CONFIG_INVALID: { status: 422 },

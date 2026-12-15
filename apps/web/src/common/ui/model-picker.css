@@ -33,6 +33,10 @@
     min-height: 0;
   }
 
+  .model-picker-columns[data-searching] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .model-picker-rail {
     display: flex;
     flex-direction: column;
@@ -97,18 +101,33 @@
     translate: 0 -50%;
   }
 
+  .model-picker-instance-icon {
+    display: inline-flex;
+    position: relative;
+    flex: none;
+  }
+
+  .model-picker-instance .model-picker-instance-icon svg {
+    width: 1.3125rem;
+    height: 1.3125rem;
+  }
+
+  .model-picker-option .model-picker-instance-icon {
+    margin-inline-end: 0.25rem;
+  }
+
   .model-picker-badge {
     position: absolute;
-    right: 0;
-    bottom: 0;
+    right: -0.25rem;
+    bottom: -0.1875rem;
     padding: 0 2px;
     border-radius: 3px;
-    background: var(--layer-01);
-    color: var(--muted-foreground);
-    font-size: 8px;
+    background: var(--canvas);
+    color: var(--foreground);
+    font-size: 0.5625rem;
     font-weight: 530;
     letter-spacing: 0.02em;
-    line-height: 12px;
+    line-height: 0.6875rem;
     text-transform: uppercase;
   }
 
@@ -170,6 +189,19 @@
    not the scroller: scroller padding would hold sticky headings down by the same amount. */
   .model-picker-list-content {
     padding-top: 0.5rem;
+  }
+
+  /* An empty result starts where the first model row would instead of sharing the recovery strip
+   below the scrolling list. */
+  .model-picker-empty {
+    flex: none;
+    display: flex;
+    align-items: center;
+    min-height: 1.75rem;
+    margin: 0.5rem 0.75rem 0;
+    color: var(--muted-foreground);
+    font-size: 0.8125rem;
+    line-height: 1rem;
   }
 
   .model-picker-list-status {
@@ -243,6 +275,17 @@
     overflow: hidden;
     color: var(--foreground);
     font-size: 0.8125rem;
+    line-height: 1rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .model-picker-option-provider {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted-foreground);
+    font-size: 0.6875rem;
     line-height: 1rem;
     text-overflow: ellipsis;
     white-space: nowrap;

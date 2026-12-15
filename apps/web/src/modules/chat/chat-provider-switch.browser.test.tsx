@@ -567,9 +567,9 @@ test("the composer's level menu shows and edits the staged target's variants wit
   );
 
   await vi.waitFor(() => expect(catalog).toHaveBeenCalled());
-  const trigger = page.getByRole("button", { name: "Variant balanced" });
+  const trigger = page.getByRole("button", { name: "Variant Balanced" });
   await expect.element(trigger).toBeEnabled();
-  expect(page.getByRole("button", { name: "Reasoning Default (medium)" }).elements()).toHaveLength(
+  expect(page.getByRole("button", { name: "Reasoning Default (Medium)" }).elements()).toHaveLength(
     0,
   );
   await trigger.click();
@@ -579,10 +579,10 @@ test("the composer's level menu shows and edits the staged target's variants wit
     .getByRole("menuitemradio")
     .elements()
     .map((element) => element.textContent?.trim());
-  expect(options).toEqual(["Default", "balanced", "max"]);
+  expect(options).toEqual(["Default", "Balanced", "Max"]);
 
-  await page.getByRole("menuitemradio", { name: "max", exact: true }).click();
-  await expect.element(page.getByRole("button", { name: "Variant max" })).toBeVisible();
+  await page.getByRole("menuitemradio", { name: "Max", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Variant Max" })).toBeVisible();
   expect(stageCalls).toHaveLength(1);
   expect(stageCalls[0]?.target).toEqual({
     ...STAGED_OPENCODE.target,
@@ -638,20 +638,20 @@ test("cancelling the staged switch restores the running agent's level menu", asy
     />,
   );
 
-  const stagedTrigger = page.getByRole("button", { name: "Variant balanced" });
+  const stagedTrigger = page.getByRole("button", { name: "Variant Balanced" });
   await expect.element(stagedTrigger).toBeEnabled();
   await page.getByRole("button", { name: "Cancel provider switch" }).click();
   await expect.element(stagedTrigger).not.toBeInTheDocument();
 
-  const runningTrigger = page.getByRole("button", { name: "Reasoning Default (medium)" });
+  const runningTrigger = page.getByRole("button", { name: "Reasoning Default (Medium)" });
   await expect.element(runningTrigger).toBeEnabled();
   await runningTrigger.click();
   const options = page
     .getByRole("menuitemradio")
     .elements()
     .map((element) => element.textContent?.trim());
-  expect(options).toEqual(["low", "medium", "high"]);
-  await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
+  expect(options).toEqual(["Low", "Medium", "High"]);
+  await page.getByRole("menuitemradio", { name: "High", exact: true }).click();
   expect(chooseLevel).toHaveBeenCalledWith("high");
 });
 
@@ -677,11 +677,11 @@ test("the staged level menu shows no options while its catalog is loading or una
     />,
   );
 
-  const trigger = page.getByRole("button", { name: "Variant balanced" });
+  const trigger = page.getByRole("button", { name: "Variant Balanced" });
   await expect.element(trigger).toBeDisabled();
   await expect.element(trigger).toHaveAttribute("aria-busy", "true");
   await vi.waitFor(() => expect(loading.catalog).toHaveBeenCalled());
-  expect(page.getByRole("button", { name: "Reasoning Default (medium)" }).elements()).toHaveLength(
+  expect(page.getByRole("button", { name: "Reasoning Default (Medium)" }).elements()).toHaveLength(
     0,
   );
   await screen.unmount();
@@ -706,10 +706,10 @@ test("the staged level menu shows no options while its catalog is loading or una
     />,
   );
   await vi.waitFor(() => expect(failing.catalog).toHaveBeenCalled());
-  const unavailableTrigger = page.getByRole("button", { name: "Variant balanced" });
+  const unavailableTrigger = page.getByRole("button", { name: "Variant Balanced" });
   await expect.element(unavailableTrigger).toBeDisabled();
   expect(unavailableTrigger.element().getAttribute("aria-busy")).toBeNull();
-  expect(page.getByRole("button", { name: "Reasoning Default (medium)" }).elements()).toHaveLength(
+  expect(page.getByRole("button", { name: "Reasoning Default (Medium)" }).elements()).toHaveLength(
     0,
   );
 });

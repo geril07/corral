@@ -1,5 +1,7 @@
 export { Badge } from "./badge.tsx";
 export { Checkbox } from "./checkbox.tsx";
+export { Switch } from "./switch.tsx";
+export { SortableRow, SortableRows } from "./sortable-rows.tsx";
 export { Alert, AlertDescription } from "./alert.tsx";
 export { Item } from "./item.tsx";
 export { Button, buttonVariants } from "./button.tsx";
@@ -63,7 +65,9 @@ export { AgentIcon } from "./agent-icon.tsx";
 export {
   ModelPicker,
   ModelPickerButton,
+  profileInitials,
   type ModelPickerHandle,
+  type RailItem,
   type PickerInstance,
   type PickerModel,
 } from "./model-picker.tsx";
