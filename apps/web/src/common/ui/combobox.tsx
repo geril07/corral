@@ -3,6 +3,7 @@ import { Combobox as ComboboxPrimitive } from "@base-ui/react";
 import { cn } from "../lib/cn.ts";
 import { VISUAL_SURFACE_CLASS } from "./floating-surface.ts";
 import { useTruncatedText } from "./truncated-text.tsx";
+import { Hint } from "./hint.tsx";
 
 import { Button } from "./button.tsx";
 import { Input } from "./input.tsx";
@@ -80,15 +81,12 @@ function ComboboxButton({
 function ComboboxButtonLabel({ children }: { children: React.ReactNode }) {
   const text = typeof children === "string" ? children : "";
   const { observe, clipped } = useTruncatedText(text);
-  return (
-    <span
-      ref={observe}
-      className="min-w-0 flex-1 truncate text-left"
-      title={clipped ? text : undefined}
-    >
+  const label = (
+    <span ref={observe} className="min-w-0 flex-1 truncate text-left">
       {children}
     </span>
   );
+  return clipped ? <Hint content={text}>{label}</Hint> : label;
 }
 
 function ComboboxClear({ className, ...props }: ComboboxPrimitive.Clear.Props) {

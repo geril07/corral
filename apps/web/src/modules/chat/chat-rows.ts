@@ -521,6 +521,10 @@ export function toolTarget(call: ChatToolCall): string {
   return readCall(call).target;
 }
 
+export function toolReadPath(call: ChatToolCall): string | undefined {
+  return firstText(argumentRecord(call.arguments), READ_KEYS);
+}
+
 /** Leave out fields already shown verbatim by the command, file or patch view. */
 export function toolArguments(call: ChatToolCall, clipped: boolean, write: boolean): string {
   const record = argumentRecord(call.arguments);
@@ -532,7 +536,7 @@ export function toolArguments(call: ChatToolCall, clipped: boolean, write: boole
       : write
         ? [...READ_KEYS, ...WRITE_KEYS]
         : call.diff !== null
-          ? [...EDIT_KEYS, ...WRITE_KEYS]
+          ? [...READ_KEYS, ...EDIT_KEYS, ...WRITE_KEYS]
           : action === "read" && !clipped
             ? READ_KEYS
             : [];

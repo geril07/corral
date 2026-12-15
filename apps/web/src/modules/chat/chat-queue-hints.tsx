@@ -36,7 +36,7 @@ export function ChatQueueHints({
         const fileCount = entry.attachments?.length ?? entry.attachmentIds?.length ?? 0;
         const isSwitch = entry.switchTarget !== undefined;
         return (
-          <div key={entry.id} className="flex min-w-0 items-center gap-1.5">
+          <div key={entry.id} className="flex min-w-0 items-center gap-0.5 pe-1">
             <p className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">
               Not sent: {entry.text}
               {fileCount > 0 ? ` (${fileCount} ${fileCount === 1 ? "file" : "files"})` : ""}
@@ -56,24 +56,22 @@ export function ChatQueueHints({
               </Button>
             )}
             {!isSwitch && onRestoreUndelivered !== undefined && (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
+              <IconButton
+                label="Edit in composer"
+                icon="edit"
+                size="icon-xs"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   keepKeyboardInComposer(event);
                   void onRestoreUndelivered(entry.id);
                 }}
-              >
-                Edit in composer
-              </Button>
+              />
             )}
             {onDismissUndelivered !== undefined && (
               <IconButton
                 label={isSwitch ? "Cancel provider switch" : "Dismiss unsent message"}
                 icon="close"
-                size="icon-micro"
+                size="icon-xs"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   keepKeyboardInComposer(event);

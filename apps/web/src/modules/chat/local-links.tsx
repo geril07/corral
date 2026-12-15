@@ -15,6 +15,7 @@ import {
 import { openWebLink } from "../../common/lib/open-web-link.ts";
 import {
   ActionLink,
+  Hint,
   Button,
   Icon,
   LinkAnchor,
@@ -109,9 +110,7 @@ export function LocalLinks({
     Promise.all(candidateBatches(pending).map((batch) => files.resolve(batch)))
       .then((pages) => {
         const results = pages.flat();
-        const found = results.flatMap((result) =>
-          result.status === "ok" && result.target.kind === "file" ? [result.target] : [],
-        );
+        const found = results.flatMap((result) => (result.status === "ok" ? [result.target] : []));
         const refused = results.flatMap((result) =>
           result.status === "outside" ? [result.requested] : [],
         );
@@ -227,6 +226,22 @@ export function useMarkdownLinks(): MarkdownLinks {
   return MARKDOWN_LINKS;
 }
 
+function FileMark({ name }: { name: string }) {
+  const extension = name.split(".").at(-1)?.toLowerCase();
+  if (extension === "ts" || extension === "tsx" || extension === "js" || extension === "jsx") {
+    const ts = extension.startsWith("ts");
+    return (
+      <span
+        aria-hidden
+        className={`inline-flex size-3.5 items-center justify-center rounded-sm font-mono font-medium ${ts ? "bg-primary-text/15 text-primary-text" : "bg-status-blocked/15 text-status-blocked"}`}
+      >
+        <span className="text-chrome-caption">{ts ? "TS" : "JS"}</span>
+      </span>
+    );
+  }
+  return <Icon name={extension === "md" ? "source" : "file"} size="chrome" />;
+}
+
 /**
  * Every anchor the lane's Markdown renders. A local file link opens the editor with the position
  * the message named; media is previewed inline instead; an ordinary web link goes to the OS browser
@@ -247,21 +262,41 @@ function LocalLinkAnchor({ href, children }: { href?: string | undefined; childr
     const file = links?.known.get(target.path);
     if (links !== undefined && file !== undefined) {
       if (file.media !== null) return <FileMedia file={file} target={target} />;
+      if (file.kind === "directory") {
+        return (
+          <Hint content={file.path}>
+            <span className="inline-flex items-center gap-1 align-middle font-medium text-primary-text">
+              <Icon name="folder" size="chrome" />
+              {children}
+            </span>
+          </Hint>
+        );
+      }
       // An action, not a URL: no `href`, so a modifier click or "copy link" cannot promise one.
       return (
-        <ActionLink title={file.path} onActivate={() => links.open(target)}>
+        <ActionLink
+          title={[file.path, target.line, target.column]
+            .filter((part) => part !== undefined)
+            .join(":")}
+          onActivate={() => links.open(target)}
+        >
+          <span className="me-1 inline-flex align-middle">
+            <FileMark name={file.name} />
+          </span>
           {children}
         </ActionLink>
       );
     }
     if (links?.outside.has(target.path) === true) {
       return (
-        <span className="wrap-anywhere" title={`${target.path} is outside this task's workspace`}>
-          {children}
-          <span className="ml-1 text-xs text-muted-foreground" role="note">
-            outside the workspace
+        <Hint content={`${target.path} is outside this task's workspace`}>
+          <span className="wrap-anywhere">
+            {children}
+            <span className="ml-1 text-xs text-muted-foreground" role="note">
+              outside the workspace
+            </span>
           </span>
-        </span>
+        </Hint>
       );
     }
     // Not a file of this workspace (a false positive, or not resolved yet): plain text.
@@ -270,7 +305,10 @@ function LocalLinkAnchor({ href, children }: { href?: string | undefined; childr
   const url = href === undefined ? undefined : externalUrl(href);
   if (url !== undefined) {
     return (
-      <LinkAnchor href={url} onActivate={() => openWebLink(url)}>
+      <LinkAnchor href={url} title={url} onActivate={() => openWebLink(url)}>
+        <span className="me-1 inline-flex align-middle">
+          <Icon name="globe" size="chrome" />
+        </span>
         {children}
       </LinkAnchor>
     );
@@ -358,9 +396,9 @@ function FileRow({ file, note, onOpen }: { file: FileTarget; note: string; onOpe
   return (
     <span className="my-1 flex max-w-full items-center gap-2 rounded-md border border-border px-2 py-1 align-middle">
       <Icon name="task" size="row" />
-      <span className="truncate font-mono text-xs" title={file.path}>
-        {file.path}
-      </span>
+      <Hint content={file.path}>
+        <span className="truncate font-mono text-xs">{file.path}</span>
+      </Hint>
       <span className="truncate text-xs text-muted-foreground">{note}</span>
       <Button
         variant="ghost"

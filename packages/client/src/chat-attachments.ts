@@ -63,12 +63,26 @@ function uploadSummary(options: AttachmentUploadErrorOptions): string {
   }
 }
 
+export interface ChatAttachmentUploadOptions {
+  /** Called with 0..1 as the request body leaves the client, when the transport can report it. */
+  readonly onProgress?: (fraction: number) => void;
+  readonly signal?: AbortSignal | undefined;
+}
+
 /** Authenticated upload and preview for one server's chat attachments. */
 export interface ChatAttachmentClient {
   /** Uploads `file` to `sessionId`; the returned ref is what `chat.send` names. */
-  upload(sessionId: string, file: File): Promise<ChatAttachmentRef>;
+  upload(
+    sessionId: string,
+    file: File,
+    options?: ChatAttachmentUploadOptions,
+  ): Promise<ChatAttachmentRef>;
   /** Uploads `file` before a session exists; `draftId` is the staging token. */
-  uploadDraft(draftId: string, file: File): Promise<ChatAttachmentRef>;
+  uploadDraft(
+    draftId: string,
+    file: File,
+    options?: ChatAttachmentUploadOptions,
+  ): Promise<ChatAttachmentRef>;
   /** Fetches an uploaded image as an object URL the caller must revoke. */
   preview(sessionId: string, attachment: ChatAttachmentRef): Promise<string>;
 }
@@ -90,18 +104,19 @@ export function createChatAttachmentClient(
   const headers: Record<string, string> =
     accessToken === undefined ? {} : { [ACCESS_TOKEN_HEADER]: accessToken };
 
+  const streamProgress = ticketAuth === undefined && typeof XMLHttpRequest !== "undefined";
   return {
-    async upload(sessionId, file) {
+    async upload(sessionId, file, options) {
       const url = new URL(CHAT_ATTACHMENTS_PATH, origin);
       url.searchParams.set("sessionId", sessionId);
       url.searchParams.set("filename", file.name);
-      return postAttachment(url, file, request, headers);
+      return postAttachment(url, file, request, headers, options, streamProgress);
     },
-    async uploadDraft(draftId, file) {
+    async uploadDraft(draftId, file, options) {
       const url = new URL(CHAT_ATTACHMENTS_PATH, origin);
       url.searchParams.set("draftId", draftId);
       url.searchParams.set("filename", file.name);
-      return postAttachment(url, file, request, headers);
+      return postAttachment(url, file, request, headers, options, streamProgress);
     },
     async preview(sessionId, attachment) {
       const url = new URL(chatAttachmentDownloadPath(attachment.id), origin);
@@ -134,8 +149,13 @@ async function postAttachment(
   file: File,
   request: typeof fetch,
   headers: Record<string, string>,
+  options?: ChatAttachmentUploadOptions,
+  streamProgress = false,
 ): Promise<ChatAttachmentRef> {
   const fileName = file.name.length > 0 ? file.name : "attachment";
+  if (streamProgress && options?.onProgress !== undefined) {
+    return postAttachmentWithProgress(url, file, headers, fileName, options);
+  }
   let response: Response;
   try {
     response = await request(url.toString(), {
@@ -146,8 +166,10 @@ async function postAttachment(
       },
       body: file,
       credentials: "same-origin",
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
     });
   } catch (error) {
+    if (options?.signal?.aborted === true) throw error;
     throw new AttachmentUploadError({
       code: "network",
       fileName,
@@ -158,6 +180,77 @@ async function postAttachment(
   if (!response.ok) throw await attachmentFailure(response, "upload", fileName);
   const body: unknown = await response.json();
   return ChatAttachmentRef.parse(readAttachment(body));
+}
+
+function postAttachmentWithProgress(
+  url: URL,
+  file: File,
+  headers: Record<string, string>,
+  fileName: string,
+  options: ChatAttachmentUploadOptions,
+): Promise<ChatAttachmentRef> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url.toString());
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+    xhr.setRequestHeader(
+      "content-type",
+      file.type.length > 0 ? file.type : "application/octet-stream",
+    );
+    const onAbort = () => xhr.abort();
+    if (options.signal?.aborted === true) {
+      reject(abortError());
+      return;
+    }
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    const cleanup = () => options.signal?.removeEventListener("abort", onAbort);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        options.onProgress?.(Math.min(1, event.loaded / event.total));
+      }
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(
+        new AttachmentUploadError({
+          code: "network",
+          fileName,
+          details: "NetworkError when attempting to fetch resource.",
+        }),
+      );
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(abortError());
+    };
+    xhr.onload = () => {
+      cleanup();
+      if (xhr.status < 200 || xhr.status >= 300) {
+        let body: unknown;
+        try {
+          body = JSON.parse(xhr.responseText);
+        } catch {
+          // The status still names the refusal when the body is not JSON.
+        }
+        reject(attachmentFailureFromBody(xhr.status, body, "upload", fileName));
+        return;
+      }
+      try {
+        const body: unknown = JSON.parse(xhr.responseText);
+        options.onProgress?.(1);
+        resolve(ChatAttachmentRef.parse(readAttachment(body)));
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    };
+    xhr.send(file);
+  });
+}
+
+function abortError(): Error {
+  return typeof DOMException === "undefined"
+    ? Object.assign(new Error("The upload was aborted."), { name: "AbortError" })
+    : new DOMException("The upload was aborted.", "AbortError");
 }
 
 /** A client endpoint is a WebSocket URL; HTTP routes live on the same host and port. */
@@ -180,27 +273,37 @@ async function attachmentFailure(
   action: string,
   fileName: string,
 ): Promise<AttachmentUploadError> {
-  let serverCode = "";
-  let limitBytes: number | undefined;
+  let body: unknown;
   try {
-    const body: unknown = await response.json();
-    if (typeof body === "object" && body !== null) {
-      if ("error" in body && typeof body.error === "string") {
-        serverCode = body.error;
-      }
-      if ("limitBytes" in body && typeof body.limitBytes === "number" && body.limitBytes > 0) {
-        limitBytes = body.limitBytes;
-      }
-    }
+    body = await response.json();
   } catch {
     // A non-JSON refusal is still a refusal; the status is enough to name it.
   }
-  const code = classifyAttachmentStatus(response.status, serverCode);
-  const details = `${action} failed (HTTP ${response.status}${serverCode.length === 0 ? "" : `, ${serverCode}`})`;
+  return attachmentFailureFromBody(response.status, body, action, fileName);
+}
+
+function attachmentFailureFromBody(
+  status: number,
+  body: unknown,
+  action: string,
+  fileName: string,
+): AttachmentUploadError {
+  let serverCode = "";
+  let limitBytes: number | undefined;
+  if (typeof body === "object" && body !== null) {
+    if ("error" in body && typeof body.error === "string") {
+      serverCode = body.error;
+    }
+    if ("limitBytes" in body && typeof body.limitBytes === "number" && body.limitBytes > 0) {
+      limitBytes = body.limitBytes;
+    }
+  }
+  const code = classifyAttachmentStatus(status, serverCode);
+  const details = `${action} failed (HTTP ${status}${serverCode.length === 0 ? "" : `, ${serverCode}`})`;
   return new AttachmentUploadError({
     code,
     fileName,
-    status: response.status,
+    status,
     limitBytes,
     details,
   });

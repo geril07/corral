@@ -9,6 +9,7 @@ import type {
   ChatUserMessage,
 } from "@corral/protocol/chat";
 import {
+  Fragment,
   createContext,
   useContext,
   useEffect,
@@ -30,7 +31,7 @@ import {
   Icon,
   IconButton,
   Markdown,
-  StatusGlyph,
+  FileView,
   TextShimmer,
   buttonVariants,
   useTruncatedText,
@@ -44,6 +45,7 @@ import { SubagentGroupCard, SubagentResultRow } from "./subagent-row.tsx";
 import {
   toolAction,
   toolTarget,
+  toolReadPath,
   toolArguments,
   toolCommand,
   toolLabel,
@@ -79,7 +81,6 @@ function ActivityRow({
   labelRef,
   expanded,
   failed = false,
-  running = false,
   numeric = false,
   ariaLabel,
   hint,
@@ -91,8 +92,6 @@ function ActivityRow({
   labelRef?: Ref<HTMLSpanElement> | undefined;
   expanded?: boolean | undefined;
   failed?: boolean;
-  /** A call still running: the row keeps a status glyph, not only a colour. */
-  running?: boolean;
   /** A label that carries a duration: the digits keep one width while the clock ticks. */
   numeric?: boolean;
   ariaLabel?: string | undefined;
@@ -121,7 +120,6 @@ function ActivityRow({
       >
         {label}
       </span>
-      {running && <StatusGlyph state="working" />}
       {expanded !== undefined && (
         <span
           className={[
@@ -418,6 +416,12 @@ export function UserMessageItem({
           aria-label="Your message"
           className="chat-user-bubble flex min-w-0 flex-col gap-1.5 rounded-xl bg-layer-01 px-3 py-2 text-sm break-words whitespace-pre-wrap"
         >
+          {item.steer && (
+            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+              <Icon name="steer" size="row" />
+              Steer
+            </span>
+          )}
           {attachments.length > 0 && (
             <div className="flex flex-wrap justify-end gap-1.5">
               {attachments.map((attachment) =>
@@ -546,11 +550,8 @@ function modelLabel(model: ChatModelRef): string {
 }
 
 /**
- * Reasoning is one muted row, collapsed by default. While it streams the row is T3's live
- * `Thinking`; closed afterwards it shows what was thought, and open it is headed `Thought` with the
- * whole text under it (`TimelineWorkGroupRows.tsx`). A request the agent waits on ends the live
- * state, because nothing is being thought then (`TimelineWorkGroupRows.tsx`). The contract carries
- * no timestamps, so no duration is claimed.
+ * The turn header already names the live action. Show the available text once,
+ * either as the closed row's preview or beneath the expanded heading.
  */
 export function ReasoningItem({
   item,
@@ -565,16 +566,15 @@ export function ReasoningItem({
   waiting: boolean;
 }) {
   const live = item.streaming && !waiting;
-  // Closed, the row shows what was thought rather than the word `Thought`; opening it heads the
-  // body with that word instead, so the words are read once, in full.
   const preview = item.text.replace(/\s+/gu, " ").trim();
-  const label = live ? (
-    <TextShimmer text="Thinking" active />
-  ) : expanded || preview === "" ? (
-    "Thought"
-  ) : (
-    preview
-  );
+  const label =
+    !expanded && preview !== "" ? (
+      preview
+    ) : live ? (
+      <TextShimmer text="Thinking" active />
+    ) : (
+      "Thought"
+    );
   return (
     <div className="flex flex-col">
       <ActivityRow icon="thinking" label={label} expanded={expanded} onClick={onToggle} />
@@ -622,7 +622,6 @@ export function ToolCallItem({
           labelRef={observeLabel}
           expanded={expanded}
           failed={failed}
-          running={running}
           // A command's own words already say `Running …`; every other action needs the state in
           // its name, because a running read, search or edit would otherwise read as finished.
           ariaLabel={
@@ -730,21 +729,29 @@ function ToolCallBody({
   const failed = item.status === "error";
   const command = action === "run" ? toolCommand(item) : undefined;
   const write = action === "edit" && item.diff === null ? toolWrite(item) : undefined;
-  const title = write?.path ?? (abbreviated || command !== toolLabel(item) ? command : undefined);
+  const readPath =
+    action === "read" && item.status === "done" && output ? toolReadPath(item) : undefined;
+  const title = abbreviated || command !== toolLabel(item) ? command : undefined;
   const args = toolArguments(item, abbreviated, write !== undefined);
   if (!title && !args && !output && !write && !item.diff) return null;
   return (
     <div className="ms-8 my-1 flex min-w-0 flex-col gap-2">
       <ToolCard title={title} failed={failed}>
         {args !== "" && <CardText text={args} tone="content" />}
-        {write && <CardText text={write.text} tone="content" divided={args !== ""} />}
+        {write && <FileView path={write.path} text={write.text} />}
         {item.diff && <DiffView text={item.diff.text} />}
-        {output !== "" && output !== item.diff?.text.trim() && output !== write?.text.trim() && (
-          <CardText
-            text={output}
-            tone={failed ? "error" : "result"}
-            divided={args !== "" || !!write || !!item.diff}
-          />
+        {readPath ? (
+          <FileView path={readPath} text={item.output ?? ""} />
+        ) : (
+          output !== "" &&
+          output !== item.diff?.text.trim() &&
+          output !== write?.text.trim() && (
+            <CardText
+              text={output}
+              tone={failed ? "error" : "result"}
+              divided={args !== "" || !!write || !!item.diff}
+            />
+          )
         )}
       </ToolCard>
     </div>
@@ -869,12 +876,31 @@ function workedLabel(durationMs: number | null): string {
   return durationMs === null ? "Worked" : `Worked for ${formatTurnDuration(durationMs)}`;
 }
 
-/** A quiet line for a compaction, a retry or another note from the agent or driver. */
-export function NoticeItem({ item }: { item: ChatNotice }) {
+function LifecycleDivider({ children }: { children: ReactNode }) {
   return (
-    <p className="m-0 py-1 text-center text-xs text-muted-foreground" role="note">
-      {item.text}
-    </p>
+    <div className="flex items-center gap-3 py-3 text-center text-xs text-muted-foreground">
+      <span className="h-px min-w-4 flex-1 bg-foreground/15" />
+      <div className="min-w-0 wrap-anywhere">{children}</div>
+      <span className="h-px min-w-4 flex-1 bg-foreground/15" />
+    </div>
+  );
+}
+
+export function NoticeItem({ item }: { item: ChatNotice }) {
+  const parts = item.text.split("→");
+  return (
+    <LifecycleDivider>
+      <span role="note">
+        {parts.length === 1
+          ? item.text
+          : parts.map((part, index) => (
+              <Fragment key={index}>
+                {index > 0 && <span className="chat-arrow-glyph">→</span>}
+                {part}
+              </Fragment>
+            ))}
+      </span>
+    </LifecycleDivider>
   );
 }
 
@@ -920,22 +946,20 @@ export function ProviderSwitchItem({
       : item.handoff.omittedItems > 0
         ? `${item.handoff.includedItems} items (${item.handoff.omittedItems} omitted)`
         : `${item.handoff.includedItems} ${item.handoff.includedItems === 1 ? "item" : "items"}`;
-  const label = `${fromLabel} → ${toLabel} · ${handoffSummary}`;
 
   return (
     <div
       data-item-id={item.id}
       tabIndex={-1}
-      className="my-1 flex flex-col gap-1 border-y border-border/60 py-1 focus-visible:outline focus-visible:outline-ring"
+      className="text-center focus-visible:outline focus-visible:outline-ring"
     >
-      <div className="flex items-center gap-2">
-        <ActivityRow
-          icon="diagnostics"
-          label={label}
-          expanded={expanded}
-          failed={failed}
-          onClick={onToggle}
-        />
+      <LifecycleDivider>
+        <Button size="xs" variant="ghost" aria-expanded={expanded} onClick={onToggle}>
+          <span className="min-w-0 truncate text-muted-foreground">
+            {fromLabel} <span className="chat-arrow-glyph">→</span> {toLabel} · {handoffSummary}
+          </span>
+          <DisclosureIcon open={expanded} />
+        </Button>
         {failed && onRetrySwitch !== undefined && (
           <Button
             type="button"
@@ -950,14 +974,14 @@ export function ProviderSwitchItem({
             {retrying ? "Retrying…" : "Retry switch"}
           </Button>
         )}
-      </div>
+      </LifecycleDivider>
       {failed && item.error !== undefined && (
-        <p className="m-0 ps-6 text-xs text-destructive" role="alert">
+        <p className="m-0 text-xs text-destructive" role="alert">
           {item.error}
         </p>
       )}
       {expanded && (
-        <div className="ps-6 text-xs text-muted-foreground">
+        <div className="pb-3 text-xs text-muted-foreground">
           <p className="m-0">
             Handoff: {item.handoff.includedItems} included, {item.handoff.omittedItems} omitted
             {item.handoff.truncated ? " (truncated)" : ""}, {item.handoff.charCount} chars.

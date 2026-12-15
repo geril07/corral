@@ -9,6 +9,7 @@ import {
   Boxes,
   Brain,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   CircleAlert,
   CircleX,
@@ -26,8 +27,10 @@ import {
   Folder,
   FolderPlus,
   GitBranch,
+  Globe,
   Hammer,
   Hash,
+  ImageIcon,
   Import,
   Keyboard,
   LayoutDashboard,
@@ -90,6 +93,9 @@ const ICONS = {
   connection: WifiOff,
   copy: Copy,
   expand: ChevronRight,
+  image: ImageIcon,
+  next: ChevronRight,
+  previous: ChevronLeft,
   // The chat transcript's activity glyphs: T3 gives its work rows one per action (`presentation.ts`,
   // `toolGroupActionLabel`): eye for a read, square-pen for an edit, terminal for a command,
   // search for code search, wrench for anything else, hammer for a mixed group, brain for thinking.
@@ -99,6 +105,7 @@ const ICONS = {
   file: File,
   find: Search,
   folder: Folder,
+  globe: Globe,
   hammer: Hammer,
   hash: Hash,
   import: Import,
@@ -173,7 +180,7 @@ export function Icon({
  * rotates a single chevron the same way (`MessagesTimeline.tsx`) rather than swapping two
  * glyphs, so the two states share one shape.
  */
-export function DisclosureIcon({ open, size = "row" }: { open: boolean; size?: IconSize }) {
+export function DisclosureIcon({ open, size = "chrome" }: { open: boolean; size?: IconSize }) {
   return (
     <Icon
       name="expand"

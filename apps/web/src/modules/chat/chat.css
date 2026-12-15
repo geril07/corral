@@ -73,6 +73,13 @@
   max-width: 100%;
 }
 
+/* T3's UI stack puts the platform font before Inter; its arrow glyph is larger and
+   heavier than Inter's, so only the arrow borrows that stack. */
+.chat-arrow-glyph {
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
+}
+
 @container (max-width: 36rem) {
   .chat-message-actions {
     opacity: 1;

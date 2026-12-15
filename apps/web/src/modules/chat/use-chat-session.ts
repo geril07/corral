@@ -105,9 +105,9 @@ export function useChatSession(
   );
   const attachments = useMemo<ChatAttachmentApi>(
     () => ({
-      upload: (file) => {
+      upload: (file, options) => {
         if (sessionId === undefined) return Promise.reject(new Error("no chat session"));
-        return attachmentClient.upload(sessionId, file);
+        return attachmentClient.upload(sessionId, file, options);
       },
       preview: (attachment) => {
         if (sessionId === undefined) return Promise.reject(new Error("no chat session"));

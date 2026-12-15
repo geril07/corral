@@ -1,5 +1,6 @@
 import type { ComponentProps, ReactNode } from "react";
 import { buttonVariants } from "./button.tsx";
+import { Hint } from "./hint.tsx";
 
 /** Base UI Button would give an anchor role=button; links keep native link semantics. */
 export function TextLink(props: Omit<ComponentProps<"a">, "className" | "style">) {
@@ -27,12 +28,11 @@ export function LinkAnchor({
   onActivate?: () => void;
   ariaLabel?: string;
 }) {
-  return (
+  const anchor = (
     <a
-      className="wrap-anywhere font-medium text-primary-text underline"
+      className="wrap-anywhere font-medium text-primary-text hover:underline focus-visible:underline"
       data-streamdown="link"
       href={href}
-      title={title}
       aria-label={ariaLabel}
       rel="noreferrer"
       target="_blank"
@@ -57,6 +57,7 @@ export function LinkAnchor({
       {children}
     </a>
   );
+  return title ? <Hint content={title}>{anchor}</Hint> : anchor;
 }
 
 /**
@@ -76,15 +77,15 @@ export function ActionLink({
   onActivate: () => void;
   ariaLabel?: string;
 }) {
-  return (
+  const button = (
     <button
       type="button"
-      className="wrap-anywhere inline cursor-pointer border-0 bg-transparent p-0 text-left font-medium text-primary-text underline"
-      title={title}
+      className="wrap-anywhere inline cursor-pointer border-0 bg-transparent p-0 text-left font-medium text-primary-text hover:underline focus-visible:underline"
       aria-label={ariaLabel}
       onClick={onActivate}
     >
       {children}
     </button>
   );
+  return title ? <Hint content={title}>{button}</Hint> : button;
 }

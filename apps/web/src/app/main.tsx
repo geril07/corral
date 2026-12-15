@@ -17,6 +17,8 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 // oxlint-disable-next-line import/no-unassigned-import -- the Tailwind entry and design tokens
 import "./global.css";
+import { ToastProvider } from "../common/ui/index.ts";
+import { ChatReview } from "../modules/chat/index.ts";
 import { formatPairingError, PairingScreen } from "../modules/connection/pairing-screen.tsx";
 import { putAccessTokenInHash, StartupNotice } from "../modules/connection/startup-notice.tsx";
 import { detectKeymapHost } from "../modules/keymap/index.ts";
@@ -131,6 +133,16 @@ async function startRemote(): Promise<void> {
 }
 
 async function start(): Promise<void> {
+  // The standalone fixture host must also work with just Vite, without an auth proxy.
+  if (import.meta.env.DEV && window.location.pathname === "/chat-review") {
+    createRoot(root).render(
+      <ToastProvider>
+        <ChatReview />
+      </ToastProvider>,
+    );
+    return;
+  }
+
   const mode = selectBootstrapMode({
     hasBridge: window.corral !== undefined,
     search: window.location.search,

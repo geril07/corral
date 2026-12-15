@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Hint } from "./hint.tsx";
 
 /**
  * The one row-box-free field appearance in the picker frame: PathPicker's autocomplete input and
@@ -71,9 +72,9 @@ export function PickerFrame({
                 data-error={message?.error === true ? "" : undefined}
               >
                 {message !== undefined && (
-                  <span title={typeof message.text === "string" ? message.text : undefined}>
-                    {message.text}
-                  </span>
+                  <Hint content={typeof message.text === "string" ? message.text : ""}>
+                    <span>{message.text}</span>
+                  </Hint>
                 )}
               </div>
             </div>

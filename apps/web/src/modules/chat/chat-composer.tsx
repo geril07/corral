@@ -1,4 +1,4 @@
-import { pendingFiles } from "./pending-attachments.ts";
+import { pendingFiles, type PendingUpload } from "./pending-attachments.ts";
 import { ChatSendInput, type ChatDeclinePermissionsOutput } from "@corral/protocol/rpc";
 import { useRequestDock, type Respond } from "./chat-request.tsx";
 import { ConfirmedModel } from "./confirmed-model.tsx";
@@ -49,7 +49,7 @@ import {
 import { draftLeftAfterSend } from "./chat-draft.ts";
 import {
   type PendingAttachment,
-  ComposerAttachmentChip,
+  ComposerAttachments,
   type ChatAttachmentApi,
 } from "./chat-attachments.tsx";
 import {
@@ -208,36 +208,70 @@ export function useComposerState(
   const pendingAttachments = useSyncExternalStore(files.subscribe, files.getSnapshot);
   const setPendingAttachments = files.change;
   const uploading = pendingAttachments.some((entry) => entry.status === "pending");
-  const attachmentIssue = uploading
-    ? "Preparing attachments."
-    : pendingAttachments.some((entry) => entry.status === "failed")
-      ? "Retry or remove failed attachments."
-      : pendingAttachments.length && !attachmentApi
-        ? "Attachments are not supported."
-        : undefined;
-  const activeUploads = files.uploading;
-  const upload = async (entry: PendingAttachment) => {
+  const attachmentIssue =
+    pendingAttachments.length > 0 && !attachmentApi ? "Attachments are not supported." : undefined;
+  const upload = (entry: PendingAttachment): Promise<void> => {
     const { sourceFile, localId, fileName } = entry;
-    if (!sourceFile || !attachmentApi || attachmentBlock || activeUploads.has(localId)) return;
-    activeUploads.add(localId);
-    const update = (next: PendingAttachment) =>
-      setPendingAttachments((current) =>
-        current.map((item) => (item.localId === localId ? next : item)),
-      );
-    const pending = { ...entry, status: "pending" as const, error: undefined };
-    update(pending);
-    try {
-      const attachment = await attachmentApi.upload(sourceFile);
-      if (!activeUploads.has(localId)) return;
-      toast.close(`attachment-upload:${localId}`);
-      update({ ...pending, status: "ready", attachment });
-    } catch (error) {
-      if (!activeUploads.has(localId)) return;
-      const problem = report("upload file", error, `attachment-upload:${localId}`, fileName);
-      update({ ...pending, status: "failed", error: problem });
-    } finally {
-      activeUploads.delete(localId);
+    if (!sourceFile || !attachmentApi || attachmentBlock || files.uploads.has(localId)) {
+      return Promise.resolve();
     }
+    const controller = new AbortController();
+    const pending: PendingAttachment = {
+      ...entry,
+      status: "pending",
+      error: undefined,
+      progress: undefined,
+    };
+    setPendingAttachments((current) =>
+      current.map((item) => (item.localId === localId ? pending : item)),
+    );
+    const setProgress = (progress: number) => {
+      if (files.uploads.get(localId)?.controller !== controller) return;
+      setPendingAttachments((current) =>
+        current.map((item) =>
+          item.localId === localId && item.status === "pending" ? { ...item, progress } : item,
+        ),
+      );
+    };
+    let settle!: () => void;
+    const task: PendingUpload = {
+      controller,
+      promise: new Promise<void>((resolve) => {
+        settle = resolve;
+      }),
+    };
+    files.uploads.set(localId, task);
+    void attachmentApi
+      .upload(sourceFile, { signal: controller.signal, onProgress: setProgress })
+      .then(
+        (attachment) => {
+          if (files.uploads.get(localId) !== task) return;
+          toast.close(`attachment-upload:${localId}`);
+          setPendingAttachments((current) =>
+            current.map((item) =>
+              item.localId === localId
+                ? { ...pending, status: "ready", attachment, progress: undefined }
+                : item,
+            ),
+          );
+        },
+        (error: unknown) => {
+          if (files.uploads.get(localId) !== task || controller.signal.aborted) return;
+          const problem = report("upload file", error, `attachment-upload:${localId}`, fileName);
+          setPendingAttachments((current) =>
+            current.map((item) =>
+              item.localId === localId
+                ? { ...pending, status: "failed", error: problem, progress: undefined }
+                : item,
+            ),
+          );
+        },
+      )
+      .finally(() => {
+        if (files.uploads.get(localId) === task) files.uploads.delete(localId);
+        settle();
+      });
+    return task.promise;
   };
   const addFiles = (files: Iterable<File>) => {
     for (const file of files) {
@@ -277,23 +311,45 @@ export function useComposerState(
   const releasePendingAttachments = useCallback(
     (attachments: readonly PendingAttachment[]) => {
       for (const entry of attachments) {
-        activeUploads.delete(entry.localId);
+        const task = files.uploads.get(entry.localId);
+        if (task !== undefined) {
+          files.uploads.delete(entry.localId);
+          task.controller.abort();
+        }
         toast.close(`attachment-upload:${entry.localId}`);
         if (entry.previewUrl === undefined) continue;
         URL.revokeObjectURL(entry.previewUrl);
       }
     },
-    [activeUploads],
+    [files],
   );
   const removePendingAttachment = (entry: PendingAttachment) => {
     releasePendingAttachments([entry]);
     setPendingAttachments((current) => current.filter((item) => item.localId !== entry.localId));
   };
   const clearPendingAttachments = () => {
-    releasePendingAttachments(pendingAttachments);
-    setPendingAttachments((current) =>
-      current.filter((entry) => !pendingAttachments.includes(entry)),
-    );
+    const current = files.getSnapshot();
+    releasePendingAttachments(current);
+    setPendingAttachments((entries) => entries.filter((entry) => !current.includes(entry)));
+  };
+  /**
+   * T3's send-time preparation: failed files that still have their bytes are retried once, then
+   * the send waits for every in-flight upload before deciding whether the message can go out.
+   */
+  const waitForAttachments = async (): Promise<PendingAttachment[]> => {
+    for (const entry of files.getSnapshot()) {
+      if (
+        entry.status === "failed" &&
+        entry.sourceFile !== undefined &&
+        entry.error?.retryable !== false
+      ) {
+        void upload(entry);
+      }
+    }
+    while (files.uploads.size > 0) {
+      await Promise.allSettled([...files.uploads.values()].map((task) => task.promise));
+    }
+    return files.getSnapshot();
   };
   return {
     connected,
@@ -306,6 +362,7 @@ export function useComposerState(
     setSteerChoice,
     pendingAttachments,
     uploading,
+    waitForAttachments,
     addFiles,
     removePendingAttachment,
     clearPendingAttachments,
@@ -554,6 +611,7 @@ export function ChatComposer({
     setSteerChoice,
     pendingAttachments,
     uploading,
+    waitForAttachments,
     addFiles,
     removePendingAttachment,
     clearPendingAttachments,
@@ -834,10 +892,7 @@ export function ChatComposer({
     )
       return;
     const text = draft.trim();
-    const attachmentIds = pendingAttachments.flatMap((entry) =>
-      entry.attachment ? [entry.attachment.id] : [],
-    );
-    if ((text === "" && attachmentIds.length === 0) || sending) return;
+    if ((text === "" && pendingAttachments.length === 0) || sending) return;
     if (
       mode === "steer" &&
       steerDiffers &&
@@ -849,24 +904,39 @@ export function ChatComposer({
     }
     setSteerChoice(null);
     const submitted = draft;
+    const submittedAttachmentIds = pendingAttachments.map((entry) => entry.localId);
 
     await submission.run(async () => {
       try {
+        const settled = await waitForAttachments();
+        if (latest.current?.sessionId !== sessionId) return;
+        const sentSet = new Set(submittedAttachmentIds);
+        const entries = settled.filter((entry) => sentSet.has(entry.localId));
+        if (entries.some((entry) => entry.status !== "ready" || entry.attachment === undefined)) {
+          if (entries.some((entry) => entry.status === "pending")) {
+            report("send message", new Error("Attachments are still uploading."), "send message");
+          }
+          return;
+        }
+        const attachmentIds = entries.flatMap((entry) =>
+          entry.attachment === undefined ? [] : [entry.attachment.id],
+        );
+        if (text === "" && attachmentIds.length === 0) return;
         if (redirect) {
+          const currentIds = latest.current.pendingAttachments.map((entry) => entry.localId);
           if (
-            latest.current?.sessionId !== sessionId ||
+            latest.current.sessionId !== sessionId ||
             latest.current.draft !== submitted ||
-            latest.current.pendingAttachments !== pendingAttachments ||
+            currentIds.length !== submittedAttachmentIds.length ||
+            currentIds.some((id, index) => id !== submittedAttachmentIds[index]) ||
             !onDeclinePermissions ||
             effectiveStaged ||
-            attachmentIds.length !== pendingAttachments.length ||
             !ChatSendInput.safeParse({ sessionId, text, attachmentIds, mode }).success
           ) {
             dock.setNotice("Cannot send this instruction while permissions are pending.");
             return;
           }
           dock.setNotice(undefined);
-          // No await between capturing the mounted composer's draft/files and declining.
           let result: ChatDeclinePermissionsOutput;
           try {
             result = await onDeclinePermissions(permissionIds);
@@ -1064,26 +1134,15 @@ export function ChatComposer({
       >
         <ComposerSurface>
           {dock.content}
-          {pendingAttachments.length > 0 && (
-            <div
-              role="group"
-              aria-label="Attached files"
-              className="flex flex-wrap gap-1.5 px-2 pt-2"
-            >
-              {pendingAttachments.map((entry) => (
-                <ComposerAttachmentChip
-                  key={entry.localId}
-                  entry={entry}
-                  blocked={attachmentBlock}
-                  onRetry={() => {
-                    if (entry.sourceFile) void upload(entry);
-                    else fileInputRef.current?.click();
-                  }}
-                  onRemove={() => removePendingAttachment(entry)}
-                />
-              ))}
-            </div>
-          )}
+          <ComposerAttachments
+            entries={pendingAttachments}
+            blocked={attachmentBlock}
+            onRetry={(entry) => {
+              if (entry.sourceFile) void upload(entry);
+              else fileInputRef.current?.click();
+            }}
+            onRemove={removePendingAttachment}
+          />
           <ChatPrompt
             sessionId={sessionId}
             composerRef={composerRef}
