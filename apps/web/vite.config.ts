@@ -12,7 +12,12 @@ import { writeFilesIn } from "./test/write-files.ts";
 import { writeConfigFile } from "./test/config-file.ts";
 import { clearIssueCliCalls, issueCliCalls, issueCliPath } from "./test/issue-clis.ts";
 import { writeRepoFile } from "./test/repo-files.ts";
-import { agentLaunches, openCodeJournal, serverEnv } from "./test/server-agents.ts";
+import {
+  agentLaunches,
+  clearModelMemory,
+  openCodeJournal,
+  serverEnv,
+} from "./test/server-agents.ts";
 import { WeightedShardSequencer } from "./test/weighted-shard-sequencer.ts";
 
 const DEV_PROXY_PATHS = ["/auth", "/rpc", "/terminals"] as const;
@@ -163,6 +168,7 @@ export default defineConfig({
         agentLaunches,
         openCodeJournal,
         serverEnv,
+        clearModelMemory,
         writeRepoFile,
         writeConfig: writeConfigFile,
         issueCliCalls,

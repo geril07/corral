@@ -266,9 +266,20 @@ async function start(
     // selected is what the first prompt must run. OpenCode's variant is the remembered value;
     // whether the live agent still offers it is decided by its fresh report before dispatch,
     // not assumed from the memory.
+    const choiceScope =
+      kind === "shell"
+        ? undefined
+        : {
+            kind,
+            profileId: profile?.id ?? null,
+            ...(stored.acpAgentId == null ? {} : { acpAgentId: stored.acpAgentId }),
+          };
     const remembered =
-      thinking === undefined && expected !== undefined && kind === "opencode"
-        ? runtime.chat.rememberedChoice({ kind, profileId: profile?.id ?? null }, expected)
+      thinking === undefined &&
+      expected !== undefined &&
+      kind === "opencode" &&
+      choiceScope !== undefined
+        ? runtime.chat.rememberedChoice(choiceScope, expected)
         : undefined;
     const selectionThinking =
       thinking === undefined
@@ -292,7 +303,7 @@ async function start(
         ? () =>
             runtime.chat.initializeSelection(
               stored.id,
-              { kind, profileId: profile?.id ?? null },
+              choiceScope!,
               selectionThinking ?? { model: expected!, level: null },
               thinking !== undefined && thinking.remembered !== true,
             )

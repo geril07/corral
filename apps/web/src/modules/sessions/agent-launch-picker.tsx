@@ -1,5 +1,10 @@
 import type { AcpAgentDefinition, AgentSettings, LaunchProfile } from "@corral/protocol/config";
-import { CHAT_MODEL_UNCONFIRMED } from "@corral/protocol/chat";
+import {
+  CHAT_MODEL_UNCONFIRMED,
+  type ChatModelRef,
+  type ChatRememberedChoice,
+  type ChatVariantChoice,
+} from "@corral/protocol/chat";
 import { useEffect, useRef, useState, type Ref, type RefObject } from "react";
 import type { ModelContext } from "@corral/protocol/models";
 import { modelKey } from "@corral/protocol/models";
@@ -104,6 +109,7 @@ export function AgentLaunchPicker({
   thinkingEnabled = false,
   focus = "search",
   excludedKinds,
+  onRememberedThinkingUnavailable,
   ref,
 }: {
   title: string;
@@ -117,7 +123,7 @@ export function AgentLaunchPicker({
   selection: LaunchSelection;
   /** The launch the effective task settings name; a different model here is an override. */
   defaultSelection?: LaunchSelection | undefined;
-  onChange: (selection: LaunchSelection, reason: "instance" | "model") => void;
+  onChange: (selection: LaunchSelection, reason: "instance" | "model" | "level") => void;
   onCommit: (selection: LaunchSelection) => void;
   onClose: () => void;
   error?: string | undefined;
@@ -129,6 +135,13 @@ export function AgentLaunchPicker({
   focus?: "search" | "thinking";
   /** Agent kinds this build has no structured chat driver for; their PTY flow is separate. */
   excludedKinds?: readonly string[] | undefined;
+  /**
+   * Reports a remembered level or variant the catalog does not offer when its model is
+   * explicitly selected in a new task. Retry's change-target flow omits this callback.
+   */
+  onRememberedThinkingUnavailable?:
+    | ((info: { model: ChatModelRef; name: string; choice: ChatRememberedChoice }) => void)
+    | undefined;
   /** Closes the picker through its exit animation once a commit has landed. */
   ref?: Ref<ModelPickerHandle> | undefined;
 }) {
@@ -161,6 +174,7 @@ export function AgentLaunchPicker({
   const menu = useModelMenu({
     scope: launchScope(browseSelection),
     context: context ?? {},
+    ...(browseSelection.acpAgent ? { acpAgentId: browseSelection.acpAgent.id } : {}),
     ...(browseSelection.profile
       ? { expectedProfileRevision: browseSelection.profile.revision }
       : {}),
@@ -313,10 +327,62 @@ export function AgentLaunchPicker({
     setHighlight(null);
     setBrowsedKey(launchKey(option));
   };
-  const commit = (target: LaunchSelection) => {
-    onChange(target, "model");
+  const commit = (target: LaunchSelection, reason: "model" | "level" = "model") => {
+    onChange(target, reason);
     onCommit(target);
   };
+  const unavailableRemembered = (
+    reported: {
+      provider: string | null;
+      id: string;
+      name?: string;
+      reasoningLevels?: string[] | undefined;
+      variants?: string[] | undefined;
+    },
+    memory:
+      | {
+          model: ChatModelRef;
+          level?: string | undefined;
+          variant?: ChatVariantChoice | undefined;
+        }
+      | undefined,
+  ): boolean => {
+    if (memory === undefined) return false;
+    const choice: ChatRememberedChoice = {
+      level: memory.level ?? null,
+      variant: memory.variant ?? null,
+    };
+    const selected = supportsVariants
+      ? choice.variant === null
+        ? undefined
+        : variantChoiceKey(choice.variant)
+      : (choice.level ?? undefined);
+    if (choice.level === null && choice.variant === null) return false;
+    if (selected !== undefined && choiceValues(reported).includes(selected)) return false;
+    // Without an observer the shared picker keeps its existing retry behavior.
+    if (onRememberedThinkingUnavailable === undefined) return false;
+    onRememberedThinkingUnavailable({
+      model: { provider: reported.provider, id: reported.id },
+      name: reported.name?.trim() || reported.id,
+      choice,
+    });
+    return true;
+  };
+  const selectedThinkingKey =
+    browsing || selection.thinking === undefined
+      ? undefined
+      : supportsVariants
+        ? selection.thinking.variant === undefined
+          ? undefined
+          : variantChoiceKey(selection.thinking.variant)
+        : selection.thinking.level;
+  const selectedThinkingUnavailable =
+    thinkingEnabled &&
+    catalogUsable &&
+    currentRow !== undefined &&
+    selectedThinkingKey !== undefined &&
+    (supportsVariants || currentRow.reasoningLevels !== undefined) &&
+    !choiceValues(currentRow).includes(selectedThinkingKey);
   const targetFor = (
     model: { provider: string | null; id: string },
     level: string | undefined,
@@ -373,19 +439,22 @@ export function AgentLaunchPicker({
         }
         const reported = menu.models.find((m) => modelKey(m) === model);
         if (reported === undefined) return;
+        const memory = rememberedFor(reported);
+        const unavailable = unavailableRemembered(reported, memory);
         const variant = (() => {
           if (!chatCarriesModel || !supportsVariants) return undefined;
           const offered = variantPickerKeys(reported.variants);
-          const memory = rememberedFor(reported);
           const previewed =
             launchPreview?.key === modelKey(reported)
               ? variantChoiceOf(launchPreview.level)
               : undefined;
           return (
             previewed ??
-            (memory?.variant !== undefined && offered.includes(variantChoiceKey(memory.variant)!)
-              ? memory.variant
-              : undefined)
+            (unavailable
+              ? undefined
+              : memory?.variant !== undefined && offered.includes(variantChoiceKey(memory.variant)!)
+                ? memory.variant
+                : undefined)
           );
         })();
         if (chatCarriesModel) {
@@ -398,10 +467,11 @@ export function AgentLaunchPicker({
               variant === undefined
                 ? supportsThinking
                   ? (() => {
-                      const level =
-                        launchPreview?.key === modelKey(reported)
+                      const level = unavailable
+                        ? undefined
+                        : launchPreview?.key === modelKey(reported)
                           ? launchPreview.level
-                          : (rememberedFor(reported)?.level ?? undefined);
+                          : (memory?.level ?? undefined);
                       return level === undefined
                         ? undefined
                         : {
@@ -421,10 +491,11 @@ export function AgentLaunchPicker({
         }
         const value = catalogLaunchModel(browseSelection, reported);
         if (value === undefined) return;
-        const level =
-          launchPreview?.key === modelKey(reported)
+        const level = unavailable
+          ? null
+          : launchPreview?.key === modelKey(reported)
             ? launchPreview.level
-            : (rememberedFor(reported)?.level ?? null);
+            : (memory?.level ?? null);
         commit({
           ...browseSelection,
           model: value,
@@ -469,15 +540,17 @@ export function AgentLaunchPicker({
         currentRow !== undefined &&
         choiceValues(currentRow).length > 0
           ? (level) => {
-              // The draft carries the explicit choice into the actual launch; writing the shared
-              // preference here would make a picker click outlive the draft that never started.
+              // The draft carries the explicit choice; the composer records the preference.
               const model = { provider: currentRow.provider, id: currentRow.id };
-              commit({
-                ...selection,
-                thinking: supportsVariants
-                  ? { model, variant: variantChoiceOf(level) }
-                  : { model, level },
-              });
+              commit(
+                {
+                  ...selection,
+                  thinking: supportsVariants
+                    ? { model, variant: variantChoiceOf(level) }
+                    : { model, level },
+                },
+                "level",
+              );
             }
           : undefined
       }
@@ -510,7 +583,11 @@ export function AgentLaunchPicker({
             ? supportsVariants
               ? "Variants have not been confirmed."
               : "Reasoning levels have not been confirmed."
-            : undefined
+            : selectedThinkingUnavailable
+              ? supportsVariants
+                ? "The selected variant is no longer available. Choose another variant."
+                : "The selected thinking level is no longer available. Choose another level."
+              : undefined
       }
       footer={footer}
       onQuickChoice={(index) => {

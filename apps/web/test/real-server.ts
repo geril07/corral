@@ -22,6 +22,7 @@ export default async function setup(project: TestProject) {
     mkdirSync(configDir);
     // The server reads $CORRAL_CONFIG_DIR; never the developer's own ~/.config/corral.
     process.env["CORRAL_CONFIG_DIR"] = configDir;
+    process.env["CORRAL_TEST_DATA_DIR"] = join(run.dir, "data");
     useFakeAgents();
     useFakeIssueClis();
     server = await startServer({

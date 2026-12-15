@@ -1,11 +1,19 @@
 import { describeError } from "@corral/client/rpc-errors";
 import { taskSettingsFor } from "@corral/protocol/config";
 import type { CreateTaskInput, Project, Task } from "@corral/protocol/rpc";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import { toast, type VisualDraftRow } from "../../common/ui/index.ts";
 import { useCorralClient } from "../connection/index.ts";
 import { useConfig } from "../keymap/index.ts";
-import { defaultLaunch, describeLaunchError } from "../sessions/index.ts";
+import { describeLaunchError, resolveNewTaskLaunch } from "../sessions/index.ts";
 import type { TaskComposerDraft } from "../tasks/index.ts";
 import {
   draftForProject,
@@ -21,6 +29,9 @@ import { projectInitial } from "./visual-status.ts";
 import { reportFailure } from "./report-failure.ts";
 
 const DISCARD_TOAST_ID = "draft-discard";
+const EMPTY_MODEL_MEMORY = { loaded: false, memory: null, revision: 0 } as const;
+const NOOP_SUBSCRIBE = () => () => {};
+const NO_MODEL_MEMORY = () => EMPTY_MODEL_MEMORY;
 
 /** The first line of what the user typed, which is what a draft row shows under its project. */
 function draftPreview(draft: TaskDraft): string {
@@ -43,6 +54,10 @@ export function useShellDrafts(
 ) {
   const client = useCorralClient();
   const { config, loaded: configLoaded, profiles } = useConfig();
+  const modelMemory = useSyncExternalStore(
+    client.modelMemory?.subscribe ?? NOOP_SUBSCRIBE,
+    client.modelMemory ? () => client.modelMemory.getSnapshot() : NO_MODEL_MEMORY,
+  );
   const { drafts, draftsRef, change: changeDrafts, storageFailed } = useTaskDrafts();
   const [activeDraftId, setActiveDraftIdState] = useState<string>();
   const activeDraftIdRef = useRef<string | undefined>(activeDraftId);
@@ -137,9 +152,19 @@ export function useShellDrafts(
       const project =
         projectId === null ? undefined : projects.find((candidate) => candidate.id === projectId);
       const settings = project === undefined ? config.tasks : taskSettingsFor(config, project.path);
-      // Before the server's config arrives, the defaults may not name the real agent; leave the
-      // draft unpinned so it follows the loaded config instead of freezing the placeholder.
-      const opening = configLoaded ? defaultLaunch(settings, profiles, config.agents) : undefined;
+      // Before the server's config and shared memory arrive, the defaults may not name the real
+      // agent; leave the draft unpinned so it follows what loads instead of freezing a placeholder.
+      const opening =
+        configLoaded && modelMemory.loaded
+          ? resolveNewTaskLaunch({
+              settings,
+              projectTemplate: project,
+              profiles,
+              agents: config.agents,
+              acpAgents: config.acpAgents,
+              memory: modelMemory.memory,
+            })
+          : undefined;
       // One draft per project, reused (T3): an existing draft comes back with its text and picks.
       const existing = draftForProject(draftsRef.current, projectId);
       // New task for another project is another draft the user chose; reopening the discarded
@@ -162,6 +187,8 @@ export function useShellDrafts(
       config,
       configLoaded,
       draftsRef,
+      modelMemory.loaded,
+      modelMemory.memory,
       profiles,
       projects,
       setActiveDraftId,

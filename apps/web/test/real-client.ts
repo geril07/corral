@@ -5,7 +5,7 @@ import type { ServerTarget } from "@corral/protocol/server-target";
 import { afterEach, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { cleanup } from "vitest-browser-react";
-import { writeConfig } from "./config-command.ts";
+import { clearModelMemory, writeConfig } from "./config-command.ts";
 import { serverTarget } from "./server-url.ts";
 
 /** What the active terminal shows; see `screen-text-hook.ts`. */
@@ -31,6 +31,7 @@ export function realServerClients() {
     // open. Closing clients before the component cleanup sends those cancels on a closed socket.
     await cleanup();
     await writeConfig(null);
+    await clearModelMemory();
     const cleaner = newClient();
     const { api } = cleaner.connection;
     await vi.waitFor(() => {

@@ -1,10 +1,11 @@
-import { CATALOG_PROGRESS } from "@corral/protocol/models";
+import { CATALOG_PROGRESS, MODEL_SELECTION_MEMORY } from "@corral/protocol/models";
 /**
  * Optional server functionality this build implements, named `<area>.<name>.v<N>`. Clients ignore
  * unknown strings and never send a capability-gated request before the server advertises it.
  */
 export const SERVER_FEATURES: readonly string[] = [
   CATALOG_PROGRESS,
+  MODEL_SELECTION_MEMORY,
   "devices.pairing.v1",
   "devices.access.v1",
   "devices.rename.v1",

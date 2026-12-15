@@ -5,7 +5,8 @@ import {
 } from "@corral/protocol/config";
 import type { ChatAttachmentRef } from "@corral/protocol/chat";
 import type { CreateTaskInput } from "@corral/protocol/rpc";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCorralClient } from "../connection/index.ts";
 import { useEnterGuard } from "../../common/hooks/use-enter-guard.ts";
 import {
   Button,
@@ -26,6 +27,7 @@ import {
   Input,
   ModelPickerButton,
   Textarea,
+  toast,
   type ModelPickerHandle,
 } from "../../common/ui/index.ts";
 import type { ModelContext } from "@corral/protocol/models";
@@ -35,6 +37,7 @@ import {
   variantChoiceOf,
   variantPickerKeys,
 } from "../../common/chat-variants.ts";
+import { thinkingLabel } from "../../common/thinking-label.ts";
 import { useModelMenu } from "../settings/index.ts";
 import { ComposerAttachmentChip, readyAttachment } from "../chat/index.ts";
 import { ProjectChoiceDialog } from "../projects/index.ts";
@@ -48,9 +51,14 @@ import {
   launchCatalogRow,
   launchChoice,
   launchModelLabel,
+  launchModelRef,
+  launchModelTarget,
   launchName,
   launchProblem,
   launchScope,
+  launchThinkingPreference,
+  resolveNewTaskLaunch,
+  thinkingControlFor,
   type LaunchSelection,
   type LaunchThinking,
 } from "../sessions/index.ts";
@@ -58,6 +66,10 @@ import { NEW_WORKTREE } from "./new-task-defaults.ts";
 import { BranchControl } from "./project-base-refs.tsx";
 import { useTaskComposerContext, type ComposerContextProps } from "./use-task-composer-context.ts";
 import type { TaskComposerDraft } from "./task-composer-draft.ts";
+
+const EMPTY_MODEL_MEMORY = { loaded: false, memory: null, revision: 0 } as const;
+const NOOP_SUBSCRIBE = () => () => {};
+const NO_MODEL_MEMORY = () => EMPTY_MODEL_MEMORY;
 
 export interface TaskComposerProps extends ComposerContextProps {
   /** The client-only draft id; staged uploads use it as their token. */
@@ -112,6 +124,11 @@ export function TaskComposer(props: TaskComposerProps) {
     creating,
     failure,
   } = props;
+  const client = useCorralClient();
+  const modelMemory = useSyncExternalStore(
+    client.modelMemory?.subscribe ?? NOOP_SUBSCRIBE,
+    client.modelMemory ? () => client.modelMemory.getSnapshot() : NO_MODEL_MEMORY,
+  );
   const prompt = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const previewUrls = useRef(new Set<string>());
@@ -150,7 +167,16 @@ export function TaskComposer(props: TaskComposerProps) {
     [],
   );
 
-  const agent = draft.agent ?? defaultLaunch(settings, profiles, config.agents);
+  const agent =
+    draft.agent ??
+    resolveNewTaskLaunch({
+      settings,
+      projectTemplate: project,
+      profiles,
+      agents: config.agents,
+      acpAgents: config.acpAgents,
+      memory: modelMemory.memory,
+    });
   const agentProblem = agent
     ? launchProblem(agent, profiles, config.agents, config.acpAgents)
     : undefined;
@@ -196,6 +222,30 @@ export function TaskComposer(props: TaskComposerProps) {
       }
       return current.filter((_, candidate) => candidate !== index);
     });
+  };
+
+  const rememberLaunchSelection = (
+    next: LaunchSelection,
+    reason: "instance" | "model" | "level",
+  ) => {
+    const target = reason === "model" ? launchModelTarget(next) : undefined;
+    const thinking =
+      next.thinking !== undefined && next.thinking.remembered !== true
+        ? launchThinkingPreference(next, next.thinking)
+        : undefined;
+    if (target === undefined && thinking === undefined) return;
+    void client.modelMemory
+      ?.remember({
+        ...(target === undefined ? {} : { target }),
+        ...(thinking === undefined ? {} : { thinking }),
+      })
+      .catch(() => undefined);
+  };
+  const rememberLevel = (nextThinking: LaunchThinking) => {
+    if (agent === undefined) return;
+    const thinking = launchThinkingPreference(agent, nextThinking);
+    if (thinking === undefined) return;
+    void client.modelMemory?.remember({ thinking }).catch(() => undefined);
   };
 
   const promptText = draft.prompt.trim();
@@ -392,13 +442,37 @@ export function TaskComposer(props: TaskComposerProps) {
                   </Button>
                 </Hint>
               )}
-              {agent !== undefined && (
+              {agent !== undefined && thinkingControlFor(agent.kind) !== null && (
                 <TaskLevelMenu
                   agent={agent}
                   context={draft.projectId === null ? {} : { projectId: draft.projectId }}
-                  onChoose={(thinking) =>
-                    onDraftChange({ ...draft, agent: { ...agent, thinking } })
-                  }
+                  onChoose={(thinking) => {
+                    if (thinking === undefined) {
+                      if (agent === undefined) return;
+                      const model = launchModelRef(agent);
+                      if (model !== undefined) {
+                        void client.modelMemory
+                          ?.remember({
+                            thinking: {
+                              scope: {
+                                kind: agent.kind,
+                                profileId: agent.profile?.id ?? null,
+                              },
+                              ...(agent.kind === "acp" && agent.acpAgent
+                                ? { acpAgentId: agent.acpAgent.id }
+                                : {}),
+                              model,
+                              choice: { level: null, variant: null },
+                            },
+                          })
+                          .catch(() => undefined);
+                      }
+                      onDraftChange({ ...draft, agent: { ...agent, thinking: undefined } });
+                      return;
+                    }
+                    rememberLevel(thinking);
+                    onDraftChange({ ...draft, agent: { ...agent, thinking } });
+                  }}
                 />
               )}
             </div>
@@ -579,7 +653,15 @@ export function TaskComposer(props: TaskComposerProps) {
             .filter((availability) => !availability.chatDriver)
             .map((availability) => availability.kind)}
           defaultSelection={defaultLaunch(settings, profiles, config.agents)}
-          onChange={(next) => onDraftChange({ ...draft, agent: next })}
+          onChange={(next, reason) => {
+            rememberLaunchSelection(next, reason);
+            onDraftChange({ ...draft, agent: next });
+          }}
+          onRememberedThinkingUnavailable={({ name }) => {
+            toast.add({
+              title: `The saved thinking choice for ${name} is unavailable. Using Default.`,
+            });
+          }}
           ref={agentPicker}
           onCommit={(target) => {
             // The picker owns its exit animation; it calls onClose once the card is gone.
@@ -613,6 +695,8 @@ export function TaskComposer(props: TaskComposerProps) {
  * draft. It shares the composer's dropdown shape with a running chat, but reads the launch
  * catalog, which is the only place those levels exist before a session starts.
  */
+const DEFAULT_LEVEL_KEY = "\u0000level-default";
+
 function TaskLevelMenu({
   agent,
   context,
@@ -620,9 +704,13 @@ function TaskLevelMenu({
 }: {
   agent: LaunchSelection;
   context: ModelContext;
-  onChoose: (thinking: LaunchThinking) => void;
+  onChoose: (thinking: LaunchThinking | undefined) => void;
 }) {
-  const menu = useModelMenu({ scope: launchScope(agent), context });
+  const menu = useModelMenu({
+    scope: launchScope(agent),
+    context,
+    ...(agent.acpAgent ? { acpAgentId: agent.acpAgent.id } : {}),
+  });
   // OpenCode keeps the model in `expectedModel` rather than the launch flag, so the catalog row
   // is found by that ref; `launchCatalogRow` only matches the flag string.
   const expected = agent.expectedModel;
@@ -631,14 +719,35 @@ function TaskLevelMenu({
       ? launchCatalogRow(agent, menu.all)
       : menu.all.find((model) => model.provider === expected.provider && model.id === expected.id);
   const variants = agent.kind === "opencode";
-  const options = variants ? variantPickerKeys(row?.variants) : (row?.reasoningLevels ?? []);
   const model = row === undefined ? agent.expectedModel : { provider: row.provider, id: row.id };
+  const options = variants
+    ? variantPickerKeys(row?.variants)
+    : model === undefined
+      ? []
+      : [DEFAULT_LEVEL_KEY, ...(row?.reasoningLevels ?? [])];
+  const modelKnown =
+    model !== undefined || launchModelLabel(agent) !== undefined || agent.profile?.model != null;
+  const catalogUsable = menu.catalog?.status === "ready" || menu.catalog?.status === "partial";
+  if (
+    !variants &&
+    catalogUsable &&
+    row?.reasoningLevels !== undefined &&
+    row.reasoningLevels.length === 0 &&
+    agent.thinking?.level === undefined
+  )
+    return null;
   const value = variants
     ? agent.thinking?.variant === undefined
       ? undefined
       : variantChoiceKey(agent.thinking.variant)
-    : agent.thinking?.level;
-  const label = launchThinkingLabel(agent) ?? "Default";
+    : (agent.thinking?.level ?? (model === undefined ? undefined : DEFAULT_LEVEL_KEY));
+  const label = variants
+    ? agent.thinking?.variant !== undefined
+      ? variantChoiceLabel(variantChoiceKey(agent.thinking.variant) ?? "")
+      : modelKnown
+        ? "Default"
+        : "Unknown"
+    : thinkingLabel({ explicitLevel: agent.thinking?.level, modelKnown });
   return (
     <DropdownMenu>
       <DropdownMenuButton
@@ -653,25 +762,24 @@ function TaskLevelMenu({
           value={value ?? ""}
           onValueChange={(next) => {
             if (model === undefined) return;
+            if (!variants && next === DEFAULT_LEVEL_KEY) {
+              onChoose(undefined);
+              return;
+            }
             onChoose(variants ? { model, variant: variantChoiceOf(next) } : { model, level: next });
           }}
         >
           {options.map((option) => (
             <DropdownMenuRadioItem key={option} value={option} closeOnClick>
-              {variants ? variantChoiceLabel(option) : option}
+              {variants
+                ? variantChoiceLabel(option)
+                : option === DEFAULT_LEVEL_KEY
+                  ? "Default"
+                  : option}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
-
-function launchThinkingLabel(agent: LaunchSelection | undefined): string | undefined {
-  const thinking = agent?.thinking;
-  if (thinking === undefined) return undefined;
-  if (thinking.level !== undefined) return thinking.level;
-  if (thinking.variant !== undefined)
-    return thinking.variant.kind === "default" ? "Default" : thinking.variant.name;
-  return undefined;
 }

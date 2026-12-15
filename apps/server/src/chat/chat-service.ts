@@ -15,6 +15,7 @@ import type {
   ChatUserRequest,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
+import type { ModelMemory, ModelMemoryWrite, ModelSelectionTarget } from "@corral/protocol/models";
 import {
   AgentKind,
   type ChatCancelQueuedOutput,
@@ -73,6 +74,7 @@ import { ChatTimeline } from "./timeline.ts";
 import { TurnQueue, type ProviderSwitchResult } from "./turn-queue.ts";
 import { recordWriter, releasePreviousWriter, releaseWriter, writerPath } from "./writer-claim.ts";
 import { SerialQueue } from "../tasks/serial-queue.ts";
+import { ChangeFeed } from "../changes/change-feed.ts";
 
 /**
  * The server's own deadline for a dialog a driver left open. An extension may set a shorter
@@ -176,6 +178,7 @@ export class ChatService {
   readonly #onWorkspaceChange: ((sessionId: string) => void) | undefined;
   #onModelChanged: ((sessionId: string, model: ChatModelRef) => void) | undefined;
   readonly #preserveQueueOnStop = new Set<string>();
+  readonly #memoryChanges = new ChangeFeed();
 
   constructor(options: ChatServiceOptions) {
     this.#chatDir = `${options.dataDir}/chat`;
@@ -193,7 +196,7 @@ export class ChatService {
     this.#writerWaitMs = options.timeouts?.writerWaitMs ?? 3000;
     this.#onWorkspaceChange = options.onWorkspaceChange;
     this.#onModelChanged = options.onModelChanged;
-    this.#selections = new ChatSelectionManager(choices);
+    this.#selections = new ChatSelectionManager(choices, () => this.#memoryChanges.notify());
     this.#turns = new TurnQueue({
       choices,
       selections: this.#selections,
@@ -331,6 +334,50 @@ export class ChatService {
 
   rememberVariant(scope: ChatChoiceScope, model: ChatModelRef, variant: ChatVariantChoice): void {
     this.#selections.rememberVariant(scope, model, variant);
+  }
+
+  rememberChoice(scope: ChatChoiceScope, model: ChatModelRef, choice: ChatRememberedChoice): void {
+    this.#selections.rememberChoice(scope, model, choice);
+  }
+
+  rememberModelSelection(target: ModelSelectionTarget, sequence?: number): boolean {
+    return this.#selections.rememberModelSelection(target, sequence);
+  }
+
+  /** The shared last selected model with the thinking preference remembered for its model. */
+  modelMemory(): ModelMemory[] {
+    const target = this.#choices.lastModelSelection();
+    if (target === null) return [];
+    return [
+      {
+        target,
+        thinking: this.#choices.rememberedChoice(memoryScopeOf(target), target.model),
+      },
+    ];
+  }
+
+  /** Records an explicit selection write from a client without a live session. */
+  selectModelMemory(input: ModelMemoryWrite): ModelMemory[] {
+    if (input.target !== undefined) this.rememberModelSelection(input.target);
+    if (input.thinking !== undefined) {
+      const { thinking } = input;
+      this.rememberChoice(
+        {
+          kind: thinking.scope.kind,
+          profileId: thinking.scope.profileId,
+          ...(thinking.acpAgentId === undefined ? {} : { acpAgentId: thinking.acpAgentId }),
+        },
+        thinking.model,
+        thinking.choice,
+      );
+    }
+    return this.modelMemory();
+  }
+
+  watchModelMemory(signal: AbortSignal | undefined): AsyncGenerator<ModelMemory[]> {
+    // Every preference write wakes watchers: even a thinking change for a non-selected model must
+    // let other clients refresh their rememberedThinking catalog rows.
+    return this.#memoryChanges.watch(() => this.modelMemory(), signal);
   }
 
   /**
@@ -1056,9 +1103,47 @@ export class ChatService {
 
   /** Stages the composer's next-message provider target durably; it never switches by itself. */
   async stageSwitch(subject: ChatSubject, target: ChatSwitchTarget | null): Promise<void> {
+    const previous = this.#choices.stagedSwitch(subject.sessionId);
     await this.#mutate(subject, async (driver) => {
       this.#turns.stageSwitch(subject.sessionId, driver, target);
+      if (target !== null) this.#rememberStagedChoice(target, previous);
     });
+  }
+
+  /**
+   * A staged target is an explicit model choice made before its next message: remember it now,
+   * without sending. Changing only the staged target's thinking updates its model preference, not
+   * the remembered model.
+   */
+  #rememberStagedChoice(target: ChatSwitchTarget, previous: ChatSwitchTarget | null): void {
+    if (target.model === null) return;
+    const scope: ChatChoiceScope = {
+      kind: target.kind,
+      profileId: target.profileId,
+      ...(target.acpAgentId == null ? {} : { acpAgentId: target.acpAgentId }),
+    };
+    const sameModel =
+      previous !== null &&
+      previous.model !== null &&
+      previous.kind === target.kind &&
+      previous.profileId === target.profileId &&
+      (previous.acpAgentId ?? null) === (target.acpAgentId ?? null) &&
+      previous.model.provider === target.model.provider &&
+      previous.model.id === target.model.id;
+    if (!sameModel) {
+      this.rememberModelSelection({
+        kind: target.kind,
+        profileId: target.profileId,
+        profileRevision: target.profileRevision,
+        ...(target.acpAgentId == null ? {} : { acpAgentId: target.acpAgentId }),
+        model: target.model,
+      });
+    }
+    if (target.variant !== undefined) {
+      this.rememberChoice(scope, target.model, { level: null, variant: target.variant });
+    } else if (target.level !== null) {
+      this.rememberChoice(scope, target.model, { level: target.level, variant: null });
+    }
   }
 
   async setReasoning(subject: ChatSubject, level: string): Promise<void> {
@@ -1142,4 +1227,12 @@ function denyAnswerFor(item: ChatUserRequest): ChatAnswer {
 /** A timer that cannot keep the process alive on its own; the work it bounds can. */
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, Math.max(1, ms)).unref());
+}
+
+function memoryScopeOf(target: ModelSelectionTarget): ChatChoiceScope {
+  return {
+    kind: target.kind,
+    profileId: target.profileId,
+    ...(target.acpAgentId == null ? {} : { acpAgentId: target.acpAgentId }),
+  };
 }

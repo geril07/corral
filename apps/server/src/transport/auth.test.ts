@@ -79,6 +79,7 @@ test("server.info reports the server identity and the owner principal", async ()
   expect(info.protocolVersion).toBe(PROTOCOL_VERSION);
   expect(info.features).toEqual([
     "models.progress.v1",
+    "models.selection.v1",
     "devices.pairing.v1",
     "devices.access.v1",
     "devices.rename.v1",

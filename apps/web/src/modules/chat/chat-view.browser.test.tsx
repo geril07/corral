@@ -396,7 +396,9 @@ test.each(["unavailable", "unconfirmed"] as const)(
 
     // The stored request is not the level a turn would run on; the composer says what the agent
     // actually reports instead of offering the refused one as its choice.
-    await expect.element(page.getByRole("button", { name: "Reasoning medium" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Reasoning Default (medium)" }))
+      .toBeVisible();
     expect(page.getByRole("button", { name: "Reasoning max" }).elements()).toHaveLength(0);
   },
 );
@@ -423,7 +425,9 @@ test.each([
     );
     await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
     await expect.element(page.getByRole("button", { name: "Model Stub Two" })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Thinking", exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Reasoning Unknown", exact: true }))
+      .toBeVisible();
     expect(page.getByRole("button", { name: "Reasoning high" }).elements()).toHaveLength(0);
     expect(page.getByRole("button", { name: "Reasoning max" }).elements()).toHaveLength(0);
   },
@@ -442,7 +446,9 @@ test("a selection issue with no known model does not show a reasoning report", a
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
   await expect.element(page.getByRole("button", { name: "Model none" })).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Thinking", exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Reasoning Unknown", exact: true }))
+    .toBeVisible();
 });
 
 test("an unspecified level shows the native report only after the selected model is live", async () => {
@@ -459,7 +465,9 @@ test("an unspecified level shows the native report only after the selected model
     }),
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  await expect.element(page.getByRole("button", { name: "Reasoning medium" })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Reasoning Default (medium)" }))
+    .toBeVisible();
 });
 
 test("an unspecified next-model level does not borrow the running model's report", async () => {
@@ -478,7 +486,9 @@ test("an unspecified next-model level does not borrow the running model's report
     }),
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  await expect.element(page.getByRole("button", { name: "Thinking", exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Reasoning Default", exact: true }))
+    .toBeVisible();
   expect(page.getByRole("button", { name: "Reasoning high" }).elements()).toHaveLength(0);
 });
 
@@ -3730,7 +3740,7 @@ test("the composer row shows the driver's model and reasoning and opens their ch
   const { openModel, openReasoning } = await renderChat(recorded([], { state }));
 
   const model = page.getByRole("button", { name: "Model Stub One" });
-  const reasoning = page.getByRole("button", { name: "Reasoning medium" });
+  const reasoning = page.getByRole("button", { name: "Reasoning Default (medium)" });
   await expect.element(model).toBeEnabled();
   await expect.element(reasoning).toBeEnabled();
 
@@ -3749,9 +3759,9 @@ test("without a driver list both composer controls are disabled", async () => {
   const chat = await renderChat(recorded([], { state: IDLE_CHAT }));
 
   await expect.element(page.getByRole("button", { name: "Model none" })).toBeDisabled();
-  const thinking = page.getByRole("button", { name: "Thinking" });
+  const thinking = page.getByRole("button", { name: "Reasoning Unknown" });
   await expect.element(thinking).toBeDisabled();
-  await expect.element(thinking).toHaveTextContent("Thinking");
+  await expect.element(thinking).toHaveTextContent("Unknown");
   expect(chat.openReasoning).not.toHaveBeenCalled();
   expect(chat.openModel).not.toHaveBeenCalled();
 });

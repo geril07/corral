@@ -409,7 +409,13 @@ async function performProviderCutover(
     if (hasExplicitThinking || !supportsModel(preflight.target.kind)) {
       runtime.chat.initializeSelection(
         sessionId,
-        { kind: preflight.target.kind, profileId: preflight.profile?.id ?? null },
+        {
+          kind: preflight.target.kind,
+          profileId: preflight.profile?.id ?? null,
+          ...(preflight.target.acpAgentId == null
+            ? {}
+            : { acpAgentId: preflight.target.acpAgentId }),
+        },
         {
           model: preflight.target.model,
           level: preflight.target.level ?? null,

@@ -174,6 +174,112 @@ test("a confirmed OpenCode variant is stored apart from a level, including expli
   }
 });
 
+test("model selection memory is durable, complete and clears an explicit level on Default", () => {
+  const db = openDatabase(dataDir);
+  try {
+    const choices = new SqliteChatChoices(db);
+    expect(choices.lastModelSelection()).toBeNull();
+    const target = {
+      kind: "pi" as const,
+      profileId: "work",
+      profileRevision: "rev-1",
+      model: { provider: "stub", id: "stub-2" },
+    };
+    choices.rememberModelSelection(target);
+    expect(new SqliteChatChoices(db).lastModelSelection()).toEqual(target);
+
+    const scope = { kind: "pi" as const, profileId: "work" };
+    const model = { provider: "stub", id: "stub-2" };
+    choices.rememberLevel(scope, model, "high");
+    expect(new SqliteChatChoices(db).rememberedChoice(scope, model)).toEqual({
+      level: "high",
+      variant: null,
+    });
+    choices.clearRememberedChoice(scope, model);
+    expect(new SqliteChatChoices(db).rememberedChoice(scope, model)).toEqual({
+      level: null,
+      variant: null,
+    });
+    // A different profile or model keeps its own preference.
+    choices.rememberLevel({ kind: "pi", profileId: "personal" }, model, "low");
+    choices.clearRememberedChoice(scope, model);
+    expect(
+      new SqliteChatChoices(db).rememberedChoice({ kind: "pi", profileId: "personal" }, model),
+    ).toEqual({ level: "low", variant: null });
+  } finally {
+    db.close();
+  }
+});
+
+test("model selection memory reserves durable sequences and rejects stale completions across reopen", async () => {
+  const targetA = {
+    kind: "pi" as const,
+    profileId: null,
+    profileRevision: null,
+    model: { provider: "stub", id: "stub-1" },
+  };
+  const targetB = {
+    ...targetA,
+    model: { provider: "stub", id: "stub-2" },
+  };
+  let db = openDatabase(dataDir);
+  try {
+    const choices = new SqliteChatChoices(db);
+    const first = choices.reserveModelSelectionSequence();
+    const second = choices.reserveModelSelectionSequence();
+    expect(second).toBeGreaterThan(first);
+    expect(choices.lastModelSelection()).toBeNull();
+    // An abandoned newer reservation does not block an older accepted selection from committing.
+    expect(choices.rememberModelSelection(targetA, first)).toBe(true);
+    expect(choices.lastModelSelection()).toEqual(targetA);
+    expect(choices.rememberModelSelection(targetB, second)).toBe(true);
+    expect(choices.lastModelSelection()).toEqual(targetB);
+    expect(choices.lastModelSelectionSequence()).toBe(second);
+    // A late completion is stale once a newer selection has committed.
+    expect(choices.rememberModelSelection(targetA, first)).toBe(false);
+    expect(choices.rememberModelSelection(targetB, second)).toBe(false);
+    db.close();
+
+    db = openDatabase(dataDir);
+    const resumed = new SqliteChatChoices(db);
+    expect(resumed.lastModelSelection()).toEqual(targetB);
+    expect(resumed.lastModelSelectionSequence()).toBe(second);
+    const third = resumed.reserveModelSelectionSequence();
+    expect(third).toBeGreaterThan(second);
+    expect(resumed.rememberModelSelection(targetA, first)).toBe(false);
+    expect(resumed.rememberModelSelection(targetB, second)).toBe(false);
+    expect(resumed.rememberModelSelection(targetA, third)).toBe(true);
+    expect(resumed.lastModelSelection()).toEqual(targetA);
+    expect(resumed.lastModelSelectionSequence()).toBe(third);
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // Already closed on the successful reopen path.
+    }
+  }
+});
+
+test("a configured ACP entry's thinking preference is separate from another entry's", () => {
+  const db = openDatabase(dataDir);
+  try {
+    const choices = new SqliteChatChoices(db);
+    const model = { provider: null, id: "acp-model" };
+    choices.rememberLevel({ kind: "acp", profileId: null, acpAgentId: "one" }, model, "high");
+    expect(
+      choices.rememberedChoice({ kind: "acp", profileId: null, acpAgentId: "two" }, model),
+    ).toEqual({ level: null, variant: null });
+    expect(
+      new SqliteChatChoices(db).rememberedChoice(
+        { kind: "acp", profileId: null, acpAgentId: "one" },
+        model,
+      ),
+    ).toEqual({ level: "high", variant: null });
+  } finally {
+    db.close();
+  }
+});
+
 test("a staged provider target is durable and cleared only explicitly", () => {
   const db = openDatabase(dataDir);
   try {

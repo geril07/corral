@@ -201,7 +201,11 @@ export class TurnQueue {
     const control: TurnControl = {
       driver,
       sessionId: request.sessionId,
-      scope: { kind: request.kind, profileId: request.profileId ?? null },
+      scope: {
+        kind: request.kind,
+        profileId: request.profileId ?? null,
+        ...(request.acpAgentId === undefined ? {} : { acpAgentId: request.acpAgentId }),
+      },
       profileRevision: request.profileRevision ?? null,
       selection: this.#choices.selection(request.sessionId),
       selectionIssue: null,

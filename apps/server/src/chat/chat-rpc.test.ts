@@ -2753,6 +2753,54 @@ test("a thinking level is remembered per agent, profile and model, and an unavai
   );
 });
 
+test("explicit chat model selection remembers the model without a message while thinking-only changes keep it", async () => {
+  vi.stubEnv("FAKE_PI_RPC_DIALOG", "none");
+  const { api, session } = await chatTask("Memory target");
+  const chat = follow(api, session.id);
+  const readMemory = async () => {
+    const stream = await api.models.memory();
+    const iterator = stream[Symbol.asyncIterator]();
+    const first = await within(iterator.next(), "model memory");
+    await iterator.return?.();
+    return first.value;
+  };
+  try {
+    await chat.until(
+      (view) => view.state.turn === "settled" && (view.state.queue?.length ?? 0) === 0,
+      "the first turn",
+    );
+    expect(await readMemory()).toEqual([]);
+    const stubOne = { provider: "stub", id: "stub-1" };
+    const stubTwo = { provider: "stub", id: "stub-2" };
+    const target = {
+      kind: "pi" as const,
+      profileId: null,
+      profileRevision: null,
+      model: stubTwo,
+    };
+    await api.chat.setModel({ sessionId: session.id, model: stubTwo });
+    expect(await readMemory()).toEqual([{ target, thinking: { level: null, variant: null } }]);
+
+    // A thinking-only change updates this model's preference without changing the target.
+    await api.chat.setReasoning({ sessionId: session.id, level: "high" });
+    expect(await readMemory()).toEqual([{ target, thinking: { level: "high", variant: null } }]);
+
+    await api.chat.setModel({ sessionId: session.id, model: stubOne });
+    expect(await readMemory()).toEqual([
+      {
+        target: { ...target, model: stubOne },
+        thinking: { level: null, variant: null },
+      },
+    ]);
+    // Selecting the earlier model restores its own remembered thinking.
+    await api.chat.setModel({ sessionId: session.id, model: stubTwo });
+    expect(await readMemory()).toEqual([{ target, thinking: { level: "high", variant: null } }]);
+    expect(chat.state.selection).toEqual({ model: stubTwo, level: "high" });
+  } finally {
+    await chat.close();
+  }
+});
+
 /** Answers the fake's dialog and waits for the turn to settle, so the conversation has history. */
 async function settleTurn(api: Api, sessionId: string, text = "Add a note to notes.txt") {
   const chat = follow(api, sessionId);

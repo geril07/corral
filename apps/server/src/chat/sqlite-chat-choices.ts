@@ -13,9 +13,19 @@ import {
   ChatTurnChoice as TurnChoiceSchema,
   ChatVariantChoice as VariantSchema,
 } from "@corral/protocol/chat";
-import { modelKey, modelScopeKey } from "@corral/protocol/models";
+import {
+  modelKey,
+  ModelSelectionTarget as TargetSchema,
+  type ModelSelectionTarget,
+} from "@corral/protocol/models";
 import type { DatabaseSync } from "node:sqlite";
-import type { ChatChoiceScope, ChatChoiceStore } from "./chat-choices.ts";
+import {
+  choiceScopeKey,
+  sameModelSelectionTarget,
+  storedModelSelectionTarget,
+  type ChatChoiceScope,
+  type ChatChoiceStore,
+} from "./chat-choices.ts";
 
 // created_at is NOT NULL. A retry of a pre-clock failed switch has no known acceptance time.
 const UNKNOWN_ACCEPTANCE = -1;
@@ -103,7 +113,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
       .prepare(
         "SELECT level FROM chat_thinking_memory WHERE scope = ? AND model = ? AND confirmed = 1",
       )
-      .get(modelScopeKey(scope), modelKey(model));
+      .get(choiceScopeKey(scope), modelKey(model));
     return typeof row?.["level"] === "string" && row["level"] !== "" ? row["level"] : null;
   }
 
@@ -115,7 +125,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
          ON CONFLICT(scope, model) DO UPDATE SET level = excluded.level, variant = NULL,
            confirmed = 1, updated_at = excluded.updated_at`,
       )
-      .run(modelScopeKey(scope), modelKey(model), level, Date.now());
+      .run(choiceScopeKey(scope), modelKey(model), level, Date.now());
   }
 
   rememberedVariant(scope: ChatChoiceScope, model: ChatModelRef): ChatVariantChoice | null {
@@ -123,7 +133,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
       .prepare(
         "SELECT variant FROM chat_thinking_memory WHERE scope = ? AND model = ? AND confirmed = 1",
       )
-      .get(modelScopeKey(scope), modelKey(model));
+      .get(choiceScopeKey(scope), modelKey(model));
     if (typeof row?.["variant"] !== "string") return null;
     return parseJson(row["variant"], (value) => VariantSchema.safeParse(value));
   }
@@ -136,7 +146,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
          ON CONFLICT(scope, model) DO UPDATE SET level = '', variant = excluded.variant,
            confirmed = 1, updated_at = excluded.updated_at`,
       )
-      .run(modelScopeKey(scope), modelKey(model), JSON.stringify(variant), Date.now());
+      .run(choiceScopeKey(scope), modelKey(model), JSON.stringify(variant), Date.now());
   }
 
   rememberedChoice(scope: ChatChoiceScope, model: ChatModelRef): ChatRememberedChoice {
@@ -144,6 +154,75 @@ export class SqliteChatChoices implements ChatChoiceStore {
       level: this.rememberedLevel(scope, model),
       variant: this.rememberedVariant(scope, model),
     };
+  }
+
+  clearRememberedChoice(scope: ChatChoiceScope, model: ChatModelRef): void {
+    this.#db
+      .prepare("DELETE FROM chat_thinking_memory WHERE scope = ? AND model = ?")
+      .run(choiceScopeKey(scope), modelKey(model));
+  }
+
+  lastModelSelection(): ModelSelectionTarget | null {
+    const row = this.#db.prepare("SELECT target FROM model_selection_memory WHERE id = 1").get();
+    if (typeof row?.["target"] !== "string") return null;
+    return parseJson(row["target"], (value) => TargetSchema.safeParse(value));
+  }
+
+  lastModelSelectionSequence(): number {
+    const row = this.#db.prepare("SELECT sequence FROM model_selection_memory WHERE id = 1").get();
+    const sequence = Number(row?.["sequence"] ?? 0);
+    return Number.isSafeInteger(sequence) && sequence > 0 ? sequence : 0;
+  }
+
+  reserveModelSelectionSequence(): number {
+    const row = this.#db
+      .prepare("SELECT sequence, reserved_sequence FROM model_selection_memory WHERE id = 1")
+      .get();
+    const committed = positiveInteger(row?.["sequence"]);
+    const reserved = positiveInteger(row?.["reserved_sequence"]);
+    const next = Math.max(committed, reserved) + 1;
+    if (row === undefined) {
+      this.#db
+        .prepare(
+          `INSERT INTO model_selection_memory (id, target, sequence, reserved_sequence, updated_at)
+           VALUES (1, NULL, 0, ?, ?)`,
+        )
+        .run(next, Date.now());
+    } else {
+      this.#db
+        .prepare(
+          "UPDATE model_selection_memory SET reserved_sequence = ?, updated_at = ? WHERE id = 1",
+        )
+        .run(next, Date.now());
+    }
+    return next;
+  }
+
+  rememberModelSelection(target: ModelSelectionTarget, sequence?: number): boolean {
+    const assigned = sequence ?? this.reserveModelSelectionSequence();
+    const row = this.#db
+      .prepare(
+        "SELECT target, sequence, reserved_sequence FROM model_selection_memory WHERE id = 1",
+      )
+      .get();
+    const committed = positiveInteger(row?.["sequence"]);
+    const reserved = positiveInteger(row?.["reserved_sequence"]);
+    if (assigned <= committed) return false;
+    const stored = storedModelSelectionTarget(target);
+    const previous =
+      typeof row?.["target"] === "string"
+        ? parseJson(row["target"], (value) => TargetSchema.safeParse(value))
+        : null;
+    const changed = !sameModelSelectionTarget(previous, stored);
+    this.#db
+      .prepare(
+        `INSERT INTO model_selection_memory (id, target, sequence, reserved_sequence, updated_at)
+         VALUES (1, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET target = excluded.target, sequence = excluded.sequence,
+           reserved_sequence = excluded.reserved_sequence, updated_at = excluded.updated_at`,
+      )
+      .run(JSON.stringify(stored), assigned, Math.max(reserved, assigned), Date.now());
+    return changed;
   }
 
   queue(sessionId: string): ChatQueuedMessage[] {
@@ -309,6 +388,11 @@ function parseJson<T>(
   } catch {
     return null;
   }
+}
+
+function positiveInteger(value: unknown): number {
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number > 0 ? number : 0;
 }
 
 function parseAttachmentIds(value: unknown): string[] | undefined {

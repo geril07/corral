@@ -58,6 +58,7 @@ import {
   variantChoiceOf,
   variantPickerKeys,
 } from "../../common/chat-variants.ts";
+import { thinkingLabel } from "../../common/thinking-label.ts";
 import { useOptionalCorralClient } from "../connection/index.ts";
 import { useModelCatalog } from "../settings/index.ts";
 import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
@@ -126,6 +127,8 @@ export interface ChatComposerProps {
   steer?: boolean | undefined;
   /** This agent's model control is a named variant instead of a thinking level. */
   variants?: boolean | undefined;
+  /** Whether the driver declared thinking-level support; false hides the control. */
+  reasoningSupported?: boolean | undefined;
   canChooseAgent: boolean;
   modelPickerAnchor?: Ref<HTMLButtonElement> | undefined;
   reasoningPickerAnchor?: Ref<HTMLButtonElement> | undefined;
@@ -336,6 +339,7 @@ function ReasoningDropdown({
   onChangeReasoning,
   onChoose,
   focusComposer,
+  label,
 }: {
   variants: boolean;
   levelValue: string | null | undefined;
@@ -345,8 +349,9 @@ function ReasoningDropdown({
   onChangeReasoning: () => void;
   onChoose?: ((value: string) => void) | undefined;
   focusComposer: () => void;
+  label?: string | undefined;
 }) {
-  const reasoning = levelLabel(variants, levelValue);
+  const reasoning = label ?? levelLabel(variants, levelValue);
   const { observe, clipped } = useTruncatedText(reasoning);
   return (
     <DropdownMenu>
@@ -504,6 +509,7 @@ export function ChatComposer({
   steer,
   stopped,
   variants = false,
+  reasoningSupported,
   canChooseAgent,
   modelPickerAnchor,
   reasoningPickerAnchor,
@@ -617,6 +623,12 @@ export function ChatComposer({
   })();
   // The menu's value is the key the picker uses, so OpenCode's native Default stays distinct from
   // a variant whose name is literally Default.
+  const chosenModelEntry =
+    chosen === null
+      ? undefined
+      : snapshot.state.models.find(
+          (model) => model.id === chosen.id && model.provider === chosen.provider,
+        );
   const levelValue = variants
     ? variant
     : selectionIssue === null
@@ -626,16 +638,60 @@ export function ChatComposer({
       : sameModel
         ? snapshot.state.reasoning
         : null;
+  const variantText = (() => {
+    if (nextChoice?.variant !== undefined) {
+      const key = variantChoiceKey(nextChoice.variant);
+      return key === undefined ? "Unknown" : variantChoiceLabel(key);
+    }
+    if (nextChoice !== null && !sameModel) return "Unknown";
+    if (snapshot.state.variant === undefined) return "Unknown";
+    const key = variantChoiceKey(snapshot.state.variant);
+    return key === undefined ? "Unknown" : variantChoiceLabel(key);
+  })();
+  const thinkingText = (() => {
+    if (selectionIssue !== null) {
+      if ((nextChoice === null || sameModel) && applied !== null)
+        return thinkingLabel({
+          effectiveLevel: snapshot.state.reasoning,
+          modelKnown: true,
+        });
+      return "Unknown";
+    }
+    if (nextChoice?.level !== undefined && nextChoice.level !== null)
+      return thinkingLabel({ explicitLevel: nextChoice.level, modelKnown: true });
+    if (nextChoice === null || sameModel) {
+      if (applied === null) return "Unknown";
+      return thinkingLabel({
+        effectiveLevel: snapshot.state.reasoning,
+        modelKnown: true,
+      });
+    }
+    const defaultInfo = snapshot.state.reasoningDefault;
+    const matchesDefault =
+      defaultInfo !== undefined &&
+      defaultInfo.model.provider === nextChoice.model.provider &&
+      defaultInfo.model.id === nextChoice.model.id;
+    if (chosenModelEntry === undefined && !matchesDefault) return "Unknown";
+    const knownDefault =
+      matchesDefault && defaultInfo?.source !== "unknown" ? defaultInfo?.level : null;
+    return thinkingLabel({ effectiveLevel: knownDefault, modelKnown: true });
+  })();
+  const reasoning = variants ? variantText : thinkingText;
   const levelOptions = variants
-    ? variantPickerKeys(
-        chosen === null
-          ? undefined
-          : snapshot.state.models.find(
-              (model) => model.id === chosen.id && model.provider === chosen.provider,
-            )?.variants,
-      ).map((key) => ({ value: key, label: variantChoiceLabel(key) }))
+    ? variantPickerKeys(chosenModelEntry?.variants).map((key) => ({
+        value: key,
+        label: variantChoiceLabel(key),
+      }))
     : snapshot.state.reasoningLevels.map((level) => ({ value: level, label: level }));
   const levelsLoading = !variants && snapshot.state.reasoningStatus === "loading";
+  const levelsKnownEmpty =
+    !variants &&
+    chosenModelEntry?.reasoningLevels !== undefined &&
+    chosenModelEntry.reasoningLevels.length === 0 &&
+    snapshot.state.reasoningLevels.length === 0 &&
+    !levelsLoading &&
+    (nextChoice?.level ?? null) === null;
+  const showThinkingControl = variants || (reasoningSupported !== false && !levelsKnownEmpty);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const working = snapshot.state.turn === "working";
   // OpenCode's submit control: a running turn with nothing typed (and nothing attached) offers
@@ -1126,7 +1182,7 @@ export function ChatComposer({
                     }
                     focusComposer={focusComposer}
                   />
-                ) : (
+                ) : showThinkingControl ? (
                   <ReasoningDropdown
                     variants={variants}
                     levelValue={levelValue}
@@ -1136,8 +1192,9 @@ export function ChatComposer({
                     onChangeReasoning={onChangeReasoning}
                     onChoose={onChooseLevel}
                     focusComposer={focusComposer}
+                    label={reasoning}
                   />
-                )}
+                ) : null}
               </>
             )}
             <span className="ml-auto flex items-center gap-1">

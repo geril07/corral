@@ -14,6 +14,7 @@ export {
   retryTargetOf,
   launchKey,
   launchScope,
+  thinkingControlFor,
   catalogLaunchModel,
   launchCatalogRow,
   launchModel,
@@ -33,5 +34,14 @@ export {
   type AgentLaunchChoice,
 } from "./launch-choice.ts";
 export { describeLaunchError } from "./launch-error.ts";
+export {
+  launchModelRef,
+  launchModelTarget,
+  launchThinkingChoice,
+  launchThinkingPreference,
+  projectLaunchConfigured,
+  rememberedLaunchSelection,
+  resolveNewTaskLaunch,
+} from "./model-memory.ts";
 export { compactLaunchLabel, launchFacts } from "./launch-summary.ts";
 export { StoppedSession } from "./stopped-session.tsx";

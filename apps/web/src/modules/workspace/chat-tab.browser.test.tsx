@@ -566,7 +566,9 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     await openSeededTask("Chat settings");
     // The row shows what the driver reported, not a client guess.
     await expect.element(page.getByRole("button", { name: "Model Stub One" })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Reasoning medium" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Reasoning Default (medium)" }))
+      .toBeVisible();
 
     // The row's model control opens the chooser with the driver's own list.
     await page.getByRole("button", { name: "Model Stub One" }).click();
@@ -610,7 +612,7 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     expect(setModel).toHaveBeenCalledTimes(3);
 
     // The row's reasoning control opens its own level menu, not the model chooser.
-    await page.getByRole("button", { name: "Reasoning medium" }).click();
+    await page.getByRole("button", { name: "Reasoning Default (medium)" }).click();
     const levelMenu = page.getByRole("menu", { name: /^Reasoning/ });
     await expect.element(levelMenu).toBeVisible();
     await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
@@ -649,7 +651,7 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     sessions.set({ loaded: true, sessions: [{ ...session, state: "stopped" }, otherSession] });
     await expect.element(modelDialog).not.toBeInTheDocument();
     await openSeededTask("Other chat settings");
-    await page.getByRole("button", { name: "Reasoning medium" }).click();
+    await page.getByRole("button", { name: "Reasoning Default (medium)" }).click();
     const otherLevelMenu = page.getByRole("menu", { name: /^Reasoning/ });
     await expect.element(otherLevelMenu).toBeVisible();
     await act(async () => {
@@ -660,7 +662,9 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     await userEvent.keyboard("{Escape}");
     await expect.element(otherLevelMenu).not.toBeInTheDocument();
     // A menu returns the keyboard to its trigger, unlike the full chooser's composer return.
-    await expect.element(page.getByRole("button", { name: "Reasoning medium" })).toHaveFocus();
+    await expect
+      .element(page.getByRole("button", { name: "Reasoning Default (medium)" }))
+      .toHaveFocus();
   } finally {
     tasks.set({ loaded: true, tasks: [] });
     sessions.set({ loaded: true, sessions: [] });
@@ -1429,7 +1433,9 @@ test("an unavailable selected level is explained and does not read as the picker
 
     await openSeededTask("Unavailable level");
     // The composer reports what the agent actually runs, not the stored request.
-    await expect.element(page.getByRole("button", { name: "Reasoning medium" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Reasoning Default (medium)" }))
+      .toBeVisible();
     await page.getByRole("textbox", { name: "Message" }).click();
     await prefixShifted("m");
     const dialog = page.getByRole("dialog", { name: "Reasoning level" });
@@ -1505,10 +1511,10 @@ test("with no reported thinking levels, the composer level control is disabled",
     sessions.set({ loaded: true, sessions: [session] });
 
     await openSeededTask("Empty thinking");
-    const thinking = page.getByRole("button", { name: "Thinking" });
+    const thinking = page.getByRole("button", { name: "Reasoning Unknown" });
     // A level menu with nothing to offer is disabled rather than opening an empty list.
     await expect.element(thinking).toBeDisabled();
-    await expect.element(thinking).toHaveTextContent("Thinking");
+    await expect.element(thinking).toHaveTextContent("Unknown");
 
     // The chord still opens the chooser; with no model row there is nowhere to hang a level card.
     await page.getByRole("textbox", { name: "Message" }).click();
