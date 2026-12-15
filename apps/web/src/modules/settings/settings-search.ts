@@ -206,22 +206,23 @@ const AUTHORED_ITEMS: readonly SettingsSearchItem[] = [
   {
     id: "settings-profiles-list",
     title: "Launch profiles",
-    section: "profiles",
-    aliases: ["profiles", "environment", "command"],
-    targetId: "settings-panel-profiles-title",
+    section: "providers",
+    aliases: ["profiles", "providers", "environment", "command"],
+    targetId: "settings-panel-providers-title",
   },
   {
     id: "settings-agents-list",
     title: "Agent commands",
-    section: "agents",
-    aliases: ["enabled", "command", "executable"],
-    targetId: "settings-panel-agents-title",
+    section: "providers",
+    aliases: ["agents", "providers", "enabled", "command", "executable"],
+    targetId: "settings-panel-providers-title",
   },
   {
     id: "settings-models-preferences",
     title: "Model visibility",
-    section: "models",
+    section: "providers",
     aliases: ["catalog", "favorites", "allow", "deny", "order"],
+    targetId: "settings-providers-models",
   },
   {
     id: "settings-projects-picker",
@@ -292,7 +293,7 @@ export function settingsSearchItems({
   const profileRows: SettingsSearchItem[] = profiles.map((profile) => ({
     id: `settings-profile-${profile.id}`,
     title: profile.name,
-    section: "profiles",
+    section: "providers",
     aliases: [profile.id, profile.agent, profile.model ?? "", profile.provider ?? ""].filter(
       (part) => part !== "",
     ),
@@ -303,8 +304,8 @@ export function settingsSearchItems({
     .map((kind) => ({
       id: `settings-agent-${kind}`,
       title: kind,
-      section: "agents",
-      aliases: ["agent", "command", "found", "chat"],
+      section: "providers",
+      aliases: ["agent", "provider", "command", "found", "chat"],
       secondary: true,
     }));
   const taskRows: SettingsSearchItem[] =

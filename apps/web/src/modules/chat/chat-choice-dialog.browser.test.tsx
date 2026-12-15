@@ -320,14 +320,14 @@ test("the current option closes when identical and reports a refusal in its own 
   await expect.element(dialog).toBeVisible();
   await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
 
-  await page.getByRole("button", { name: /^high/ }).click();
+  await page.getByRole("button", { name: /^High/ }).click();
   await expect
     .element(page.getByRole("group", { name: "Thinking levels" }).getByRole("alert"))
     .toHaveTextContent("the server refused this level");
   expect(onSetReasoning).toHaveBeenCalledTimes(1);
 
   // Already selected: confirming it is a close, not another write.
-  await page.getByRole("button", { name: /^low/ }).click();
+  await page.getByRole("button", { name: /^Low/ }).click();
   await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   expect(onSetReasoning).toHaveBeenCalledTimes(1);
 });
@@ -466,7 +466,7 @@ test("a candidate's option commits its model and level in one action", async () 
   await expect.element(dialog).toBeVisible();
   await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
   await dialog.getByRole("option", { name: /Stub Two/ }).hover();
-  await page.getByRole("button", { name: "high", exact: true }).click();
+  await page.getByRole("button", { name: "High", exact: true }).click();
   expect(onSetModel).toHaveBeenCalledTimes(1);
   expect(onSetModel.mock.calls[0]?.[0]).toEqual({ provider: "stub", id: "stub-2" });
   expect(onSetModel.mock.calls[0]?.[1]).toBe("high");

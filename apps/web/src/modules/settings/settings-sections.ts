@@ -8,8 +8,7 @@ import type { IconName } from "../../common/ui/index.ts";
 export const SETTINGS_GROUPS = [
   { heading: "General", sections: ["appearance", "keyboard", "devices"] },
   { heading: "Tasks", sections: ["defaults", "snooze", "naming"] },
-  { heading: "Agents", sections: ["profiles", "agents"] },
-  { heading: "Models", sections: ["models"] },
+  { heading: "Providers", sections: ["providers"] },
   { heading: "Code", sections: ["projects"] },
   { heading: "Diagnostics", sections: ["diagnostics"] },
 ] as const;
@@ -45,20 +44,10 @@ export const SETTINGS_SECTIONS = {
     description: "How a task, its branch and its worktree get named.",
     icon: "naming",
   },
-  profiles: {
-    title: "Profiles",
-    description: "Named launch choices and the server environment they pass through.",
-    icon: "profiles",
-  },
-  agents: {
-    title: "Agents",
-    description: "Which agents this server offers, and whether this build can chat with them.",
+  providers: {
+    title: "Providers",
+    description: "Agents, profiles, and the models each offers.",
     icon: "agent",
-  },
-  models: {
-    title: "Models",
-    description: "Menu visibility per agent or profile. This never changes permissions.",
-    icon: "models",
   },
   projects: {
     title: "Projects",

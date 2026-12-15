@@ -22,6 +22,7 @@ import { readCodexCatalog } from "./codex-discovery.ts";
 import { readClaudeCatalog } from "./claude-discovery.ts";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
 import { OpenCodeVariantNames } from "./opencode-variants.ts";
+import { openCodeProviderNames, withProviderName } from "./opencode-providers.ts";
 
 export interface CatalogLaunch {
   kind: AgentKind;
@@ -147,6 +148,23 @@ export async function readNativeCatalog(
   active.add(stop);
   try {
     const address = await pool.acquire("metadata", launch);
+    const headers = {
+      authorization: "Basic " + Buffer.from("opencode:" + address.password).toString("base64"),
+    };
+    const providerNames = await (async () => {
+      try {
+        const url = new URL("/api/provider", address.url);
+        url.searchParams.set("location[directory]", launch.cwd);
+        const response = await fetch(url, {
+          headers,
+          signal: AbortSignal.timeout(Math.max(1, Math.min(deadline - Date.now(), 3000))),
+        });
+        if (!response.ok) return new Map<string, string>();
+        return openCodeProviderNames(await boundedJson(response));
+      } catch {
+        return new Map<string, string>();
+      }
+    })();
     let previous: string | undefined;
     const observed = new Map<string, ChatModel>();
     const partial = () => ({ models: [...observed.values()], partial: true });
@@ -155,10 +173,7 @@ export async function readNativeCatalog(
         const url = new URL("/api/model", address.url);
         url.searchParams.set("location[directory]", launch.cwd);
         const response = await fetch(url, {
-          headers: {
-            authorization:
-              "Basic " + Buffer.from("opencode:" + address.password).toString("base64"),
-          },
+          headers,
           signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
         });
         if (!response.ok) throw new Error("model list unavailable");
@@ -166,11 +181,14 @@ export async function readNativeCatalog(
         const models = data.data
           .filter((m) => m.enabled)
           .map((m) => {
-            const model: ChatModel = {
-              provider: m.providerID,
-              id: m.id,
-              name: m.name || m.id,
-            };
+            const model: ChatModel = withProviderName(
+              {
+                provider: m.providerID,
+                id: m.id,
+                name: m.name || m.id,
+              },
+              providerNames,
+            );
             if (m.variants !== undefined) model.variants = m.variants;
             return model;
           });

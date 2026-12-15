@@ -69,7 +69,7 @@ export function ChatQueueHints({
             )}
             {onDismissUndelivered !== undefined && (
               <IconButton
-                label={isSwitch ? "Cancel provider switch" : "Dismiss unsent message"}
+                label="Dismiss unsent message"
                 icon="close"
                 size="icon-xs"
                 onMouseDown={(event) => event.preventDefault()}

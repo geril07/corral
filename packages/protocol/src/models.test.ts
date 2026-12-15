@@ -5,7 +5,10 @@ import {
   modelScopeKey,
   modelVisible,
   orderModels,
+  setModelFavorite,
+  setModelMode,
   setModelVisible,
+  setModelsVisible,
   setProviderVisible,
   toggleModelFavorite,
 } from "./models.ts";
@@ -38,6 +41,49 @@ test("provider and model exclusions win; favorites never bypass visibility", () 
   policy = setModelVisible(policy, one, false);
   expect(modelVisible(policy, one)).toBe(false);
   expect(modelVisible(policy, sibling)).toBe(true);
+});
+
+test("changing the visibility mode preserves every reported row's on/off state", () => {
+  const policy = setModelVisible(defaultModelPolicy(), one, false);
+  const allow = setModelMode(policy, "allow", [one, sibling, other]);
+  expect(modelVisible(allow, one)).toBe(false);
+  expect(modelVisible(allow, sibling)).toBe(true);
+  expect(modelVisible(allow, other)).toBe(true);
+  const withFuture = { provider: "one", id: "future-after-switch" };
+  expect(modelVisible(allow, withFuture)).toBe(false);
+  const back = setModelMode(allow, "all", [one, sibling, other]);
+  expect(modelVisible(back, one)).toBe(false);
+  expect(modelVisible(back, sibling)).toBe(true);
+  expect(modelVisible(back, other)).toBe(true);
+  expect(modelVisible(back, withFuture)).toBe(true);
+  const blocked = setProviderVisible(allow, "two", false);
+  expect(modelVisible(blocked, other)).toBe(false);
+  expect(blocked.deny).toContainEqual({ type: "provider", provider: "two" });
+});
+
+test("setting individual visibility never creates a whole-provider rule", () => {
+  const empty = { ...defaultModelPolicy(), mode: "allow" as const };
+  const shown = setModelsVisible(empty, [one, sibling], true);
+  expect(partitionRules(shown.allow)).toEqual({
+    provider: [],
+    model: [one, sibling],
+  });
+  expect(shown.deny).toEqual([]);
+});
+
+function partitionRules(rules: readonly import("./models.ts").ModelRule[]) {
+  return {
+    provider: rules.flatMap((rule) => (rule.type === "provider" ? [rule.provider] : [])),
+    model: rules.flatMap((rule) =>
+      rule.type === "model" ? [{ provider: rule.provider, id: rule.id }] : [],
+    ),
+  };
+}
+
+test("setting a favorite is idempotent so conflicts can retry the intended state", () => {
+  const favorited = setModelFavorite(defaultModelPolicy(), one, true);
+  expect(setModelFavorite(favorited, one, true)).toBe(favorited);
+  expect(setModelFavorite(favorited, one, false).favorites).toEqual([]);
 });
 
 test("bulk show clears provider/model exclusions, not other providers or favorites", () => {

@@ -90,6 +90,18 @@ export function describeError(error: unknown): string {
         return "Could not read model preferences. Check models.json before saving.";
       case "MODEL_PREFERENCES_CHANGED":
         return "Model preferences changed. Reload them before saving.";
+      case "CONFIG_CHANGED":
+        return "The config file changed. Review it and try again.";
+      case "CONFIG_INVALID":
+        return String(field(data, "message"));
+      case "CONFIG_VALIDATION_FAILED": {
+        const problems = field(data, "problems");
+        const first =
+          Array.isArray(problems) && typeof problems[0] === "object" && problems[0] !== null
+            ? field(problems[0], "message")
+            : undefined;
+        return typeof first === "string" ? first : "The config file did not pass validation.";
+      }
       case "CHAT_INVALID_BOUNDARY":
       case "CHAT_REWIND_QUEUE_PENDING":
       case "CHAT_REWIND_DELIVERY_BLOCKED":

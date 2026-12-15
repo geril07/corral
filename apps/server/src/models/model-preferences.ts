@@ -9,6 +9,7 @@ import {
   modelScopeKey,
   type ModelPreferences,
   ModelScope,
+  type ModelTargetOrder,
 } from "@corral/protocol/models";
 import { modelsFilePath } from "@corral/protocol/server-endpoint";
 import { ChangeFeed } from "../changes/change-feed.ts";
@@ -31,14 +32,15 @@ const StoredPolicy = z
     modelOrder: z.array(StoredModelRef).max(10000).default([]),
   })
   .strict();
-const StoredPreference = z
-  .object({
-    scope: ModelScope.extend({ profileId: ModelScope.shape.profileId.default(null) }).strict(),
-    policy: StoredPolicy,
-  })
-  .strict();
+const StoredScope = ModelScope.extend({
+  profileId: ModelScope.shape.profileId.default(null),
+}).strict();
+const StoredPreference = z.object({ scope: StoredScope, policy: StoredPolicy }).strict();
 const PreferenceFile = z
-  .object({ preferences: z.array(StoredPreference).max(10000).default([]) })
+  .object({
+    preferences: z.array(StoredPreference).max(10000).default([]),
+    targetOrder: z.array(StoredScope).max(1000).default([]),
+  })
   .strict();
 
 export class ModelPreferencesChangedError extends Error {}
@@ -64,18 +66,18 @@ export class ModelPreferencesStore {
     watchFile(this.#file, { persistent: false, interval: 250 }, this.#listener);
   }
 
-  list(): ModelPreferences[] {
+  #read(): { records: ModelPreferences[]; targetOrder: ModelScope[] } {
     let text: string;
     try {
       text = readFileSync(this.#file, "utf8");
     } catch (error) {
-      if (isMissing(error)) return [];
+      if (isMissing(error)) return { records: [], targetOrder: [] };
       throw new ModelPreferencesConfigError();
     }
     try {
       const file = PreferenceFile.parse(JSON.parse(text));
       const seen = new Set<string>();
-      return file.preferences
+      const records = file.preferences
         .map(({ scope, policy: stored }) => {
           const key = modelScopeKey(scope);
           if (seen.has(key)) throw new ModelPreferencesConfigError();
@@ -93,10 +95,38 @@ export class ModelPreferencesStore {
           return { scope, revision: revision || 1, policy };
         })
         .toSorted((a, b) => modelScopeKey(a.scope).localeCompare(modelScopeKey(b.scope)));
+      const orderSeen = new Set<string>();
+      const targetOrder: ModelScope[] = [];
+      for (const stored of file.targetOrder) {
+        const scope = ModelScope.parse(stored);
+        const key = modelScopeKey(scope);
+        if (orderSeen.has(key)) throw new ModelPreferencesConfigError();
+        orderSeen.add(key);
+        targetOrder.push(scope);
+      }
+      return { records, targetOrder };
     } catch {
       // Parser diagnostics can quote arbitrary file contents; never put those on the wire.
       throw new ModelPreferencesConfigError();
     }
+  }
+
+  #write(records: readonly ModelPreferences[], targetOrder: readonly ModelScope[]): void {
+    const preferences = records
+      .map((record) => ({ scope: record.scope, policy: record.policy }))
+      .toSorted((a, b) => modelScopeKey(a.scope).localeCompare(modelScopeKey(b.scope)));
+    const document: { preferences: typeof preferences; targetOrder?: ModelScope[] } = {
+      preferences,
+    };
+    if (targetOrder.length > 0) document.targetOrder = [...targetOrder];
+    writeFileAtomic(this.#file, `${JSON.stringify(document, null, 2)}\n`, {
+      mode: 0o600,
+      dirMode: 0o700,
+    });
+  }
+
+  list(): ModelPreferences[] {
+    return this.#read().records;
   }
 
   get(scope: ModelScope): ModelPreferences {
@@ -111,23 +141,45 @@ export class ModelPreferencesStore {
 
   save(input: ModelPreferences): ModelPreferences {
     if (this.#closed) throw new Error("The model preference store is closed.");
-    const records = this.list();
+    const { records, targetOrder } = this.#read();
     const key = modelScopeKey(input.scope);
     const current = records.find((record) => modelScopeKey(record.scope) === key);
     if ((current?.revision ?? 0) !== input.revision) throw new ModelPreferencesChangedError();
     const policy = ModelPolicy.parse(input.policy);
-    const preferences = records
-      .filter((record) => modelScopeKey(record.scope) !== key)
-      .map((record) => ({ scope: record.scope, policy: record.policy }));
-    preferences.push({ scope: input.scope, policy });
-    preferences.sort((a, b) => modelScopeKey(a.scope).localeCompare(modelScopeKey(b.scope)));
-
-    writeFileAtomic(this.#file, `${JSON.stringify({ preferences }, null, 2)}\n`, {
-      mode: 0o600,
-      dirMode: 0o700,
-    });
+    const preferences = records.filter((record) => modelScopeKey(record.scope) !== key);
+    preferences.push({ scope: input.scope, revision: 0, policy });
+    this.#write(preferences, targetOrder);
     this.#notify();
     return this.get(input.scope);
+  }
+
+  targetOrder(): ModelTargetOrder {
+    const { targetOrder } = this.#read();
+    const revision = targetOrder.length
+      ? Number.parseInt(
+          createHash("sha256").update(JSON.stringify(targetOrder)).digest("hex").slice(0, 13),
+          16,
+        ) || 1
+      : 0;
+    return { revision, order: targetOrder };
+  }
+
+  saveTargetOrder(input: { revision: number; order: ModelScope[] }): ModelTargetOrder {
+    if (this.#closed) throw new Error("The model preference store is closed.");
+    const current = this.targetOrder();
+    if (current.revision !== input.revision) throw new ModelPreferencesChangedError();
+    const seen = new Set<string>();
+    const order: ModelScope[] = [];
+    for (const scope of input.order) {
+      const parsed = ModelScope.parse(scope);
+      const key = modelScopeKey(parsed);
+      if (seen.has(key)) throw new ModelPreferencesConfigError();
+      seen.add(key);
+      order.push(parsed);
+    }
+    const { records } = this.#read();
+    this.#write(records, order);
+    return this.targetOrder();
   }
 
   watch(signal: AbortSignal | undefined): AsyncGenerator<ModelPreferences[]> {

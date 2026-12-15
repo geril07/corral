@@ -309,11 +309,18 @@ test("a prepared selection switches the model before its prompt, and the catalog
     expect(test1.timeline.state.models).toEqual([
       {
         provider: "stub",
+        providerName: "Stub Provider",
         id: "stub-model",
         name: "Stub Model",
         variants: ["balanced", "high", "custom", "Default"],
       },
-      { provider: "other", id: "other-model", name: "Other Model", variants: [] },
+      {
+        provider: "other",
+        providerName: "Other Provider",
+        id: "other-model",
+        name: "Other Model",
+        variants: [],
+      },
     ]);
     expect(JSON.stringify(test1.timeline.state)).not.toContain("overlay-secret");
 

@@ -9,6 +9,7 @@ import { useId, useRef, useState } from "react";
 import { Button, DisclosureIcon, Hint, IconButton } from "../../common/ui/index.ts";
 import { AttachmentThumbnail } from "./chat-attachments.tsx";
 import { formatMessageTime } from "./chat-timestamp.ts";
+import { thinkingLevelLabel } from "../../common/chat-variants.ts";
 
 /**
  * One row of the visible queue: its server entry, or the text of a legacy `followUp` list that a
@@ -103,7 +104,9 @@ function queuedTargetLabel(entry: ChatQueuedMessage, state: ChatSessionState): s
   const name =
     state.models.find((model) => model.id === target.id && model.provider === target.provider)
       ?.name ?? target.id;
-  return [name, choice.level].filter((part): part is string => part !== null).join(" · ");
+  return [name, choice.level === null ? null : thinkingLevelLabel(choice.level)]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
 }
 
 function QueuedAttachments({ attachments }: { attachments: readonly ChatAttachmentRef[] }) {

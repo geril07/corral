@@ -359,7 +359,7 @@ test("the composer shows the next turn's choice while an answer keeps the model 
 
   // The two facts are separate: the composer is on the next turn's choice, the answer on its own.
   await expect.element(page.getByRole("button", { name: "Model Stub Two" })).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Reasoning high" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Reasoning High" })).toBeVisible();
   // The answer's own model is its own request, not a second line under the text.
   expect(page.getByText("stub/stub-1").elements()).toHaveLength(0);
   const answer = page.getByRole("article", { name: "Agent message" });
@@ -397,7 +397,7 @@ test.each(["unavailable", "unconfirmed"] as const)(
     // The stored request is not the level a turn would run on; the composer says what the agent
     // actually reports instead of offering the refused one as its choice.
     await expect
-      .element(page.getByRole("button", { name: "Reasoning Default (medium)" }))
+      .element(page.getByRole("button", { name: "Reasoning Default (Medium)" }))
       .toBeVisible();
     expect(page.getByRole("button", { name: "Reasoning max" }).elements()).toHaveLength(0);
   },
@@ -466,7 +466,7 @@ test("an unspecified level shows the native report only after the selected model
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
   await expect
-    .element(page.getByRole("button", { name: "Reasoning Default (medium)" }))
+    .element(page.getByRole("button", { name: "Reasoning Default (Medium)" }))
     .toBeVisible();
 });
 
@@ -860,14 +860,14 @@ test("a variant-refused ordinary send keeps the edited draft and shows its own u
         item: {
           kind: "error",
           id: "chat:queue:attempt",
-          text: "Variant high unconfirmed. Message not sent.",
+          text: "Variant High unconfirmed. Message not sent.",
         },
       },
     },
   );
   pending.resolve();
   await expect.element(page.getByText("Not sent: Keep these words")).toBeVisible();
-  await expect.element(page.getByText("Variant high unconfirmed. Message not sent.")).toBeVisible();
+  await expect.element(page.getByText("Variant High unconfirmed. Message not sent.")).toBeVisible();
   await expect.element(composer).toHaveValue("Keep these words and this edit");
   expect(chat.sent).toHaveLength(1);
 });
@@ -1025,7 +1025,7 @@ test("a steer after a model change asks for an explicit safe action", async () =
   await expect.element(composer).toHaveValue("Keep this text");
   expect(chat.sent).toEqual([]);
   const choice = page.getByRole("group", { name: "Steer choice" });
-  await expect.element(choice.getByRole("button", { name: "Steer on A · high" })).toBeVisible();
+  await expect.element(choice.getByRole("button", { name: "Steer on A · High" })).toBeVisible();
   await expect.element(choice.getByRole("button", { name: "Queue on B" })).toBeVisible();
 
   await choice.getByRole("button", { name: "Queue on B" }).click();
@@ -1035,7 +1035,7 @@ test("a steer after a model change asks for an explicit safe action", async () =
 
   await userEvent.click(composer);
   await userEvent.keyboard("Steer instead{Enter}");
-  await page.getByRole("button", { name: "Steer on A · high" }).click();
+  await page.getByRole("button", { name: "Steer on A · High" }).click();
   await vi.waitFor(() => expect(chat.sent[1]).toEqual({ text: "Steer instead", mode: "steer" }));
 });
 
@@ -1060,10 +1060,10 @@ test("a level-only steer asks on the levels, dismisses without the draft, and cl
   const choice = page.getByRole("group", { name: "Steer choice" });
   await expect.element(choice).toBeVisible();
   expect(choice.element().textContent).toContain(
-    "The next turn is set to A · low; the running turn is on A · high.",
+    "The next turn is set to A · Low; the running turn is on A · High.",
   );
-  await expect.element(choice.getByRole("button", { name: "Steer on A · high" })).toBeVisible();
-  await expect.element(choice.getByRole("button", { name: "Queue on A · low" })).toBeVisible();
+  await expect.element(choice.getByRole("button", { name: "Steer on A · High" })).toBeVisible();
+  await expect.element(choice.getByRole("button", { name: "Queue on A · Low" })).toBeVisible();
 
   // The dismiss control leaves the words where the user wrote them.
   await choice.getByRole("button", { name: "Dismiss; keep the text" }).click();
@@ -1106,13 +1106,13 @@ test("an unknown running model offers only a safe queue action and keeps the dra
   const choice = page.getByRole("group", { name: "Steer choice" });
   await expect.element(choice.getByText("Running model unknown.")).toBeVisible();
   await expect
-    .element(choice.getByRole("button", { name: "Queue on Sonnet · high" }))
+    .element(choice.getByRole("button", { name: "Queue on Sonnet · High" }))
     .toBeVisible();
   await expect.element(choice.getByRole("button", { name: /Steer on/ })).not.toBeInTheDocument();
   await choice.getByRole("button", { name: "Dismiss; keep the text" }).click();
   await expect.element(composer).toHaveValue("Add a test");
   await userEvent.keyboard("{Enter}");
-  await choice.getByRole("button", { name: "Queue on Sonnet · high" }).click();
+  await choice.getByRole("button", { name: "Queue on Sonnet · High" }).click();
   await vi.waitFor(() => expect(chat.sent).toEqual([{ text: "Add a test", mode: "follow-up" }]));
 });
 
@@ -1209,12 +1209,12 @@ test.each(["unconfirmed", "unavailable"] as const)(
           {
             kind: "error",
             id: "chat:queue:failed",
-            text: `Variant high ${reason}. Message not sent.`,
+            text: `Variant High ${reason}. Message not sent.`,
           },
           {
             kind: "error",
             id: "chat:queue:uncertain",
-            text: `Variant high ${reason}. Message not sent.`,
+            text: `Variant High ${reason}. Message not sent.`,
           },
         ],
         state: {
@@ -1450,46 +1450,6 @@ test("a queued row sends now through the queue contract", async () => {
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
   await page.getByRole("button", { name: "Steer" }).click();
   await vi.waitFor(() => expect(sentNow).toEqual(["q1"]));
-});
-
-test("a switch row explains why it cannot send now", async () => {
-  const sentNow: string[] = [];
-  const chat = await renderChat(
-    recorded([], {
-      state: workingChat({
-        queue: [
-          {
-            id: "q-switch",
-            text: "after the switch",
-            selection: null,
-            switchTarget: {
-              kind: "pi",
-              profileId: null,
-              profileRevision: null,
-              model: null,
-              level: null,
-            },
-            status: "queued",
-          },
-        ],
-      }),
-    }),
-    {
-      onSendQueuedNow: async (id) => {
-        sentNow.push(id);
-        return { status: "steered", entryId: id };
-      },
-    },
-  );
-  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  const sendNow = page.getByRole("button", { name: "Send now" });
-  await expect.element(sendNow).toHaveAttribute("aria-disabled", "true");
-  await userEvent.hover(sendNow);
-  const tooltip = page.getByRole("tooltip");
-  await vi.waitFor(() =>
-    expect(tooltip.element().textContent).toContain("cannot be sent as a steer"),
-  );
-  expect(sentNow).toEqual([]);
 });
 
 test("removing a queued row leaves the composer's draft alone", async () => {
@@ -3740,7 +3700,7 @@ test("the composer row shows the driver's model and reasoning and opens their ch
   const { openModel, openReasoning } = await renderChat(recorded([], { state }));
 
   const model = page.getByRole("button", { name: "Model Stub One" });
-  const reasoning = page.getByRole("button", { name: "Reasoning Default (medium)" });
+  const reasoning = page.getByRole("button", { name: "Reasoning Default (Medium)" });
   await expect.element(model).toBeEnabled();
   await expect.element(reasoning).toBeEnabled();
 
@@ -3750,7 +3710,7 @@ test("the composer row shows the driver's model and reasoning and opens their ch
   await userEvent.click(reasoning);
   await expect.element(page.getByRole("menu", { name: /^Reasoning/ })).toBeVisible();
   await expect
-    .element(page.getByRole("menuitemradio", { name: "high", exact: true }))
+    .element(page.getByRole("menuitemradio", { name: "High", exact: true }))
     .toBeVisible();
   expect(openReasoning).not.toHaveBeenCalled();
 });

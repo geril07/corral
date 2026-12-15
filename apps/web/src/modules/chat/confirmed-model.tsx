@@ -1,5 +1,9 @@
 import type { ChatStoreSnapshot } from "@corral/client/chat-state";
-import { variantChoiceKey, variantChoiceLabel } from "../../common/chat-variants.ts";
+import {
+  thinkingLevelLabel,
+  variantChoiceKey,
+  variantChoiceLabel,
+} from "../../common/chat-variants.ts";
 import type { AgentKind } from "@corral/protocol/rpc";
 import { AgentIcon } from "../../common/ui/index.ts";
 
@@ -17,7 +21,9 @@ export function ConfirmedModel({
     ? variant === undefined
       ? undefined
       : variantChoiceLabel(variant)
-    : (snapshot.state.reasoning ?? undefined);
+    : snapshot.state.reasoning == null
+      ? undefined
+      : thinkingLevelLabel(snapshot.state.reasoning);
   return (
     <>
       {" "}

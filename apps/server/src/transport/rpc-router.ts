@@ -186,6 +186,8 @@ export interface RpcServices {
 const RPC_REQUIRED_SCOPES = {
   "models.watch": "read",
   "models.save": "write",
+  "models.targetOrder": "read",
+  "models.saveTargetOrder": "write",
   "models.catalog": "read",
   "models.thinking": "read",
   "models.memory": "read",
@@ -709,6 +711,18 @@ export function createRpcRouter({
       save: os.models.save.handler(({ input, errors }) =>
         translating(
           () => modelPreferences.save(input),
+          (error) =>
+            error instanceof ModelPreferencesChangedError
+              ? errors.MODEL_PREFERENCES_CHANGED()
+              : error instanceof ModelPreferencesConfigError
+                ? errors.MODEL_PREFERENCES_CONFIG_INVALID({ message: error.message })
+                : undefined,
+        ),
+      ),
+      targetOrder: os.models.targetOrder.handler(() => modelPreferences.targetOrder()),
+      saveTargetOrder: os.models.saveTargetOrder.handler(({ input, errors }) =>
+        translating(
+          () => modelPreferences.saveTargetOrder(input),
           (error) =>
             error instanceof ModelPreferencesChangedError
               ? errors.MODEL_PREFERENCES_CHANGED()

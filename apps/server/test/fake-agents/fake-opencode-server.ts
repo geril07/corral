@@ -467,6 +467,16 @@ export function runFakeOpenCodeServer(options: {
         });
         return;
       }
+      if (request.method === "GET" && url.pathname === "/api/provider") {
+        json(response, 200, {
+          location: { directory: process.cwd() },
+          data: [
+            { id: "stub", name: "Stub Provider" },
+            { id: "other", name: "Other Provider" },
+          ],
+        });
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/model") {
         journal({ action: "model-list", directory: url.searchParams.get("location[directory]") });
         modelReads++;

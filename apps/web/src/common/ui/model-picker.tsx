@@ -34,11 +34,35 @@ export interface PickerInstance {
   hint?: string | undefined;
 }
 
+export function profileInitials(name: string) {
+  const words = name.trim().split(/[\s_-]+/);
+  return (words.length === 1 ? Array.from(name.trim()) : words.map((word) => Array.from(word)[0]))
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+}
+
+function InstanceIcon({ source }: { source: Pick<PickerInstance, "kind" | "badge"> }) {
+  return (
+    <span className="model-picker-instance-icon">
+      <AgentIcon kind={source.kind} />
+      {source.badge && (
+        <span aria-hidden="true" className="model-picker-badge">
+          {source.badge}
+        </span>
+      )}
+    </span>
+  );
+}
+
 export interface PickerModel {
   key: string;
+  source?: Pick<PickerInstance, "name" | "kind" | "badge">;
   /** The one visible label: a trimmed display name, or the id when there is none. */
   name: string;
   provider?: string | undefined;
+  /** Human-readable provider name from the catalog; the provider slug is the fallback. */
+  providerName?: string | undefined;
   /** A refusal or state reason, shown beside the label only on a row that cannot be chosen. */
   detail?: string | undefined;
   /** The model id and any other identity text search must still match without rendering it. */
@@ -50,11 +74,14 @@ export interface PickerModel {
   disabled?: boolean | undefined;
   /** Reported capabilities for this model, when known. */
   levels?: readonly string[] | undefined;
+  /** Overrides the picker-level column heading and value labels for a cross-agent row. */
+  levelTitle?: string | undefined;
+  levelLabel?: ((value: string) => string) | undefined;
 }
 
 /** One virtualized row: a provider heading or a model. Headings keep their own height. */
 type PickerRow =
-  | { type: "group"; key: string; provider: string }
+  | { type: "group"; key: string; provider: string; label: string }
   | { type: "model"; key: string; model: PickerModel; index: number };
 
 const NO_LEVELS: readonly string[] = [];
@@ -149,10 +176,14 @@ export function ModelPickerButton({
 export interface ModelPickerProps {
   title: string;
   anchor?: RefObject<HTMLElement | null> | undefined;
-  instances: readonly PickerInstance[];
+  instances: readonly RailItem[];
   instance: string;
   onInstance: (key: string) => void;
   models: readonly PickerModel[];
+  searchModels?: readonly PickerModel[];
+  onFavorite?: (key: string) => void;
+  /** Reports the search query so the host can load the remaining catalogs on demand. */
+  onSearch?: ((query: string) => void) | undefined;
   onModel: (key: string) => void;
   levels?: readonly string[] | undefined;
   level?: string | null | undefined;
@@ -202,6 +233,8 @@ export interface ModelPickerProps {
   finalFocus?: React.ComponentProps<typeof TaskDialog>["finalFocus"];
   onClose: () => void;
 }
+
+export type RailItem = PickerInstance | (Omit<PickerInstance, "kind"> & { kind: "favorites" });
 
 /** The composer field that owns the picker's button, without searching the whole document. */
 function composerNear(anchor: HTMLElement | null): HTMLElement | null {
@@ -292,6 +325,9 @@ function PickerContent({
   instance,
   onInstance,
   models,
+  searchModels,
+  onFavorite,
+  onSearch,
   onModel,
   levels = NO_LEVELS,
   level,
@@ -392,21 +428,35 @@ function PickerContent({
     null,
   );
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const visible = models.filter((model) => {
+  const globalSearch = terms.length > 0 && searchModels !== undefined;
+  const favorites = instances[instanceIndex]?.kind === "favorites";
+  const combined = globalSearch || favorites;
+  const visible = (globalSearch ? searchModels : models).filter((model) => {
     const text =
-      `${model.name} ${model.provider ?? ""} ${model.detail ?? ""} ${model.searchText ?? ""}`.toLowerCase();
+      `${model.name} ${model.source?.name ?? ""} ${model.provider ?? ""} ${model.providerName ?? ""} ${model.detail ?? ""} ${model.searchText ?? ""}`.toLowerCase();
     return terms.every((term) => text.includes(term));
   });
+  if (globalSearch) {
+    const rank = (model: PickerModel) => {
+      const name = model.name.toLowerCase();
+      return (
+        (name === query.trim().toLowerCase() ? 4 : name.startsWith(terms[0]!) ? 2 : 0) +
+        Number(!!model.favorite)
+      );
+    };
+    visible.sort((a, b) => rank(b) - rank(a));
+  }
   // Provider headings are rows of their own, so a heading and a model never share one height.
   const rows: PickerRow[] = [];
   visible.forEach((model, index) => {
     // Favorites are ordered ahead of the provider groups, so one provider can head more than one
     // run. The run's first model index keeps each heading key distinct.
-    if (model.provider && model.provider !== visible[index - 1]?.provider)
+    if (!combined && model.provider && model.provider !== visible[index - 1]?.provider)
       rows.push({
         type: "group",
         key: `group:${model.provider}:${index}`,
         provider: model.provider,
+        label: model.providerName ?? model.provider,
       });
     rows.push({ type: "model", key: `model:${model.key}`, model, index });
   });
@@ -418,6 +468,8 @@ function PickerContent({
   // Pin the first search match across reorders, but let the live driver's current model
   // follow a confirmed switch until the user moves the highlight.
   if (!loading && selected && !selected.current && highlight === null) setHighlight(selected.key);
+  const activeLevelTitle = selected?.levelTitle ?? levelTitle;
+  const activeLevelLabel = selected?.levelLabel ?? levelLabel;
   const selectedLevels = selected?.current ? levels : (selected?.levels ?? NO_LEVELS);
   const pendingLevels = !!levelsPending && !!selected?.current;
   const canChangeLevel = !!selected?.current;
@@ -455,9 +507,21 @@ function PickerContent({
   });
   // Loading, a catalog failure and an empty result read differently; a failed load keeps Retry
   // next to its own sentence instead of looking like "no models" or waiting forever.
-  const noModels = query.trim() === "" ? "No models found." : "No models match your search.";
-  const listStatus =
-    error ?? (loading ? undefined : (modelStatus ?? (visible.length === 0 ? noModels : undefined)));
+  const noModels = terms.length
+    ? "No models match your search."
+    : favorites
+      ? "No favorites yet"
+      : "No models found.";
+  // An empty result is list content and starts where the first row would. The bottom strip stays
+  // for load failures and partial catalogs that explain themselves and carry Retry.
+  const emptyMessage =
+    visible.length === 0 &&
+    error === undefined &&
+    !(loading && models.length === 0) &&
+    (modelStatus === undefined || models.length > 0)
+      ? noModels
+      : undefined;
+  const listStatus = error ?? (loading ? undefined : modelStatus);
   // The same sentence in the list status and the reasons column reads as two problems; the list
   // status already carries it when both name the same failure.
   const levelStatus = reasoningStatus === modelStatus ? undefined : reasoningStatus;
@@ -569,71 +633,77 @@ function PickerContent({
         onDismiss();
       }}
     >
-      <div className="model-picker-columns">
-        <div
-          ref={instanceRef}
-          role="radiogroup"
-          aria-label="Instances"
-          tabIndex={0}
-          className="model-picker-rail"
-          onKeyDown={(event) => {
-            if (
-              event.nativeEvent.isComposing ||
-              event.ctrlKey ||
-              event.metaKey ||
-              event.altKey ||
-              event.shiftKey
-            )
-              return;
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-              event.preventDefault();
-              moveInstance(event.key === "ArrowDown" ? 1 : -1);
-            }
-            if (/^[1-9]$/.test(event.key) && onQuickChoice && !busy) {
-              event.preventDefault();
-              onQuickChoice(Number(event.key) - 1);
-            }
-          }}
-        >
-          <LegendList
-            ref={instanceList}
-            data={instances}
-            alwaysRender={{ keys: instanceIndex >= 0 ? [instance] : [] }}
-            extraData={`${instance}:${!!busy}`}
-            recycleItems={false}
-            keyExtractor={(item: PickerInstance) => item.key}
-            estimatedItemSize={40}
-            estimatedListSize={{ width: 44, height: 340 }}
-            className="model-picker-rail-list"
-            renderItem={({ item, index }: { item: PickerInstance; index: number }) => (
-              // The rail shows a glyph and a badge, so the instance's name is a hint: hover and
-              // keyboard focus both reveal it, unlike a native `title`.
-              <Hint content={item.hint ?? item.name} side="right">
-                <button
-                  type="button"
-                  role="radio"
-                  id={`${id}-instance-${index}`}
-                  aria-checked={item.key === instance}
-                  aria-label={item.hint ? `${item.name}. ${item.hint}` : item.name}
-                  aria-disabled={busy || item.disabled || undefined}
-                  tabIndex={item.key === tabStop ? 0 : -1}
-                  className={railButtonClass}
-                  onClick={() => {
-                    if (busy || item.disabled) return;
-                    onInstance(item.key);
-                  }}
-                >
-                  <AgentIcon kind={item.kind} size="chrome" />
-                  {item.badge && (
-                    <span aria-hidden="true" className="model-picker-badge">
-                      {item.badge}
-                    </span>
-                  )}
-                </button>
-              </Hint>
-            )}
-          />
-        </div>
+      <div className="model-picker-columns" data-searching={globalSearch || undefined}>
+        {!globalSearch && (
+          <div
+            ref={instanceRef}
+            role="radiogroup"
+            aria-label="Instances"
+            tabIndex={0}
+            className="model-picker-rail"
+            onKeyDown={(event) => {
+              if (
+                event.nativeEvent.isComposing ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.altKey ||
+                event.shiftKey
+              )
+                return;
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                moveInstance(event.key === "ArrowDown" ? 1 : -1);
+              }
+              if (/^[1-9]$/.test(event.key) && onQuickChoice && !busy) {
+                event.preventDefault();
+                onQuickChoice(Number(event.key) - 1);
+              } else if (searchModels && event.key.length === 1 && event.key !== " ") {
+                event.preventDefault();
+                searchRef.current?.focus();
+                onQuery(event.key);
+                setHighlight(null);
+              }
+            }}
+          >
+            <LegendList
+              ref={instanceList}
+              data={instances}
+              alwaysRender={{ keys: instanceIndex >= 0 ? [instance] : [] }}
+              extraData={`${instance}:${!!busy}`}
+              recycleItems={false}
+              keyExtractor={(item: RailItem) => item.key}
+              estimatedItemSize={40}
+              estimatedListSize={{ width: 44, height: 340 }}
+              className="model-picker-rail-list"
+              renderItem={({ item, index }: { item: RailItem; index: number }) => (
+                // The rail shows a glyph and a badge, so the instance's name is a hint: hover and
+                // keyboard focus both reveal it, unlike a native `title`.
+                <Hint content={item.hint ?? item.name} side="right">
+                  <button
+                    type="button"
+                    role="radio"
+                    id={`${id}-instance-${index}`}
+                    aria-checked={item.key === instance}
+                    aria-label={item.hint ? `${item.name}. ${item.hint}` : item.name}
+                    aria-disabled={busy || item.disabled || undefined}
+                    tabIndex={item.key === tabStop ? 0 : -1}
+                    className={railButtonClass}
+                    onClick={() => {
+                      if (busy || item.disabled) return;
+                      onInstance(item.key);
+                    }}
+                  >
+                    {item.kind === "favorites" ? (
+                      <Icon name="starred" />
+                    ) : (
+                      <InstanceIcon source={item} />
+                    )}
+                  </button>
+                </Hint>
+              )}
+            />
+          </div>
+        )}
         <div className="model-picker-models">
           <div className="visual-search-band">
             <SearchIcon aria-hidden="true" className="visual-search-band-icon" />
@@ -654,6 +724,7 @@ function PickerContent({
               className="visual-search-band-input"
               onChange={(event) => {
                 onQuery(event.target.value);
+                onSearch?.(event.target.value);
                 setHighlight(null);
                 pointerAnchor.current = null;
               }}
@@ -722,6 +793,11 @@ function PickerContent({
             </div>
           </div>
           {loading && !models.length && !error && <ColdCatalogStatus key={instance} />}
+          {emptyMessage !== undefined && (
+            <div role="status" className="model-picker-empty">
+              {emptyMessage}
+            </div>
+          )}
           <LegendList
             ref={modelList}
             data={rows}
@@ -745,7 +821,7 @@ function PickerContent({
             renderItem={({ item }: { item: PickerRow }) =>
               item.type === "group" ? (
                 <div role="presentation" className="model-picker-provider">
-                  {item.provider}
+                  {item.label}
                 </div>
               ) : (
                 <div
@@ -757,7 +833,8 @@ function PickerContent({
                   aria-disabled={!!busy || !!item.model.disabled}
                   aria-label={[
                     item.model.name,
-                    item.model.provider,
+                    item.model.source?.name,
+                    item.model.providerName ?? item.model.provider,
                     item.model.detail,
                     item.model.default ? "Default" : null,
                     item.model.favorite ? "Favorite" : null,
@@ -814,18 +891,65 @@ function PickerContent({
                       <CheckIcon aria-hidden="true" className="model-picker-check-icon" />
                     )}
                   </span>
+                  {combined && item.model.source && (
+                    <Hint content={item.model.source.name}>
+                      <span className="inline-flex">
+                        <InstanceIcon source={item.model.source} />
+                      </span>
+                    </Hint>
+                  )}
                   <div className="model-picker-option-main">
                     <Name name={item.model.name} className="model-picker-option-name" />
+                    {combined && item.model.provider && (
+                      <span className="model-picker-option-provider">
+                        {item.model.providerName ?? item.model.provider}
+                      </span>
+                    )}
                     {item.model.detail && item.model.disabled && (
                       <Name name={item.model.detail} className="model-picker-option-detail" />
                     )}
                   </div>
                   <div className="model-picker-option-tail">
                     {item.model.default && <span className="visual-marker">Default</span>}
-                    {item.model.favorite && (
-                      <span aria-hidden="true" className="model-picker-star">
-                        ★
-                      </span>
+                    {onFavorite ? (
+                      <Hint
+                        content={item.model.favorite ? "Remove from favorites" : "Add to favorites"}
+                      >
+                        <Button
+                          className="order-last cursor-pointer hover:bg-layer-03 dark:hover:bg-layer-03"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={`Favorite ${[item.model.name, item.model.source?.name, item.model.providerName ?? item.model.provider].filter(Boolean).join(" · ")}`}
+                          aria-pressed={!!item.model.favorite}
+                          tabIndex={item.model.key === selected?.key ? 0 : -1}
+                          disabled={busy || item.model.disabled}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (favorites && !globalSearch && item.model.favorite) {
+                              setHighlight(
+                                visible[item.index + 1]?.key ??
+                                  visible[item.index - 1]?.key ??
+                                  null,
+                              );
+                              searchRef.current?.focus();
+                            } else setHighlight(item.model.key);
+                            onFavorite(item.model.key);
+                          }}
+                        >
+                          <Icon
+                            name={item.model.favorite ? "starred" : "star"}
+                            size="chrome"
+                            className={item.model.favorite ? "text-status-blocked" : "text-faint"}
+                          />
+                        </Button>
+                      </Hint>
+                    ) : (
+                      item.model.favorite && (
+                        <span aria-hidden="true" className="model-picker-star">
+                          ★
+                        </span>
+                      )
                     )}
                     {item.model.key === selected?.key &&
                       (item.model.current
@@ -833,7 +957,9 @@ function PickerContent({
                         : (item.model.levels?.length ?? 0) > 0) && (
                         <>
                           {item.model.current && level && (
-                            <span className="model-picker-option-level">{level}</span>
+                            <span className="model-picker-option-level">
+                              {activeLevelLabel?.(level) ?? level}
+                            </span>
                           )}
                           <ChevronRightIcon
                             aria-hidden="true"
@@ -846,11 +972,6 @@ function PickerContent({
               )
             }
           />
-          {modelStatus && query.trim() && !visible.length && models.length > 0 && (
-            <div role="status" className="model-picker-list-status">
-              {noModels}
-            </div>
-          )}
           {listStatus !== undefined && (
             <div
               className="model-picker-list-status"
@@ -906,7 +1027,11 @@ function PickerContent({
                 className="model-picker-levels-popover"
                 data-closing={closing || undefined}
                 role="group"
-                aria-label={levelTitle === "Thinking" ? "Thinking levels" : `${levelTitle} options`}
+                aria-label={
+                  activeLevelTitle === "Thinking"
+                    ? "Thinking levels"
+                    : `${activeLevelTitle} options`
+                }
                 aria-busy={pendingLevels || pendingLevel !== undefined || undefined}
                 onKeyDown={(event) => {
                   if (event.key === "ArrowLeft") {
@@ -925,7 +1050,7 @@ function PickerContent({
                   <>
                     <Toolbar.Root
                       orientation="vertical"
-                      aria-label={levelTitle}
+                      aria-label={activeLevelTitle}
                       className="model-picker-levels"
                     >
                       {selectedLevels.map((value, index) => (
@@ -948,7 +1073,7 @@ function PickerContent({
                           }}
                         >
                           <span className="model-picker-level-name">
-                            {levelLabel?.(value) ?? value}
+                            {activeLevelLabel?.(value) ?? value}
                           </span>
                           {canChangeLevel && value === level && (
                             <CheckIcon aria-hidden="true" className="model-picker-level-check" />

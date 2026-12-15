@@ -1,5 +1,6 @@
 import { createModelPreferencesStore } from "./model-preferences-store.ts";
 import { createModelMemoryStore, type ModelMemoryStore } from "./model-memory-store.ts";
+import { createModelTargetOrderStore } from "./model-target-order-store.ts";
 import type { SessionId } from "@corral/protocol/rpc";
 import type { ServerTarget } from "@corral/protocol/server-target";
 import type { ClientServerTarget } from "./auth-client.ts";
@@ -40,6 +41,7 @@ export interface CorralClient {
   readonly config: ConfigStore;
   readonly modelPreferences: ReturnType<typeof createModelPreferencesStore>;
   readonly modelMemory: ModelMemoryStore;
+  readonly modelTargetOrder: ReturnType<typeof createModelTargetOrderStore>;
   readonly projects: ProjectsStore;
   readonly tasks: TasksStore;
   readonly sessions: SessionsStore;
@@ -72,6 +74,7 @@ export function createCorralClient(options: CorralClientOptions): CorralClient {
   const config = createConfigStore(connection, { host: options.keymapHost });
   const modelPreferences = createModelPreferencesStore(connection);
   const modelMemory = createModelMemoryStore(connection);
+  const modelTargetOrder = createModelTargetOrderStore(connection);
   const projects = createProjectsStore(connection);
   const tasks = createTasksStore(connection);
   const sessions = createSessionsStore(connection);
@@ -92,6 +95,7 @@ export function createCorralClient(options: CorralClientOptions): CorralClient {
     config,
     modelPreferences,
     modelMemory,
+    modelTargetOrder,
     projects,
     tasks,
     sessions,
@@ -135,6 +139,7 @@ export function createCorralClient(options: CorralClientOptions): CorralClient {
       config.close();
       modelPreferences.close();
       modelMemory.close();
+      modelTargetOrder.close();
       projects.close();
       tasks.close();
       sessions.close();

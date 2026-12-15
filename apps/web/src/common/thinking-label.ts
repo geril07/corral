@@ -1,3 +1,5 @@
+import { thinkingLevelLabel } from "./chat-variants.ts";
+
 /**
  * The composer's thinking label: an explicit or remembered level uses its actual value; a native
  * default shows a reliably known effective level in parentheses; an unknown effective level is
@@ -13,13 +15,13 @@ export function thinkingLabel(input: {
     input.explicitLevel !== null &&
     input.explicitLevel !== ""
   )
-    return input.explicitLevel;
+    return thinkingLevelLabel(input.explicitLevel);
   if (!input.modelKnown) return "Unknown";
   if (
     input.effectiveLevel !== undefined &&
     input.effectiveLevel !== null &&
     input.effectiveLevel !== ""
   )
-    return `Default (${input.effectiveLevel})`;
+    return `Default (${thinkingLevelLabel(input.effectiveLevel)})`;
   return "Default";
 }

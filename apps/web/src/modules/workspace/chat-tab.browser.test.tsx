@@ -567,7 +567,7 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     // The row shows what the driver reported, not a client guess.
     await expect.element(page.getByRole("button", { name: "Model Stub One" })).toBeVisible();
     await expect
-      .element(page.getByRole("button", { name: "Reasoning Default (medium)" }))
+      .element(page.getByRole("button", { name: "Reasoning Default (Medium)" }))
       .toBeVisible();
 
     // The row's model control opens the chooser with the driver's own list.
@@ -576,7 +576,7 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     await expect.element(modelDialog).toBeVisible();
     await expect.element(modelDialog).toMatchTextContent("Stub Two");
     await modelDialog.getByRole("option", { name: /Stub Two/ }).hover();
-    await page.getByRole("button", { name: "high", exact: true }).click();
+    await page.getByRole("button", { name: "High", exact: true }).click();
     await vi.waitFor(() =>
       expect(setModel).toHaveBeenCalledExactlyOnceWith({
         sessionId: chatSession,
@@ -612,10 +612,10 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     expect(setModel).toHaveBeenCalledTimes(3);
 
     // The row's reasoning control opens its own level menu, not the model chooser.
-    await page.getByRole("button", { name: "Reasoning Default (medium)" }).click();
+    await page.getByRole("button", { name: "Reasoning Default (Medium)" }).click();
     const levelMenu = page.getByRole("menu", { name: /^Reasoning/ });
     await expect.element(levelMenu).toBeVisible();
-    await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "High", exact: true }).click();
     await vi.waitFor(() =>
       expect(setReasoning).toHaveBeenCalledExactlyOnceWith({
         sessionId: chatSession,
@@ -651,7 +651,7 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     sessions.set({ loaded: true, sessions: [{ ...session, state: "stopped" }, otherSession] });
     await expect.element(modelDialog).not.toBeInTheDocument();
     await openSeededTask("Other chat settings");
-    await page.getByRole("button", { name: "Reasoning Default (medium)" }).click();
+    await page.getByRole("button", { name: "Reasoning Default (Medium)" }).click();
     const otherLevelMenu = page.getByRole("menu", { name: /^Reasoning/ });
     await expect.element(otherLevelMenu).toBeVisible();
     await act(async () => {
@@ -663,7 +663,7 @@ test("the chat model and reasoning controls apply what the driver reports, from 
     await expect.element(otherLevelMenu).not.toBeInTheDocument();
     // A menu returns the keyboard to its trigger, unlike the full chooser's composer return.
     await expect
-      .element(page.getByRole("button", { name: "Reasoning Default (medium)" }))
+      .element(page.getByRole("button", { name: "Reasoning Default (Medium)" }))
       .toHaveFocus();
   } finally {
     tasks.set({ loaded: true, tasks: [] });
@@ -764,14 +764,14 @@ test("a highlighted model previews only its fresh remembered level, and a stale 
     );
     three.resolve({ level: "low", variant: null });
     await expect
-      .element(page.getByRole("button", { name: /^low/ }))
+      .element(page.getByRole("button", { name: /^Low/ }))
       .toMatchTextContent("Remembered");
     // The earlier row's read is stale now; it must not take the marker away from the new row.
     two.resolve({ level: "high", variant: null });
     await expect
-      .element(page.getByRole("button", { name: /^low/ }))
+      .element(page.getByRole("button", { name: /^Low/ }))
       .toMatchTextContent("Remembered");
-    expect(page.getByRole("button", { name: /^high/ }).elements()).toHaveLength(0);
+    expect(page.getByRole("button", { name: /^High/ }).elements()).toHaveLength(0);
 
     // A remembered level the fresh report no longer offers is not shown as a preview.
     await dialog.getByRole("option", { name: /Stub Four/ }).hover();
@@ -783,14 +783,14 @@ test("a highlighted model previews only its fresh remembered level, and a stale 
       }),
     );
     await vi.waitFor(() =>
-      expect(page.getByRole("button", { name: /^medium/ }).element().textContent).toBe("medium"),
+      expect(page.getByRole("button", { name: /^Medium/ }).element().textContent).toBe("Medium"),
     );
 
     // A plain click leaves the level out and sends the previewed memory as a guard, so a
     // concurrent change from another client cannot make it use a level the user did not see.
     await dialog.getByRole("option", { name: /Stub Three/ }).hover();
     await expect
-      .element(page.getByRole("button", { name: /^low/ }))
+      .element(page.getByRole("button", { name: /^Low/ }))
       .toMatchTextContent("Remembered");
     await dialog.getByRole("option", { name: /Stub Three/ }).click();
     await vi.waitFor(() =>
@@ -894,7 +894,7 @@ test("an OpenCode variant is a separate choice from Default and unknown", async 
     sessions.set({ loaded: true, sessions: [session] });
 
     await openSeededTask("OpenCode variant");
-    await expect.element(page.getByRole("button", { name: "Variant high" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Variant High" })).toBeVisible();
     await page.getByRole("button", { name: "Model Stub One" }).click();
     const dialog = page.getByRole("dialog", { name: "Chat model" });
     await dialog.getByRole("option", { name: /Stub Two/ }).hover();
@@ -905,13 +905,13 @@ test("an OpenCode variant is a separate choice from Default and unknown", async 
       .element(variant.getByRole("button", { name: "Default", exact: true }))
       .toBeVisible();
     await expect
-      .element(variant.getByRole("button", { name: "Default (custom)", exact: true }))
+      .element(variant.getByRole("button", { name: "Default (Custom)", exact: true }))
       .toBeVisible();
-    await expect.element(variant.getByRole("button", { name: /^balanced/ })).toBeVisible();
+    await expect.element(variant.getByRole("button", { name: /^Balanced/ })).toBeVisible();
     await expect
-      .element(variant.getByRole("button", { name: /^balanced/ }))
+      .element(variant.getByRole("button", { name: /^Balanced/ }))
       .toMatchTextContent("Remembered");
-    await variant.getByRole("button", { name: /^high/ }).click();
+    await variant.getByRole("button", { name: /^High/ }).click();
     await vi.waitFor(() =>
       expect(setModel).toHaveBeenCalledWith({
         sessionId: chatSession,
@@ -924,7 +924,7 @@ test("an OpenCode variant is a separate choice from Default and unknown", async 
     await page.getByRole("button", { name: "Model Stub One" }).click();
     const second = page.getByRole("dialog", { name: "Chat model" });
     await second.getByRole("option", { name: /Stub Two/ }).hover();
-    await page.getByRole("button", { name: "Default (custom)", exact: true }).click();
+    await page.getByRole("button", { name: "Default (Custom)", exact: true }).click();
     await vi.waitFor(() =>
       expect(setModel).toHaveBeenLastCalledWith({
         sessionId: chatSession,
@@ -933,7 +933,7 @@ test("an OpenCode variant is a separate choice from Default and unknown", async 
       }),
     );
 
-    await page.getByRole("button", { name: "Variant high" }).click();
+    await page.getByRole("button", { name: "Variant High" }).click();
     await page.getByRole("menuitemradio", { name: "Default", exact: true }).click();
     await vi.waitFor(() =>
       expect(setModel).toHaveBeenLastCalledWith({
@@ -1151,7 +1151,7 @@ test("a failed driver check is Retry in the reasoning picker instead of a false 
     await dialog.getByRole("button", { name: "Retry", exact: true }).click();
     expect(retry).toHaveBeenCalledTimes(1);
     await expect.element(dialog.getByText(reason)).not.toBeInTheDocument();
-    await page.getByRole("button", { name: "high", exact: true }).click();
+    await page.getByRole("button", { name: "High", exact: true }).click();
     await vi.waitFor(() =>
       expect(setReasoning).toHaveBeenCalledExactlyOnceWith({
         sessionId: chatSession,
@@ -1257,7 +1257,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     });
     await expect.element(thinking).toHaveAttribute("aria-busy", "true");
     await expect
-      .element(page.getByRole("button", { name: "medium", exact: true }))
+      .element(page.getByRole("button", { name: "Medium", exact: true }))
       .not.toBeInTheDocument();
 
     chatState.set({
@@ -1283,7 +1283,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
         reasoningStatus: "ready",
       },
     });
-    await expect.element(page.getByRole("button", { name: "medium", exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Medium", exact: true })).toBeVisible();
     expect(thinking.element().getAttribute("aria-busy")).toBeNull();
 
     chatState.set({
@@ -1337,7 +1337,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
         models: [{ ...state.models[1]!, reasoningLevels: ["medium", "high"] }],
       },
     });
-    await expect.element(page.getByRole("button", { name: "high", exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "High", exact: true })).toBeVisible();
     await expect
       .element(page.getByRole("group", { name: "Thinking levels" }))
       .not.toMatchTextContent("Could not load reasoning levels.");
@@ -1434,7 +1434,7 @@ test("an unavailable selected level is explained and does not read as the picker
     await openSeededTask("Unavailable level");
     // The composer reports what the agent actually runs, not the stored request.
     await expect
-      .element(page.getByRole("button", { name: "Reasoning Default (medium)" }))
+      .element(page.getByRole("button", { name: "Reasoning Default (Medium)" }))
       .toBeVisible();
     await page.getByRole("textbox", { name: "Message" }).click();
     await prefixShifted("m");
@@ -1446,11 +1446,11 @@ test("an unavailable selected level is explained and does not read as the picker
       .toMatchTextContent(
         "The selected thinking level is no longer available. Choose another level.",
       );
-    for (const level of ["off", "medium", "high"]) {
+    for (const level of ["Off", "Medium", "High"]) {
       const option = page.getByRole("button", { name: level, exact: true });
       expect(option.element().getAttribute("aria-pressed")).toBe("false");
     }
-    await page.getByRole("button", { name: "high", exact: true }).click();
+    await page.getByRole("button", { name: "High", exact: true }).click();
     await vi.waitFor(() =>
       expect(setReasoning).toHaveBeenCalledExactlyOnceWith({
         sessionId: chatSession,

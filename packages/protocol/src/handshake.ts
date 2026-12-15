@@ -30,8 +30,9 @@ import { z } from "zod";
  * `LAUNCH_VIEW_UNSUPPORTED`: an older peer sends or expects a view this server cannot honor.
  * 45 addresses fork and rewind by item id and returns the restored message on rewind.
  * 46 adds subagent results and waiting status, unknown to older timeline readers.
+ * 47 adds shared model target order and provider display names on models.
  */
-export const PROTOCOL_VERSION = 46;
+export const PROTOCOL_VERSION = 47;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in
