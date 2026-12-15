@@ -154,7 +154,11 @@ export async function forkChat(
         : () =>
             runtime.chat.initializeSelection(
               sessionId,
-              { kind, profileId: launch?.profile?.id ?? null },
+              {
+                kind,
+                profileId: launch?.profile?.id ?? null,
+                ...(acpAgentId == null ? {} : { acpAgentId }),
+              },
               selection,
               false,
             ),

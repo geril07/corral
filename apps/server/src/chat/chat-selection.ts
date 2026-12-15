@@ -6,8 +6,9 @@ import type {
   ChatSessionState,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
-import { modelKey, modelScopeKey } from "@corral/protocol/models";
+import { modelKey, type ModelSelectionTarget } from "@corral/protocol/models";
 import {
+  choiceScopeKey,
   sameModelRef,
   selectionKey,
   variantKey,
@@ -36,6 +37,8 @@ export interface SelectionSessionContext {
   readonly driver: ChatDriver;
   readonly sessionId: string;
   readonly scope: ChatChoiceScope;
+  /** The profile revision the session launched with, when it named one. */
+  readonly profileRevision?: string | null;
   selection: ChatModelSelection | null;
   selectionIssue: ChatSelectionIssue | null;
   failedSelection: string | null;
@@ -64,9 +67,11 @@ export class ChatSelectionManager {
     { scope: ChatChoiceScope; selection: ChatModelSelection; epoch: number }
   >();
   readonly #unknownModelWrites = new Map<string, NonNullable<ChatLaunchRequest["server"]>>();
+  readonly #onMemoryChange: (() => void) | undefined;
 
-  constructor(choices: ChatChoiceStore) {
+  constructor(choices: ChatChoiceStore, onMemoryChange?: () => void) {
     this.#choices = choices;
+    this.#onMemoryChange = onMemoryChange;
   }
 
   /** A new session's explicit choice is stored before its frontend can dispatch the first prompt. */
@@ -98,6 +103,7 @@ export class ChatSelectionManager {
   rememberLevel(scope: ChatChoiceScope, model: ChatModelRef, level: string): void {
     this.#choices.rememberLevel(scope, model, level);
     this.#bumpMemoryEpoch(scope, model);
+    this.#onMemoryChange?.();
   }
 
   rememberedChoice(scope: ChatChoiceScope, model: ChatModelRef): ChatRememberedChoice {
@@ -107,6 +113,41 @@ export class ChatSelectionManager {
   rememberVariant(scope: ChatChoiceScope, model: ChatModelRef, variant: ChatVariantChoice): void {
     this.#choices.rememberVariant(scope, model, variant);
     this.#bumpMemoryEpoch(scope, model);
+    this.#onMemoryChange?.();
+  }
+
+  /**
+   * Records an explicit thinking preference. An explicit `Default` replaces any remembered level
+   * or named variant; a model's siblings keep their own preferences.
+   */
+  rememberChoice(scope: ChatChoiceScope, model: ChatModelRef, choice: ChatRememberedChoice): void {
+    if (choice.variant !== null) {
+      this.rememberVariant(scope, model, choice.variant);
+      return;
+    }
+    if (choice.level !== null && choice.level !== "") {
+      this.rememberLevel(scope, model, choice.level);
+      return;
+    }
+    this.#choices.clearRememberedChoice(scope, model);
+    this.#bumpMemoryEpoch(scope, model);
+    this.#onMemoryChange?.();
+  }
+
+  reserveModelSelectionSequence(): number {
+    return this.#choices.reserveModelSelectionSequence();
+  }
+
+  rememberModelSelection(target: ModelSelectionTarget, sequence?: number): boolean {
+    const changed = this.#choices.rememberModelSelection(target, sequence);
+    if (changed) this.#onMemoryChange?.();
+    return changed;
+  }
+
+  clearRememberedChoice(scope: ChatChoiceScope, model: ChatModelRef): void {
+    this.#choices.clearRememberedChoice(scope, model);
+    this.#bumpMemoryEpoch(scope, model);
+    this.#onMemoryChange?.();
   }
 
   markModelWriteUnknown(sessionId: string, server: NonNullable<ChatLaunchRequest["server"]>): void {
@@ -183,28 +224,60 @@ export class ChatSelectionManager {
           ? { variant: memory.variant }
           : {}),
     };
-    // pi, Claude and OpenCode arm a write that only a native confirmation accepts.
-    this.cancelInitialSelection(context.sessionId);
-    this.#pendingMemoryFor(context, driver, selection, explicit);
-    if (explicit && driver.prepareSelection !== undefined)
-      await driver.prepareSelection(selection, { forDispatch: false });
-    if (context.selection === null || selectionKey(context.selection) !== selectionKey(selection))
-      context.selectionIssue = null;
-    context.selection = selection;
-    context.failedSelection = null;
-    this.#choices.setSelection(context.sessionId, selection);
-    context.publish();
-    if (driver.state.turn === "working" || context.isBlocked()) {
-      // Nothing reaches the driver under a running turn; a level already known to be gone is
-      // still refused now, rather than discovered only when the queue or a prompt is blocked.
-      if (explicit && driver.prepareSelection === undefined) {
-        if (level !== undefined) this.#refuseLevelOffline(context, model, level);
-        if (variant !== undefined) this.#refuseVariantOffline(context, model, variant);
+    const previousModel = context.selection?.model ?? driver.state.model;
+    const changedModel = !sameModelRef(previousModel, model);
+    // Changing only the thinking of the same model updates its preference, never the remembered
+    // model.
+    const remembersModel = changedModel || !explicit;
+    const target: ModelSelectionTarget = {
+      kind: context.scope.kind,
+      profileId: context.scope.profileId,
+      profileRevision: context.profileRevision ?? null,
+      ...(context.scope.acpAgentId == null ? {} : { acpAgentId: context.scope.acpAgentId }),
+      model: { provider: model.provider, id: model.id },
+    };
+    // Reserve before any async driver work: a later explicit selection gets a higher sequence,
+    // so this slow completion cannot overwrite it.
+    const sequence = remembersModel ? this.#choices.reserveModelSelectionSequence() : undefined;
+    let modelAccepted = false;
+    try {
+      // pi, Claude and OpenCode arm a write that only a native confirmation accepts.
+      this.cancelInitialSelection(context.sessionId);
+      this.#pendingMemoryFor(context, driver, selection, explicit);
+      if (explicit && driver.prepareSelection !== undefined)
+        await driver.prepareSelection(selection, { forDispatch: false });
+      if (context.selection === null || selectionKey(context.selection) !== selectionKey(selection))
+        context.selectionIssue = null;
+      context.selection = selection;
+      context.failedSelection = null;
+      this.#choices.setSelection(context.sessionId, selection);
+      context.publish();
+      if (driver.state.turn === "working" || context.isBlocked()) {
+        modelAccepted = true;
+        // Nothing reaches the driver under a running turn; a level already known to be gone is
+        // still refused now, rather than discovered only when the queue or a prompt is blocked.
+        if (explicit && driver.prepareSelection === undefined) {
+          if (level !== undefined) this.#refuseLevelOffline(context, model, level);
+          if (variant !== undefined) this.#refuseVariantOffline(context, model, variant);
+        }
+        return;
       }
-      return;
+      let issue: ChatSelectionIssue | null;
+      try {
+        issue = await this.applySelection(context, selection, { strict: explicit });
+      } catch (error) {
+        // The model switch was accepted before its level was refused; the remembered model is
+        // still the one the user chose.
+        if (error instanceof ChatModelLevelError) modelAccepted = true;
+        throw error;
+      }
+      modelAccepted = true;
+      if (explicit && issue !== null) throw issueError(issue);
+    } finally {
+      if (modelAccepted && remembersModel && sequence !== undefined) {
+        this.rememberModelSelection(target, sequence);
+      }
     }
-    const issue = await this.applySelection(context, selection, { strict: explicit });
-    if (explicit && issue !== null) throw issueError(issue);
   }
 
   /** Chooses the reasoning level of the selected model for the session's later turns. */
@@ -433,7 +506,7 @@ export class ChatSelectionManager {
   }
 
   #bumpMemoryEpoch(scope: ChatChoiceScope, model: ChatModelRef): void {
-    const key = `${modelScopeKey(scope)}\n${modelKey(model)}`;
+    const key = `${choiceScopeKey(scope)}\n${modelKey(model)}`;
     this.#memoryEpochs.set(key, (this.#memoryEpochs.get(key) ?? 0) + 1);
   }
 
@@ -450,7 +523,7 @@ export class ChatSelectionManager {
   }
 
   #memoryEpoch(scope: ChatChoiceScope, model: ChatModelRef): number {
-    return this.#memoryEpochs.get(`${modelScopeKey(scope)}\n${modelKey(model)}`) ?? 0;
+    return this.#memoryEpochs.get(`${choiceScopeKey(scope)}\n${modelKey(model)}`) ?? 0;
   }
 
   /**

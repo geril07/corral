@@ -8,7 +8,9 @@ import {
   ChatVariantChoice,
   type ChatModelRef as ModelRef,
 } from "./chat.ts";
-import { AgentKind } from "./config.ts";
+import { AcpAgentId, AgentKind } from "./config.ts";
+
+export const MODEL_SELECTION_MEMORY = "models.selection.v1";
 
 export const ModelScope = z.object({
   kind: AgentKind,
@@ -146,6 +148,8 @@ export const CATALOG_PROGRESS = "models.progress.v1";
 export const ModelCatalogInput = z.object({
   scope: ModelScope,
   context: ModelContext,
+  /** A configured `acpAgents.<id>` entry, for its own remembered choices. */
+  acpAgentId: AcpAgentId.optional(),
   expectedProfileRevision: z.string().optional(),
   refresh: z.boolean().optional(),
   /** Opt into a saved snapshot followed by an ordinary catalog read for the outcome. */
@@ -171,6 +175,51 @@ export const ModelCatalog = z.object({
 });
 export type ModelCatalog = z.infer<typeof ModelCatalog>;
 
+/**
+ * The complete identity of an explicitly selected model: which agent and configured profile or
+ * ACP entry, its provider and its id. `profileRevision` is the revision the user chose, so a later
+ * profile edit is visible as an unavailable remembered selection rather than silently replaced.
+ */
+export const ModelSelectionTarget = z.object({
+  kind: AgentKind,
+  profileId: z.string().min(1).max(128).nullable().default(null),
+  profileRevision: z.string().min(1).nullable().default(null),
+  acpAgentId: AcpAgentId.nullable().optional(),
+  model: ChatModelRef,
+});
+export type ModelSelectionTarget = z.infer<typeof ModelSelectionTarget>;
+
+/** The shared last-explicitly-selected model, with its model's remembered thinking preference. */
+export const ModelMemory = z.object({
+  target: ModelSelectionTarget,
+  thinking: ChatRememberedChoice,
+});
+export type ModelMemory = z.infer<typeof ModelMemory>;
+
+/** An explicit thinking preference for one agent/profile/provider/model combination. */
+export const ModelThinkingPreference = z.object({
+  scope: ModelScope,
+  acpAgentId: AcpAgentId.optional(),
+  model: ChatModelRef,
+  /** `{level:null,variant:null}` explicitly selects the native default. */
+  choice: ChatRememberedChoice,
+});
+export type ModelThinkingPreference = z.infer<typeof ModelThinkingPreference>;
+
+/**
+ * An explicit selection write. A model selection and a thinking change travel separately so a
+ * thinking-only change never replaces the remembered model.
+ */
+export const ModelMemoryWrite = z
+  .object({
+    target: ModelSelectionTarget.optional(),
+    thinking: ModelThinkingPreference.optional(),
+  })
+  .refine((value) => value.target !== undefined || value.thinking !== undefined, {
+    message: "a memory write needs a model or a thinking choice",
+  });
+export type ModelMemoryWrite = z.infer<typeof ModelMemoryWrite>;
+
 export const modelsContract = {
   watch: authenticated.output(eventIterator(z.array(ModelPreferences))),
   save: authenticated
@@ -183,6 +232,10 @@ export const modelsContract = {
   catalog: authenticated.input(ModelCatalogInput).output(ModelCatalog),
   /** The remembered level or variant a plain model click would use, before the click. */
   thinking: authenticated
-    .input(z.object({ scope: ModelScope, model: ChatModelRef }))
+    .input(z.object({ scope: ModelScope, acpAgentId: AcpAgentId.optional(), model: ChatModelRef }))
     .output(ChatRememberedChoice),
+  /** The server-shared last explicit model selection and its model's thinking preference. */
+  memory: authenticated.output(eventIterator(z.array(ModelMemory))),
+  /** Records an explicit model selection and/or thinking preference without launching anything. */
+  select: authenticated.input(ModelMemoryWrite).output(z.array(ModelMemory)),
 };

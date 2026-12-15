@@ -7,6 +7,9 @@ import {
   type ModelScope,
 } from "@corral/protocol/models";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+
+const NOOP_SUBSCRIBE = () => () => {};
+const NO_MEMORY_REVISION = () => 0;
 import { catalogView } from "./model-catalog-cache.ts";
 import { useConnection, useCorralClient } from "../connection/index.ts";
 
@@ -51,7 +54,11 @@ export function useModelCatalog(
   // the launch; these local facts invalidate a displayed result before the next RPC returns.
   const { taskId, projectId } = input.context;
   const { kind, profileId } = input.scope;
-  const { expectedProfileRevision } = input;
+  const { expectedProfileRevision, acpAgentId } = input;
+  const memoryRevision = useSyncExternalStore(
+    client.modelMemory?.subscribe ?? NOOP_SUBSCRIBE,
+    client.modelMemory ? () => client.modelMemory.getSnapshot().revision : NO_MEMORY_REVISION,
+  );
   const workspace = useSyncExternalStore(client.tasks.subscribe, () => {
     const task = taskId
       ? client.tasks.getSnapshot().tasks.find((item) => item.id === taskId)
@@ -73,16 +80,22 @@ export function useModelCatalog(
     ]);
   });
   const request = useMemo(
-    () => ({ scope: { kind, profileId }, context: { taskId, projectId }, expectedProfileRevision }),
-    [kind, profileId, taskId, projectId, expectedProfileRevision],
+    () => ({
+      scope: { kind, profileId },
+      context: { taskId, projectId },
+      expectedProfileRevision,
+      acpAgentId,
+    }),
+    [kind, profileId, taskId, projectId, expectedProfileRevision, acpAgentId],
   );
-  const key = JSON.stringify([request, workspace, projectPath, configKey]);
+  const key = JSON.stringify([request, workspace, projectPath, configKey, memoryRevision]);
   const currentKnown =
     known &&
     modelScopeKey(known.scope) === modelScopeKey(input.scope) &&
     known.context.taskId === input.context.taskId &&
     known.context.projectId === input.context.projectId &&
-    known.profileRevision === input.expectedProfileRevision
+    known.profileRevision === input.expectedProfileRevision &&
+    input.acpAgentId === undefined
       ? known
       : undefined;
   const enabled = active && !currentKnown && connection.status === "connected";

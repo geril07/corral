@@ -219,6 +219,130 @@ test("thinking memory is shared across clients only once confirmed and survives 
   });
 });
 
+test("the last explicitly selected model is shared, complete, remembers each model's thinking and survives restart", async () => {
+  const a = await server.rpc();
+  const b = await server.rpc();
+  const readMemory = async (api: typeof a) => {
+    const stream = await api.models.memory();
+    const iterator = stream[Symbol.asyncIterator]();
+    const first = await within(iterator.next(), "model memory snapshot");
+    await iterator.return?.();
+    return first.value;
+  };
+  expect(await readMemory(a)).toEqual([]);
+
+  const stubOne = { provider: "stub", id: "stub-1" };
+  const stubTwo = { provider: "stub", id: "stub-2" };
+  const target = {
+    kind: "pi" as const,
+    profileId: "work",
+    profileRevision: "rev-1",
+    model: stubTwo,
+  };
+  await a.models.select({ target });
+  expect(await readMemory(b)).toEqual([{ target, thinking: { level: null, variant: null } }]);
+
+  const workScope = { kind: "pi" as const, profileId: "work" };
+  await a.models.select({
+    thinking: {
+      scope: workScope,
+      model: stubTwo,
+      choice: { level: "high", variant: null },
+    },
+  });
+  expect(await readMemory(b)).toEqual([{ target, thinking: { level: "high", variant: null } }]);
+  // Another model or profile keeps its own preference and never changes the remembered model.
+  await a.models.select({
+    thinking: {
+      scope: workScope,
+      model: stubOne,
+      choice: { level: "low", variant: null },
+    },
+  });
+  await a.models.select({
+    thinking: {
+      scope: { kind: "pi", profileId: null },
+      model: stubTwo,
+      choice: { level: "off", variant: null },
+    },
+  });
+  await a.models.select({
+    thinking: {
+      scope: { kind: "pi", profileId: null },
+      model: stubOne,
+      choice: { level: "low", variant: null },
+    },
+  });
+  expect(await readMemory(b)).toEqual([{ target, thinking: { level: "high", variant: null } }]);
+  expect(await a.models.thinking({ scope: workScope, model: stubTwo })).toEqual({
+    level: "high",
+    variant: null,
+  });
+  expect(await a.models.thinking({ scope: workScope, model: stubOne })).toEqual({
+    level: "low",
+    variant: null,
+  });
+  expect(
+    await a.models.thinking({ scope: { kind: "pi", profileId: null }, model: stubTwo }),
+  ).toEqual({ level: "off", variant: null });
+
+  // Selecting another model restores that combination's own remembered thinking.
+  await a.models.select({
+    target: { ...target, profileId: null, profileRevision: null, model: stubOne },
+  });
+  expect(await readMemory(b)).toEqual([
+    {
+      target: {
+        kind: "pi",
+        profileId: null,
+        profileRevision: null,
+        model: stubOne,
+      },
+      thinking: { level: "low", variant: null },
+    },
+  ]);
+  // Explicitly selecting Default replaces the model's remembered explicit level.
+  await a.models.select({
+    thinking: {
+      scope: { kind: "pi", profileId: null },
+      model: stubOne,
+      choice: { level: null, variant: null },
+    },
+  });
+  expect(await readMemory(b)).toEqual([
+    {
+      target: {
+        kind: "pi",
+        profileId: null,
+        profileRevision: null,
+        model: stubOne,
+      },
+      thinking: { level: null, variant: null },
+    },
+  ]);
+
+  await server.restart();
+  const resumed = await server.rpc();
+  expect(await readMemory(resumed)).toEqual([
+    {
+      target: {
+        kind: "pi",
+        profileId: null,
+        profileRevision: null,
+        model: stubOne,
+      },
+      thinking: { level: null, variant: null },
+    },
+  ]);
+  expect(await resumed.models.thinking({ scope: workScope, model: stubTwo })).toEqual({
+    level: "high",
+    variant: null,
+  });
+  expect(
+    await resumed.models.thinking({ scope: { kind: "pi", profileId: null }, model: stubTwo }),
+  ).toEqual({ level: "off", variant: null });
+});
+
 test("OpenCode probes its own server, gets enabled provider/model identities and never creates a conversation", async () => {
   const { project } = await addProject(server, "opencode-catalog");
   const api = await server.rpc();

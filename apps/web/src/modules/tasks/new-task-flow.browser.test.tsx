@@ -91,12 +91,7 @@ test("the first pi chat message uses the model and thinking selected before crea
   await expect.element(composer().getByRole("button", { name: /^Reasoning/ })).toBeVisible();
   await picker(/^Agent /).click();
   await models.getByRole("option", { name: /Stub Two/ }).click();
-  // The level was a draft choice, not shared memory: switching models before the launch starts
-  // clears it instead of reading a preference this picker never wrote.
-  await expect.element(composer().getByRole("button", { name: /^Reasoning/ })).toBeVisible();
-  await expect.element(levelButton).toBeEnabled();
-  await levelButton.click();
-  await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
+  // Selecting the model again restores the thinking remembered for that model.
   await expect.element(levelButton).toHaveAccessibleName("Reasoning high");
   expect(client.sessions.getSnapshot().sessions).toHaveLength(sessionsBefore);
   await promptField().fill("First selected turn");

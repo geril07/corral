@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { testRunSubdir } from "../../../test/temp-root.ts";
+import { openDatabase } from "../../server/src/storage/database.ts";
 
 const FAKE_BIN = join(import.meta.dirname, "../../server/test/fake-agents/bin");
 
@@ -51,4 +52,19 @@ export function serverEnv(_context: unknown, name: string, value: string | null)
   if (value === null) delete process.env[name];
   else process.env[name] = value;
   return before;
+}
+
+/**
+ * Forgets shared chat memory between browser tests. The one real server outlives each test, and a
+ * remembered model would otherwise change the next test's default launch.
+ */
+export function clearModelMemory(_context: unknown): void {
+  const dataDir = process.env["CORRAL_TEST_DATA_DIR"];
+  if (dataDir === undefined) return;
+  const db = openDatabase(dataDir);
+  try {
+    db.exec("DELETE FROM model_selection_memory; DELETE FROM chat_thinking_memory;");
+  } finally {
+    db.close();
+  }
 }

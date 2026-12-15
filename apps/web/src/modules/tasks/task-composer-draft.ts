@@ -10,7 +10,10 @@ export interface TaskComposerDraft {
   /** `null` means No project: a scratch task under the server's data directory. */
   projectId: string | null;
   prompt: string;
-  /** The named instance/model the user picked; `undefined` follows the project's settings. */
+  /**
+   * The named instance/model the user picked; `undefined` follows shared model memory and the
+   * project's settings.
+   */
   agent: LaunchSelection | undefined;
   /** The workspace the user picked; `undefined` follows the project's settings. */
   workspaceKey: string | undefined;

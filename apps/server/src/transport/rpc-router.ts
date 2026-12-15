@@ -188,6 +188,8 @@ const RPC_REQUIRED_SCOPES = {
   "models.save": "write",
   "models.catalog": "read",
   "models.thinking": "read",
+  "models.memory": "read",
+  "models.select": "write",
   "config.watch": "read",
   "config.update": "write",
   "secrets.list": "read",
@@ -717,10 +719,15 @@ export function createRpcRouter({
       ),
       catalog: os.models.catalog.handler(async ({ input }) => {
         const catalog = await modelCatalog.catalog(input);
+        const scope = {
+          kind: input.scope.kind,
+          profileId: input.scope.profileId,
+          ...(input.acpAgentId === undefined ? {} : { acpAgentId: input.acpAgentId }),
+        };
         return {
           ...catalog,
           rememberedThinking: catalog.models.flatMap((model) => {
-            const remembered = chat.rememberedChoice(input.scope, model);
+            const remembered = chat.rememberedChoice(scope, model);
             if (remembered.level === null && remembered.variant === null) return [];
             return [
               {
@@ -733,8 +740,17 @@ export function createRpcRouter({
         };
       }),
       thinking: os.models.thinking.handler(({ input }) =>
-        chat.rememberedChoice(input.scope, input.model),
+        chat.rememberedChoice(
+          {
+            kind: input.scope.kind,
+            profileId: input.scope.profileId,
+            ...(input.acpAgentId === undefined ? {} : { acpAgentId: input.acpAgentId }),
+          },
+          input.model,
+        ),
       ),
+      memory: os.models.memory.handler(({ signal }) => chat.watchModelMemory(signal)),
+      select: os.models.select.handler(({ input }) => chat.selectModelMemory(input)),
     },
     config: {
       watch: os.config.watch.handler(({ signal }) => config.watch(signal)),

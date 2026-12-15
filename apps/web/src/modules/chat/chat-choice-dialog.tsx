@@ -215,6 +215,7 @@ export function ChatChoiceDialog({
     {
       scope: browseScope,
       context,
+      ...(browseSelection.acpAgent ? { acpAgentId: browseSelection.acpAgent.id } : {}),
       expectedProfileRevision: browsingRunning
         ? current.profile?.revision
         : browseSelection.profile?.revision,
@@ -413,6 +414,7 @@ export function ChatChoiceDialog({
     void client.connection.api.models
       .thinking({
         scope: browseScope,
+        ...(browseSelection.acpAgent ? { acpAgentId: browseSelection.acpAgent.id } : {}),
         model: { provider: model.provider, id: model.id },
       })
       .then(
@@ -568,8 +570,28 @@ export function ChatChoiceDialog({
     }
     const model = menu.all.find((candidate) => chatModelKey(candidate) === key);
     if (!model || model.stale === true) return;
-    // Confirming the identical committed choice closes without a redundant write.
+    // Confirming the identical committed choice closes without a session write; reselecting it
+    // still makes it the shared default model.
     if (browsingCommitted && key === reported) {
+      const memory = client.modelMemory;
+      if (
+        memory !== undefined &&
+        (browseSelection.kind !== "acp" || browseSelection.acpAgent != null)
+      ) {
+        void memory
+          .remember({
+            target: {
+              kind: browseSelection.kind,
+              profileId: browseSelection.profile?.id ?? null,
+              profileRevision: browseSelection.profile?.revision ?? null,
+              ...(browseSelection.kind === "acp" && browseSelection.acpAgent
+                ? { acpAgentId: browseSelection.acpAgent.id }
+                : {}),
+              model: { provider: model.provider, id: model.id },
+            },
+          })
+          .catch(() => undefined);
+      }
       closePicker();
       return;
     }

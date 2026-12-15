@@ -226,6 +226,7 @@ export function TaskSessionSurface({
         followUp={driver?.followUp}
         steer={driver?.steer}
         variants={driver?.variants ?? false}
+        reasoningSupported={driver?.reasoningLevels}
         stopped={running ? undefined : { notice: stoppedNotice }}
         modelPickerAnchor={modelAnchor}
         reasoningPickerAnchor={reasoningAnchor}

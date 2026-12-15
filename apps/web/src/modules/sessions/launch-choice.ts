@@ -63,6 +63,14 @@ export function supportsModel(kind: AgentKind): boolean {
   return AGENT_LAUNCH_CAPABILITY[kind].model;
 }
 
+/** Whether an agent offers thinking levels, named variants, or no thinking control at all. */
+export function thinkingControlFor(kind: AgentKind): "levels" | "variants" | null {
+  if (kind === "opencode") return "variants";
+  if (kind === "pi" || kind === "claude" || kind === "antigravity" || kind === "acp")
+    return "levels";
+  return null;
+}
+
 export function modelOverride(text: string): string | undefined {
   const trimmed = text.trim();
   return trimmed === "" ? undefined : trimmed;

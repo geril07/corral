@@ -8,15 +8,30 @@ import type {
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import type { AgentKind } from "@corral/protocol/config";
-import { modelKey, modelScopeKey } from "@corral/protocol/models";
+import { modelKey, modelScopeKey, type ModelSelectionTarget } from "@corral/protocol/models";
 
 /**
- * The agent instance a session runs. A thinking choice is remembered per agent, profile, provider
- * and model, so choosing a model in one profile never reuses another profile's level.
+ * The agent instance a session runs. A thinking choice is remembered per agent, profile, ACP
+ * entry, provider and model, so choosing a model in one profile never reuses another profile's
+ * level.
  */
 export interface ChatChoiceScope {
   kind: AgentKind;
   profileId: string | null;
+  /** Which configured `acpAgents.<id>` entry this scope names; absent for every built-in. */
+  acpAgentId?: string | null;
+}
+
+/**
+ * The durable key of a thinking-memory scope. Built-in and profile scopes keep the protocol's
+ * `modelScopeKey` spelling; a configured ACP entry adds its own id so two entries never share a
+ * model's preference.
+ */
+export function choiceScopeKey(scope: ChatChoiceScope): string {
+  const base = modelScopeKey({ kind: scope.kind, profileId: scope.profileId });
+  return scope.acpAgentId == null || scope.acpAgentId === ""
+    ? base
+    : `${base}#acp:${scope.acpAgentId}`;
 }
 
 /**
@@ -39,6 +54,19 @@ export interface ChatChoiceStore {
   rememberVariant(scope: ChatChoiceScope, model: ChatModelRef, variant: ChatVariantChoice): void;
   /** Both remembered forms for a model; at most one is set for a given agent. */
   rememberedChoice(scope: ChatChoiceScope, model: ChatModelRef): ChatRememberedChoice;
+  /** Explicitly selects the native default, replacing any remembered level or variant. */
+  clearRememberedChoice(scope: ChatChoiceScope, model: ChatModelRef): void;
+  /** The last explicitly selected model, shared by every project and client of this server. */
+  lastModelSelection(): ModelSelectionTarget | null;
+  /** The committed sequence of the current remembered model, zero before any commit. */
+  lastModelSelectionSequence(): number;
+  /** Reserves the next durable monotonic sequence for an explicit model selection. */
+  reserveModelSelectionSequence(): number;
+  /**
+   * Commits a model target only while `sequence` is newer than the committed one; returns whether
+   * the visible target changed. A missing sequence reserves and commits synchronously.
+   */
+  rememberModelSelection(target: ModelSelectionTarget, sequence?: number): boolean;
   /** The provider target staged for the next message, or `null`. It never switches by itself. */
   stagedSwitch(sessionId: string): ChatTurnChoice | null;
   setStagedSwitch(sessionId: string, target: ChatTurnChoice): void;
@@ -79,6 +107,29 @@ export function selectionKey(selection: ChatModelSelection): string {
   return `${modelKey(selection.model)}/${selection.level ?? ""}/${variantKey(selection.variant)}`;
 }
 
+/** The durable target shape stored for a model selection, with stable key order. */
+export function storedModelSelectionTarget(target: ModelSelectionTarget): ModelSelectionTarget {
+  return {
+    kind: target.kind,
+    profileId: target.profileId,
+    profileRevision: target.profileRevision,
+    ...(target.acpAgentId == null ? {} : { acpAgentId: target.acpAgentId }),
+    model: { provider: target.model.provider, id: target.model.id },
+  };
+}
+
+/** Whether two remembered model targets name the same complete selection. */
+export function sameModelSelectionTarget(
+  left: ModelSelectionTarget | null,
+  right: ModelSelectionTarget,
+): boolean {
+  return (
+    left !== null &&
+    JSON.stringify(storedModelSelectionTarget(left)) ===
+      JSON.stringify(storedModelSelectionTarget(right))
+  );
+}
+
 /** The model portion the drivers consume; the agent/profile identity stays on the turn choice. */
 export function selectionOfChoice(choice: ChatTurnChoice | null): ChatModelSelection | null {
   if (choice === null || choice.model === null) return null;
@@ -113,6 +164,9 @@ export class MemoryChatChoices implements ChatChoiceStore {
   readonly #selections = new Map<string, ChatModelSelection>();
   readonly #memory = new Map<string, string>();
   readonly #variantMemory = new Map<string, ChatVariantChoice>();
+  #lastModelSelection: ModelSelectionTarget | null = null;
+  #modelSelectionSequence = 0;
+  #reservedModelSelectionSequence = 0;
   readonly #queues = new Map<string, ChatQueuedMessage[]>();
   readonly #stagedSwitches = new Map<string, ChatTurnChoice>();
 
@@ -149,6 +203,37 @@ export class MemoryChatChoices implements ChatChoiceStore {
       level: this.rememberedLevel(scope, model),
       variant: this.rememberedVariant(scope, model),
     };
+  }
+
+  clearRememberedChoice(scope: ChatChoiceScope, model: ChatModelRef): void {
+    const key = memoryKey(scope, model);
+    this.#memory.delete(key);
+    this.#variantMemory.delete(key);
+  }
+
+  lastModelSelection(): ModelSelectionTarget | null {
+    return this.#lastModelSelection;
+  }
+
+  lastModelSelectionSequence(): number {
+    return this.#modelSelectionSequence;
+  }
+
+  reserveModelSelectionSequence(): number {
+    const next = Math.max(this.#modelSelectionSequence, this.#reservedModelSelectionSequence) + 1;
+    this.#reservedModelSelectionSequence = next;
+    return next;
+  }
+
+  rememberModelSelection(target: ModelSelectionTarget, sequence?: number): boolean {
+    const assigned = sequence ?? this.reserveModelSelectionSequence();
+    if (assigned <= this.#modelSelectionSequence) return false;
+    const stored = storedModelSelectionTarget(target);
+    const changed = !sameModelSelectionTarget(this.#lastModelSelection, stored);
+    this.#reservedModelSelectionSequence = Math.max(this.#reservedModelSelectionSequence, assigned);
+    this.#modelSelectionSequence = assigned;
+    this.#lastModelSelection = stored;
+    return changed;
   }
 
   stagedSwitch(sessionId: string): ChatTurnChoice | null {
@@ -231,5 +316,5 @@ export class MemoryChatChoices implements ChatChoiceStore {
 }
 
 function memoryKey(scope: ChatChoiceScope, model: ChatModelRef): string {
-  return `${modelScopeKey(scope)}\n${modelKey(model)}`;
+  return `${choiceScopeKey(scope)}\n${modelKey(model)}`;
 }

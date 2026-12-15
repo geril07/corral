@@ -556,6 +556,192 @@ test("a stale confirmation does not replace a newer shared memory", async () => 
   }
 });
 
+test("a slow older live model switch cannot overwrite a newer explicit selection", async () => {
+  const harness = boundaryRegistry();
+  const choices = new MemoryChatChoices();
+  const chat = chatService(harness, choices);
+  const session = subject("memory-race", "claude");
+  const modelA = { provider: "stub", id: "a" };
+  const modelB = { provider: "stub", id: "b" };
+  const targetB = {
+    kind: "claude" as const,
+    profileId: null,
+    profileRevision: null,
+    model: modelB,
+  };
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    await chat.launch(request("memory-race", "claude"));
+    const driver = harness.started[0]!;
+    driver.timeline.setState({
+      models: [
+        { provider: "stub", id: "a", name: "A" },
+        { provider: "stub", id: "b", name: "B" },
+      ],
+    });
+    driver.setModel = async (model) => {
+      entered.resolve();
+      await release.promise;
+      driver.timeline.setState({ model: { ...model, name: model.id } });
+    };
+    const older = chat.setModel(session, modelA);
+    await entered.promise;
+    // A synchronous task-composer selection is accepted while the older switch is in flight.
+    chat.selectModelMemory({ target: targetB });
+    expect(choices.lastModelSelection()).toEqual(targetB);
+    release.resolve();
+    await older;
+    expect(choices.lastModelSelection()).toEqual(targetB);
+  } finally {
+    release.resolve();
+    await chat.closeAll();
+  }
+});
+
+test("a refused newer live model selection leaves an older accepted completion able to commit", async () => {
+  const harness = boundaryRegistry();
+  const choices = new MemoryChatChoices();
+  const chat = chatService(harness, choices);
+  const slow = subject("memory-refused-slow", "claude");
+  const refused = subject("memory-refused-fast", "claude");
+  const modelA = { provider: "stub", id: "a" };
+  const modelB = { provider: "stub", id: "b" };
+  const models = [
+    { provider: "stub", id: "a", name: "A" },
+    { provider: "stub", id: "b", name: "B" },
+  ];
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    await chat.launch(request("memory-refused-slow", "claude"));
+    await chat.launch(request("memory-refused-fast", "claude"));
+    const slowDriver = harness.started[0]!;
+    const refusedDriver = harness.started[1]!;
+    slowDriver.timeline.setState({ models });
+    refusedDriver.timeline.setState({ models });
+    slowDriver.setModel = async (model) => {
+      entered.resolve();
+      await release.promise;
+      slowDriver.timeline.setState({ model: { ...model, name: model.id } });
+    };
+    refusedDriver.setModel = async () => {
+      throw new Error("refused");
+    };
+    const older = chat.setModel(slow, modelA);
+    await entered.promise;
+    await expect(chat.setModel(refused, modelB)).rejects.toThrow("refused");
+    expect(choices.lastModelSelection()).toBeNull();
+    release.resolve();
+    await older;
+    expect(choices.lastModelSelection()).toMatchObject({ kind: "claude", model: modelA });
+  } finally {
+    release.resolve();
+    await chat.closeAll();
+  }
+});
+
+test("a staged switch reserves a newer model selection and survives an older pending completion", async () => {
+  const harness = boundaryRegistry();
+  const choices = new MemoryChatChoices();
+  const chat = chatService(harness, choices);
+  const slow = subject("memory-stage-slow", "claude");
+  const fast = subject("memory-stage-fast", "claude");
+  const modelA = { provider: "stub", id: "a" };
+  const modelB = { provider: "stub", id: "b" };
+  const targetB = {
+    kind: "claude" as const,
+    profileId: null,
+    profileRevision: null,
+    model: modelB,
+  };
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    await chat.launch(request("memory-stage-slow", "claude"));
+    await chat.launch(request("memory-stage-fast", "claude"));
+    const slowDriver = harness.started[0]!;
+    slowDriver.timeline.setState({
+      models: [
+        { provider: "stub", id: "a", name: "A" },
+        { provider: "stub", id: "b", name: "B" },
+      ],
+    });
+    slowDriver.setModel = async (model) => {
+      entered.resolve();
+      await release.promise;
+      slowDriver.timeline.setState({ model: { ...model, name: model.id } });
+    };
+    const older = chat.setModel(slow, modelA);
+    await entered.promise;
+    await chat.stageSwitch(fast, { ...targetB, level: null });
+    expect(choices.lastModelSelection()).toEqual(targetB);
+    release.resolve();
+    await older;
+    expect(choices.lastModelSelection()).toEqual(targetB);
+  } finally {
+    release.resolve();
+    await chat.closeAll();
+  }
+});
+
+test("model memory watchers notify committed target changes and ignore reservations and stale completions", async () => {
+  const harness = boundaryRegistry();
+  const choices = new MemoryChatChoices();
+  const chat = chatService(harness, choices);
+  const controller = new AbortController();
+  const watch = chat.watchModelMemory(controller.signal);
+  const session = subject("memory-watch-slow", "claude");
+  const modelA = { provider: "stub", id: "a" };
+  const modelB = { provider: "stub", id: "b" };
+  const targetB = {
+    kind: "claude" as const,
+    profileId: null,
+    profileRevision: null,
+    model: modelB,
+  };
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    await chat.launch(request("memory-watch-slow", "claude"));
+    const driver = harness.started[0]!;
+    driver.timeline.setState({
+      models: [
+        { provider: "stub", id: "a", name: "A" },
+        { provider: "stub", id: "b", name: "B" },
+      ],
+    });
+    driver.setModel = async (model) => {
+      entered.resolve();
+      await release.promise;
+      driver.timeline.setState({ model: { ...model, name: model.id } });
+    };
+    expect((await watch.next()).value).toEqual([]);
+    const older = chat.setModel(session, modelA);
+    await entered.promise;
+    // Reserving the older sequence does not publish a memory change; the newer commit does.
+    const next = watch.next();
+    chat.selectModelMemory({ target: targetB });
+    expect((await next).value).toEqual([
+      { target: targetB, thinking: { level: null, variant: null } },
+    ]);
+    release.resolve();
+    await older;
+    const none = watch.next();
+    const outcome = await Promise.race([
+      none.then(() => "event" as const),
+      new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 60)),
+    ]);
+    expect(outcome).toBe("timeout");
+    controller.abort();
+    await none;
+  } finally {
+    controller.abort();
+    release.resolve();
+    await chat.closeAll();
+  }
+});
+
 test("a refused explicit level does not replace confirmed shared memory", async () => {
   const harness = boundaryRegistry();
   const choices = new MemoryChatChoices();

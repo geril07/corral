@@ -183,23 +183,43 @@ uncertainty stay visible, and formerly queued messages are not restarted. A busy
 and shared native servers without a correlated recovery boundary, remain blocked. Claude Code 2.1.330 echoed prompt UUIDs in
 two isolated turns with a local model stub; a version or turn without an echo remains unconfirmed.
 This is at-most-once dispatch from Corral, not exactly-once execution.
-A thinking level is remembered per agent, profile and model. For pi, Claude and OpenCode it is the
-last explicitly chosen value the live agent confirmed: pi's read-back, Claude's accepted set
-command, or OpenCode's accepted model/variant write. A catalog answer, a refusal, a remembered or
-fallback value, an automatically reused selection, and a confirmation for another choice never
-replace it. Rows written before that provenance existed stay as data but are not applied, so the
-queue and task records survive without an unconfirmed value becoming a choice. A level or variant
-the live driver no longer offers stays remembered without being applied or replaced, and a failed,
-partial or stale discovery is not evidence that it was removed. While the live report does not
-offer it, the session state says so and the server refuses to start a turn on that selection rather
-than delivering it on another value. The choice is separate from the launch snapshot on purpose:
-the snapshot records how the conversation was opened, while these rows record what its next turn
-should run. pi resumes without the snapshot's model flags; otherwise the original launch choice can
-override the conversation's subsequent choice. A selection without an explicit or remembered level
-sends no thinking command; it does not claim that a native default is known or that an existing
-level was reset. Pi 1.5.2 and 1.6.0 reset to the configured native level when `set_model` runs, but
-the reported level rather than an assumed cross-version reset remains the evidence for the running
-model.
+The last explicitly selected model is shared server state in `corral.db`, not client storage: its
+complete agent, profile, ACP entry, provider and model identity applies across every project and
+client of the server and survives restarts. Selecting a model anywhere (a new task draft or an
+existing conversation) records it immediately without requiring a message; opening, navigating,
+sending, browsing, changing thinking alone, and automatic fallback or native resolution do not
+change it. New task launch choice follows precedence: an existing draft or conversation choice, an
+explicit project launch configuration, the last explicitly selected model, global configured
+defaults, then native agent defaults. Existing drafts and conversations keep their own selections
+when shared memory changes, and opening a new task from a conversation uses shared memory rather
+than that conversation's model. An unavailable remembered selection is shown as unavailable and
+may be replaced explicitly; temporary catalog or connection failures do not erase it. Composer
+thinking labels distinguish an explicit or remembered level, a native default with a reliably known
+effective level (`Default (level)`), an unknown effective default (`Default`), and an indeterminate
+configuration (`Unknown`); unsupported controls are hidden.
+
+A thinking level or variant is remembered per agent, profile, ACP entry, provider and model.
+Explicit selections in a live chat are stored only after native confirmation: pi's read-back,
+Claude's accepted set command, or OpenCode's accepted model/variant write. A catalog answer, a
+refusal, a remembered or fallback value, an automatically reused selection, and a confirmation for
+another choice never replace it. A new-task composer selection is a preference recorded immediately
+and separate from the session state the launch later validates and applies. Explicitly selecting
+Default replaces the model's remembered level or variant where the native capability allows it:
+the task composer's pre-launch preference and OpenCode variants. Live pi and Claude expose no
+confirmed native reset, so their live controls do not show a synthetic Default option. Rows
+written before that provenance
+existed stay as data but are not applied, so the queue and task records survive without an
+unconfirmed value becoming a choice. A level or variant the live driver no longer offers stays
+remembered without being applied or replaced, and a failed, partial or stale discovery is not
+evidence that it was removed. While the live report does not offer it, the session state says so
+and the server refuses to start a turn on that selection rather than delivering it on another
+value. The choice is separate from the launch snapshot on purpose: the snapshot records how the
+conversation was opened, while these rows record what its next turn should run. pi resumes without
+the snapshot's model flags; otherwise the original launch choice can override the conversation's
+subsequent choice. A selection without an explicit or remembered level sends no thinking command;
+it does not claim that a native default is known or that an existing level was reset. Pi 1.5.2 and
+1.6.0 reset to the configured native level when `set_model` runs, but the reported level rather
+than an assumed cross-version reset remains the evidence for the running model.
 Before starting a chat, an explicit level or variant is carried in the launch selection. pi and
 Claude apply it through the live driver before the first prompt; a remembered level is restored
 only when the new frontend reports that it is offered. OpenCode carries the choice on the

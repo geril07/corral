@@ -376,6 +376,25 @@ export const MIGRATIONS: readonly Migration[] = [
     addColumn(db, "chat_queue", "revision", "INTEGER NOT NULL DEFAULT 1");
     db.exec("UPDATE chat_queue SET position = rowid WHERE position IS NULL");
   },
+  /**
+   * The last explicitly selected model, shared across projects and clients of this server. One row
+   * holds the complete agent/profile/provider/model identity and its durable selection sequence;
+   * a reserved sequence let a slow older selection never overwrite a newer one. Thinking
+   * preferences stay per model in `chat_thinking_memory`.
+   */
+  (db) => {
+    db.exec(
+      `CREATE TABLE IF NOT EXISTS model_selection_memory (
+         id INTEGER PRIMARY KEY CHECK (id = 1),
+         target TEXT,
+         sequence INTEGER NOT NULL DEFAULT 0,
+         reserved_sequence INTEGER NOT NULL DEFAULT 0,
+         updated_at INTEGER NOT NULL
+       ) STRICT;`,
+    );
+    addColumn(db, "model_selection_memory", "sequence", "INTEGER NOT NULL DEFAULT 0");
+    addColumn(db, "model_selection_memory", "reserved_sequence", "INTEGER NOT NULL DEFAULT 0");
+  },
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */

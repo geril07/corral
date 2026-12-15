@@ -31,6 +31,26 @@ export async function retryFirstTurnChat(
     );
   }
   const target: ChatTurnChoice = override ?? pending.target;
+  // Editing the failed turn's target is an explicit model selection in this conversation.
+  if (override !== undefined && target.model !== null) {
+    const scope = {
+      kind: target.kind,
+      profileId: target.profileId,
+      ...(target.acpAgentId == null ? {} : { acpAgentId: target.acpAgentId }),
+    };
+    runtime.chat.rememberModelSelection({
+      kind: target.kind,
+      profileId: target.profileId,
+      profileRevision: target.profileRevision,
+      ...(target.acpAgentId == null ? {} : { acpAgentId: target.acpAgentId }),
+      model: target.model,
+    });
+    if (target.variant !== undefined) {
+      runtime.chat.rememberChoice(scope, target.model, { level: null, variant: target.variant });
+    } else if (target.level !== null) {
+      runtime.chat.rememberChoice(scope, target.model, { level: target.level, variant: null });
+    }
+  }
   // Preflight proves the target before anything is stopped or consumed.
   const preflight = await preflightSwitchTarget(runtime, stored, target);
   if (pending.attachmentIds.length > 0) {
@@ -77,7 +97,11 @@ export async function retryFirstTurnChat(
       if (explicit || !supportsModel(target.kind)) {
         runtime.chat.initializeSelection(
           sessionId,
-          { kind: target.kind, profileId: preflight.profile?.id ?? null },
+          {
+            kind: target.kind,
+            profileId: preflight.profile?.id ?? null,
+            ...(target.acpAgentId == null ? {} : { acpAgentId: target.acpAgentId }),
+          },
           {
             model: target.model,
             level: target.level ?? null,
