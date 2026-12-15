@@ -569,7 +569,9 @@ test("the composer's level menu shows and edits the staged target's variants wit
   await vi.waitFor(() => expect(catalog).toHaveBeenCalled());
   const trigger = page.getByRole("button", { name: "Variant balanced" });
   await expect.element(trigger).toBeEnabled();
-  expect(page.getByRole("button", { name: "Reasoning medium" }).elements()).toHaveLength(0);
+  expect(page.getByRole("button", { name: "Reasoning Default (medium)" }).elements()).toHaveLength(
+    0,
+  );
   await trigger.click();
   const menu = page.getByRole("menu");
   await expect.element(menu).toBeVisible();
@@ -641,7 +643,7 @@ test("cancelling the staged switch restores the running agent's level menu", asy
   await page.getByRole("button", { name: "Cancel provider switch" }).click();
   await expect.element(stagedTrigger).not.toBeInTheDocument();
 
-  const runningTrigger = page.getByRole("button", { name: "Reasoning medium" });
+  const runningTrigger = page.getByRole("button", { name: "Reasoning Default (medium)" });
   await expect.element(runningTrigger).toBeEnabled();
   await runningTrigger.click();
   const options = page
@@ -679,7 +681,9 @@ test("the staged level menu shows no options while its catalog is loading or una
   await expect.element(trigger).toBeDisabled();
   await expect.element(trigger).toHaveAttribute("aria-busy", "true");
   await vi.waitFor(() => expect(loading.catalog).toHaveBeenCalled());
-  expect(page.getByRole("button", { name: "Reasoning medium" }).elements()).toHaveLength(0);
+  expect(page.getByRole("button", { name: "Reasoning Default (medium)" }).elements()).toHaveLength(
+    0,
+  );
   await screen.unmount();
 
   const failing = fakeClient((kind) => {
@@ -705,5 +709,7 @@ test("the staged level menu shows no options while its catalog is loading or una
   const unavailableTrigger = page.getByRole("button", { name: "Variant balanced" });
   await expect.element(unavailableTrigger).toBeDisabled();
   expect(unavailableTrigger.element().getAttribute("aria-busy")).toBeNull();
-  expect(page.getByRole("button", { name: "Reasoning medium" }).elements()).toHaveLength(0);
+  expect(page.getByRole("button", { name: "Reasoning Default (medium)" }).elements()).toHaveLength(
+    0,
+  );
 });

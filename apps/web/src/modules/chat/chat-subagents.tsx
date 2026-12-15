@@ -19,7 +19,6 @@ import {
   ComposerToolbar,
   ContentLane,
   Icon,
-  DisclosureIcon,
   Textarea,
 } from "../../common/ui/index.ts";
 import { useRequestDock } from "./chat-request.tsx";
@@ -27,7 +26,8 @@ import { pendingRequest } from "./chat-rows.ts";
 import { ChatTimeline } from "./chat-timeline.tsx";
 import { chatTranscriptStore } from "./chat-transcript.ts";
 import { LocalLinks, type ChatFiles } from "./local-links.tsx";
-import { LiveDuration, SubagentRow, subagentTitle } from "./subagent-row.tsx";
+import { SubagentRow, subagentTitle } from "./subagent-row.tsx";
+import { BackgroundActivity } from "./chat-background-activity.tsx";
 
 export function ChatSubagentView({
   connected,
@@ -288,7 +288,7 @@ function StopMember({ id, abort }: { id: string; abort: (id: string) => Promise<
     }
   }
   return (
-    <Button size="xs" variant="outline" disabled={busy} onClick={() => void stop()}>
+    <Button size="xs" variant="ghost" disabled={busy} onClick={() => void stop()}>
       Stop
     </Button>
   );
@@ -296,60 +296,55 @@ function StopMember({ id, abort }: { id: string; abort: (id: string) => Promise<
 
 export function WaitingCard({
   members,
+  needsInput,
   startedAt,
   onOpen,
   onAbort,
 }: {
   members: readonly ChatSubagentDescriptor[];
+  needsInput: boolean;
   startedAt: number;
   onOpen: ((id: string) => void) | undefined;
   onAbort: ((id: string) => Promise<void>) | undefined;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const first = members[0];
   if (!first) return null;
-  const title =
-    members.length === 1
-      ? `Waiting for ${subagentTitle(first)}`
-      : `Waiting for ${members.length} subagents`;
+  const single = members.length === 1;
+  const stop = (agent: ChatSubagentDescriptor) =>
+    agent.stoppable && agent.origin === "corral_managed" && onAbort ? (
+      <StopMember id={agent.id} abort={onAbort} />
+    ) : null;
   return (
-    <div className="min-w-0 rounded-md border border-border bg-layer-01 p-1">
-      <Button
-        variant="ghost"
-        size="subagent"
-        layout="navigation"
-        aria-label={title}
-        aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
-      >
-        <span className="size-2 shrink-0 rounded-full bg-status-blocked" />
-        <span className="min-w-0 flex-1 truncate text-body">{title}</span>
-        <span className="text-xs tabular-nums">
-          <LiveDuration startedAt={startedAt} />
-        </span>
-        <DisclosureIcon open={expanded} />
-      </Button>
-      {expanded && (
-        <div className="max-h-40 divide-y divide-border/60 overflow-y-auto border-t border-border">
-          {members.map((agent) => (
-            <SubagentRow
-              key={agent.id}
-              variant="group-member"
-              title={subagentTitle(agent)}
-              kind={agent.kind}
-              status={agent.status}
-              model={agent.model}
-              startedAt={agent.startedAt}
-              onOpen={onOpen && (() => onOpen(agent.id))}
-              action={
-                agent.stoppable === true && agent.origin === "corral_managed" && onAbort ? (
-                  <StopMember id={agent.id} abort={onAbort} />
-                ) : null
-              }
-            />
-          ))}
-        </div>
-      )}
-    </div>
+    <BackgroundActivity
+      kind={needsInput ? "input" : "subagent"}
+      startedAt={startedAt}
+      label={single ? subagentTitle(first) : `${members.length} subagents`}
+      action={
+        single ? (
+          <>
+            {needsInput && onOpen && (
+              <Button size="xs" variant="ghost" onClick={() => onOpen(first.id)}>
+                Open
+              </Button>
+            )}
+            {stop(first)}
+          </>
+        ) : null
+      }
+    >
+      {members.map((agent) => (
+        <SubagentRow
+          key={agent.id}
+          variant="group-member"
+          title={subagentTitle(agent)}
+          kind={agent.kind}
+          status={agent.status}
+          model={agent.model}
+          startedAt={agent.startedAt}
+          onOpen={onOpen && (() => onOpen(agent.id))}
+          action={single ? null : stop(agent)}
+        />
+      ))}
+    </BackgroundActivity>
   );
 }

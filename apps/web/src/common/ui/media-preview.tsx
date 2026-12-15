@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { cn } from "../lib/cn.ts";
 import { Button } from "./button.tsx";
 import { Dialog, DialogContent, DialogTitle } from "./dialog.tsx";
 
@@ -19,24 +20,31 @@ export function MediaPreview({
   media,
   onError,
   lazy = false,
+  triggerClassName,
+  triggerContent,
 }: {
   media: MediaSource;
   /** The bytes did not decode: the caller replaces the frame with a row that opens the editor. */
   onError?: () => void;
   /** Defer off-screen image bytes; a transcript can hold many attachments. */
   lazy?: boolean;
+  /** A compact trigger, such as a chip whose thumbnail is already loaded, in place of the large frame. */
+  triggerClassName?: string;
+  triggerContent?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <Button
         variant="ghost"
-        className="h-auto max-w-full p-0 hover:bg-transparent"
+        className={cn("h-auto max-w-full p-0 hover:bg-transparent", triggerClassName)}
         aria-label={`Preview ${media.name}`}
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
       >
-        <MediaElement media={media} size="inline" onError={onError} lazy={lazy} />
+        {triggerContent ?? (
+          <MediaElement media={media} size="inline" onError={onError} lazy={lazy} />
+        )}
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-[calc(100%-2rem)] sm:max-w-[calc(100%-4rem)]">

@@ -55,7 +55,7 @@ export {
   PopoverTrigger,
 } from "./popover.tsx";
 export { Markdown, type MarkdownAnchorProps, type MarkdownLinks } from "./streamdown.tsx";
-export { DiffView } from "./diff-view.tsx";
+export { DiffView, FileView } from "./diff-view.tsx";
 export { Kbd } from "./kbd.tsx";
 export { ContentLane, MeasuredBox } from "./layout.tsx";
 export { RowMenu } from "./row-menu.tsx";

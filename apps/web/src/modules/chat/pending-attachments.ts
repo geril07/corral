@@ -3,9 +3,14 @@ import { ChatSendInput } from "@corral/protocol/rpc";
 import type { ChatAttachmentRef } from "@corral/protocol/chat";
 import { readyAttachment, type PendingAttachment } from "./chat-attachments.tsx";
 
+export interface PendingUpload {
+  readonly controller: AbortController;
+  readonly promise: Promise<void>;
+}
+
 // Uploads outlive their pane. The document owns blob URLs until removal, send or unload.
 class PendingFiles extends Store<PendingAttachment[]> {
-  readonly uploading = new Set<string>();
+  readonly uploads = new Map<string, PendingUpload>();
   readonly change = (
     update: PendingAttachment[] | ((current: PendingAttachment[]) => PendingAttachment[]),
   ) => this.set(typeof update === "function" ? update(this.getSnapshot()) : update);

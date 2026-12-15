@@ -6,7 +6,7 @@ import type {
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import { useId, useRef, useState } from "react";
-import { Button, DisclosureIcon, IconButton } from "../../common/ui/index.ts";
+import { Button, DisclosureIcon, Hint, IconButton } from "../../common/ui/index.ts";
 import { AttachmentThumbnail } from "./chat-attachments.tsx";
 import { formatMessageTime } from "./chat-timestamp.ts";
 
@@ -40,11 +40,9 @@ export function queuedMessageRows(state: ChatSessionState): QueuedMessageRow[] {
 
 /** Why `Send now` is unavailable, in the server's own words (`TurnQueue.sendQueuedNow`). */
 function sendNowBlockedReason(
-  entry: ChatQueuedMessage,
+  sendNow: ReturnType<typeof queuedEntrySendNowState>,
   state: ChatSessionState,
-  steer: boolean | undefined,
 ): string | undefined {
-  const sendNow = queuedEntrySendNowState(entry, state, { steer: steer !== false });
   if (sendNow.available) return undefined;
   switch (sendNow.reason) {
     case "switch-cannot-steer":
@@ -177,7 +175,8 @@ export function ChatQueuedMessages({
         {visibleRows.map((row, position) => {
           const { entry } = row;
           const isEditing = editingId === entry.id;
-          const reason = row.addressable ? sendNowBlockedReason(entry, state, steer) : undefined;
+          const sendNow = queuedEntrySendNowState(entry, state, { steer: steer !== false });
+          const reason = sendNowBlockedReason(sendNow, state);
           const target = queuedTargetLabel(entry, state);
           return (
             <li
@@ -199,9 +198,9 @@ export function ChatQueuedMessages({
                   <p className="whitespace-pre-wrap break-words text-foreground">{entry.text}</p>
                 )}
                 {target === undefined ? null : (
-                  <span className="self-end text-caption text-muted-foreground" title={target}>
-                    {target}
-                  </span>
+                  <Hint content={target}>
+                    <span className="self-end text-caption text-muted-foreground">{target}</span>
+                  </Hint>
                 )}
               </div>
               <div className="flex items-center gap-0.5 pe-1 text-xs text-muted-foreground">
@@ -216,21 +215,19 @@ export function ChatQueuedMessages({
                 {isEditing ? (
                   <>
                     <span className="px-1 text-foreground">Editing in the composer</span>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      aria-label="Cancel editing queued message"
+                    <IconButton
+                      size="icon-xs"
+                      icon="close"
+                      label="Cancel editing queued message"
                       onPointerDown={(event) => event.preventDefault()}
                       onClick={onCancelEdit}
-                    >
-                      Cancel
-                    </Button>
+                    />
                   </>
                 ) : row.addressable ? (
                   <>
                     <IconButton
-                      label="Send now"
-                      icon="up"
+                      label={sendNow.mode === "steer" ? "Steer" : "Send now"}
+                      icon={sendNow.mode === "steer" ? "steer" : "up"}
                       size="icon-xs"
                       disabledReason={reason}
                       disabled={busyId !== null}

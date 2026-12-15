@@ -1,4 +1,5 @@
 import type { ChatStoreSnapshot } from "@corral/client/chat-state";
+import type { ChatAttachmentRef } from "@corral/protocol/chat";
 import { AttachmentUploadError } from "@corral/client/chat-attachments";
 import { Store } from "@corral/client/store";
 import { expect, test, vi } from "vite-plus/test";
@@ -81,7 +82,7 @@ function paste(...files: File[]) {
     .element()
     .dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
 }
-test("partial upload blocks Enter and retries only the failed file without duplicating its toast", async () => {
+test("a send waits for pending uploads and retries only the failed file without duplicating its toast", async () => {
   const gate = Promise.withResolvers<void>();
   let attempts = 0;
   const upload = vi.fn<ChatAttachmentApi["upload"]>(async (file: File) => {
@@ -97,12 +98,12 @@ test("partial upload blocks Enter and retries only the failed file without dupli
   await field.fill("draft");
   paste(new File(["a"], "ok.txt"), new File(["b"], "bad.txt"));
   await expect.element(page.getByRole("status", { name: "Preparing bad.txt" })).toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Send" })).toBeEnabled();
   await userEvent.keyboard("{Enter}");
   expect(onSend).not.toHaveBeenCalled();
   gate.resolve();
   const retry = page.getByRole("button", { name: "Retry bad.txt" });
   await expect.element(retry).toBeVisible();
-  await userEvent.keyboard("{Enter}");
   expect(onSend).not.toHaveBeenCalled();
   await retry.click();
   await vi.waitFor(() => expect(attempts).toBe(2));
@@ -123,6 +124,50 @@ test("partial upload blocks Enter and retries only the failed file without dupli
     "bad.txt",
   ]);
 });
+
+test("pressing Enter with a failed file retries it and sends once it succeeds", async () => {
+  let attempts = 0;
+  const upload = vi.fn<ChatAttachmentApi["upload"]>(async (file: File) => {
+    if (++attempts === 1) throw new TypeError("Failed to fetch");
+    return { id: file.name, filename: file.name, byteSize: file.size, mimeType: "text/plain" };
+  });
+  const { view, onSend } = chat(upload);
+  await render(view());
+  const field = page.getByRole("textbox");
+  await field.fill("retry me");
+  paste(new File(["x"], "retry.txt"));
+  await expect.element(page.getByRole("button", { name: "Retry retry.txt" })).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(onSend).toHaveBeenCalledWith("retry me", "prompt", "retry me", ["retry.txt"]),
+  );
+  expect(upload).toHaveBeenCalledTimes(2);
+  await expect.element(field).toHaveValue("");
+});
+test("upload progress replaces the spinner and removal aborts the transport", async () => {
+  const gate = Promise.withResolvers<ChatAttachmentRef>();
+  let signal: AbortSignal | undefined;
+  const upload = vi.fn<ChatAttachmentApi["upload"]>(async (_file, options) => {
+    signal = options?.signal;
+    options?.onProgress?.(0.5);
+    return gate.promise;
+  });
+  const { view } = chat(upload);
+  await render(view());
+  paste(new File(["a"], "progress.txt"));
+  const status = page.getByRole("status", { name: "Preparing progress.txt" });
+  await expect.element(status).toHaveTextContent("50%");
+  await page.getByRole("button", { name: "Remove progress.txt" }).click();
+  expect(signal?.aborted).toBe(true);
+  await expect.element(page.getByRole("group", { name: "Attached files" })).not.toBeInTheDocument();
+  gate.resolve({
+    id: "progress.txt",
+    filename: "progress.txt",
+    byteSize: 1,
+    mimeType: "text/plain",
+  });
+});
+
 test("a refusal the same bytes cannot pass offers removal instead of a retry", async () => {
   const upload = vi.fn<ChatAttachmentApi["upload"]>(async () => {
     throw new AttachmentUploadError({

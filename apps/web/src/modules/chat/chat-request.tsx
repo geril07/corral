@@ -2,16 +2,17 @@ import type { ChatAnswer, ChatItem, ChatUserRequest } from "@corral/protocol/cha
 import type { ChatRespondOutput } from "@corral/protocol/rpc";
 import { describeError } from "@corral/client/rpc-errors";
 import { useEnterGuard } from "../../common/hooks/use-enter-guard.ts";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Button,
   Input,
-  StatusGlyph,
   Textarea,
   DropdownMenu,
   DropdownIconButton,
   DropdownMenuContent,
   DropdownMenuItem,
+  Icon,
+  IconButton,
 } from "../../common/ui/index.ts";
 import { ChatFocusContext } from "./chat-focus.ts";
 
@@ -29,19 +30,33 @@ export function RequestOutcome({ item }: { item: ChatUserRequest }) {
       : item.status === "dismissed"
         ? "Dismissed"
         : `Answered: ${answer}`;
+  const longAnswer = item.status === "answered" && (answer.length > 200 || answer.includes("\n"));
+  const icon =
+    item.status === "answered" ? "status-done" : item.status === "dismissed" ? "close" : "clock";
+  const tone =
+    item.status === "answered"
+      ? "bg-muted/60 text-foreground"
+      : "bg-muted/40 text-muted-foreground";
   return (
-    <div className="text-xs text-muted-foreground wrap-anywhere whitespace-pre-wrap">
-      <span>
+    <div className="my-0.5 flex min-w-0 items-center gap-2 rounded-md border border-border/70 bg-layer-01/50 px-2 py-1.5 text-xs wrap-anywhere">
+      <span
+        aria-hidden="true"
+        className={`flex size-5 shrink-0 items-center justify-center rounded-full ${tone}`}
+      >
+        <Icon name={icon} size="row" />
+      </span>
+      <span className="min-w-0 flex-1 truncate text-muted-foreground">
         {item.title} {item.target}
-      </span>{" "}
-      ·{" "}
-      {item.status === "answered" && (answer.length > 200 || answer.includes("\n")) ? (
-        <details>
-          <summary>Answered</summary>
-          {answer}
+      </span>
+      {longAnswer ? (
+        <details className="min-w-0 max-w-1/2 text-right">
+          <summary className="cursor-pointer list-none text-muted-foreground">Answered</summary>
+          <div className="mt-1 whitespace-pre-wrap text-left text-foreground/80">{answer}</div>
         </details>
       ) : (
-        <span>{outcome}</span>
+        <span className="shrink-0 rounded-full border border-border/70 bg-background/50 px-1.5 py-px text-chrome-caption text-muted-foreground">
+          {outcome}
+        </span>
       )}
     </div>
   );
@@ -145,29 +160,6 @@ export function useRequestDock(
         )}
         {current && (
           <div className="chat-request-panel overflow-y-auto p-3">
-            {pending.length > 1 && (
-              <div className="flex items-center gap-2 text-xs">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy || index === 0}
-                  onClick={() => navigate(pending[index - 1]?.id)}
-                >
-                  Previous
-                </Button>
-                <span>
-                  {index + 1} of {pending.length}
-                </span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy || index === pending.length - 1}
-                  onClick={() => navigate(pending[index + 1]?.id)}
-                >
-                  Next
-                </Button>
-              </div>
-            )}
             <RequestForm
               key={current.id}
               item={current}
@@ -176,6 +168,46 @@ export function useRequestDock(
               text={drafts[current.id] ?? current.prefill ?? ""}
               setText={(text) => setDrafts((old) => ({ ...old, [current.id]: text }))}
               holdFocus={typing || composing}
+              pager={
+                pending.length > 1 ? (
+                  <div
+                    role="group"
+                    aria-label="Pending requests"
+                    className="flex shrink-0 items-center gap-0.5 rounded-full border border-border bg-layer-01 p-0.5"
+                  >
+                    <IconButton
+                      label="Previous"
+                      tooltip={
+                        pending[index - 1] === undefined
+                          ? "Previous"
+                          : `Previous: ${pending[index - 1]?.title ?? ""}`
+                      }
+                      icon="previous"
+                      size="icon-micro"
+                      disabled={busy || index === 0}
+                      onClick={() => navigate(pending[index - 1]?.id)}
+                    />
+                    <span
+                      aria-live="polite"
+                      className="min-w-9 px-0.5 text-center text-chrome-caption tabular-nums text-muted-foreground"
+                    >
+                      {index + 1} of {pending.length}
+                    </span>
+                    <IconButton
+                      label="Next"
+                      tooltip={
+                        pending[index + 1] === undefined
+                          ? "Next"
+                          : `Next: ${pending[index + 1]?.title ?? ""}`
+                      }
+                      icon="next"
+                      size="icon-micro"
+                      disabled={busy || index === pending.length - 1}
+                      onClick={() => navigate(pending[index + 1]?.id)}
+                    />
+                  </div>
+                ) : undefined
+              }
             />
           </div>
         )}
@@ -191,6 +223,7 @@ function RequestForm({
   text,
   setText,
   holdFocus,
+  pager,
 }: {
   item: ChatUserRequest;
   onRespond: (value: ChatAnswer) => Promise<void>;
@@ -198,6 +231,7 @@ function RequestForm({
   text: string;
   setText: (text: string) => void;
   holdFocus: boolean;
+  pager?: ReactNode;
 }) {
   const [active, setActive] = useState(0);
   const [failure, setFailure] = useState<string>();
@@ -287,13 +321,13 @@ function RequestForm({
       }}
     >
       <div className="flex items-start gap-2">
-        <StatusGlyph state="blocked" size="row" />
-        <div className="min-w-0 text-sm whitespace-pre-wrap">
+        <div className="min-w-0 flex-1 text-sm whitespace-pre-wrap">
           <h3 className="m-0 font-semibold">{item.title}</h3>
           {item.target && <div>{item.target}</div>}
-          {item.body && <div>{item.body}</div>}
+          {item.body && <div className="mt-1 text-xs text-muted-foreground">{item.body}</div>}
           {item.scope && <div>{item.scope}</div>}
         </div>
+        {pager}
       </div>
       {choice && count === 0 ? (
         <div>
@@ -310,7 +344,11 @@ function RequestForm({
         </div>
       ) : choice ? (
         <div className="flex flex-wrap items-center gap-1">
-          <div role="radiogroup" aria-label={item.title} className="flex min-w-0 flex-wrap gap-1">
+          <div
+            role="radiogroup"
+            aria-label={item.title}
+            className="flex min-w-0 flex-1 flex-col items-stretch gap-1"
+          >
             {choices.map((option, index) => (
               <Button
                 key={String(option.value)}
@@ -329,10 +367,12 @@ function RequestForm({
                   void answer(option.value);
                 }}
               >
-                {option.label}
-                {option.description && (
-                  <span className="text-xs text-muted-foreground">{option.description}</span>
-                )}
+                <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-3 text-left">
+                  {option.label}
+                  {option.description && (
+                    <span className="text-xs text-muted-foreground">{option.description}</span>
+                  )}
+                </span>
               </Button>
             ))}
           </div>

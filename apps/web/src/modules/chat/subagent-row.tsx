@@ -24,14 +24,6 @@ const RESULT_LABEL: Readonly<Record<ChatSubagentResultItem["status"], string>> =
   canceled: "Canceled",
 };
 
-const STATUS_DOT: Readonly<Record<SubagentStatus, string>> = {
-  running: "bg-status-working",
-  waiting: "bg-status-blocked",
-  completed: "bg-status-done",
-  failed: "bg-status-error",
-  canceled: "bg-muted-foreground/60",
-};
-
 const ACTIVE: ReadonlySet<SubagentStatus> = new Set<SubagentStatus>(["running", "waiting"]);
 
 function isTerminalStatus(status: SubagentStatus): status is ChatSubagentResultItem["status"] {
@@ -123,25 +115,18 @@ function DurationText({ startedAt, endedAt }: { startedAt: number; endedAt: numb
 export function StatusLabel({ status }: { status: SubagentStatus }) {
   return (
     <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-      <span className={`size-2 rounded-full ${STATUS_DOT[status]}`} />
       {STATUS_LABEL[status]}
     </span>
   );
 }
 
-function StatusAvatar({ kind, status }: { kind: AgentKind; status: SubagentStatus }) {
+function StatusAvatar({ kind }: { kind: AgentKind }) {
   return (
     <span
       aria-hidden
       className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-muted"
     >
       <AgentIcon kind={kind} size="default" />
-      <span
-        className={[
-          "absolute -right-px -bottom-px size-2 rounded-full ring-2 ring-background",
-          STATUS_DOT[status],
-        ].join(" ")}
-      />
     </span>
   );
 }
@@ -164,7 +149,7 @@ export interface SubagentRowProps {
 
 /**
  * The one subagent row: group member, standalone result and the expanded waiting card.
- * T3's `SubagentTimelineLink` is the reference — provider mark with a status dot, title kept
+ * T3's `SubagentTimelineLink` is the reference — provider mark, title kept
  * whole, one line under it, a trailing time, and a chevron only when there is a chat to open.
  */
 export function SubagentRow({
@@ -189,7 +174,7 @@ export function SubagentRow({
   const reason = model === null || model === undefined ? statusLabel : `${statusLabel}, ${model}`;
   const content = (
     <>
-      <StatusAvatar kind={kind} status={status} />
+      <StatusAvatar kind={kind} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-body font-label text-foreground">{title}</span>
         <span
@@ -315,7 +300,7 @@ export function SubagentGroupCard({
       >
         <span aria-hidden className="flex shrink-0 items-center -space-x-1.5">
           {members.slice(0, 3).map((member) => (
-            <StatusAvatar key={member.id} kind={member.kind} status={member.status} />
+            <StatusAvatar key={member.id} kind={member.kind} />
           ))}
           {count > 3 && (
             <span className="relative inline-flex size-6 items-center justify-center rounded-full bg-muted text-xs font-label text-muted-foreground ring-2 ring-background">

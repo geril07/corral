@@ -1,10 +1,26 @@
-import { useMemo, type ComponentProps, type ComponentType, type ReactNode } from "react";
-import { Streamdown } from "streamdown";
+import {
+  isValidElement,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ComponentType,
+  type ReactNode,
+} from "react";
+import {
+  CodeBlock,
+  defaultComponents,
+  defaultRemarkPlugins,
+  Streamdown,
+  useIsCodeFenceIncomplete,
+} from "streamdown";
 // The stylesheet ships Streamdown's animation keyframes; the utility classes its DOM uses come
 // from the `@source` lines in `app/global.css`.
 // oxlint-disable-next-line import/no-unassigned-import -- the package's own keyframes
 import "streamdown/styles.css";
 import { pierreCodePlugin } from "./streamdown-code.ts";
+import { IconButton } from "./icon-button.tsx";
 
 const MARKDOWN_THEMES = ["pierre-light", "pierre-dark"] as const;
 
@@ -43,13 +59,71 @@ function anchorComponents(Anchor: ComponentType<MarkdownAnchorProps>): Streamdow
   return { a: AnchorElement } as unknown as StreamdownComponents;
 }
 
-/**
- * Assistant Markdown: Streamdown with its own UI off. `controls={false}` drops the
- * copy/download/table/fullscreen controls and `linkSafety` is off, so a link's behavior belongs to
- * `links` — without it a link is a plain anchor. The component is wrapped here so the kit gates
- * cover the surface; modules pass text, whether it is still streaming, and their link rendering,
- * no classes.
- */
+function codeText(children: ReactNode): string {
+  if (typeof children === "string") return children;
+  if (isValidElement(children)) {
+    const nested = (children.props as { children?: unknown }).children;
+    if (typeof nested === "string") return nested;
+  }
+  return "";
+}
+
+function CopyCodeButton({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const copy = () => {
+    void navigator.clipboard.writeText(code).then(
+      () => {
+        setCopied(true);
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setCopied(false), 2000);
+      },
+      (error: unknown) => console.error("copy code failed", error),
+    );
+  };
+  return (
+    <IconButton
+      type="button"
+      size="icon-micro"
+      variant="ghost"
+      label={copied ? "Copied" : "Copy code"}
+      icon={copied ? "status-done" : "copy"}
+      onClick={copy}
+    />
+  );
+}
+
+function MarkdownCode(props: Record<string, unknown>) {
+  const incomplete = useIsCodeFenceIncomplete();
+  if (!("data-block" in props)) {
+    const InlineCode = defaultComponents.code;
+    return <InlineCode {...props} />;
+  }
+  const { className, children, node: _node, ...rest } = props;
+  const language =
+    /language-([^\s]+)/.exec(typeof className === "string" ? className : "")?.[1] ?? "";
+  const code = codeText(children as ReactNode);
+  const { "data-block": _block, ...blockProps } = rest;
+  return (
+    <CodeBlock
+      {...(blockProps as unknown as ComponentProps<typeof CodeBlock>)}
+      className={typeof className === "string" ? className : undefined}
+      code={code}
+      language={language}
+      lineNumbers={false}
+      isIncomplete={incomplete}
+    >
+      <CopyCodeButton code={code} />
+    </CodeBlock>
+  );
+}
+
+function codeComponents(current: StreamdownComponents | undefined): StreamdownComponents {
+  return { ...current, code: MarkdownCode } as unknown as StreamdownComponents;
+}
+
+/** Chat owns link handling; Streamdown still parses GFM before local paths are resolved. */
 export function Markdown({
   text,
   streaming,
@@ -60,8 +134,12 @@ export function Markdown({
   links?: MarkdownLinks;
 }) {
   const anchor = links?.anchor;
+  const remarkPlugins = useMemo(
+    () => [...Object.values(defaultRemarkPlugins), ...(links?.remarkPlugins ?? [])],
+    [links?.remarkPlugins],
+  );
   const components = useMemo(
-    () => (anchor === undefined ? undefined : anchorComponents(anchor)),
+    () => codeComponents(anchor === undefined ? undefined : anchorComponents(anchor)),
     [anchor],
   );
   return (
@@ -70,15 +148,20 @@ export function Markdown({
         mode={streaming ? "streaming" : "static"}
         parseIncompleteMarkdown={streaming}
         animated={false}
-        controls={false}
+        controls={{
+          code: { copy: true, download: false },
+          table: false,
+          image: false,
+          mermaid: false,
+        }}
         linkSafety={{ enabled: false }}
         lineNumbers={false}
         codeBlockMaxHeight={400}
         tableMaxHeight={300}
         plugins={{ code: pierreCodePlugin }}
         shikiTheme={[MARKDOWN_THEMES[0], MARKDOWN_THEMES[1]]}
-        {...(links?.remarkPlugins === undefined ? {} : { remarkPlugins: links.remarkPlugins })}
-        {...(components === undefined ? {} : { components })}
+        remarkPlugins={remarkPlugins}
+        components={components}
       >
         {text}
       </Streamdown>

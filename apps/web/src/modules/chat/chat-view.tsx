@@ -7,7 +7,7 @@ import type {
   ChatUserMessage,
   ChatSubagentDescriptor,
 } from "@corral/protocol/chat";
-import { useRef, useMemo, useSyncExternalStore, useCallback } from "react";
+import { useRef, useMemo, useSyncExternalStore, useCallback, type ReactNode } from "react";
 import { toast } from "../../common/ui/index.ts";
 import { ChatAttachmentContext } from "./chat-attachments.tsx";
 import { ChatComposer, useComposerState, type ChatComposerProps } from "./chat-composer.tsx";
@@ -21,6 +21,7 @@ import { WaitingCard } from "./chat-subagents.tsx";
 import { useQueuedEdit } from "./use-queued-edit.ts";
 
 export interface ChatViewProps extends ChatComposerProps {
+  backgroundActivity?: ReactNode;
   hasInitialPrompt?: boolean;
   store: ChatStore;
   sessionId?: string;
@@ -59,6 +60,7 @@ export function ChatView(props: ChatViewProps) {
   );
 }
 function ChatSessionView({
+  backgroundActivity,
   hasInitialPrompt = false,
   sessionId: persistentId,
   sessionLabel,
@@ -251,15 +253,21 @@ function ChatSessionView({
             label={sessionLabel}
             onRefresh={onRefresh}
           />
-          {wait && waited.length > 0 && (
-            <WaitingCard
-              key={wait.startedAt}
-              startedAt={wait.startedAt}
-              members={waited}
-              onOpen={onOpenSubagent === undefined ? undefined : openSubagent}
-              onAbort={onAbortSubagent}
-            />
-          )}
+          {backgroundActivity}
+          {wait &&
+            waited.length > 0 &&
+            [true, false].map((needsInput) => (
+              <WaitingCard
+                key={`${wait.startedAt}:${needsInput}`}
+                startedAt={wait.startedAt}
+                needsInput={needsInput}
+                members={waited.filter(
+                  (agent) => (agent.pendingRequestCount ?? 0) > 0 === needsInput,
+                )}
+                onOpen={onOpenSubagent === undefined ? undefined : openSubagent}
+                onAbort={onAbortSubagent}
+              />
+            ))}
           <ChatComposer
             {...composer}
             onRespond={onRespond}

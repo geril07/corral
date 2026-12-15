@@ -70,6 +70,7 @@
 }
 
 [data-markdown] [data-streamdown="code-block"] {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
@@ -86,6 +87,15 @@
   color: var(--muted-foreground);
   font-size: 0.75rem;
   line-height: 1.5;
+}
+
+[data-markdown] [data-streamdown="code-block-actions"] {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  gap: 0;
+  backdrop-filter: none;
 }
 
 [data-markdown] [data-streamdown="code-block-header"] span {
@@ -164,21 +174,27 @@
   border-radius: 0;
 }
 
+[data-markdown] [data-streamdown="table-wrapper"] > div > div {
+  padding: 0;
+}
+
 [data-markdown] table {
   font-size: 0.875rem;
 }
 
 [data-markdown] thead {
-  background-color: var(--layer-01);
+  background-color: transparent;
 }
 
 /* Denser rows than Streamdown's 8/16; the header carries the label weight. */
 [data-markdown] :is(th, td) {
-  padding: 0.375rem 0.75rem;
+  padding: 0.5rem 0.75rem;
 }
 
 [data-markdown] th {
-  @apply text-foreground font-label;
+  color: var(--muted-foreground);
+  border-bottom: 1px solid var(--border);
+  @apply font-label;
 }
 
 [data-markdown] hr {

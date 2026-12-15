@@ -39,7 +39,7 @@ import {
 } from "../../common/chat-variants.ts";
 import { thinkingLabel } from "../../common/thinking-label.ts";
 import { useModelMenu } from "../settings/index.ts";
-import { ComposerAttachmentChip, readyAttachment } from "../chat/index.ts";
+import { ComposerAttachments, readyAttachment } from "../chat/index.ts";
 import { ProjectChoiceDialog } from "../projects/index.ts";
 import {
   AgentLaunchPicker,
@@ -326,19 +326,17 @@ export function TaskComposer(props: TaskComposerProps) {
       >
         <ComposerSurface>
           {pendingAttachments.length > 0 && (
-            <div
-              role="group"
-              aria-label="Attached files"
-              className="flex flex-wrap gap-1.5 px-2 pt-2"
-            >
-              {pendingAttachments.map((attachment, index) => (
-                <ComposerAttachmentChip
-                  key={attachment.ref.id}
-                  entry={{ ...readyAttachment(attachment.ref), previewUrl: attachment.previewUrl }}
-                  onRemove={() => removePendingAttachment(index)}
-                />
-              ))}
-            </div>
+            <ComposerAttachments
+              entries={pendingAttachments.map((attachment) => ({
+                ...readyAttachment(attachment.ref),
+                previewUrl: attachment.previewUrl,
+              }))}
+              onRemove={(entry) =>
+                removePendingAttachment(
+                  pendingAttachments.findIndex((attachment) => attachment.ref.id === entry.localId),
+                )
+              }
+            />
           )}
           <Textarea
             frame="composer"

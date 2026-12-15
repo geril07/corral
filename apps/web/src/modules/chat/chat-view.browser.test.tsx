@@ -1187,7 +1187,7 @@ test("only delivery recoveries get a caption; a pending row is the queue's own b
   // Exactly the row that has not started is the queue's bubble, with its own actions.
   const queue = page.getByRole("region", { name: "1 queued message" });
   await expect.element(queue.getByText("waiting words")).toBeVisible();
-  await expect.element(queue.getByRole("button", { name: "Send now" })).toBeVisible();
+  await expect.element(queue.getByRole("button", { name: "Steer" })).toBeVisible();
   await expect.element(queue.getByRole("button", { name: "Edit queued message" })).toBeVisible();
 
   // Only definitely unsent (`undelivered`) rows get a recovery row above the composer;
@@ -1448,7 +1448,7 @@ test("a queued row sends now through the queue contract", async () => {
     },
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  await page.getByRole("button", { name: "Send now" }).click();
+  await page.getByRole("button", { name: "Steer" }).click();
   await vi.waitFor(() => expect(sentNow).toEqual(["q1"]));
 });
 
@@ -1645,7 +1645,7 @@ test("Send now reports the server's refusal instead of moving the row", async ()
     },
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  await page.getByRole("button", { name: "Send now" }).click();
+  await page.getByRole("button", { name: "Steer" }).click();
   await expect.element(page.getByText("Could not send queued message")).toBeVisible();
   await expect.element(page.getByText("Sending is currently blocked.")).toBeVisible();
 });
@@ -3070,7 +3070,7 @@ test("the live rows shimmer only when motion is allowed", async () => {
           key: "r-shimmer",
           item: { kind: "reasoning", id: "r-shimmer", text: "The race.", streaming: true },
         }}
-        expanded={new Set()}
+        expanded={new Set(["r-shimmer"])}
         onToggleFold={() => {}}
         waiting={false}
       />
@@ -3918,9 +3918,12 @@ test.each(["success", "new permission", "decline failed", "send failed"])(
 test("pending and failed uploads never decline a permission", async () => {
   const decline = vi.fn<NonNullable<ChatViewProps["onDeclinePermissions"]>>(async () => declined);
   const upload = Promise.withResolvers<never>();
+  const uploadFile = vi.fn<NonNullable<ChatViewProps["attachments"]>["upload"]>(
+    () => upload.promise,
+  );
   await renderChat(recorded([], { items: [permission] }), {
     onDeclinePermissions: decline,
-    attachments: { upload: () => upload.promise, preview: async () => "" },
+    attachments: { upload: uploadFile, preview: async () => "" },
   });
   const message = page.getByRole("textbox", { name: "Message" });
   await message.fill("Use this instead");
@@ -3929,14 +3932,13 @@ test("pending and failed uploads never decline a permission", async () => {
   message
     .element()
     .dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
-  const send = page.getByRole("button", { name: "Send" });
-  await expect.element(send).toHaveAttribute("aria-description", "Preparing attachments.");
   await userEvent.keyboard("{Enter}");
+  expect(decline).not.toHaveBeenCalled();
   upload.reject(new Error("Upload refused"));
-  await expect
-    .element(send)
-    .toHaveAttribute("aria-description", "Retry or remove failed attachments.");
+  await expect.element(page.getByRole("button", { name: "Retry draft.txt" })).toBeVisible();
+  expect(decline).not.toHaveBeenCalled();
   await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(uploadFile).toHaveBeenCalledTimes(2));
   expect(decline).not.toHaveBeenCalled();
 });
 

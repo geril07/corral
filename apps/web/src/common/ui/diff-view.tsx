@@ -1,5 +1,5 @@
-import { FileDiff } from "@pierre/diffs/react";
-import { useMemo, useState, type CSSProperties } from "react";
+import { File, FileDiff } from "@pierre/diffs/react";
+import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { Button } from "./button.tsx";
 import { diffFiles } from "./diff-lines.ts";
@@ -54,6 +54,19 @@ export function DiffView({ text }: { text: string }) {
   );
 }
 
+export function FileView({ path, text }: { path: string; text: string }) {
+  const dark = useDarkTheme();
+  const file = useMemo(() => ({ name: path, contents: text }), [path, text]);
+  const lines = useMemo(() => text.split("\n").length - Number(text.endsWith("\n")), [text]);
+  return (
+    <div style={DIFF_METRICS}>
+      <FileSection name={path} lines={lines}>
+        <File file={file} disableWorkerPool options={diffOptions(dark)} />
+      </FileSection>
+    </div>
+  );
+}
+
 function diffOptions(dark: boolean) {
   return {
     theme: { light: "pierre-light", dark: "pierre-dark" } as const,
@@ -82,7 +95,6 @@ function DiffFile({
   /** A section after the first is separated from the one above by the card's hairline. */
   divided: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const additions = useMemo(
     () => file.hunks.reduce((total, hunk) => total + hunk.additionLines, 0),
     [file],
@@ -91,7 +103,33 @@ function DiffFile({
     () => file.hunks.reduce((total, hunk) => total + hunk.deletionLines, 0),
     [file],
   );
-  const folded = file.unifiedLineCount > FOLD_LINES && !expanded;
+  return (
+    <FileSection
+      name={file.name}
+      divided={divided}
+      lines={file.unifiedLineCount}
+      changes={{ additions, deletions }}
+    >
+      <FileDiff fileDiff={file} disableWorkerPool options={diffOptions(dark)} />
+    </FileSection>
+  );
+}
+
+function FileSection({
+  name,
+  lines,
+  divided,
+  changes,
+  children,
+}: {
+  name: string;
+  lines: number;
+  divided?: boolean;
+  changes?: { additions: number; deletions: number };
+  children: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const folded = lines > FOLD_LINES && !expanded;
   return (
     <div className={divided ? "min-w-0 border-t border-border" : "min-w-0"}>
       <div className="flex items-baseline gap-2 border-b border-border/60 px-2 py-1.5">
@@ -99,14 +137,22 @@ function DiffFile({
           data-testid="diff-file-name"
           className="min-w-0 truncate font-mono text-body text-foreground"
         >
-          {file.name}
+          {name}
         </span>
         <span
           className="ms-auto shrink-0 font-mono text-xs tabular-nums"
-          aria-label={`${additions} additions, ${deletions} deletions`}
+          aria-label={
+            changes ? `${changes.additions} additions, ${changes.deletions} deletions` : undefined
+          }
         >
-          <span className="text-status-done">+{additions}</span>{" "}
-          <span className="text-destructive">-{deletions}</span>
+          {changes ? (
+            <>
+              <span className="text-status-done">+{changes.additions}</span>{" "}
+              <span className="text-destructive">-{changes.deletions}</span>
+            </>
+          ) : (
+            <span className="text-muted-foreground">{lines} lines</span>
+          )}
         </span>
       </div>
       <div
@@ -114,12 +160,12 @@ function DiffFile({
         // 20 line boxes plus the 8 px top padding of the code surface: 20 × 20 + 8 = 408 px.
         className={folded ? "max-h-[25.5rem] min-w-0 overflow-hidden" : "min-w-0 overflow-hidden"}
       >
-        <FileDiff fileDiff={file} disableWorkerPool options={diffOptions(dark)} />
+        {children}
       </div>
       {folded && (
         <div className="px-2 pb-2 pt-1">
           <Button variant="ghost" size="sm" onClick={() => setExpanded(true)}>
-            Show all {file.unifiedLineCount} lines
+            Show all {lines} lines
           </Button>
         </div>
       )}
