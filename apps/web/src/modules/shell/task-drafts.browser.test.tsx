@@ -1,3 +1,4 @@
+import { expectPromptValue } from "../../../test/prompt-value.ts";
 import type { CorralClient } from "@corral/client/corral-client";
 import type { CreateTaskInput, Project } from "@corral/protocol/rpc";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
@@ -117,7 +118,7 @@ test("typing survives closing the composer and a reload", async () => {
   await expect.poll(() => reloaded.projects.getSnapshot().loaded).toBe(true);
   await expect.element(draftRow(project.name)).toBeVisible();
   await draftRow(project.name).click();
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
   await expect.element(promptField()).toHaveFocus();
   await expect.element(projectButton()).toHaveTextContent(project.name);
   await expect.element(page.getByRole("combobox", { name: "Base branch main" })).toBeVisible();
@@ -152,7 +153,7 @@ test("a reloaded OpenCode draft sends the same model and named variant to the fi
   const second = await renderApp(reloaded, ["/"]);
   await expect.poll(() => reloaded.projects.getSnapshot().loaded).toBe(true);
   await draftRow(project.name).click();
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
   await expect.element(page.getByRole("button", { name: "Variant High" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: /Agent OpenCode/ })).toBeVisible();
   await userEvent.keyboard("{Enter}");
@@ -201,7 +202,7 @@ test("New task returns to the project's draft instead of opening a second one", 
   await expect.element(composer()).not.toBeInTheDocument();
   await expect.element(draftRow(project.name)).not.toHaveAttribute("aria-current", "true");
   await startNewTaskIn(project);
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
   expect(draftRows()).toHaveLength(1);
   await expect.element(draftRow(project.name)).toHaveAttribute("aria-current", "true");
   await screen.unmount();
@@ -217,16 +218,16 @@ test("each project keeps its own draft and row", async () => {
   await userEvent.keyboard("{Escape}");
   await expect.element(composer()).not.toBeInTheDocument();
   await startNewTaskIn(beta);
-  await expect.element(promptField()).toHaveValue("");
+  await expectPromptValue(promptField(), "");
   await promptField().fill("Beta draft");
   expect(draftRows()).toHaveLength(2);
 
   await draftRow(alpha.name).click();
-  await expect.element(promptField()).toHaveValue("Alpha draft");
+  await expectPromptValue(promptField(), "Alpha draft");
   await expect.element(projectButton()).toHaveTextContent(alpha.name);
   await expect.element(draftRow(alpha.name)).toHaveAttribute("aria-current", "true");
   await draftRow(beta.name).click();
-  await expect.element(promptField()).toHaveValue("Beta draft");
+  await expectPromptValue(promptField(), "Beta draft");
   await expect.element(projectButton()).toHaveTextContent(beta.name);
   await screen.unmount();
 });
@@ -247,7 +248,7 @@ test("a create clears only the draft it sent and opens the task", async () => {
 
   // Back to the first draft and send it.
   await draftRow(alpha.name).click();
-  await expect.element(promptField()).toHaveValue("Create from alpha");
+  await expectPromptValue(promptField(), "Create from alpha");
   await createButton().click();
   const task = await vi.waitFor(() => {
     const found = client.tasks
@@ -267,7 +268,7 @@ test("a create clears only the draft it sent and opens the task", async () => {
 
   // The other project's draft kept its text.
   await draftRow(beta.name).click();
-  await expect.element(promptField()).toHaveValue("Beta draft, not sent");
+  await expectPromptValue(promptField(), "Beta draft, not sent");
   await screen.unmount();
 });
 
@@ -295,7 +296,7 @@ test("a draft with no project still gets a sidebar row", async () => {
   await expect.element(draftRow("No project")).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await draftRow("No project").click();
-  await expect.element(promptField()).toHaveValue("Scratch draft");
+  await expectPromptValue(promptField(), "Scratch draft");
   await expect.element(projectButton()).toHaveTextContent("No project");
   await screen.unmount();
 });
@@ -305,9 +306,9 @@ test("a corrupt draft record is ignored", async () => {
   const { projects, screen } = await appWithProjects(["drafts-corrupt"]);
 
   await startNewTaskIn(projects[0]!);
-  await expect.element(promptField()).toHaveValue("");
+  await expectPromptValue(promptField(), "");
   await promptField().fill("Typing still works");
-  await expect.element(promptField()).toHaveValue("Typing still works");
+  await expectPromptValue(promptField(), "Typing still works");
   await screen.unmount();
 
   // A record written by another version is not read as this version's either.
@@ -322,7 +323,7 @@ test("a corrupt draft record is ignored", async () => {
   const second = await renderApp(reloaded, ["/"]);
   await expect.poll(() => reloaded.projects.getSnapshot().loaded).toBe(true);
   await startNewTaskIn(projects[0]!);
-  await expect.element(promptField()).toHaveValue("");
+  await expectPromptValue(promptField(), "");
   await second.unmount();
 });
 
@@ -353,7 +354,7 @@ test("Escape keeps the draft while the row menu discards it with an Undo", async
   await expect.element(draftRow(project.name)).toBeVisible();
   await expect.element(undoButton()).not.toBeInTheDocument();
   await draftRow(project.name).click();
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
 
   // The row's own hover action is the same discard, and the notice is dismissible without undo.
   await promptField().fill("Close with the button");
@@ -380,7 +381,7 @@ test("discarding two drafts keeps one undo, for the last discard", async () => {
 
   // Discarding a background draft keeps the open composer where it is.
   await discardDraft(alpha.name);
-  await expect.element(promptField()).toHaveValue("Beta draft");
+  await expectPromptValue(promptField(), "Beta draft");
   await expect.element(undoButton()).toBeVisible();
   expect(undoButton().elements()).toHaveLength(1);
 
@@ -394,7 +395,7 @@ test("discarding two drafts keeps one undo, for the last discard", async () => {
   await expect.element(draftRow(beta.name)).toBeVisible();
   await expect.element(draftRow(alpha.name)).not.toBeInTheDocument();
   await draftRow(beta.name).click();
-  await expect.element(promptField()).toHaveValue("Beta draft");
+  await expectPromptValue(promptField(), "Beta draft");
   await screen.unmount();
 });
 
@@ -414,7 +415,7 @@ test("the discard notice's Undo is a keyboard-reachable button", async () => {
   await userEvent.keyboard("{Enter}");
   await expect.element(draftRow(project.name)).toBeVisible();
   await draftRow(project.name).click();
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
   await screen.unmount();
 });
 
@@ -484,18 +485,18 @@ test("switching to a project whose draft has text opens that draft and keeps bot
 
   expect(draftRows()).toHaveLength(2);
   await expect.element(draftRow(alpha.name)).toHaveAttribute("aria-current", "true");
-  await expect.element(promptField()).toHaveValue("Alpha draft");
+  await expectPromptValue(promptField(), "Alpha draft");
   await expect.element(projectButton()).toHaveTextContent(alpha.name);
 
   await draftRow(beta.name).click();
-  await expect.element(promptField()).toHaveValue("Beta draft");
+  await expectPromptValue(promptField(), "Beta draft");
   await expect.element(projectButton()).toHaveTextContent(beta.name);
 
   // New task for alpha returns that one draft instead of opening a second.
   await userEvent.keyboard("{Escape}");
   await startNewTaskIn(alpha);
   expect(draftRows()).toHaveLength(2);
-  await expect.element(promptField()).toHaveValue("Alpha draft");
+  await expectPromptValue(promptField(), "Alpha draft");
   await screen.unmount();
 });
 
@@ -519,7 +520,7 @@ test("switching to a project whose draft is empty moves the draft there", async 
 
   expect(draftRows()).toHaveLength(1);
   await expect.element(draftRow(gamma.name)).toHaveAttribute("aria-current", "true");
-  await expect.element(promptField()).toHaveValue("Beta draft");
+  await expectPromptValue(promptField(), "Beta draft");
   await expect.element(projectButton()).toHaveTextContent(gamma.name);
   await expect.element(draftRow(beta.name)).not.toBeInTheDocument();
   await screen.unmount();
@@ -543,7 +544,7 @@ test("a draft row opens by keyboard and identifies its project", async () => {
 
   draftRow(alpha.name).element().focus();
   await userEvent.keyboard("{Enter}");
-  await expect.element(promptField()).toHaveValue("Alpha draft");
+  await expectPromptValue(promptField(), "Alpha draft");
   await expect.element(promptField()).toHaveFocus();
   await screen.unmount();
 });
@@ -557,7 +558,7 @@ test("the old draft close and number chords no longer touch drafts", async () =>
   // The close chord belonged to the draft's tab; the composer now ignores it.
   await prefixThen("q");
   await expect.element(composer()).toBeVisible();
-  await expect.element(promptField()).toHaveValue("Still a draft after the chord");
+  await expectPromptValue(promptField(), "Still a draft after the chord");
 
   await userEvent.keyboard("{Escape}");
   // A numbered chord cannot reopen a draft either; the row is opened by its own control.
@@ -689,7 +690,7 @@ test("a refused write says so and keeps the draft in the page", async () => {
     await startNewTaskIn(projects[0]!);
     await promptField().fill("Too big for this device");
     await expect.element(storageWarning()).toBeVisible();
-    await expect.element(promptField()).toHaveValue("Too big for this device");
+    await expectPromptValue(promptField(), "Too big for this device");
 
     // A write that lands clears the sentence instead of leaving it for the rest of the session.
     refusing = false;
@@ -744,10 +745,10 @@ test("Undo after New task reopens the restored draft over the fresh empty one", 
 
   // New task reopens the project with a fresh empty draft, which the restore replaces.
   await startNewTaskIn(project);
-  await expect.element(promptField()).toHaveValue("");
+  await expectPromptValue(promptField(), "");
   await undoButton().click();
 
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
   await expect.element(promptField()).toHaveFocus();
   await expect.element(draftRow(project.name)).toHaveAttribute("aria-current", "true");
   expect(draftRows()).toHaveLength(1);
@@ -834,7 +835,7 @@ test("an unrelated create in the same project leaves the discard Undo", async ()
 
   await expect.element(draftRow(project.name)).toBeVisible();
   await draftRow(project.name).click();
-  await expect.element(promptField()).toHaveValue(discarded);
+  await expectPromptValue(promptField(), discarded);
   await screen.unmount();
 });
 
@@ -855,7 +856,7 @@ test("Undo refuses to replace a draft that has new content", async () => {
   await expect
     .element(page.getByRole("alert").filter({ hasText: "The draft has new content." }))
     .toBeVisible();
-  await expect.element(promptField()).toHaveValue("Newer text kept");
+  await expectPromptValue(promptField(), "Newer text kept");
   await expect.element(undoButton()).not.toBeInTheDocument();
   await screen.unmount();
 });
@@ -906,7 +907,7 @@ test("selecting a task does not cancel a discard Undo", async () => {
   await expect.element(composer()).not.toBeInTheDocument();
   await expect.element(page.getByRole("heading", { name: "A row to visit" })).toBeVisible();
   await draftRow(project.name).click();
-  await expect.element(promptField()).toHaveValue("Restore after navigation");
+  await expectPromptValue(promptField(), "Restore after navigation");
   await screen.unmount();
 });
 
@@ -945,7 +946,7 @@ test("a pending create locks only its own draft's discard while another draft st
   await expect.element(composer()).not.toBeInTheDocument();
   await expect.element(draftRow(alpha.name)).toBeVisible();
   await draftRow(beta.name).click();
-  await expect.element(promptField()).toHaveValue(second);
+  await expectPromptValue(promptField(), second);
 
   release();
   await vi.waitFor(() => {
@@ -956,7 +957,7 @@ test("a pending create locks only its own draft's discard while another draft st
   // The completion spends only the submitted draft and never takes the draft opened since.
   await expect.element(draftRow(alpha.name)).not.toBeInTheDocument();
   await expect.element(composer()).toBeVisible();
-  await expect.element(promptField()).toHaveValue(second);
+  await expectPromptValue(promptField(), second);
   await expect
     .element(page.getByRole("button", { name: /Alpha, on its way/ }))
     .not.toHaveAttribute("aria-current", "true");
@@ -1019,7 +1020,7 @@ test("a failed create keeps every field and makes the draft discardable again", 
   release(new Error("The server refused the create."));
   await expect.element(composer().getByRole("alert")).toBeVisible();
   await expect.element(composer()).not.toHaveAttribute("aria-busy", "true");
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
   await expect.element(draftRow(project.name)).toBeVisible();
   expect(discardButtonFor(project.name)).not.toBeDisabled();
 

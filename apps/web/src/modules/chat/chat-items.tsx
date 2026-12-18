@@ -21,11 +21,15 @@ import {
   type Ref,
 } from "react";
 import { useChatFeedback } from "./chat-feedback.tsx";
+import { tokenizeComposerText } from "../../common/composer-inline-tokens.ts";
 import { useNow } from "../../common/hooks/use-now.ts";
 import {
   Button,
+  ContextChip,
+  ContextChipLabel,
   DiffView,
   DisclosureIcon,
+  FileTypeIcon,
   Hint,
   HintGroup,
   Icon,
@@ -53,7 +57,7 @@ import {
   type ChatRow,
   type ChatToolAction,
 } from "./chat-rows.ts";
-import { useMarkdownLinks } from "./local-links.tsx";
+import { useLocalLinks, useMarkdownLinks } from "./local-links.tsx";
 
 /** How long a copied message shows the check, as T3's copy state does (~1.2 s, no toast). */
 const COPIED_MS = 1200;
@@ -389,6 +393,85 @@ function useTallEnoughToFold(enabled: boolean) {
 }
 
 export const EditBlockContext = createContext<{ reason: string } | undefined>(undefined);
+export const ChatSkillsContext = createContext<ReadonlySet<string> | undefined>(undefined);
+
+/**
+ * Renders user message plain text with inline chips only for resolved workspace file links
+ * (`[basename](relative/path)`) and active `$skill` mentions. All other text — including
+ * Markdown syntax like `# heading`, `---`, fences, and `**bold**` — stays literal.
+ */
+function UserMessageContent({
+  text,
+  skills,
+}: {
+  text: string;
+  skills?: ReadonlySet<string> | undefined;
+}) {
+  const links = useLocalLinks();
+  const keyedSegments = useMemo(() => {
+    const segments = tokenizeComposerText(text, { skills });
+    const result: Array<{ key: string; segment: (typeof segments)[number] }> = [];
+    let cursor = 0;
+    for (const segment of segments) {
+      if (segment.type === "text") {
+        result.push({ key: `text:${cursor}`, segment });
+        cursor += segment.text.length;
+      } else {
+        result.push({ key: `${segment.type}:${segment.start}:${segment.end}`, segment });
+        cursor = segment.end;
+      }
+    }
+    return result;
+  }, [text, skills]);
+  if (keyedSegments.length === 0) return null;
+  if (keyedSegments.every(({ segment }) => segment.type === "text")) return <>{text}</>;
+  return (
+    <>
+      {keyedSegments.map(({ key, segment }) => {
+        if (segment.type === "text") return <span key={key}>{segment.text}</span>;
+        if (segment.type === "skill") {
+          return (
+            <ContextChip key={key} kind="skill">
+              <ContextChipLabel>{segment.source}</ContextChipLabel>
+            </ContextChip>
+          );
+        }
+        if (segment.type === "file") {
+          const resolved = links?.known.get(segment.path);
+          if (links !== undefined && resolved !== undefined) {
+            return (
+              <ContextChip
+                key={key}
+                kind="file"
+                title={resolved.path}
+                onActivate={() => links.open({ path: segment.path })}
+              >
+                <FileTypeIcon path={segment.path} size="inline" />
+                <ContextChipLabel>{segment.label}</ContextChipLabel>
+              </ContextChip>
+            );
+          }
+          if (links?.outside.has(segment.path) === true) {
+            return (
+              <span
+                key={key}
+                className="wrap-anywhere"
+                title={`${segment.path} is outside this task's workspace`}
+              >
+                {segment.label}
+                <span className="ml-1 text-xs text-muted-foreground" role="note">
+                  outside the workspace
+                </span>
+              </span>
+            );
+          }
+          return <span key={key}>{segment.source}</span>;
+        }
+        return <span key={key}>{segment.source}</span>;
+      })}
+    </>
+  );
+}
 
 /**
  * The user's own words: not Markdown, line breaks kept, at most 80% of the column, and folded
@@ -397,12 +480,16 @@ export const EditBlockContext = createContext<{ reason: string } | undefined>(un
  */
 export function UserMessageItem({
   item,
+  skills: skillsProp,
   onRewind,
 }: {
   item: ChatUserMessage;
+  skills?: ReadonlySet<string> | undefined;
   onRewind?: ((item: ChatUserMessage) => void) | undefined;
 }) {
   const block = useContext(EditBlockContext);
+  const contextSkills = useContext(ChatSkillsContext);
+  const skills = skillsProp ?? contextSkills;
   const displayText = visibleUserText(item.text);
   const attachments = item.attachments ?? [];
   const hasText = displayText.length > 0;
@@ -442,7 +529,7 @@ export function UserMessageItem({
                 data-user-message-body
               >
                 <div ref={observe} data-user-message-content>
-                  {displayText}
+                  <UserMessageContent text={displayText} skills={skills} />
                 </div>
               </div>
               {tall && (

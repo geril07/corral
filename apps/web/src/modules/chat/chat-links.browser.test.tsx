@@ -17,7 +17,8 @@ import { createGitRepo } from "../../../test/git-repo.ts";
 import { renderApp } from "../../../test/render-app.tsx";
 import { ChatViewHarness as ChatView } from "../../../test/chat-view-harness.tsx";
 import { ToastProvider } from "../../common/ui/index.ts";
-import type { ChatFiles } from "./local-links.tsx";
+import { LocalLinks, type ChatFiles } from "./local-links.tsx";
+import { UserMessageItem } from "./chat-items.tsx";
 
 const { newClient } = realServerClients();
 
@@ -577,4 +578,81 @@ test("in a browser a web link opens a new tab, and this window stays where it wa
   } finally {
     open.mockRestore();
   }
+});
+
+test("user message renders resolved workspace file chips, outside notes, unresolved text, active skills, and literal Markdown", async () => {
+  const open = vi.fn<(path: string, line?: number, column?: number) => Promise<void>>(
+    async () => undefined,
+  );
+  const files: ChatFiles = {
+    resolve: async (paths) =>
+      paths.map((requested) => {
+        if (requested === "src/app.ts") {
+          return {
+            status: "ok" as const,
+            target: {
+              requested,
+              path: requested,
+              name: "app.ts",
+              kind: "file" as const,
+              size: 100,
+              media: null,
+              mime: "text/plain",
+              previewable: false,
+            },
+          };
+        }
+        if (requested === "/etc/passwd") {
+          return { status: "outside" as const, requested };
+        }
+        return { status: "missing" as const, requested };
+      }),
+    read: async () => {
+      throw new Error("no reads here");
+    },
+    open,
+  };
+  const text = [
+    "# literal heading",
+    "---",
+    "```ts",
+    "**bold**",
+    "```",
+    "Open [app.ts](src/app.ts), skip [missing.ts](src/missing.ts), refuse [passwd](/etc/passwd).",
+    "Run $review not $unknown or $10k.",
+  ].join("\n");
+
+  await render(
+    <ToastProvider>
+      <LocalLinks
+        files={files}
+        texts={[]}
+        extraPaths={["src/app.ts", "src/missing.ts", "/etc/passwd"]}
+      >
+        <UserMessageItem
+          item={{ kind: "user-message", id: "u1", text }}
+          skills={new Set(["review"])}
+        />
+      </LocalLinks>
+    </ToastProvider>,
+  );
+
+  const article = page.getByRole("article", { name: "Your message" }).element();
+  expect(article.querySelector("h1, hr, pre, code, strong")).toBeNull();
+
+  const fileChip = page.getByRole("button", { name: "app.ts" });
+  await expect.element(fileChip).toBeVisible();
+  await fileChip.click();
+  await vi.waitFor(() => expect(open).toHaveBeenCalledWith("src/app.ts", undefined, undefined));
+
+  expect(article.textContent).toContain("[missing.ts](src/missing.ts)");
+  expect(page.getByRole("button", { name: /missing/ }).elements()).toHaveLength(0);
+  expect(page.getByRole("button", { name: /passwd/ }).elements()).toHaveLength(0);
+  await expect.element(page.getByText(/outside the workspace/)).toBeVisible();
+
+  const skillChips = article.querySelectorAll('[data-kind="skill"]');
+  expect(skillChips).toHaveLength(1);
+  expect(skillChips[0]?.textContent).toBe("$review");
+  expect(article.textContent).toContain("$unknown");
+  expect(article.textContent).toContain("$10k");
 });

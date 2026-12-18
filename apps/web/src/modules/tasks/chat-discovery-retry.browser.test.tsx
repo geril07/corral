@@ -1,3 +1,4 @@
+import { expectPromptValue } from "../../../test/prompt-value.ts";
 import type {
   ChatCapabilitiesSnapshot,
   ChatCapabilitiesStore,
@@ -83,10 +84,11 @@ function withCapabilities(client: CorralClient) {
   };
 }
 
-/** A model catalog that refuses until the user has retried twice. */
+/** A model catalog that refuses initial reads and the first manual retry, then succeeds. */
 function withCatalogRetry(client: CorralClient): CorralClient {
   const catalog = client.connection.api.models.catalog.bind(client.connection.api.models);
-  let failures = 2;
+  let manualFailures = 1;
+  let recovered = false;
   const api = new Proxy(client.connection.api, {
     get(target, property, receiver) {
       if (property !== "models") return Reflect.get(target, property, receiver);
@@ -97,8 +99,15 @@ function withCatalogRetry(client: CorralClient): CorralClient {
             return Reflect.get(modelTarget, modelProperty, modelReceiver);
           }
           return async (input: Parameters<typeof catalog>[0]) => {
-            if (failures > 0) {
-              failures -= 1;
+            if (!recovered) {
+              if (input.refresh === true) {
+                if (manualFailures > 0) {
+                  manualFailures -= 1;
+                  throw new Error("the catalog is busy");
+                }
+                recovered = true;
+                return catalog(input);
+              }
               throw new Error("the catalog is busy");
             }
             return catalog(input);
@@ -144,7 +153,7 @@ test("an unknown Chat support failure keeps the prompt and retries in place", as
 
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
-    await expect.element(promptField()).toHaveValue(prompt);
+    await expectPromptValue(promptField(), prompt);
     await expect.element(createButton()).toBeDisabled();
     expect(client.tasks.getSnapshot().tasks).toEqual([]);
 
@@ -159,7 +168,7 @@ test("an unknown Chat support failure keeps the prompt and retries in place", as
     await userEvent.keyboard("{Escape}");
     await expect.element(recovered).not.toBeInTheDocument();
     await expect.element(createButton()).toBeEnabled();
-    await expect.element(promptField()).toHaveValue(prompt);
+    await expectPromptValue(promptField(), prompt);
     expect(client.tasks.getSnapshot().tasks).toEqual([]);
   } finally {
     await screen.unmount();
@@ -219,6 +228,7 @@ test("a failed launch model catalog retries in place without changing or submitt
     const retry = dialog.getByRole("button", { name: "Retry", exact: true });
     await retry.click();
     await expect.element(dialog.getByText("Could not load models.", { exact: true })).toBeVisible();
+    await expect.element(retry).toBeEnabled();
     await retry.click();
     await expect.element(dialog.getByRole("option", { name: /Stub Two/ })).toBeVisible();
     await expect.element(dialog).toBeVisible();
@@ -228,7 +238,7 @@ test("a failed launch model catalog retries in place without changing or submitt
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
     await expect.element(agentButton()).toHaveAccessibleName("Agent Pi");
-    await expect.element(promptField()).toHaveValue(prompt);
+    await expectPromptValue(promptField(), prompt);
     await expect.element(createButton()).toBeEnabled();
     await createButton().click();
     await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();

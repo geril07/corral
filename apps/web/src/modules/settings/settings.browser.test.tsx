@@ -8,6 +8,7 @@ import { prefixThen, realServerClients } from "../../../test/real-client.ts";
 import { App, renderApp } from "../../../test/render-app.tsx";
 import { createGitRepo } from "../../../test/git-repo.ts";
 import { openTaskDraftForProject, promptField } from "../../../test/task-flows.tsx";
+import { readPromptValue } from "../../../test/prompt-value.ts";
 
 const { newClient } = realServerClients();
 
@@ -673,8 +674,15 @@ test("settings preserve a draft and its caret, pause background keys and keep ap
   await openTaskDraftForProject(project.name);
   await promptField().fill("Keep this unfinished prompt");
   const prompt = promptField().element();
-  if (!(prompt instanceof HTMLTextAreaElement)) throw new Error("Prompt is not a textarea");
-  prompt.setSelectionRange(5, 5);
+  const textNode = prompt.querySelector("p")?.firstChild;
+  if (textNode === null || textNode === undefined) throw new Error("Prompt has no text node");
+  const setCaret = document.createRange();
+  setCaret.setStart(textNode, 5);
+  setCaret.collapse(true);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(setCaret);
+  await new Promise((resolve) => requestAnimationFrame(resolve));
   await settingsButton().click();
   await expect.element(settingsHeading()).toBeVisible();
   await userEvent.keyboard("{Alt>}a{/Alt}");
@@ -687,8 +695,8 @@ test("settings preserve a draft and its caret, pause background keys and keep ap
   await userEvent.keyboard("{Escape}");
   await expect.element(settingsHeading()).not.toBeInTheDocument();
   expect(promptField().element()).toBe(prompt);
-  expect(prompt.value).toBe("Keep this unfinished prompt");
-  expect(prompt.selectionStart).toBe(5);
+  expect(readPromptValue(prompt)).toBe("Keep this unfinished prompt");
+  expect(window.getSelection()?.anchorOffset).toBe(5);
   expect(document.documentElement.style.fontSize).toBe("120%");
   expect(JSON.parse(window.localStorage.getItem("corral.appearance") ?? "{}")).toMatchObject({
     scale: 120,

@@ -13,7 +13,7 @@ import { ChatAttachmentContext } from "./chat-attachments.tsx";
 import { ChatComposer, useComposerState, type ChatComposerProps } from "./chat-composer.tsx";
 import { ChatPane, useChatPane } from "./chat-pane.tsx";
 import { ChatQueuedMessages, queuedMessageRows } from "./chat-queued-messages.tsx";
-import { EditBlockContext } from "./chat-items.tsx";
+import { ChatSkillsContext, EditBlockContext } from "./chat-items.tsx";
 import { ChatTimeline } from "./chat-timeline.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 import type { ChatFiles } from "./local-links.tsx";
@@ -231,18 +231,20 @@ function ChatSessionView({
             queuedRows.length === 0
           }
           transcript={
-            <EditBlockContext value={editBlock}>
-              <ChatTimeline
-                {...pane.timelineProps}
-                onRetrySwitch={onRetrySwitch}
-                subagents={snapshot.subagents}
-                onOpenSubagent={onOpenSubagent === undefined ? undefined : openSubagent}
-                reveal={timelineReveal}
-                onForkMessage={onForkMessage}
-                onRewindMessage={onRewindMessage}
-                footer={queuedFooter}
-              />
-            </EditBlockContext>
+            <ChatSkillsContext value={composer.skills}>
+              <EditBlockContext value={editBlock}>
+                <ChatTimeline
+                  {...pane.timelineProps}
+                  onRetrySwitch={onRetrySwitch}
+                  subagents={snapshot.subagents}
+                  onOpenSubagent={onOpenSubagent === undefined ? undefined : openSubagent}
+                  reveal={timelineReveal}
+                  onForkMessage={onForkMessage}
+                  onRewindMessage={onRewindMessage}
+                  footer={queuedFooter}
+                />
+              </EditBlockContext>
+            </ChatSkillsContext>
           }
         >
           <ChatReadStatus

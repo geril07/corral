@@ -1,3 +1,4 @@
+import { expectPromptValue } from "../../../test/prompt-value.ts";
 import type { CorralClient } from "@corral/client/corral-client";
 import type { CreateSocket } from "@corral/client/reconnecting-socket";
 import type { CreateTaskInput, Project, Task } from "@corral/protocol/rpc";
@@ -127,7 +128,7 @@ test("choosing a project in the first picker puts the keyboard in the prompt", a
   await expect.element(projectChoice()).not.toBeInTheDocument();
   await expect.element(promptField()).toHaveFocus();
   await userEvent.keyboard("Typed straight after the picker");
-  await expect.element(promptField()).toHaveValue("Typed straight after the picker");
+  await expectPromptValue(promptField(), "Typed straight after the picker");
 
   // Keyboard: ArrowDown and Enter choose the first row, and the prompt takes the same keyboard.
   await userEvent.keyboard("{Escape}");
@@ -207,7 +208,7 @@ test("New task and the chat composer share live pins and scratch recency", async
   await chooseTaskProject(project.name);
   await expect.element(projectChoice()).not.toBeInTheDocument();
   await expect.element(promptField()).toHaveFocus();
-  await expect.element(promptField()).toHaveValue("Keep this draft");
+  await expectPromptValue(promptField(), "Keep this draft");
   await screen.unmount();
 });
 
@@ -495,7 +496,7 @@ test("a draft whose project is removed shows it unavailable and cannot submit it
     .toHaveTextContent(
       "The selected project is no longer available. Choose another project or No project.",
     );
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
   await expect.element(createButton()).toBeDisabled();
   await expect
     .element(composer().getByRole("button", { name: /Workspace/ }))
@@ -507,7 +508,7 @@ test("a draft whose project is removed shows it unavailable and cannot submit it
   await projectButton().click();
   await page.getByRole("option", { name: "No project" }).click();
   await expect.element(projectButton()).toHaveTextContent("No project");
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
   await createButton().click();
   const task = await vi.waitFor(() => {
     const found = client.tasks.getSnapshot().tasks.find((candidate) => candidate.prompt === prompt);
@@ -574,7 +575,7 @@ test("Import session leaves an unsent New task draft intact", async () => {
     .element(page.getByRole("dialog", { name: "Import session" }))
     .not.toBeInTheDocument();
   await expect.element(composer()).toBeVisible();
-  await expect.element(promptField()).toHaveValue("Keep this draft");
+  await expectPromptValue(promptField(), "Keep this draft");
   await screen.unmount();
 });
 
@@ -705,7 +706,7 @@ test("opening a draft creates no task and launches no agent", async () => {
   await ctrlShift("n");
   await expect.element(composer()).toBeVisible();
   await promptField().fill("Draft only, do not start");
-  await expect.element(promptField()).toHaveValue("Draft only, do not start");
+  await expectPromptValue(promptField(), "Draft only, do not start");
 
   expect(client.tasks.getSnapshot().tasks).toHaveLength(tasksBefore);
   expect(await agentLaunches()).toHaveLength(launchesBefore);
@@ -731,7 +732,7 @@ test("a cancelled picker and a failed create keep the prompt and its focus", asy
   await expect
     .element(page.getByRole("dialog", { name: "Agent and model" }))
     .not.toBeInTheDocument();
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
   await expect.element(promptField()).toHaveFocus();
 
   // A real server refusal: the project's repository disappears before a new-worktree create.
@@ -740,7 +741,7 @@ test("a cancelled picker and a failed create keep the prompt and its focus", asy
   await removeDirectoryIn(repo);
   await createButton().click();
   await expect.element(composer().getByRole("alert")).toBeVisible();
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
   expect(client.tasks.getSnapshot().tasks.some((task) => task.prompt === prompt)).toBe(false);
 
   // A failure keeps the draft, but it must not trap the keyboard: focus returns to the prompt, and
@@ -749,7 +750,7 @@ test("a cancelled picker and a failed create keep the prompt and its focus", asy
   await userEvent.keyboard("{Escape}");
   await expect.element(composer()).not.toBeInTheDocument();
   await draftRow(project.name).click();
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
   await expect.element(composer().getByRole("alert")).toBeVisible();
   await second.unmount();
 });
@@ -850,7 +851,7 @@ test("an edit made while its create runs survives the completion", async () => {
     .element(page.getByRole("button", { name: new RegExp(created.title) }))
     .toHaveAttribute("aria-current", "true");
   await draftRow(project.name).click();
-  await expect.element(promptField()).toHaveValue(edited);
+  await expectPromptValue(promptField(), edited);
   await screen.unmount();
 });
 
@@ -876,7 +877,7 @@ test("Settings opens the existing screen over the shell and returns to the draft
   await expect.element(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
   await page.getByRole("button", { name: "Close settings" }).click();
   await expect.element(composer()).toBeVisible();
-  await expect.element(promptField()).toHaveValue("Keep this across Settings");
+  await expectPromptValue(promptField(), "Keep this across Settings");
   await screen.unmount();
 });
 
@@ -966,7 +967,7 @@ test("a stale profile selection keeps the draft and needs an explicit reselect b
       'The profile "Claude gateway" changed on the server. Review it and choose it again.',
     );
   await expect.element(createButton()).toBeDisabled();
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
   expect(client.tasks.getSnapshot().tasks).toHaveLength(0);
 
   // Only an explicit reselect accepts the new revision, and the draft stays as it was.
@@ -983,7 +984,7 @@ test("a stale profile selection keeps the draft and needs an explicit reselect b
     .toBeVisible();
   await expect.element(composer().getByRole("alert")).not.toBeInTheDocument();
   await expect.element(createButton()).toBeEnabled();
-  await expect.element(promptField()).toHaveValue(prompt);
+  await expectPromptValue(promptField(), prompt);
 
   await createButton().click();
   const task = await vi.waitFor(() => {

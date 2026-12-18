@@ -47,6 +47,11 @@ const lucideImport = {
   message: "Icons are used through common/ui only.",
 };
 
+const tiptapImport = {
+  group: ["@tiptap", "@tiptap/**"],
+  message: "Tiptap is used through common/ui only.",
+};
+
 /** Every module other than `own`, imported only through its public index.ts. */
 function otherModules(own: string) {
   return WEB_MODULES.flatMap((module) =>
@@ -258,6 +263,7 @@ export default defineConfig({
                 baseUiImport,
                 cmdkImport,
                 lucideImport,
+                tiptapImport,
                 { group: upFromCommon, message: "common imports nothing above it." },
               ],
             },
@@ -276,6 +282,7 @@ export default defineConfig({
                 baseUiImport,
                 cmdkImport,
                 lucideImport,
+                tiptapImport,
                 {
                   group: upFromModule,
                   message: "A module does not import app or routes.",
@@ -296,6 +303,7 @@ export default defineConfig({
                 baseUiImport,
                 cmdkImport,
                 lucideImport,
+                tiptapImport,
                 {
                   group: upFromModule,
                   message: "A module does not import app or routes.",
@@ -321,6 +329,7 @@ export default defineConfig({
                 baseUiImport,
                 cmdkImport,
                 lucideImport,
+                tiptapImport,
                 {
                   group: ["../app/**", "../../app/**", "../modules/**", "!../modules/*/index.ts"],
                   message: "Routes import modules through their public index.ts.",
@@ -335,7 +344,7 @@ export default defineConfig({
         rules: {
           "eslint/no-restricted-imports": [
             "error",
-            { patterns: [serverImport, baseUiImport, cmdkImport, lucideImport] },
+            { patterns: [serverImport, baseUiImport, cmdkImport, lucideImport, tiptapImport] },
           ],
         },
       },
@@ -346,7 +355,7 @@ export default defineConfig({
         rules: {
           "eslint/no-restricted-imports": [
             "error",
-            { patterns: [serverImport, baseUiImport, cmdkImport, lucideImport] },
+            { patterns: [serverImport, baseUiImport, cmdkImport, lucideImport, tiptapImport] },
           ],
         },
       },

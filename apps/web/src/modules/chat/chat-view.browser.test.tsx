@@ -1,3 +1,4 @@
+import { expectPromptValue } from "../../../test/prompt-value.ts";
 import type { ChatViewProps } from "./chat-view.tsx";
 import type { ChatAnswer, ChatItem, ChatStreamMessage, ChatToolCall } from "@corral/protocol/chat";
 import { resolveKeymap } from "@corral/client/resolve-keymap";
@@ -614,7 +615,7 @@ test("a deferred pointer send keeps the keyboard in the composer", async () => {
   await expect.element(composer).toHaveFocus();
   await expect.element(send).not.toHaveFocus();
   await userEvent.keyboard(" now");
-  await expect.element(composer).toHaveValue("Fix the test now");
+  await expectPromptValue(composer, "Fix the test now");
 
   pending.resolve();
   await expect.element(send).toBeEnabled();
@@ -643,7 +644,7 @@ test("a deferred pointer send leaves focus outside the composer alone", async ()
   await expect.element(composer).not.toHaveFocus();
 
   pending.resolve();
-  await expect.element(composer).toHaveValue("");
+  await expectPromptValue(composer, "");
   await expect.element(log).toHaveFocus();
   await expect.element(composer).not.toHaveFocus();
 });
@@ -668,7 +669,7 @@ test("a deferred keyboard send returns the keyboard to the composer", async () =
   await expect.element(send).toBeDisabled();
   await expect.element(composer).toHaveFocus();
   await userEvent.keyboard(" now");
-  await expect.element(composer).toHaveValue("Fix the test now");
+  await expectPromptValue(composer, "Fix the test now");
 
   pending.resolve();
   await expect.element(send).toBeEnabled();
@@ -698,7 +699,7 @@ test("a deferred send does not pull focus back from where the user moved it", as
   log.element().focus();
   await expect.element(log).toHaveFocus();
   pending.resolve();
-  await expect.element(composer).toHaveValue("");
+  await expectPromptValue(composer, "");
   await expect.element(log).toHaveFocus();
 });
 
@@ -712,18 +713,18 @@ test("an accepted send keeps text typed while it was in flight and the next Ente
   await expect.element(composer).toHaveFocus();
   await userEvent.keyboard("Fix the test{Enter}");
   await vi.waitFor(() => expect(chat.sent).toEqual([{ text: "Fix the test", mode: "prompt" }]));
-  await expect.element(composer).toHaveValue("Fix the test");
+  await expectPromptValue(composer, "Fix the test");
 
   await userEvent.keyboard(" and run lint");
-  await expect.element(composer).toHaveValue("Fix the test and run lint");
+  await expectPromptValue(composer, "Fix the test and run lint");
 
   pending.resolve();
   // Acceptance removes only the submitted snapshot; the text typed since stays.
-  await expect.element(composer).toHaveValue(" and run lint");
+  await expectPromptValue(composer, " and run lint");
 
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(chat.sent[1]).toEqual({ text: "and run lint", mode: "prompt" }));
-  await expect.element(composer).toHaveValue("");
+  await expectPromptValue(composer, "");
 });
 
 test("a leading-space draft removes its raw snapshot and sends only an in-flight append", async () => {
@@ -740,10 +741,10 @@ test("a leading-space draft removes its raw snapshot and sends only an in-flight
   await expect.element(composer).toHaveFocus();
 
   await userEvent.keyboard(" and run lint");
-  await expect.element(composer).toHaveValue("  Fix the test   and run lint");
+  await expectPromptValue(composer, "  Fix the test   and run lint");
   pending.resolve();
   // The raw snapshot is what acceptance removes; trimming it would keep the whole draft here.
-  await expect.element(composer).toHaveValue(" and run lint");
+  await expectPromptValue(composer, " and run lint");
 
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(chat.sent[1]).toEqual({ text: "and run lint", mode: "prompt" }));
@@ -762,9 +763,9 @@ test("a whitespace-only edit during a send is kept and does not send", async () 
   await expect.element(composer).toHaveFocus();
 
   await userEvent.keyboard(" ");
-  await expect.element(composer).toHaveValue("Fix the test ");
+  await expectPromptValue(composer, "Fix the test ");
   pending.resolve();
-  await expect.element(composer).toHaveValue(" ");
+  await expectPromptValue(composer, " ");
 
   await userEvent.keyboard("{Enter}");
   expect(chat.sent).toHaveLength(1);
@@ -784,7 +785,7 @@ test("a draft edited in place during a send keeps its whole text", async () => {
 
   await composer.fill("Fix this test");
   pending.resolve();
-  await expect.element(composer).toHaveValue("Fix this test");
+  await expectPromptValue(composer, "Fix this test");
 
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(chat.sent[1]).toEqual({ text: "Fix this test", mode: "prompt" }));
@@ -808,7 +809,7 @@ test("a refused send keeps the whole draft and shows its sentence", async () => 
 
   pending.resolve();
   await expect.element(page.getByText("The agent refused the send.")).toBeVisible();
-  await expect.element(composer).toHaveValue("Fix the test and run lint");
+  await expectPromptValue(composer, "Fix the test and run lint");
   await expect.element(send).toBeEnabled();
 });
 
@@ -868,7 +869,7 @@ test("a variant-refused ordinary send keeps the edited draft and shows its own u
   pending.resolve();
   await expect.element(page.getByText("Not sent: Keep these words")).toBeVisible();
   await expect.element(page.getByText("Variant High unconfirmed. Message not sent.")).toBeVisible();
-  await expect.element(composer).toHaveValue("Keep these words and this edit");
+  await expectPromptValue(composer, "Keep these words and this edit");
   expect(chat.sent).toHaveLength(1);
 });
 
@@ -905,7 +906,7 @@ test("a deferred pointer abort keeps the keyboard in the composer", async () => 
   await expect.element(composer).toHaveFocus();
   await expect.element(stopping).not.toHaveFocus();
   await userEvent.keyboard("still typing");
-  await expect.element(composer).toHaveValue("still typing");
+  await expectPromptValue(composer, "still typing");
   // A draft turns the control into steer while the abort is in flight.
   await expect.element(page.getByRole("button", { name: "Steer" })).toBeEnabled();
 
@@ -1022,7 +1023,7 @@ test("a steer after a model change asks for an explicit safe action", async () =
   const composer = page.getByRole("textbox", { name: "Message" });
 
   await userEvent.keyboard("Keep this text{Enter}");
-  await expect.element(composer).toHaveValue("Keep this text");
+  await expectPromptValue(composer, "Keep this text");
   expect(chat.sent).toEqual([]);
   const choice = page.getByRole("group", { name: "Steer choice" });
   await expect.element(choice.getByRole("button", { name: "Steer on A · High" })).toBeVisible();
@@ -1055,7 +1056,7 @@ test("a level-only steer asks on the levels, dismisses without the draft, and cl
   const composer = page.getByRole("textbox", { name: "Message" });
 
   await userEvent.keyboard("Keep this text{Enter}");
-  await expect.element(composer).toHaveValue("Keep this text");
+  await expectPromptValue(composer, "Keep this text");
   expect(chat.sent).toEqual([]);
   const choice = page.getByRole("group", { name: "Steer choice" });
   await expect.element(choice).toBeVisible();
@@ -1068,7 +1069,7 @@ test("a level-only steer asks on the levels, dismisses without the draft, and cl
   // The dismiss control leaves the words where the user wrote them.
   await choice.getByRole("button", { name: "Dismiss; keep the text" }).click();
   await expect.element(page.getByRole("group", { name: "Steer choice" })).not.toBeInTheDocument();
-  await expect.element(composer).toHaveValue("Keep this text");
+  await expectPromptValue(composer, "Keep this text");
 
   // A selection change through the picker is a different action now: do not keep the old offer.
   await userEvent.keyboard("{Enter}");
@@ -1110,7 +1111,7 @@ test("an unknown running model offers only a safe queue action and keeps the dra
     .toBeVisible();
   await expect.element(choice.getByRole("button", { name: /Steer on/ })).not.toBeInTheDocument();
   await choice.getByRole("button", { name: "Dismiss; keep the text" }).click();
-  await expect.element(composer).toHaveValue("Add a test");
+  await expectPromptValue(composer, "Add a test");
   await userEvent.keyboard("{Enter}");
   await choice.getByRole("button", { name: "Queue on Sonnet · High" }).click();
   await vi.waitFor(() => expect(chat.sent).toEqual([{ text: "Add a test", mode: "follow-up" }]));
@@ -1369,7 +1370,7 @@ test("editing a queued row keeps the ordinary draft and saves in place", async (
   await userEvent.keyboard("my own draft");
 
   await page.getByRole("button", { name: "Edit queued message" }).click();
-  await expect.element(composer).toHaveValue("first words");
+  await expectPromptValue(composer, "first words");
   await expect.element(composer).toHaveFocus();
   await expect.element(page.getByText("Editing in the composer")).toBeVisible();
   await userEvent.keyboard(" again{Enter}");
@@ -1378,7 +1379,7 @@ test("editing a queued row keeps the ordinary draft and saves in place", async (
     expect(edits).toEqual([{ id: "q1", text: "first words again", expectedRevision: 3 }]),
   );
   // Saving replaces the row; the ordinary draft comes back where it was.
-  await expect.element(composer).toHaveValue("my own draft");
+  await expectPromptValue(composer, "my own draft");
   await expect.element(page.getByText("Editing in the composer")).not.toBeInTheDocument();
   expect(chat.sent).toEqual([]);
 });
@@ -1397,10 +1398,10 @@ test("cancelling a queued edit restores the ordinary draft untouched", async () 
   const composer = page.getByRole("textbox", { name: "Message" });
   await userEvent.keyboard("my own draft");
   await page.getByRole("button", { name: "Edit queued message" }).click();
-  await expect.element(composer).toHaveValue("first words");
+  await expectPromptValue(composer, "first words");
 
   await page.getByRole("button", { name: "Cancel editing queued message" }).click();
-  await expect.element(composer).toHaveValue("my own draft");
+  await expectPromptValue(composer, "my own draft");
   await expect.element(page.getByText("Editing in the composer")).not.toBeInTheDocument();
   expect(edited).not.toHaveBeenCalled();
   expect(chat.sent).toEqual([]);
@@ -1424,11 +1425,11 @@ test("an edited row that leaves the queue keeps the edit without sending it", as
   const composer = page.getByRole("textbox", { name: "Message" });
   await page.getByRole("button", { name: "Edit queued message" }).click();
   await userEvent.keyboard(" edited");
-  await expect.element(composer).toHaveValue("first words edited");
+  await expectPromptValue(composer, "first words edited");
 
   await userEvent.keyboard("{Enter}");
   await expect.element(page.getByText("Queued message is no longer queued")).toBeVisible();
-  await expect.element(composer).toHaveValue("first words edited");
+  await expectPromptValue(composer, "first words edited");
   expect(chat.sent).toEqual([]);
 });
 
@@ -1472,7 +1473,7 @@ test("removing a queued row leaves the composer's draft alone", async () => {
   await userEvent.keyboard("newer words");
   await page.getByRole("button", { name: "Remove from queue" }).click();
   await vi.waitFor(() => expect(cancelled).toEqual(["q1"]));
-  await expect.element(composer).toHaveValue("newer words");
+  await expectPromptValue(composer, "newer words");
 });
 
 test("a row whose delivery already started reports that it is still queued", async () => {
@@ -1626,7 +1627,7 @@ test("send, steer and queue a follow-up from the keyboard; Shift+Enter is a newl
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
   const composer = page.getByRole("textbox", { name: "Message" });
   await expect.element(composer).toHaveFocus();
-  await expect.element(composer).toHaveAttribute("placeholder", "Ask anything…");
+  await expect.element(composer).toHaveAttribute("aria-placeholder", "Ask anything…");
   await expect.element(page.getByText("Enter send · Shift+Enter newline")).not.toBeInTheDocument();
   const send = page.getByRole("button", { name: "Send" });
   expect(send.element().textContent).toBe("");
@@ -1634,7 +1635,7 @@ test("send, steer and queue a follow-up from the keyboard; Shift+Enter is a newl
 
   await userEvent.keyboard("Fix the test{Enter}");
   await vi.waitFor(() => expect(chat.sent).toEqual([{ text: "Fix the test", mode: "prompt" }]));
-  await expect.element(composer).toHaveValue("");
+  await expectPromptValue(composer, "");
 
   // The server's stream accepts the prompt and starts the turn.
   chat.script.push(
@@ -1677,7 +1678,7 @@ test("send, steer and queue a follow-up from the keyboard; Shift+Enter is a newl
   await expect.element(page.getByText(/^Queued:/)).not.toBeInTheDocument();
 
   await userEvent.keyboard("line one{Shift>}{Enter}{/Shift}line two");
-  await expect.element(composer).toHaveValue("line one\nline two");
+  await expectPromptValue(composer, "line one\nline two");
   expect(chat.sent).toHaveLength(3);
 });
 
@@ -1739,17 +1740,17 @@ test("prefix mode works while the composer has the keyboard: prefix . aborts and
   const composer = page.getByRole("textbox", { name: "Message" });
   await expect.element(composer).toHaveFocus();
   await userEvent.keyboard("keep this");
-  await expect.element(composer).toHaveValue("keep this");
+  await expectPromptValue(composer, "keep this");
 
   // The window capture-phase handler sees the chord before the textarea and takes the dot.
   await prefixThen(".");
   await vi.waitFor(() => expect(aborts).toHaveLength(1));
   expect(actions).toContain("abort-turn");
-  await expect.element(composer).toHaveValue("keep this");
+  await expectPromptValue(composer, "keep this");
 
   // The composer still owns plain keys after the chord.
   await userEvent.keyboard("!");
-  await expect.element(composer).toHaveValue("keep this!");
+  await expectPromptValue(composer, "keep this!");
 });
 
 /** The scrollable node LegendList owns, wherever it nests it under its test id. */
@@ -2857,16 +2858,22 @@ test("quoting a selection puts a blockquote at the composer's caret", async () =
   await userEvent.click(quote);
 
   const composer = page.getByRole("textbox", { name: "Message" });
-  await expect
-    .element(composer)
-    .toHaveValue("> Waits on the condition instead of a fixed delay.\n\n");
+  await expectPromptValue(composer, "> Waits on the condition instead of a fixed delay.\n\n");
   await expect.element(composer).toHaveFocus();
   // The caret is on the line below the quote, where the comment goes.
   await vi.waitFor(() => {
     const field = composer.element();
-    if (!(field instanceof HTMLTextAreaElement)) throw new Error("the composer is not a textarea");
-    expect(field.selectionStart).toBe(field.value.length);
+    const selection = window.getSelection();
+    expect(selection?.isCollapsed).toBe(true);
+    expect(field.children.length).toBeGreaterThanOrEqual(3);
+    expect(
+      selection?.anchorNode !== null &&
+        selection?.anchorNode !== undefined &&
+        field.lastElementChild?.contains(selection.anchorNode),
+    ).toBe(true);
   });
+  await userEvent.keyboard("x");
+  await expectPromptValue(composer, "> Waits on the condition instead of a fixed delay.\n\nx");
 });
 
 test("a selection outside an assistant message raises no quote action", async () => {
@@ -3576,7 +3583,7 @@ test("a composition-confirming Enter never sends; the next real Enter sends once
   composer.element().focus();
   await userEvent.keyboard("hello");
   const field = composer.element();
-  if (!(field instanceof HTMLTextAreaElement)) throw new Error("the composer is not a textarea");
+  if (!(field instanceof HTMLElement)) throw new Error("the composer is not an element");
 
   const keydown = (isComposing: boolean) =>
     field.dispatchEvent(
@@ -3684,7 +3691,7 @@ test("the context ring beside Send carries the agent's reading and is not a subm
   await composer.fill("Fix the test");
   await userEvent.click(meter);
   await vi.waitFor(() => expect(chat.sent).toEqual([]));
-  await expect.element(composer).toHaveValue("Fix the test");
+  await expectPromptValue(composer, "Fix the test");
 });
 
 test("the composer row shows the driver's model and reasoning and opens their choosers", async () => {
@@ -3796,7 +3803,7 @@ test("a request arriving mid-draft leaves typing alone; switching requests keeps
       { requestId: "question", value: "feature" },
     ]),
   );
-  await expect.element(message).toHaveValue("ordinary draft");
+  await expectPromptValue(message, "ordinary draft");
   expect(chat.sent).toEqual([]);
 });
 
@@ -3871,7 +3878,7 @@ test.each(["success", "new permission", "decline failed", "send failed"])(
         .getByRole("radiogroup", { name: changed ? "New permission?" : permission.title })
         .elements(),
     ).toHaveLength(blocked ? 1 : 0);
-    await expect.element(message).toHaveValue(outcome === "success" ? "" : "Do something else");
+    await expectPromptValue(message, outcome === "success" ? "" : "Do something else");
   },
 );
 

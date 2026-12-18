@@ -11,7 +11,14 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { Button, ContentLane, Icon, SelectionAction } from "../../common/ui/index.ts";
+import { collectComposerInlineTokens } from "../../common/composer-inline-tokens.ts";
+import {
+  Button,
+  ContentLane,
+  Icon,
+  SelectionAction,
+  type PromptEditorHandle,
+} from "../../common/ui/index.ts";
 import { LocalLinks, type ChatFiles } from "./local-links.tsx";
 import type { ChatTimelineScroll } from "./chat-timeline.tsx";
 import { ChatFocusContext } from "./chat-focus.ts";
@@ -27,7 +34,7 @@ export function useChatPane(
   setDraft: Dispatch<SetStateAction<string>>,
 ) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => memory.read().expanded);
-  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<PromptEditorHandle>(null);
   const focusAllowed = useRef(autoFocus);
   useLayoutEffect(() => {
     focusAllowed.current = autoFocus;
@@ -38,9 +45,19 @@ export function useChatPane(
   const [away, setAway] = useState<number | null>(null);
   const timeline = useRef<ChatTimelineScroll>(null);
   const request = pendingRequest(snapshot.items);
-  // Only assistant text is linkified: a user's own words, reasoning and tool output stay as written.
+  // Only assistant text is linkified; user messages only resolve explicit `[basename](path)` tokens.
   const texts = useMemo(
     () => snapshot.items.flatMap((item) => (item.kind === "assistant-message" ? [item.text] : [])),
+    [snapshot.items],
+  );
+  const extraPaths = useMemo(
+    () =>
+      snapshot.items.flatMap((item) => {
+        if (item.kind !== "user-message") return [];
+        return collectComposerInlineTokens(item.text).flatMap((token) =>
+          token.type === "file" ? [token.path] : [],
+        );
+      }),
     [snapshot.items],
   );
   const requestId = request?.id;
@@ -63,15 +80,11 @@ export function useChatPane(
   const quoteSelection = useCallback(
     (text: string) => {
       const field = composerRef.current;
-      const selection =
-        field === null ? undefined : { start: field.selectionStart, end: field.selectionEnd };
+      const selection = field === null ? undefined : field.getSelection();
       const { text: next, caret } = quoteIntoDraft(draft, selection, text);
       setDraft(next);
       requestAnimationFrame(() => {
-        const composer = composerRef.current;
-        if (composer === null) return;
-        composer.focus();
-        composer.setSelectionRange(caret, caret);
+        composerRef.current?.focusAt(caret, caret);
       });
     },
     [draft, setDraft],
@@ -87,6 +100,7 @@ export function useChatPane(
     transcriptRef,
     focusAllowed,
     texts,
+    extraPaths,
     quoteSelection,
     away,
     timeline,
@@ -124,9 +138,18 @@ export function ChatPane({
   transcript: ReactNode;
   children: ReactNode;
 }) {
-  const { rootRef, transcriptRef, focusAllowed, texts, quoteSelection, away, timeline } = pane;
+  const {
+    rootRef,
+    transcriptRef,
+    focusAllowed,
+    texts,
+    extraPaths,
+    quoteSelection,
+    away,
+    timeline,
+  } = pane;
   return (
-    <LocalLinks files={files} texts={texts}>
+    <LocalLinks files={files} texts={texts} extraPaths={extraPaths}>
       {/* The transcript sits above the composer's dock, as in OpenCode's session screen: nothing
           scrolls under the composer, so its surface needs no backdrop and nothing shows beside
           it. The rows keep the pane's width for the scrollbar and the lane inside. The list stays

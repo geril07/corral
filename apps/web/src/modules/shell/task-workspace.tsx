@@ -561,11 +561,23 @@ export function useTaskWorkspace({
     if (taskIdRef.current === taskId) {
       setDialog(undefined);
       requestAnimationFrame(() => {
-        const field = document.querySelector<HTMLTextAreaElement>(
-          `textarea[data-session-id="${CSS.escape(session.id)}"]`,
+        const field = document.querySelector<HTMLElement>(
+          `textarea[data-session-id="${CSS.escape(session.id)}"], [contenteditable="true"][data-session-id="${CSS.escape(session.id)}"]`,
         );
-        field?.focus();
-        field?.setSelectionRange(field.value.length, field.value.length);
+        if (field instanceof HTMLTextAreaElement) {
+          field.focus();
+          field.setSelectionRange(field.value.length, field.value.length);
+        } else if (field !== null) {
+          field.focus();
+          const selection = window.getSelection();
+          if (selection !== null) {
+            const range = document.createRange();
+            range.selectNodeContents(field);
+            range.collapse(false);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+        }
       });
     }
     await chat

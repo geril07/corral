@@ -4,6 +4,7 @@ import type { Session, Task } from "@corral/protocol/rpc";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { createGitRepo } from "../../../test/git-repo.ts";
+import { expectPromptValue, readPromptValue } from "../../../test/prompt-value.ts";
 import { realServerClients } from "../../../test/real-client.ts";
 import { renderApp } from "../../../test/render-app.tsx";
 
@@ -210,14 +211,26 @@ test("Edit from here confirms the conversation-only change and returns the promp
   await page.getByRole("alertdialog").getByRole("button", { name: "Edit from here" }).click();
 
   await expect.element(page.getByText("zebrarewind first prompt")).toBeVisible();
-  await expect.element(page.getByText("zebrarewind second prompt")).not.toBeInTheDocument();
   await expect
-    .element(page.getByRole("textbox", { name: "Message" }))
-    .toHaveValue("draft\n\nzebrarewind second prompt");
+    .element(
+      page.getByRole("log", { name: "Chat transcript" }).getByText("zebrarewind second prompt"),
+    )
+    .not.toBeInTheDocument();
+  await expectPromptValue(
+    page.getByRole("textbox", { name: "Message" }),
+    "draft\n\nzebrarewind second prompt",
+  );
   await expect.element(composer).toHaveFocus();
   const field = composer.element();
-  if (!(field instanceof HTMLTextAreaElement)) throw new Error("Missing message field");
-  expect(field.selectionStart).toBe(field.value.length);
+  const selection = window.getSelection();
+  expect(selection?.isCollapsed).toBe(true);
+  const range = document.createRange();
+  range.selectNodeContents(field);
+  if (selection?.anchorNode && selection.anchorOffset !== undefined) {
+    range.setEnd(selection.anchorNode, selection.anchorOffset);
+  }
+  expect(readPromptValue(field)).toBe("draft\n\nzebrarewind second prompt");
+  expect(range.toString().replace(/\n/g, "")).toBe(readPromptValue(field).replace(/\n/g, ""));
 });
 
 function image(name: string) {
@@ -271,7 +284,7 @@ test("an attachment-only edit retains the draft and both file sets across task s
   await page.getByRole("alertdialog").getByRole("button", { name: "Edit from here" }).click();
   await expect.element(page.getByRole("button", { name: "Remove history.png" })).toBeVisible();
   await expect.element(chip).toBeVisible();
-  await expect.element(field).toHaveValue("draft");
+  await expectPromptValue(field, "draft");
 });
 
 /** Hold one write at the transport boundary while keeping the real task and transcript watches. */
