@@ -6,6 +6,7 @@ import type {
   ChatModelSelection,
   ChatSessionState,
 } from "@corral/protocol/chat";
+import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
 import type { ChatSendMode } from "@corral/protocol/rpc";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -249,10 +250,11 @@ export class AcpDriver implements ChatDriver {
     const sessionId = this.#session;
     if (sessionId === null) throw this.#unavailable();
     // Transform only the dispatched payload so Corral's timeline preserves the user's canonical text.
-    const wireText =
+    const skillText =
       this.#hooks?.transformPromptText === undefined
         ? text
         : this.#hooks.transformPromptText(text, handoffEndOffset(text), this);
+    const wireText = projectComposerContextForProvider(skillText, attachments);
     // Read attachments before the user item exists, so a missing file is a refused send.
     const prompt = acpPromptContent(wireText, attachments);
     const boundary: PromptBoundary = { boundary: Promise.withResolvers<"settled" | "aborted">() };

@@ -3,7 +3,12 @@ import type { Session } from "@corral/protocol/rpc";
 import { AGENT_LOGOS } from "./agent-logos.ts";
 import { Icon, type IconSize } from "./icon.tsx";
 
-const SIZES = { default: "size-4", row: "size-3", chrome: "size-3.5" } as const;
+const SIZES = {
+  default: "size-4",
+  row: "size-3",
+  chrome: "size-3.5",
+  inline: "size-[1em]",
+} as const;
 
 /** Custom properties carry each mark's own colors; the theme picks the light or dark one. */
 function shadeProperties(prefix: "--logo" | "--glyph", shade: { light: string; dark: string }) {

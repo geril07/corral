@@ -1,3 +1,4 @@
+import { COMPOSER_INLINE_ATTACHMENTS } from "@corral/protocol/composer-context";
 import { pendingFiles, type PendingUpload } from "./pending-attachments.ts";
 import { ChatSendInput, type ChatDeclinePermissionsOutput } from "@corral/protocol/rpc";
 import { useRequestDock, type Respond } from "./chat-request.tsx";
@@ -74,7 +75,12 @@ import { ChatQueueHints } from "./chat-queue-hints.tsx";
 import type { QueuedEdit } from "./use-queued-edit.ts";
 import { modifierPlatform } from "../keymap/index.ts";
 import { useComposerCatalogAutocomplete } from "../../common/composer-autocomplete.tsx";
+import { useServerFeatures } from "../../common/hooks/use-server-features.ts";
 import type { ChatComposerCatalog } from "./use-chat-composer-catalog.ts";
+import {
+  rewriteAttachmentContextIdsForSend,
+  useInlineAttachments,
+} from "./use-inline-attachments.tsx";
 /** How the composer turns its text into a `chat.send` while a turn runs. */
 export type ChatSend = (
   text: string,
@@ -291,8 +297,9 @@ export function useComposerState(
       });
     return task.promise;
   };
-  const addFiles = (files: Iterable<File>) => {
-    for (const file of files) {
+  const addFiles = (incoming: Iterable<File>): PendingAttachment[] => {
+    const added: PendingAttachment[] = [];
+    for (const file of incoming) {
       const reason = !attachmentApi
         ? "This agent does not support attachments."
         : (attachmentBlock ?? (file.size === 0 ? "The file is empty." : undefined));
@@ -307,12 +314,16 @@ export function useComposerState(
         status: "pending",
         fileName: file.name,
         mimeType: file.type,
+        byteSize: file.size,
+        progress: undefined,
         sourceFile: file,
         previewUrl,
       };
+      added.push(entry);
       setPendingAttachments((current) => [...current, entry]);
       void upload(entry);
     }
+    return added;
   };
   /**
    * The composer's attachments move as one set when a queued edit opens: the ordinary draft's own
@@ -379,6 +390,8 @@ export function useComposerState(
     steerChoice,
     setSteerChoice,
     pendingAttachments,
+    getPendingAttachments: () => files.getSnapshot(),
+    setPendingAttachments,
     uploading,
     waitForAttachments,
     addFiles,
@@ -639,6 +652,8 @@ export function ChatComposer({
     steerChoice,
     setSteerChoice,
     pendingAttachments,
+    getPendingAttachments,
+    setPendingAttachments,
     uploading,
     waitForAttachments,
     addFiles,
@@ -648,6 +663,33 @@ export function ChatComposer({
   } = state;
   const [dragging, setDragging] = useState(false);
   const client = useOptionalCorralClient();
+  const serverFeatures = useServerFeatures(client);
+  const inlineAttachmentsEnabled = serverFeatures?.includes(COMPOSER_INLINE_ATTACHMENTS) === true;
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const inlineAttachments = useInlineAttachments({
+    enabled: inlineAttachmentsEnabled,
+    draft,
+    editorRef: composerRef,
+    pendingAttachments,
+    setPendingAttachments,
+    getLiveAttachments: getPendingAttachments,
+    onDraftChange: setDraft,
+    onRetry: (entry) => {
+      if (entry.sourceFile) void upload(entry);
+      else fileInputRef.current?.click();
+    },
+    onChooseFile: () => fileInputRef.current?.click(),
+    onRemoveEntry: removePendingAttachment,
+    onRestoreEntry: (entry) => {
+      if (entry.status === "pending" && entry.sourceFile !== undefined) {
+        void upload(entry);
+      }
+    },
+  });
+  const attachFiles = (incoming: Iterable<File>) => {
+    const added = addFiles(incoming);
+    inlineAttachments.insertForNewEntries(added);
+  };
   const searchScope = useMemo<FileSearchScope>(() => ({ sessionId }), [sessionId]);
   const autocomplete = useComposerCatalogAutocomplete({
     client,
@@ -794,7 +836,6 @@ export function ChatComposer({
     !levelsLoading &&
     (nextChoice?.level ?? null) === null;
   const showThinkingControl = variants || (reasoningSupported !== false && !levelsKnownEmpty);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const working = snapshot.state.turn === "working";
   // OpenCode's submit control: a running turn with nothing typed (and nothing attached) offers
   // Stop instead of Send. An open queued edit owns the action instead.
@@ -1007,17 +1048,21 @@ export function ChatComposer({
             return;
           }
         }
+        const wireText = inlineAttachmentsEnabled
+          ? rewriteAttachmentContextIdsForSend(text, pendingAttachments)
+          : text;
         if (effectiveStaged !== null && onSwitchProvider !== undefined) {
           await onSwitchProvider(
             effectiveStaged.target,
-            text,
+            wireText,
             working ? "follow-up" : "prompt",
             attachmentIds,
           );
           onCancelStagedSwitch?.();
         } else {
-          await onSend(text, mode, submitted, attachmentIds);
+          await onSend(wireText, mode, submitted, attachmentIds);
         }
+        inlineAttachments.clearRetained();
         clearPendingAttachments();
         // Acceptance removes only the submitted draft: text inserted before, between or after it
         // stays. Any other in-place edit keeps the whole draft instead of losing what was written.
@@ -1169,7 +1214,7 @@ export function ChatComposer({
           setDragging(false);
           if (event.dataTransfer.files.length === 0) return;
           event.preventDefault();
-          addFiles(event.dataTransfer.files);
+          attachFiles(event.dataTransfer.files);
         }}
         onSubmit={(event) => {
           event.preventDefault();
@@ -1179,22 +1224,25 @@ export function ChatComposer({
         <ComposerSurface>
           {dock.content}
           <ComposerAttachments
-            entries={pendingAttachments}
+            entries={inlineAttachments.visibleStripAttachments}
             blocked={attachmentBlock}
             onRetry={(entry) => {
               if (entry.sourceFile) void upload(entry);
               else fileInputRef.current?.click();
             }}
-            onRemove={removePendingAttachment}
+            onRemove={inlineAttachments.requestRemove}
           />
           <ChatPrompt
             sessionId={sessionId}
             composerRef={composerRef}
             draft={draft}
             skills={skills}
+            includeContextReferences={inlineAttachmentsEnabled}
+            renderContextChip={inlineAttachments.renderContextChip}
             onChange={(text) => {
               setSteerChoice(null);
               dock.typed();
+              inlineAttachments.reconcileDraftChange(text);
               setDraft(text);
             }}
             onComposing={(active) => {
@@ -1206,7 +1254,7 @@ export function ChatComposer({
             ariaControls={autocomplete.open ? autocomplete.listId : undefined}
             ariaActiveDescendant={autocomplete.activeDescendantId}
             ariaExpanded={autocomplete.open}
-            onFiles={addFiles}
+            onFiles={attachFiles}
             onEnter={() => submit()}
             onEscape={
               steerChoiceOpen
@@ -1229,7 +1277,7 @@ export function ChatComposer({
                   aria-hidden="true"
                   onChange={(event) => {
                     const files = event.target.files;
-                    if (files !== null && files.length > 0) addFiles(files);
+                    if (files !== null && files.length > 0) attachFiles(files);
                     event.target.value = "";
                   }}
                 />
@@ -1384,6 +1432,7 @@ export function ChatComposer({
         </ComposerSurface>
       </form>
       {autocomplete.menu}
+      {inlineAttachments.overlays}
     </>
   );
 }

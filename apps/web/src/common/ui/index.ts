@@ -43,7 +43,7 @@ export { Input } from "./input.tsx";
 export { Slider } from "./slider.tsx";
 export { Spinner } from "./spinner.tsx";
 export { ActionLink, TextLink, LinkAnchor } from "./text-link.tsx";
-export { MediaPreview, type MediaSource } from "./media-preview.tsx";
+export { MediaLightbox, MediaPreview, type MediaSource } from "./media-preview.tsx";
 export {
   ContextChip,
   ContextChipLabel,
@@ -55,6 +55,10 @@ export { FileTypeIcon, type FileTypeIconSize } from "./file-type-icon.tsx";
 export { Textarea } from "./textarea.tsx";
 export {
   PromptEditor,
+  type ContextChipInfo,
+  type ContextChipPresentation,
+  type ContextChipResolver,
+  type PromptEditorChangeMeta,
   type PromptEditorHandle,
   type PromptEditorLayout,
   type PromptEditorProps,

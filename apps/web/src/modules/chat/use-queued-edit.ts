@@ -1,4 +1,5 @@
 import { readyAttachment, type PendingAttachment } from "./chat-attachments.tsx";
+import { rewriteAttachmentContextIdsForSend } from "./use-inline-attachments.tsx";
 import type { ChatQueuedMessage } from "@corral/protocol/chat";
 import type { ChatEditQueuedOutput } from "@corral/protocol/rpc";
 import {
@@ -170,7 +171,7 @@ export function useQueuedEdit({
     try {
       const result = await save({
         id: open.id,
-        text: currentDraft,
+        text: rewriteAttachmentContextIdsForSend(currentDraft, live.pendingAttachments),
         ...(attachmentIds.length === 0 ? {} : { attachmentIds }),
         ...(open.revision === undefined ? {} : { expectedRevision: open.revision }),
       });

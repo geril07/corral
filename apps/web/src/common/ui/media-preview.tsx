@@ -46,15 +46,32 @@ export function MediaPreview({
           <MediaElement media={media} size="inline" onError={onError} lazy={lazy} />
         )}
       </Button>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-[calc(100%-2rem)] sm:max-w-[calc(100%-4rem)]">
-          <DialogTitle className="truncate">{media.name}</DialogTitle>
-          <div className="flex max-h-[80vh] justify-center overflow-auto">
-            <MediaElement media={media} size="lightbox" onError={onError} />
-          </div>
-        </DialogContent>
-      </Dialog>
+      <MediaLightbox media={media} open={open} onOpenChange={setOpen} onError={onError} />
     </>
+  );
+}
+
+/** Controlled lightbox dialog for media opened from inline chips or other triggers. */
+export function MediaLightbox({
+  media,
+  open,
+  onOpenChange,
+  onError,
+}: {
+  media: MediaSource;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onError?: (() => void) | undefined;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-[calc(100%-2rem)] sm:max-w-[calc(100%-4rem)]">
+        <DialogTitle className="truncate">{media.name}</DialogTitle>
+        <div className="flex max-h-[80vh] justify-center overflow-auto">
+          <MediaElement media={media} size="lightbox" onError={onError} />
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

@@ -1,3 +1,6 @@
+import type { ChatAttachmentUploadOptions } from "@corral/client/chat-attachments";
+import { describeChatError } from "@corral/client/rpc-errors";
+import { COMPOSER_INLINE_ATTACHMENTS } from "@corral/protocol/composer-context";
 import {
   type AgentAvailability,
   type AgentKind,
@@ -8,6 +11,7 @@ import type { CreateTaskInput, FileSearchScope } from "@corral/protocol/rpc";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useCorralClient } from "../connection/index.ts";
 import { useComposerCatalogAutocomplete } from "../../common/composer-autocomplete.tsx";
+import { useServerFeatures } from "../../common/hooks/use-server-features.ts";
 import {
   Button,
   Combobox,
@@ -41,7 +45,12 @@ import {
 } from "../../common/chat-variants.ts";
 import { thinkingLabel } from "../../common/thinking-label.ts";
 import { useCommandsCatalog, useDriverCapabilities, useModelMenu } from "../settings/index.ts";
-import { ComposerAttachments, readyAttachment } from "../chat/index.ts";
+import {
+  ComposerAttachments,
+  rewriteAttachmentContextIdsForSend,
+  useInlineAttachments,
+  type PendingAttachment,
+} from "../chat/index.ts";
 import { ProjectChoiceDialog } from "../projects/index.ts";
 import {
   AgentLaunchPicker,
@@ -80,7 +89,11 @@ export interface TaskComposerProps extends ComposerContextProps {
   /** Whether the server advertises `tasks.attachments.v1`. */
   attachmentsSupported: boolean;
   /** Uploads one file before a session exists; the ref is what create names. */
-  uploadAttachment: (draftId: string, file: File) => Promise<ChatAttachmentRef>;
+  uploadAttachment: (
+    draftId: string,
+    file: File,
+    options?: ChatAttachmentUploadOptions,
+  ) => Promise<ChatAttachmentRef>;
   projectRecency: ReadonlyMap<string | null, number>;
   profiles: readonly LaunchProfile[];
   chatDrivers: readonly AgentKind[];
@@ -131,6 +144,8 @@ export function TaskComposer(props: TaskComposerProps) {
     skills,
   } = props;
   const client = useCorralClient();
+  const serverFeatures = useServerFeatures(client);
+  const inlineAttachmentsEnabled = serverFeatures?.includes(COMPOSER_INLINE_ATTACHMENTS) === true;
   const modelMemory = useSyncExternalStore(
     client.modelMemory?.subscribe ?? NOOP_SUBSCRIBE,
     client.modelMemory ? () => client.modelMemory.getSnapshot() : NO_MODEL_MEMORY,
@@ -142,11 +157,17 @@ export function TaskComposer(props: TaskComposerProps) {
   );
   const fileInput = useRef<HTMLInputElement>(null);
   const previewUrls = useRef(new Set<string>());
-  const [pendingAttachments, setPendingAttachments] = useState<
-    readonly { ref: ChatAttachmentRef; previewUrl: string | undefined }[]
-  >([]);
-  const [uploading, setUploading] = useState(0);
-  const [uploadFailure, setUploadFailure] = useState<string>();
+  const [pendingAttachments, setPendingAttachmentsState] = useState<PendingAttachment[]>([]);
+  const pendingRef = useRef<PendingAttachment[]>([]);
+  const activeUploadsRef = useRef(new Map<string, Promise<PendingAttachment | undefined>>());
+  const [waitingToCreate, setWaitingToCreate] = useState(false);
+  const setPendingAttachments = (
+    update: PendingAttachment[] | ((current: PendingAttachment[]) => PendingAttachment[]),
+  ) => {
+    const next = typeof update === "function" ? update(pendingRef.current) : update;
+    pendingRef.current = next;
+    setPendingAttachmentsState(next);
+  };
   const agentAnchor = useRef<HTMLButtonElement>(null);
   const agentPicker = useRef<ModelPickerHandle>(null);
   const {
@@ -233,38 +254,117 @@ export function TaskComposer(props: TaskComposerProps) {
   const chatUnsupported = agent !== undefined && support === "unsupported";
   const chatUnknown = agent !== undefined && support === "unknown";
   const canAttach = attachmentsSupported;
-  const addFiles = async (files: Iterable<File>) => {
-    if (!canAttach) return;
-    const list = [...files].filter((file) => file.size > 0);
-    if (list.length === 0) return;
-    setUploadFailure(undefined);
-    setUploading((count) => count + list.length);
-    await Promise.all(
-      list.map(async (file) => {
-        const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
-        try {
-          const ref = await uploadAttachment(draftId, file);
-          if (previewUrl !== undefined) previewUrls.current.add(previewUrl);
-          setPendingAttachments((current) => [...current, { ref, previewUrl }]);
-        } catch (error) {
-          if (previewUrl !== undefined) URL.revokeObjectURL(previewUrl);
-          setUploadFailure(error instanceof Error ? error.message : String(error));
-        } finally {
-          setUploading((count) => Math.max(0, count - 1));
-        }
-      }),
-    );
+  const uploadEntry = (entry: PendingAttachment): Promise<PendingAttachment | undefined> => {
+    const { localId, sourceFile } = entry;
+    const existing = activeUploadsRef.current.get(localId);
+    if (existing !== undefined) return existing;
+    if (!canAttach || sourceFile === undefined) return Promise.resolve(undefined);
+    const updateEntry = (transform: (item: PendingAttachment) => PendingAttachment) => {
+      setPendingAttachments((current) =>
+        current.map((item) => (item.localId === localId ? transform(item) : item)),
+      );
+    };
+    const pending: PendingAttachment = {
+      ...entry,
+      status: "pending",
+      progress: undefined,
+      error: undefined,
+    };
+    updateEntry(() => pending);
+    const promise = (async (): Promise<PendingAttachment | undefined> => {
+      try {
+        const attachment = await uploadAttachment(draftId, sourceFile, {
+          onProgress: (fraction) => {
+            if (!activeUploadsRef.current.has(localId)) return;
+            const clamped = Math.min(1, Math.max(0, fraction));
+            updateEntry((item) =>
+              item.status === "pending" ? { ...item, progress: clamped } : item,
+            );
+          },
+        });
+        if (!activeUploadsRef.current.has(localId)) return undefined;
+        const done: PendingAttachment = {
+          ...pending,
+          status: "ready",
+          progress: undefined,
+          attachment,
+        };
+        updateEntry(() => done);
+        return done;
+      } catch (error) {
+        if (!activeUploadsRef.current.has(localId)) return undefined;
+        const described = describeChatError(error, {
+          operation: "upload file",
+          subject: entry.fileName,
+        });
+        const failed: PendingAttachment = {
+          ...pending,
+          status: "failed",
+          progress: undefined,
+          error: described,
+        };
+        updateEntry(() => failed);
+        return failed;
+      } finally {
+        activeUploadsRef.current.delete(localId);
+      }
+    })();
+    activeUploadsRef.current.set(localId, promise);
+    return promise;
   };
 
-  const removePendingAttachment = (index: number) => {
-    setPendingAttachments((current) => {
-      const removed = current[index];
-      if (removed?.previewUrl !== undefined) {
-        URL.revokeObjectURL(removed.previewUrl);
-        previewUrls.current.delete(removed.previewUrl);
+  const removePendingEntry = (entry: PendingAttachment) => {
+    activeUploadsRef.current.delete(entry.localId);
+    if (entry.previewUrl !== undefined) {
+      URL.revokeObjectURL(entry.previewUrl);
+      previewUrls.current.delete(entry.previewUrl);
+    }
+    setPendingAttachments((current) => current.filter((item) => item.localId !== entry.localId));
+  };
+
+  const inlineAttachments = useInlineAttachments({
+    enabled: inlineAttachmentsEnabled,
+    draft: draft.prompt,
+    editorRef: prompt,
+    pendingAttachments,
+    setPendingAttachments,
+    getLiveAttachments: () => pendingRef.current,
+    onDraftChange: (text) => onDraftChange({ ...draft, prompt: text }),
+    onRetry: (entry) => {
+      if (entry.sourceFile !== undefined) void uploadEntry(entry);
+      else fileInput.current?.click();
+    },
+    onChooseFile: () => fileInput.current?.click(),
+    onRemoveEntry: removePendingEntry,
+    onRestoreEntry: (entry) => {
+      if (entry.status === "pending" && entry.sourceFile !== undefined) {
+        void uploadEntry(entry);
       }
-      return current.filter((_, candidate) => candidate !== index);
-    });
+    },
+  });
+
+  const addFiles = (files: Iterable<File>) => {
+    if (!canAttach) return;
+    const added: PendingAttachment[] = [];
+    for (const file of files) {
+      if (file.size === 0) continue;
+      const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+      if (previewUrl !== undefined) previewUrls.current.add(previewUrl);
+      added.push({
+        localId: crypto.randomUUID(),
+        fileName: file.name,
+        mimeType: file.type,
+        byteSize: file.size,
+        progress: undefined,
+        sourceFile: file,
+        previewUrl,
+        status: "pending",
+      });
+    }
+    if (added.length === 0) return;
+    setPendingAttachments((current) => [...current, ...added]);
+    for (const entry of added) void uploadEntry(entry);
+    inlineAttachments.insertForNewEntries(added);
   };
 
   const rememberLaunchSelection = (
@@ -292,22 +392,54 @@ export function TaskComposer(props: TaskComposerProps) {
   };
 
   const promptText = draft.prompt.trim();
+  const hasNonRetryableFailure = pendingAttachments.some(
+    (entry) => entry.status === "failed" && (entry.error?.retryable === false || !entry.sourceFile),
+  );
   const ready =
     !creating &&
+    !waitingToCreate &&
     !projectMissing &&
-    uploading === 0 &&
+    !hasNonRetryableFailure &&
     (promptText !== "" || pendingAttachments.length > 0) &&
     (pendingAttachments.length === 0 || (attachmentsSupported && agent !== undefined)) &&
     (agent === undefined || (agentProblem === undefined && !chatUnknown && !chatUnsupported));
 
-  const submit = () => {
+  const submit = async () => {
     if (!ready || projectMissing) return;
+    const current = pendingRef.current;
+    const needsUpload = current.filter(
+      (entry) =>
+        entry.status === "pending" ||
+        (entry.status === "failed" && entry.error?.retryable !== false && entry.sourceFile),
+    );
+    if (needsUpload.length > 0) {
+      setWaitingToCreate(true);
+      try {
+        await Promise.all(
+          needsUpload.map((entry) =>
+            entry.status === "failed"
+              ? uploadEntry(entry)
+              : (activeUploadsRef.current.get(entry.localId) ?? uploadEntry(entry)),
+          ),
+        );
+      } finally {
+        setWaitingToCreate(false);
+      }
+    }
+    const settled = pendingRef.current;
+    if (settled.some((entry) => entry.status !== "ready" || entry.attachment === undefined)) {
+      return;
+    }
+    const finalPrompt = inlineAttachmentsEnabled
+      ? rewriteAttachmentContextIdsForSend(promptText, settled)
+      : promptText;
+    const attachmentIds = settled.flatMap((entry) =>
+      entry.attachment !== undefined ? [entry.attachment.id] : [],
+    );
     onCreate({
       projectId: draft.projectId,
-      ...(promptText === "" ? {} : { prompt: promptText }),
-      ...(pendingAttachments.length === 0
-        ? {}
-        : { attachmentIds: pendingAttachments.map((attachment) => attachment.ref.id) }),
+      ...(finalPrompt === "" ? {} : { prompt: finalPrompt }),
+      ...(attachmentIds.length === 0 ? {} : { attachmentIds }),
       ...(agent === undefined
         ? {}
         : {
@@ -332,7 +464,7 @@ export function TaskComposer(props: TaskComposerProps) {
         className="flex flex-col gap-chrome-control min-w-0"
         onSubmit={(event) => {
           event.preventDefault();
-          submit();
+          void submit();
         }}
         onDragOver={(event) => {
           if (canAttach && event.dataTransfer.types.includes("Files")) {
@@ -342,7 +474,7 @@ export function TaskComposer(props: TaskComposerProps) {
         onDrop={(event) => {
           if (!canAttach || event.dataTransfer.files.length === 0) return;
           event.preventDefault();
-          void addFiles(event.dataTransfer.files);
+          addFiles(event.dataTransfer.files);
         }}
         onKeyDown={(event) => {
           if (event.key !== "Escape") return;
@@ -356,19 +488,14 @@ export function TaskComposer(props: TaskComposerProps) {
         }}
       >
         <ComposerSurface>
-          {pendingAttachments.length > 0 && (
-            <ComposerAttachments
-              entries={pendingAttachments.map((attachment) => ({
-                ...readyAttachment(attachment.ref),
-                previewUrl: attachment.previewUrl,
-              }))}
-              onRemove={(entry) =>
-                removePendingAttachment(
-                  pendingAttachments.findIndex((attachment) => attachment.ref.id === entry.localId),
-                )
-              }
-            />
-          )}
+          <ComposerAttachments
+            entries={inlineAttachments.visibleStripAttachments}
+            onRetry={(entry) => {
+              if (entry.sourceFile !== undefined) void uploadEntry(entry);
+              else fileInput.current?.click();
+            }}
+            onRemove={inlineAttachments.requestRemove}
+          />
           <PromptEditor
             ref={prompt}
             layout="prompt"
@@ -378,15 +505,20 @@ export function TaskComposer(props: TaskComposerProps) {
             spellCheck={false}
             value={draft.prompt}
             skills={activeSkillNames}
-            onChange={(text) => onDraftChange({ ...draft, prompt: text })}
+            includeContextReferences={inlineAttachmentsEnabled}
+            renderContextChip={inlineAttachments.renderContextChip}
+            onChange={(text) => {
+              inlineAttachments.reconcileDraftChange(text);
+              onDraftChange({ ...draft, prompt: text });
+            }}
             onSelectionChange={autocomplete.onSelectionChange}
             onComposing={autocomplete.onComposing}
             onKeyDown={autocomplete.onKeyDown}
             aria-controls={autocomplete.open ? autocomplete.listId : undefined}
             aria-activedescendant={autocomplete.activeDescendantId}
             aria-expanded={autocomplete.open}
-            onFiles={canAttach ? (files) => void addFiles(files) : undefined}
-            onEnter={() => submit()}
+            onFiles={canAttach ? (files) => addFiles(files) : undefined}
+            onEnter={() => void submit()}
           />
           <div className="flex items-center gap-chrome min-w-0 px-chrome-row pb-chrome-row">
             <div className="flex flex-auto items-center gap-chrome-half min-w-0">
@@ -401,7 +533,7 @@ export function TaskComposer(props: TaskComposerProps) {
                     aria-hidden="true"
                     onChange={(event) => {
                       const files = event.target.files;
-                      if (files !== null && files.length > 0) void addFiles(files);
+                      if (files !== null && files.length > 0) addFiles(files);
                       event.target.value = "";
                     }}
                   />
@@ -409,7 +541,7 @@ export function TaskComposer(props: TaskComposerProps) {
                     label="Attach files"
                     icon="attach"
                     size="icon-sm"
-                    disabled={creating || uploading > 0}
+                    disabled={creating}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => fileInput.current?.click()}
                   />
@@ -631,9 +763,9 @@ export function TaskComposer(props: TaskComposerProps) {
             {capabilitiesFailed ? CHAT_SUPPORT_CHECK_FAILED : CHAT_SUPPORT_CHECK_PENDING}
           </p>
         )}
-        {(uploadFailure ?? failure) !== undefined && (
+        {failure !== undefined && (
           <p className="m-0 text-status-error text-chrome leading-chrome-line" role="alert">
-            {uploadFailure ?? failure}
+            {failure}
           </p>
         )}
       </form>
@@ -705,6 +837,7 @@ export function TaskComposer(props: TaskComposerProps) {
         />
       )}
       {autocomplete.menu}
+      {inlineAttachments.overlays}
     </div>
   );
 }

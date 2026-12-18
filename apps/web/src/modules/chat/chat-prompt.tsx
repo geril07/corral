@@ -1,6 +1,7 @@
 import type { Ref } from "react";
 import {
   PromptEditor,
+  type ContextChipResolver,
   type PromptEditorHandle,
   type PromptEditorSelection,
 } from "../../common/ui/index.ts";
@@ -10,6 +11,8 @@ export function ChatPrompt({
   composerRef,
   draft,
   skills,
+  includeContextReferences,
+  renderContextChip,
   onChange,
   onFiles,
   onComposing,
@@ -25,6 +28,8 @@ export function ChatPrompt({
   composerRef: Ref<PromptEditorHandle>;
   draft: string;
   skills?: ReadonlySet<string> | undefined;
+  includeContextReferences?: boolean | undefined;
+  renderContextChip?: ContextChipResolver | undefined;
   onChange: (text: string) => void;
   onComposing?: (active: boolean) => void;
   onFiles?: ((files: FileList) => void) | undefined;
@@ -46,6 +51,8 @@ export function ChatPrompt({
       spellCheck={false}
       value={draft}
       skills={skills}
+      includeContextReferences={includeContextReferences}
+      renderContextChip={renderContextChip}
       onChange={onChange}
       onFiles={onFiles}
       onComposing={onComposing}

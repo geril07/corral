@@ -525,7 +525,9 @@ export function VisualWorkspace({
                 key={activeDraft.id}
                 draftId={activeDraft.id}
                 attachmentsSupported={attachmentsSupported}
-                uploadAttachment={(draftId, file) => attachmentClient.uploadDraft(draftId, file)}
+                uploadAttachment={(draftId, file, options) =>
+                  attachmentClient.uploadDraft(draftId, file, options)
+                }
                 projects={projects.projects}
                 projectRecency={projectRecency}
                 config={config}
