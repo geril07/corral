@@ -20,7 +20,7 @@ import {
 } from "./chat.ts";
 import { AcpAgentId, AgentKind, EnvEntry, configContract } from "./config.ts";
 import { Label } from "./label.ts";
-import { modelsContract } from "./models.ts";
+import { CommandsCatalog, CommandsCatalogInput, modelsContract } from "./models.ts";
 import { secretsContract } from "./secrets.ts";
 
 /** Control channel, served at `RPC_PATH` over WebSocket with oRPC. Terminal bytes go elsewhere. */
@@ -1640,6 +1640,11 @@ export const contract = {
      * them.
      */
     capabilities: authenticated.output(z.object({ drivers: z.array(ChatDriverCapabilities) })),
+    /**
+     * Scoped pre-launch commands and skills inventory for one agent/profile/workspace context.
+     * Live running sessions also publish updates directly on `ChatSessionState`.
+     */
+    commandsCatalog: authenticated.input(CommandsCatalogInput).output(CommandsCatalog),
     /**
      * Returns one chronological page of active persisted items for any chat session (running,
      * stopped, or exited) without starting a provider process.

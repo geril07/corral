@@ -1,4 +1,5 @@
 import type {
+  AgentCommandItem,
   ChatAnswer,
   ChatModel,
   ChatModelRef,
@@ -30,10 +31,18 @@ import type {
   ChatTimeouts,
 } from "./chat-driver.ts";
 import { isChatImageMime, toAttachmentRef } from "./chat-attachments.ts";
+import { handoffEndOffset } from "./skill-mentions.ts";
 import type { ChatTimeline } from "./timeline.ts";
 
 /** What one ACP chat frontend is started with: the resolved launch and its deadlines. */
 export interface AcpDriverRequest extends ChatDriverLaunch, ChatTimeouts {}
+
+/** Optional provider-specific hooks layered onto the shared ACP transport. */
+export interface AcpDriverHooks {
+  onReady?(driver: AcpDriver): void;
+  onCommands?(commands: readonly AgentCommandItem[], driver: AcpDriver): void;
+  transformPromptText?(text: string, mentionsFrom: number, driver: AcpDriver): string;
+}
 
 type AcpPromptContent =
   | { readonly type: "text"; readonly text: string }
@@ -107,10 +116,13 @@ export class AcpDriver implements ChatDriver {
   readonly timeline: ChatTimeline;
   readonly #name: string;
   readonly #request: AcpDriverRequest;
+  readonly #hooks: AcpDriverHooks | undefined;
   readonly #projection: AcpProjection;
   readonly #client: AcpClient;
   readonly #ready = Promise.withResolvers<void>();
+  readonly #commandsReady = Promise.withResolvers<void>();
   readonly #dialogTimers = new Map<string, NodeJS.Timeout>();
+  #commandsReceived = false;
   #session: string | null = null;
   #readyTimer: NodeJS.Timeout | undefined;
   #permissionCounter = 0;
@@ -123,15 +135,23 @@ export class AcpDriver implements ChatDriver {
   #exited: Promise<void> = Promise.resolve();
   #resolveExited: (() => void) | undefined;
 
-  constructor(request: AcpDriverRequest, name: string) {
+  constructor(request: AcpDriverRequest, name: string, hooks?: AcpDriverHooks) {
     this.#request = request;
     this.#name = name;
+    this.#hooks = hooks;
     // Ordinary chat consumers observe failure through onExit, not this optional readiness seam.
     void this.#ready.promise.catch(() => undefined);
     this.timeline = request.timeline;
     this.#projection = new AcpProjection(this.timeline, {
       now: () => Date.now(),
       dialogTimeoutMs: request.dialogTimeoutMs,
+      onCommands: (commands) => {
+        if (!this.#commandsReceived) {
+          this.#commandsReceived = true;
+          this.#commandsReady.resolve();
+        }
+        this.#hooks?.onCommands?.(commands, this);
+      },
     });
     this.#client = new AcpClient({
       command: request.command,
@@ -149,6 +169,30 @@ export class AcpDriver implements ChatDriver {
   /** Metadata readers await preparation without sending a prompt or opening a saved session. */
   whenReady(): Promise<void> {
     return this.#ready.promise;
+  }
+
+  /** Latest slash commands advertised via `available_commands_update`. */
+  get commands(): readonly AgentCommandItem[] {
+    return this.#projection.commands;
+  }
+
+  /** Waits briefly for the initial `available_commands_update` during cold metadata probing. */
+  async waitForCommands(timeoutMs: number): Promise<readonly AgentCommandItem[]> {
+    if (!this.#commandsReceived && !this.#closed) {
+      await Promise.race([
+        this.#commandsReady.promise,
+        new Promise<void>((resolve) => setTimeout(resolve, Math.max(1, timeoutMs)).unref()),
+      ]);
+    }
+    return this.#projection.commands;
+  }
+
+  get requestCwd(): string {
+    return this.#request.cwd;
+  }
+
+  get requestEnv(): Readonly<Record<string, string>> {
+    return this.#request.env;
   }
 
   get closed(): boolean {
@@ -204,8 +248,13 @@ export class AcpDriver implements ChatDriver {
     }
     const sessionId = this.#session;
     if (sessionId === null) throw this.#unavailable();
+    // Transform only the dispatched payload so Corral's timeline preserves the user's canonical text.
+    const wireText =
+      this.#hooks?.transformPromptText === undefined
+        ? text
+        : this.#hooks.transformPromptText(text, handoffEndOffset(text), this);
     // Read attachments before the user item exists, so a missing file is a refused send.
-    const prompt = acpPromptContent(text, attachments);
+    const prompt = acpPromptContent(wireText, attachments);
     const boundary: PromptBoundary = { boundary: Promise.withResolvers<"settled" | "aborted">() };
     this.#projection.beginTurn();
     const itemId = this.#projection.userMessage(
@@ -476,6 +525,7 @@ export class AcpDriver implements ChatDriver {
       }
       if (this.#closed) return;
       this.#clearReadyTimer();
+      this.#hooks?.onReady?.(this);
       this.#ready.resolve();
       const prompt = firstStart ? this.#request.prompt : null;
       if (this.#request.sendInitialPrompt !== undefined) this.#request.sendInitialPrompt(prompt);
@@ -657,6 +707,8 @@ export const acpChatDriver: ChatDriverRegistration = {
     modelSwitch: true,
     reasoningLevels: true,
     attachments: true,
+    slashCommands: true,
+    skills: false,
   },
   args: acpChatArgs,
   create: (launch) => new AcpDriver(launch, launch.acpAgentId ?? "acp"),

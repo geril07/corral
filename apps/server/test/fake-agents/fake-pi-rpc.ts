@@ -241,6 +241,34 @@ export function startFakePiRpc(argv: readonly string[]): void {
         }
         respond(id, "get_available_thinking_levels", { levels: levelsOf(currentModel) });
         return;
+      case "get_commands": {
+        const rawEnv = process.env["FAKE_PI_COMMANDS"];
+        let commands: unknown[] = [];
+        if (rawEnv !== undefined) {
+          try {
+            const parsed: unknown = JSON.parse(rawEnv);
+            if (Array.isArray(parsed)) commands = parsed;
+          } catch {
+            commands = [];
+          }
+        } else {
+          const agentDir = process.env["PI_CODING_AGENT_DIR"];
+          const candidate =
+            agentDir !== undefined && existsSync(join(agentDir, "commands.json"))
+              ? join(agentDir, "commands.json")
+              : join(home, "commands.json");
+          if (existsSync(candidate)) {
+            try {
+              const parsed: unknown = JSON.parse(readFileSync(candidate, "utf8"));
+              if (Array.isArray(parsed)) commands = parsed;
+            } catch {
+              commands = [];
+            }
+          }
+        }
+        respond(id, "get_commands", { commands });
+        return;
+      }
       case "set_model": {
         const model = models.find(
           (candidate) =>

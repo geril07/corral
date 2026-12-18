@@ -17,6 +17,13 @@ import {
   messageOf,
 } from "./chat-errors.ts";
 import { PiProjection, type PiAction } from "./pi-projection.ts";
+import {
+  expandPiSkillMentions,
+  parsePiDiscoveredCommands,
+  toOfferedPiSkills,
+  type DiscoveredPiSkill,
+} from "./pi-commands.ts";
+import { collectSkillMentions, handoffEndOffset } from "./skill-mentions.ts";
 import { readNativeHistory, type ChatNativeHistory } from "./chat-reconcile.ts";
 import { pi } from "../agents/pi.ts";
 import type {
@@ -131,6 +138,7 @@ export class PiDriver implements ChatDriver {
   #uncertainRecoverySteer = false;
   #recoveryCompacting = false;
   #recoveryRetrying = false;
+  #skillsByName = new Map<string, DiscoveredPiSkill>();
 
   constructor(request: PiDriverRequest) {
     this.#request = request;
@@ -297,10 +305,28 @@ export class PiDriver implements ChatDriver {
       },
     );
     const type = mode === "steer" ? "steer" : mode === "follow-up" ? "follow_up" : "prompt";
-    const outcome = this.#requestCommand(type, {
-      message,
-      ...(images === undefined ? {} : { images }),
-    }).then(
+    const mentionsFrom = handoffEndOffset(text);
+    const mentions = collectSkillMentions(text, mentionsFrom);
+    const dispatchCommand = async (): Promise<PiRecord> => {
+      if (mentions.some((mention) => !this.#skillsByName.has(mention.name))) {
+        const refreshed = await this.#requestCommand("get_commands").catch(() => undefined);
+        if (refreshed !== undefined && !this.#closed) this.#applyDiscoveredCommands(refreshed);
+      }
+      const wireText = expandPiSkillMentions(text, this.#skillsByName, mentionsFrom);
+      const wireMessage = wireText === text ? message : piMessage(wireText, attachments);
+      return this.#requestCommand(type, {
+        message: wireMessage,
+        ...(images === undefined ? {} : { images }),
+      });
+    };
+    const outcome = (
+      mentions.length > 0
+        ? dispatchCommand()
+        : this.#requestCommand(type, {
+            message,
+            ...(images === undefined ? {} : { images }),
+          })
+    ).then(
       () => {
         if (mode === "steer") {
           this.#recoverySteers -= 1;
@@ -442,13 +468,15 @@ export class PiDriver implements ChatDriver {
   async #prepare(): Promise<void> {
     try {
       const skipHistory = this.#request.hasPersistedHistory === true;
-      const [state, models, levels, messages] = await Promise.all([
+      const [state, models, levels, messages, commands] = await Promise.all([
         this.#requestCommand("get_state"),
         this.#requestCommand("get_available_models"),
         this.#requestCommand("get_available_thinking_levels"),
         skipHistory ? Promise.resolve(undefined) : this.#requestCommand("get_messages"),
+        this.#requestCommand("get_commands").catch(() => undefined),
       ]);
       if (this.#closed) return;
+      if (commands !== undefined) this.#applyDiscoveredCommands(commands);
       if (this.#request.strictResume) {
         const expected = this.#request.agentSessionId;
         const stateId = stringField(state, "sessionId");
@@ -485,6 +513,15 @@ export class PiDriver implements ChatDriver {
     } catch (error) {
       this.#fail(messageOf(error));
     }
+  }
+
+  #applyDiscoveredCommands(data: unknown): void {
+    const discovered = parsePiDiscoveredCommands(data);
+    this.#skillsByName = new Map(discovered.skills.map((skill) => [skill.name, skill]));
+    this.timeline.setState({
+      commands: discovered.commands,
+      skills: toOfferedPiSkills(discovered.skills),
+    });
   }
 
   async recoverIdle(): Promise<boolean> {
@@ -941,6 +978,8 @@ export const piChatDriver: ChatDriverRegistration = {
     modelSwitch: true,
     reasoningLevels: true,
     attachments: true,
+    slashCommands: true,
+    skills: true,
   },
   args: piChatArgs,
   create: (launch) => new PiDriver(launch),

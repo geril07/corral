@@ -148,6 +148,7 @@ import {
   ModelPreferencesConfigError,
   type ModelPreferencesStore,
 } from "../models/model-preferences.ts";
+import type { CommandCatalogService } from "../models/command-catalog.ts";
 import type { ModelCatalogService } from "../models/model-catalog.ts";
 
 export interface RpcServices {
@@ -165,6 +166,7 @@ export interface RpcServices {
   serverAccess: () => ServerAccessInfo;
   modelPreferences: ModelPreferencesStore;
   modelCatalog: ModelCatalogService;
+  commandCatalog: CommandCatalogService;
   config: ConfigWatcher;
   secrets: SecretStore;
   projects: ProjectService;
@@ -223,6 +225,7 @@ const RPC_REQUIRED_SCOPES = {
   "sessions.setLabel": "write",
   "sessions.watch": "read",
   "chat.capabilities": "read",
+  "chat.commandsCatalog": "read",
   "chat.history": "read",
   "chat.subagents": "read",
   "chat.watch": "read",
@@ -600,6 +603,7 @@ export function createRpcRouter({
   serverAccess,
   modelPreferences,
   modelCatalog,
+  commandCatalog,
   config,
   secrets,
   projects,
@@ -1121,6 +1125,9 @@ export function createRpcRouter({
       // decides by agent kind; a session without a live frontend gets `CHAT_UNAVAILABLE` with the
       // reason a client can act on, never an ended iterator.
       capabilities: os.chat.capabilities.handler(() => ({ drivers: chat.capabilities() })),
+      commandsCatalog: os.chat.commandsCatalog.handler(({ input }) =>
+        commandCatalog.catalog(input),
+      ),
       history: os.chat.history.handler(({ input, errors }) =>
         translating(
           () => {

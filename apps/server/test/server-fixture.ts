@@ -23,6 +23,7 @@ export function useServer(
     /** Shortened chat driver deadlines for tests that watch one; production runs the defaults. */
     chat?: Parameters<typeof startServer>[0]["chat"];
     modelCatalogTimeoutMs?: number;
+    commandCatalogTimeoutMs?: number;
     claudeSdk?: Parameters<typeof startServer>[0]["claudeSdk"];
     /** Synthetic principals for scope and revocation tests. */
     admissionFactory?: Parameters<typeof startServer>[0]["admissionFactory"];
@@ -56,6 +57,9 @@ export function useServer(
       ...(fixture.modelCatalogTimeoutMs === undefined
         ? {}
         : { modelCatalogTimeoutMs: fixture.modelCatalogTimeoutMs }),
+      ...(fixture.commandCatalogTimeoutMs === undefined
+        ? {}
+        : { commandCatalogTimeoutMs: fixture.commandCatalogTimeoutMs }),
       ...(fixture.claudeSdk === undefined ? {} : { claudeSdk: fixture.claudeSdk }),
       ...(fixture.admissionFactory === undefined
         ? {}

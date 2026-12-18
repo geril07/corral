@@ -1,4 +1,5 @@
 import type {
+  AgentCommandItem,
   ChatAnswer,
   ChatAttachmentRef,
   ChatDiff,
@@ -28,6 +29,8 @@ export interface AcpProjectionOptions {
   now(): number;
   /** How long a pending permission request waits before the server stops waiting. */
   dialogTimeoutMs: number;
+  /** Called after `available_commands_update` replaces the session's advertised commands. */
+  onCommands?: ((commands: readonly AgentCommandItem[]) => void) | undefined;
 }
 
 /** One select option of an ACP session config option, flattened out of a group. */
@@ -272,6 +275,7 @@ export class AcpProjection {
   readonly #timeline: ChatTimeline;
   readonly #now: () => number;
   readonly #dialogTimeoutMs: number;
+  readonly #onCommands: ((commands: readonly AgentCommandItem[]) => void) | undefined;
   readonly #permissions = new Map<string, PendingPermission>();
   #nextId: number;
   #importingHistory = false;
@@ -281,11 +285,13 @@ export class AcpProjection {
   #assistant: { key: string; itemId: string } | undefined;
   #reasoning: { key: string; itemId: string } | undefined;
   #configs: AcpConfigOption[] = [];
+  #commands: AgentCommandItem[] = [];
 
   constructor(timeline: ChatTimeline, options: AcpProjectionOptions) {
     this.#timeline = timeline;
     this.#now = () => options.now();
     this.#dialogTimeoutMs = options.dialogTimeoutMs;
+    this.#onCommands = options.onCommands;
     // Seed from the persisted sequence floor so a resumed run never collides with stored ids.
     this.#nextId = Math.max(0, timeline.nextSeq - 1);
   }
@@ -293,6 +299,11 @@ export class AcpProjection {
   /** The ACP session's current model and thought-level options. */
   get configs(): readonly AcpConfigOption[] {
     return this.#configs;
+  }
+
+  /** The ACP session's latest advertised slash commands. */
+  get commands(): readonly AgentCommandItem[] {
+    return this.#commands;
   }
 
   /** The item ids of the permission requests still waiting for an answer, oldest first. */
@@ -371,6 +382,9 @@ export class AcpProjection {
       case "usage_update":
         this.#usage(update);
         return [];
+      case "available_commands_update":
+        this.#availableCommands(update);
+        return [];
       case "notice": {
         const text =
           stringField(update, "description") ??
@@ -380,7 +394,7 @@ export class AcpProjection {
         return [];
       }
       default:
-        // Plans, modes, commands, session metadata, compaction and subagent updates have no item
+        // Plans, modes, session metadata, compaction and subagent updates have no item
         // in this contract; they are dropped rather than guessed at.
         return [];
     }
@@ -664,6 +678,29 @@ export class AcpProjection {
     const size = numberField(update, "size");
     if (used === undefined) return;
     this.#timeline.setState({ context: { usedTokens: used, maxTokens: size ?? null } });
+  }
+
+  #availableCommands(update: Record<string, unknown>): void {
+    const raw = Array.isArray(update["availableCommands"]) ? update["availableCommands"] : [];
+    const commands: AgentCommandItem[] = [];
+    const seen = new Set<string>();
+    for (const entry of raw) {
+      if (!isRecord(entry)) continue;
+      const name = stringField(entry, "name")?.trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      const description = stringField(entry, "description")?.trim();
+      const input = objectField(entry, "input");
+      const argumentHint = input === undefined ? undefined : stringField(input, "hint")?.trim();
+      commands.push({
+        name,
+        ...(description ? { description } : {}),
+        ...(argumentHint ? { argumentHint } : {}),
+      });
+    }
+    this.#commands = commands;
+    this.#timeline.setState({ commands });
+    this.#onCommands?.(commands);
   }
 
   #optionFor(pending: PendingPermission, value: ChatAnswer): string | undefined {
