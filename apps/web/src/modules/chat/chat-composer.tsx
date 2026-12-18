@@ -13,6 +13,7 @@ import type {
   ChatCancelQueuedOutput,
   ChatSendMode,
   ChatSendQueuedNowOutput,
+  FileSearchScope,
 } from "@corral/protocol/rpc";
 import {
   useCallback,
@@ -24,6 +25,7 @@ import {
   useSyncExternalStore,
   type Dispatch,
   type MouseEvent,
+  type RefObject,
   type SetStateAction,
   type ReactNode,
   type Ref,
@@ -71,6 +73,7 @@ import { ChatPrompt } from "./chat-prompt.tsx";
 import { ChatQueueHints } from "./chat-queue-hints.tsx";
 import type { QueuedEdit } from "./use-queued-edit.ts";
 import { modifierPlatform } from "../keymap/index.ts";
+import { useFileAutocomplete } from "../../common/composer-autocomplete.tsx";
 /** How the composer turns its text into a `chat.send` while a turn runs. */
 export type ChatSend = (
   text: string,
@@ -611,7 +614,7 @@ export function ChatComposer({
   sessionId: string;
   state: ReturnType<typeof useComposerState>;
   snapshot: ChatStoreSnapshot;
-  composerRef: Ref<PromptEditorHandle>;
+  composerRef: RefObject<PromptEditorHandle | null>;
   focusComposer: () => void;
 }) {
   const {
@@ -631,6 +634,13 @@ export function ChatComposer({
     appendPendingAttachments,
   } = state;
   const [dragging, setDragging] = useState(false);
+  const client = useOptionalCorralClient();
+  const searchScope = useMemo<FileSearchScope>(() => ({ sessionId }), [sessionId]);
+  const autocomplete = useFileAutocomplete({
+    client,
+    scope: searchScope,
+    editorRef: composerRef,
+  });
   const sending = submission.pending;
   const dock = useRequestDock(snapshot.items, onRespond, refreshRequests, sending, focusComposer);
   const permissionIds = dock.pending
@@ -1169,7 +1179,15 @@ export function ChatComposer({
               dock.typed();
               setDraft(text);
             }}
-            onComposing={dock.setComposing}
+            onComposing={(active) => {
+              dock.setComposing(active);
+              autocomplete.onComposing(active);
+            }}
+            onSelectionChange={autocomplete.onSelectionChange}
+            onKeyDown={autocomplete.onKeyDown}
+            ariaControls={autocomplete.open ? autocomplete.listId : undefined}
+            ariaActiveDescendant={autocomplete.activeDescendantId}
+            ariaExpanded={autocomplete.open}
             onFiles={addFiles}
             onEnter={() => submit()}
             onEscape={
@@ -1347,6 +1365,7 @@ export function ChatComposer({
           </ComposerToolbar>
         </ComposerSurface>
       </form>
+      {autocomplete.menu}
     </>
   );
 }

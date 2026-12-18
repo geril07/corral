@@ -4,9 +4,10 @@ import {
   type LaunchProfile,
 } from "@corral/protocol/config";
 import type { ChatAttachmentRef } from "@corral/protocol/chat";
-import type { CreateTaskInput } from "@corral/protocol/rpc";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { CreateTaskInput, FileSearchScope } from "@corral/protocol/rpc";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useCorralClient } from "../connection/index.ts";
+import { useFileAutocomplete } from "../../common/composer-autocomplete.tsx";
 import {
   Button,
   Combobox,
@@ -134,6 +135,15 @@ export function TaskComposer(props: TaskComposerProps) {
     client.modelMemory ? () => client.modelMemory.getSnapshot() : NO_MODEL_MEMORY,
   );
   const prompt = useRef<PromptEditorHandle>(null);
+  const fileSearchScope = useMemo<FileSearchScope | null>(
+    () => (draft.projectId === null ? null : { projectId: draft.projectId }),
+    [draft.projectId],
+  );
+  const autocomplete = useFileAutocomplete({
+    client,
+    scope: fileSearchScope,
+    editorRef: prompt,
+  });
   const fileInput = useRef<HTMLInputElement>(null);
   const previewUrls = useRef(new Set<string>());
   const [pendingAttachments, setPendingAttachments] = useState<
@@ -339,6 +349,12 @@ export function TaskComposer(props: TaskComposerProps) {
             value={draft.prompt}
             skills={skills}
             onChange={(text) => onDraftChange({ ...draft, prompt: text })}
+            onSelectionChange={autocomplete.onSelectionChange}
+            onComposing={autocomplete.onComposing}
+            onKeyDown={autocomplete.onKeyDown}
+            aria-controls={autocomplete.open ? autocomplete.listId : undefined}
+            aria-activedescendant={autocomplete.activeDescendantId}
+            aria-expanded={autocomplete.open}
             onFiles={canAttach ? (files) => void addFiles(files) : undefined}
             onEnter={() => submit()}
           />
@@ -658,6 +674,7 @@ export function TaskComposer(props: TaskComposerProps) {
           }
         />
       )}
+      {autocomplete.menu}
     </div>
   );
 }

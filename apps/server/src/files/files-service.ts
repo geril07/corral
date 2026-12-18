@@ -4,7 +4,10 @@ import {
   type FileMedia,
   type FileResolution,
   type FileScope,
+  type FileSearchOutput,
+  type FileSearchScope,
   type FileTarget,
+  type Project,
   type Task,
   type TerminalSize,
 } from "@corral/protocol/rpc";
@@ -24,15 +27,19 @@ import {
 } from "./errors.ts";
 import { resolveWorkspaceEntry, type WorkspaceEntry } from "./file-access.ts";
 import { readVerifiedBytes } from "./verified-read.ts";
+import { WorkspaceFileSearch, type WorkspaceFileSearchOptions } from "./workspace-file-search.ts";
 
 export interface FilesServiceOptions {
   tasks: { get(id: string): Task };
   sessions: SessionStore;
+  projects: { get(id: string): Project };
   terminals: TerminalRegistry;
   /** The effective config, read on every call so editing `editor.command` applies without a restart. */
   config: { editorCommand(): string };
   /** Where `$VISUAL`/`$EDITOR` come from; tests pass their own, the server passes its own. */
   env?: Readonly<Record<string, string | undefined>>;
+  /** File-search index bounds and test seams. */
+  fileSearch?: WorkspaceFileSearchOptions | undefined;
 }
 
 /** Whether `files.read` will serve this entry: a file, of a media kind, within the preview bound. */
@@ -61,16 +68,20 @@ function target(entry: WorkspaceEntry): FileTarget {
 export class FilesService {
   readonly #tasks: FilesServiceOptions["tasks"];
   readonly #sessions: SessionStore;
+  readonly #projects: FilesServiceOptions["projects"];
   readonly #terminals: TerminalRegistry;
   readonly #config: FilesServiceOptions["config"];
   readonly #env: Readonly<Record<string, string | undefined>>;
+  readonly #search: WorkspaceFileSearch;
 
   constructor(options: FilesServiceOptions) {
     this.#tasks = options.tasks;
     this.#sessions = options.sessions;
+    this.#projects = options.projects;
     this.#terminals = options.terminals;
     this.#config = options.config;
     this.#env = options.env ?? process.env;
+    this.#search = new WorkspaceFileSearch(options.fileSearch);
   }
 
   #root(scope: FileScope): string {
@@ -82,6 +93,29 @@ export class FilesService {
     const session = this.#sessions.get(scope.sessionId);
     if (session === undefined) throw new SessionNotFoundError(scope.sessionId);
     return session.launchCwd;
+  }
+
+  #searchRoot(scope: FileSearchScope): string {
+    if ("taskId" in scope) {
+      const task = this.#tasks.get(scope.taskId);
+      if (task.workspaceRevision !== scope.workspaceRevision) throw new WorkspaceChangedError();
+      return task.workspacePath;
+    }
+    if ("sessionId" in scope) {
+      const session = this.#sessions.get(scope.sessionId);
+      if (session === undefined) throw new SessionNotFoundError(scope.sessionId);
+      return session.launchCwd;
+    }
+    return this.#projects.get(scope.projectId).path;
+  }
+
+  async search(scope: FileSearchScope, query: string, limit?: number): Promise<FileSearchOutput> {
+    return this.#search.search(this.#searchRoot(scope), query, limit);
+  }
+
+  /** Clears cached search indexes for one workspace root (or all roots). */
+  async invalidateSearchIndex(rootPath?: string): Promise<void> {
+    await this.#search.invalidate(rootPath);
   }
 
   /**

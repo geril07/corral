@@ -64,6 +64,9 @@ export interface PromptEditorProps {
   skills?: ReadonlySet<string> | undefined;
   includeContextReferences?: boolean | undefined;
   "aria-label"?: string | undefined;
+  "aria-controls"?: string | undefined;
+  "aria-activedescendant"?: string | undefined;
+  "aria-expanded"?: boolean | undefined;
   "data-session-id"?: string | undefined;
 }
 
@@ -886,6 +889,9 @@ export function PromptEditor({
   skills,
   includeContextReferences = false,
   "aria-label": ariaLabel,
+  "aria-controls": ariaControls,
+  "aria-activedescendant": ariaActiveDescendant,
+  "aria-expanded": ariaExpanded,
   "data-session-id": sessionId,
 }: PromptEditorProps) {
   const guard = useEnterGuard();
@@ -918,6 +924,11 @@ export function PromptEditor({
         role: "textbox",
         "aria-multiline": "true",
         ...(ariaLabel === undefined ? {} : { "aria-label": ariaLabel }),
+        ...(ariaControls === undefined ? {} : { "aria-controls": ariaControls }),
+        ...(ariaActiveDescendant === undefined
+          ? {}
+          : { "aria-activedescendant": ariaActiveDescendant }),
+        ...(ariaExpanded === undefined ? {} : { "aria-expanded": String(ariaExpanded) }),
         ...(placeholder === undefined ? {} : { "aria-placeholder": placeholder }),
         ...(sessionId === undefined ? {} : { "data-session-id": sessionId }),
         ...(disabled ? { "aria-disabled": "true" } : {}),
@@ -982,6 +993,19 @@ export function PromptEditor({
     if (disabled) el.setAttribute("aria-disabled", "true");
     else el.removeAttribute("aria-disabled");
   }, [editor, disabled]);
+
+  useEffect(() => {
+    if (editor === null) return;
+    const el = editor.view.dom;
+    for (const [name, attributeValue] of [
+      ["aria-controls", ariaControls],
+      ["aria-activedescendant", ariaActiveDescendant],
+      ["aria-expanded", ariaExpanded === undefined ? undefined : String(ariaExpanded)],
+    ] as const) {
+      if (attributeValue === undefined) el.removeAttribute(name);
+      else el.setAttribute(name, attributeValue);
+    }
+  }, [editor, ariaControls, ariaActiveDescendant, ariaExpanded]);
 
   useEffect(() => {
     if (editor === null) return;

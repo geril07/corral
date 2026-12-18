@@ -60,6 +60,12 @@ export {
   type PromptEditorProps,
   type PromptEditorSelection,
 } from "./prompt-editor.tsx";
+export {
+  ComposerAutocomplete,
+  composerAutocompleteOptionId,
+  type ComposerAutocompleteAnchor,
+  type ComposerAutocompleteMenuItem,
+} from "./composer-autocomplete.tsx";
 export { ComposerSurface, ComposerToolbar } from "./composer.tsx";
 export { ProgressRing, type ProgressRingTone } from "./progress-ring.tsx";
 export { QrCode } from "./qr-code.tsx";

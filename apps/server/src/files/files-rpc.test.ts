@@ -231,6 +231,116 @@ test("openEditor refuses with a reason when nothing is configured or the editor 
   ).rejects.toMatchObject({ code: "EDITOR_NOT_FOUND" });
 });
 
+test("search matches full paths, honors ignores, and refuses escaping symlinks", async () => {
+  const { api, repo, task } = await localTask();
+  mkdirSync(join(repo, "apps", "web", "src", "modules", "chat"), { recursive: true });
+  writeFileSync(
+    join(repo, "apps", "web", "src", "modules", "chat", "chat-attachments.tsx"),
+    "export {};\n",
+  );
+  mkdirSync(join(repo, "docs"), { recursive: true });
+  writeFileSync(join(repo, "docs", "说明 笔记.md"), "# notes\n");
+  writeFileSync(join(repo, "docs", "my notes.md"), "# notes\n");
+  writeFileSync(join(repo, ".gitignore"), "ignored.txt\n");
+  writeFileSync(join(repo, "ignored.txt"), "ignored\n");
+  mkdirSync(join(repo, ".git", "info"), { recursive: true });
+  writeFileSync(join(repo, ".git", "info", "exclude"), "info-excluded.txt\n");
+  writeFileSync(join(repo, "info-excluded.txt"), "excluded\n");
+  const outside = join(server.scratchDir, "search-secret.txt");
+  writeFileSync(outside, "secret\n");
+  symlinkSync(outside, join(repo, "escape.txt"));
+
+  const scope = { taskId: task.id, workspaceRevision: 0 };
+  for (const query of ["chatt", "chat/att", "chat att", "@chatt"]) {
+    const result = await api.files.search({ scope, query });
+    expect(result.entries.slice(0, 3).map((entry) => entry.path)).toContain(
+      "apps/web/src/modules/chat/chat-attachments.tsx",
+    );
+    expect(result.entries[0]).toMatchObject({
+      path: "apps/web/src/modules/chat/chat-attachments.tsx",
+      name: "chat-attachments.tsx",
+      kind: "file",
+    });
+  }
+
+  const all = await api.files.search({ scope, query: "", limit: 80 });
+  const paths = all.entries.map((entry) => entry.path);
+  expect(paths).toContain("apps/web/src/modules/chat/chat-attachments.tsx");
+  expect(paths).toContain("docs/my notes.md");
+  expect(paths).toContain("docs/说明 笔记.md");
+  expect(paths).not.toContain("ignored.txt");
+  expect(paths).not.toContain("info-excluded.txt");
+  expect(paths).not.toContain("escape.txt");
+  expect(paths.some((path) => path === ".git" || path.startsWith(".git/"))).toBe(false);
+  expect(all.truncated).toBe(false);
+});
+
+test("search resolves project, session and task scopes and enforces the workspace revision", async () => {
+  const { api, project, repo, task } = await addTask(server, "Search scopes", "new-branch");
+  writeFileSync(join(repo, "project-only.txt"), "main checkout\n");
+  writeFileSync(join(task.workspacePath, "task-only.txt"), "worktree\n");
+  const session = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
+
+  const byProject = await api.files.search({
+    scope: { projectId: project.id },
+    query: "project-only",
+  });
+  expect(byProject.entries.map((entry) => entry.path)).toEqual(["project-only.txt"]);
+  expect(
+    (await api.files.search({ scope: { projectId: project.id }, query: "task-only" })).entries,
+  ).toEqual([]);
+
+  const bySession = await api.files.search({
+    scope: { sessionId: session.id },
+    query: "task-only",
+  });
+  expect(bySession.entries.map((entry) => entry.path)).toEqual(["task-only.txt"]);
+
+  const byTask = await api.files.search({
+    scope: { taskId: task.id, workspaceRevision: task.workspaceRevision },
+    query: "task-only",
+  });
+  expect(byTask.entries.map((entry) => entry.path)).toEqual(["task-only.txt"]);
+
+  await expect(
+    api.files.search({
+      scope: { taskId: task.id, workspaceRevision: task.workspaceRevision + 1 },
+      query: "",
+    }),
+  ).rejects.toMatchObject({ code: "WORKSPACE_CHANGED" });
+  await expect(
+    api.files.search({ scope: { projectId: "missing-project" }, query: "" }),
+  ).rejects.toMatchObject({ code: "PROJECT_NOT_FOUND" });
+  await expect(
+    api.files.search({ scope: { sessionId: "missing-session" }, query: "" }),
+  ).rejects.toMatchObject({ code: "SESSION_NOT_FOUND" });
+});
+
+test("search falls back to a bounded walk for a non-git scratch workspace", async () => {
+  const api = await server.rpc();
+  const task = await api.tasks.create({
+    projectId: null,
+    title: "Scratch search",
+    workspace: { type: "scratch" },
+  });
+  mkdirSync(join(task.workspacePath, "src"), { recursive: true });
+  writeFileSync(join(task.workspacePath, "src", "app.ts"), "export {};\n");
+  mkdirSync(join(task.workspacePath, ".git"), { recursive: true });
+  writeFileSync(join(task.workspacePath, ".git", "config"), "[core]\n");
+  mkdirSync(join(task.workspacePath, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(
+    join(task.workspacePath, "node_modules", "pkg", "index.js"),
+    "module.exports = 1;\n",
+  );
+
+  const result = await api.files.search({
+    scope: { taskId: task.id, workspaceRevision: 0 },
+    query: "",
+  });
+  expect(result.entries.map((entry) => entry.path)).toEqual(["src/app.ts"]);
+  expect(result.truncated).toBe(false);
+});
+
 test("an invalid editor.command drops only itself and is reported", async () => {
   const { api, task } = await localTask();
   const state = await configure(
