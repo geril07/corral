@@ -7,7 +7,7 @@ import type { ChatAttachmentRef } from "@corral/protocol/chat";
 import type { CreateTaskInput, FileSearchScope } from "@corral/protocol/rpc";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useCorralClient } from "../connection/index.ts";
-import { useFileAutocomplete } from "../../common/composer-autocomplete.tsx";
+import { useComposerCatalogAutocomplete } from "../../common/composer-autocomplete.tsx";
 import {
   Button,
   Combobox,
@@ -40,7 +40,7 @@ import {
   variantPickerKeys,
 } from "../../common/chat-variants.ts";
 import { thinkingLabel } from "../../common/thinking-label.ts";
-import { useModelMenu } from "../settings/index.ts";
+import { useCommandsCatalog, useDriverCapabilities, useModelMenu } from "../settings/index.ts";
 import { ComposerAttachments, readyAttachment } from "../chat/index.ts";
 import { ProjectChoiceDialog } from "../projects/index.ts";
 import {
@@ -70,6 +70,7 @@ import { useTaskComposerContext, type ComposerContextProps } from "./use-task-co
 import type { TaskComposerDraft } from "./task-composer-draft.ts";
 
 const EMPTY_MODEL_MEMORY = { loaded: false, memory: null, revision: 0 } as const;
+const EMPTY_SKILL_NAMES: ReadonlySet<string> = new Set();
 const NOOP_SUBSCRIBE = () => () => {};
 const NO_MODEL_MEMORY = () => EMPTY_MODEL_MEMORY;
 
@@ -139,11 +140,6 @@ export function TaskComposer(props: TaskComposerProps) {
     () => (draft.projectId === null ? null : { projectId: draft.projectId }),
     [draft.projectId],
   );
-  const autocomplete = useFileAutocomplete({
-    client,
-    scope: fileSearchScope,
-    editorRef: prompt,
-  });
   const fileInput = useRef<HTMLInputElement>(null);
   const previewUrls = useRef(new Set<string>());
   const [pendingAttachments, setPendingAttachments] = useState<
@@ -193,6 +189,40 @@ export function TaskComposer(props: TaskComposerProps) {
   const agentProblem = agent
     ? launchProblem(agent, profiles, config.agents, config.acpAgents)
     : undefined;
+  const driverCaps = useDriverCapabilities(client, agent?.kind);
+  const slashCommandsEnabled = agent !== undefined && driverCaps?.slashCommands !== false;
+  const skillsEnabled = agent !== undefined && driverCaps?.skills === true;
+  const commandsCatalog = useCommandsCatalog(
+    client,
+    {
+      scope: agent ? launchScope(agent) : { kind: "pi", profileId: null },
+      context: draft.projectId === null ? {} : { projectId: draft.projectId },
+      ...(agent?.profile?.revision === undefined
+        ? {}
+        : { expectedProfileRevision: agent.profile.revision }),
+      ...(agent?.acpAgent?.id === undefined ? {} : { acpAgentId: agent.acpAgent.id }),
+    },
+    agent !== undefined && (slashCommandsEnabled || skillsEnabled),
+  );
+  const activeSkillNames = useMemo<ReadonlySet<string>>(
+    () =>
+      skills ??
+      (!skillsEnabled || commandsCatalog.skills.length === 0
+        ? EMPTY_SKILL_NAMES
+        : new Set(commandsCatalog.skills.map((skill) => skill.name))),
+    [commandsCatalog.skills, skills, skillsEnabled],
+  );
+  const catalogResetKey = `${agent?.kind ?? "none"}:${agent?.profile?.id ?? ""}:${agent?.profile?.revision ?? ""}:${agent?.acpAgent?.id ?? ""}:${draft.projectId ?? ""}`;
+  const autocomplete = useComposerCatalogAutocomplete({
+    client,
+    fileScope: fileSearchScope,
+    editorRef: prompt,
+    commands: slashCommandsEnabled ? commandsCatalog.commands : undefined,
+    skills: skillsEnabled ? commandsCatalog.skills : undefined,
+    slashCommandsEnabled,
+    skillsEnabled,
+    catalogResetKey,
+  });
   // This surface already resolved to Chat. The project's default can change while the draft is open.
   // The detailed capabilities answer is authoritative when it exists; before that (or after a
   // failed check) the config snapshot's build fact still confirms support, and an unlisted agent
@@ -347,7 +377,7 @@ export function TaskComposer(props: TaskComposerProps) {
             autoFocus
             spellCheck={false}
             value={draft.prompt}
-            skills={skills}
+            skills={activeSkillNames}
             onChange={(text) => onDraftChange({ ...draft, prompt: text })}
             onSelectionChange={autocomplete.onSelectionChange}
             onComposing={autocomplete.onComposing}

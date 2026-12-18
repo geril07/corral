@@ -47,11 +47,22 @@
   }
 
   .visual-autocomplete-label {
+    flex: 0 0 auto;
+    min-width: 0;
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .visual-autocomplete-hint {
     flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    color: var(--muted-foreground);
+    font-size: 0.75rem;
   }
 
   .visual-autocomplete-description {
@@ -62,5 +73,12 @@
     white-space: nowrap;
     color: var(--muted-foreground);
     font-size: 0.75rem;
+  }
+
+  .visual-autocomplete-meta {
+    flex: none;
+    margin-left: auto;
+    color: var(--faint);
+    font-size: 0.6875rem;
   }
 }

@@ -7,10 +7,14 @@ import type {
   ChatUserMessage,
   ChatSubagentDescriptor,
 } from "@corral/protocol/chat";
+import type { ModelContext } from "@corral/protocol/models";
 import { useRef, useMemo, useSyncExternalStore, useCallback, type ReactNode } from "react";
 import { toast } from "../../common/ui/index.ts";
+import { useOptionalCorralClient } from "../connection/index.ts";
 import { ChatAttachmentContext } from "./chat-attachments.tsx";
+import { stagedSwitchOf } from "./chat-choice-dialog.tsx";
 import { ChatComposer, useComposerState, type ChatComposerProps } from "./chat-composer.tsx";
+import { useChatComposerCatalog } from "./use-chat-composer-catalog.ts";
 import { ChatPane, useChatPane } from "./chat-pane.tsx";
 import { ChatQueuedMessages, queuedMessageRows } from "./chat-queued-messages.tsx";
 import { ChatSkillsContext, EditBlockContext } from "./chat-items.tsx";
@@ -50,6 +54,8 @@ export interface ChatViewProps extends ChatComposerProps {
   onAbortSubagent?: ((subagentId: string) => Promise<void>) | undefined;
 }
 
+const EMPTY_MODEL_CONTEXT: ModelContext = {};
+
 export function ChatView(props: ChatViewProps) {
   const { sessionId = "chat", sessionLabel } = props;
   const report = useMemo(() => chatFeedback(sessionId, sessionLabel), [sessionId, sessionLabel]);
@@ -81,6 +87,7 @@ function ChatSessionView({
   ...composer
 }: ChatViewProps) {
   const sessionId = persistentId ?? "chat";
+  const client = useOptionalCorralClient();
   const recorded = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const stopped = composer.stopped !== undefined;
   // Persisted history can end mid-turn. A stopped frontend cannot be steered or aborted;
@@ -97,6 +104,30 @@ function ChatSessionView({
       },
     };
   }, [recorded, stopped]);
+  const serverStaged =
+    snapshot.state.stagedSwitch == null
+      ? null
+      : stagedSwitchOf(snapshot.state.stagedSwitch, {
+          profiles: composer.stagedProfiles,
+          acpAgents: composer.stagedAcpAgents,
+          models: snapshot.state.models,
+        });
+  const effectiveStaged = composer.stagedSwitch ?? serverStaged;
+  const commandsCatalog = useChatComposerCatalog({
+    client,
+    agent: composer.agent,
+    stopped,
+    sessionState: snapshot.state,
+    stagedSwitch: effectiveStaged,
+    profileId: composer.catalogProfileId ?? null,
+    profileRevision: composer.catalogProfileRevision ?? null,
+    acpAgentId: composer.catalogAcpAgentId ?? null,
+    context: composer.modelContext ?? EMPTY_MODEL_CONTEXT,
+    slashCommandsSupported: composer.slashCommandsSupported,
+    skillsSupported: composer.skillsSupported,
+    reloadKey: composer.catalogReloadKey,
+  });
+  const activeSkillNames = composer.skills ?? commandsCatalog.skillNames;
   const pane = useChatPane(
     store,
     snapshot,
@@ -231,7 +262,7 @@ function ChatSessionView({
             queuedRows.length === 0
           }
           transcript={
-            <ChatSkillsContext value={composer.skills}>
+            <ChatSkillsContext value={activeSkillNames}>
               <EditBlockContext value={editBlock}>
                 <ChatTimeline
                   {...pane.timelineProps}
@@ -272,6 +303,8 @@ function ChatSessionView({
             ))}
           <ChatComposer
             {...composer}
+            skills={activeSkillNames}
+            commandsCatalog={commandsCatalog}
             onRespond={onRespond}
             refreshRequests={onRefresh}
             sessionId={sessionId}

@@ -38,6 +38,8 @@ export interface ChatSessionHandle {
   abort: () => Promise<void>;
   /** Restarts the live watch after `chat.reload` replaced the server's frontend under it. */
   refresh: () => void;
+  /** Incremented whenever `refresh()` runs so cold command/skill catalogs can bypass TTL. */
+  reloadRevision?: number | undefined;
   declinePermissions: (requestIds: string[]) => Promise<ChatDeclinePermissionsOutput>;
   respond: (requestId: string, value: ChatAnswer) => Promise<ChatRespondOutput>;
   /** Runs the session on another model from its `models` list. */
@@ -156,12 +158,14 @@ export function useChatSession(
     },
     [client, sessionId],
   );
+  const [reloadRevision, setReloadRevision] = useState(0);
   const refresh = useCallback(() => {
     if (store === undefined) return;
     // The old stream ended with the replaced frontend; a stopped watch followed by a live one
     // clears that failure and asks for a fresh snapshot instead of waiting for a connection change.
     store.setWatching(false);
     store.setWatching(true);
+    setReloadRevision((current) => current + 1);
   }, [store]);
   const abort = useCallback(async () => {
     if (sessionId === undefined || abortPending.current.has(sessionId)) return;
@@ -289,6 +293,7 @@ export function useChatSession(
         abort,
         aborting,
         refresh,
+        reloadRevision,
         respond,
         declinePermissions,
         setModel,

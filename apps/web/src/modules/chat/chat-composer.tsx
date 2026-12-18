@@ -73,7 +73,8 @@ import { ChatPrompt } from "./chat-prompt.tsx";
 import { ChatQueueHints } from "./chat-queue-hints.tsx";
 import type { QueuedEdit } from "./use-queued-edit.ts";
 import { modifierPlatform } from "../keymap/index.ts";
-import { useFileAutocomplete } from "../../common/composer-autocomplete.tsx";
+import { useComposerCatalogAutocomplete } from "../../common/composer-autocomplete.tsx";
+import type { ChatComposerCatalog } from "./use-chat-composer-catalog.ts";
 /** How the composer turns its text into a `chat.send` while a turn runs. */
 export type ChatSend = (
   text: string,
@@ -185,6 +186,16 @@ export interface ChatComposerProps {
   attachments?: ChatAttachmentApi | undefined;
   /** Active enabled user-invocable skill names recognized as `$skill` chips. */
   skills?: ReadonlySet<string> | undefined;
+  /** Whether the active driver advertises `/` slash commands (`undefined` allows them). */
+  slashCommandsSupported?: boolean | undefined;
+  /** Whether the active driver advertises `$` skills (strictly requires `true`). */
+  skillsSupported?: boolean | undefined;
+  /** Session launch profile id/revision and ACP id used for cold `chat.commandsCatalog` reads. */
+  catalogProfileId?: string | null | undefined;
+  catalogProfileRevision?: string | null | undefined;
+  catalogAcpAgentId?: string | null | undefined;
+  /** Incremented on `chat.reload` so cold command/skill catalogs refresh past the server TTL. */
+  catalogReloadKey?: number | undefined;
 }
 
 export function useComposerState(
@@ -609,6 +620,7 @@ export function ChatComposer({
   onSwitchProvider,
   attachments: attachmentApi,
   skills,
+  commandsCatalog,
 }: ChatComposerProps & {
   refreshRequests: (() => void) | undefined;
   sessionId: string;
@@ -616,6 +628,7 @@ export function ChatComposer({
   snapshot: ChatStoreSnapshot;
   composerRef: RefObject<PromptEditorHandle | null>;
   focusComposer: () => void;
+  commandsCatalog?: ChatComposerCatalog | undefined;
 }) {
   const {
     submission,
@@ -636,10 +649,15 @@ export function ChatComposer({
   const [dragging, setDragging] = useState(false);
   const client = useOptionalCorralClient();
   const searchScope = useMemo<FileSearchScope>(() => ({ sessionId }), [sessionId]);
-  const autocomplete = useFileAutocomplete({
+  const autocomplete = useComposerCatalogAutocomplete({
     client,
-    scope: searchScope,
+    fileScope: searchScope,
     editorRef: composerRef,
+    commands: commandsCatalog?.commands,
+    skills: commandsCatalog?.skills,
+    slashCommandsEnabled: commandsCatalog?.slashCommandsEnabled ?? false,
+    skillsEnabled: commandsCatalog?.skillsEnabled ?? false,
+    catalogResetKey: commandsCatalog?.resetKey ?? "",
   });
   const sending = submission.pending;
   const dock = useRequestDock(snapshot.items, onRespond, refreshRequests, sending, focusComposer);

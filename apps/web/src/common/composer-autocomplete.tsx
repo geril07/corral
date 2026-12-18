@@ -1,4 +1,5 @@
 import type { CorralClient } from "@corral/client/corral-client";
+import type { AgentCommandItem, AgentSkillItem } from "@corral/protocol/chat";
 import type { FileSearchEntry, FileSearchScope } from "@corral/protocol/rpc";
 import {
   useCallback,
@@ -11,9 +12,11 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { searchCommands, searchSkills } from "./composer-command-search.ts";
 import { serializeComposerFileLink } from "./composer-inline-tokens.ts";
 import {
   detectComposerTrigger,
+  isTriggerAtPromptStart,
   type ComposerTrigger,
   type ComposerTriggerKind,
 } from "./composer-trigger.ts";
@@ -21,6 +24,7 @@ import { useServerFeatures } from "./hooks/use-server-features.ts";
 import {
   ComposerAutocomplete,
   FileTypeIcon,
+  Icon,
   composerAutocompleteOptionId,
   type ComposerAutocompleteAnchor,
   type ComposerAutocompleteMenuItem,
@@ -34,7 +38,11 @@ export const FILE_AUTOCOMPLETE_DEBOUNCE_MS = 120;
 const FILE_SEARCH_LIMIT = 50;
 
 export interface ComposerAutocompleteSource {
-  search(query: string, signal: AbortSignal): Promise<readonly ComposerAutocompleteMenuItem[]>;
+  /** Optional predicate to gate the trigger against the full prompt text and position. */
+  isActive?(text: string, trigger: ComposerTrigger): boolean;
+  /** Optional synchronous matcher for local in-memory catalogs (no debounce flash). */
+  match?(query: string): readonly ComposerAutocompleteMenuItem[];
+  search?(query: string, signal: AbortSignal): Promise<readonly ComposerAutocompleteMenuItem[]>;
   accept(
     item: ComposerAutocompleteMenuItem,
     trigger: ComposerTrigger,
@@ -86,6 +94,43 @@ function createAnchor(element: HTMLElement): ComposerAutocompleteAnchor {
       }
       return element.getBoundingClientRect();
     },
+  };
+}
+
+function listLabelForTrigger(kind: ComposerTriggerKind): string {
+  if (kind === "slash-command") return "Commands";
+  if (kind === "skill") return "Skills";
+  return "Files";
+}
+
+function commandMenuItem(command: AgentCommandItem): ComposerAutocompleteMenuItem {
+  const hint = command.argumentHint?.trim();
+  const description = command.description?.trim();
+  return {
+    key: command.name,
+    label: `/${command.name}`,
+    ...(hint === undefined || hint === "" ? {} : { hint }),
+    ...(description === undefined || description === "" ? {} : { description }),
+  };
+}
+
+function skillMenuItem(skill: AgentSkillItem): ComposerAutocompleteMenuItem {
+  const displayName = skill.displayName?.trim();
+  const distinctDisplay =
+    displayName !== undefined &&
+    displayName !== "" &&
+    displayName !== skill.name &&
+    displayName !== `$${skill.name}`
+      ? displayName
+      : undefined;
+  const description = skill.description?.trim();
+  return {
+    key: skill.name,
+    label: `$${skill.name}`,
+    ...(distinctDisplay === undefined ? {} : { hint: distinctDisplay }),
+    ...(description === undefined || description === "" ? {} : { description }),
+    ...(skill.scope === undefined ? {} : { meta: skill.scope }),
+    leading: <Icon name="skill" size="chrome" />,
   };
 }
 
@@ -169,9 +214,10 @@ export function useComposerAutocomplete({
       const requestId = ++requestRef.current;
       const controller = new AbortController();
       controllerRef.current = controller;
+      if (source.search === undefined) return;
       timerRef.current = window.setTimeout(() => {
         timerRef.current = undefined;
-        void source.search(trigger.query, controller.signal).then(
+        void source.search?.(trigger.query, controller.signal).then(
           (entries) => {
             if (controller.signal.aborted || requestId !== requestRef.current) return;
             const current = activeRef.current;
@@ -193,7 +239,11 @@ export function useComposerAutocomplete({
   );
 
   const evaluate = useCallback(
-    (selection: PromptEditorSelection, text: string) => {
+    (
+      selection: PromptEditorSelection,
+      text: string,
+      options?: { readonly refreshLocal?: boolean },
+    ) => {
       if (composingRef.current) return;
       if (!enabledRef.current) {
         if (activeRef.current !== null) close();
@@ -205,7 +255,11 @@ export function useComposerAutocomplete({
       }
       const trigger = detectComposerTrigger(text, selection.start);
       const source = trigger === null ? undefined : sourcesRef.current[trigger.kind];
-      if (trigger === null || source === undefined) {
+      if (
+        trigger === null ||
+        source === undefined ||
+        (source.isActive !== undefined && !source.isActive(text, trigger))
+      ) {
         dismissedRef.current = null;
         if (activeRef.current !== null) close();
         return;
@@ -222,12 +276,31 @@ export function useComposerAutocomplete({
         dismissedRef.current = null;
       }
       const current = activeRef.current;
-      if (current !== null && sameTrigger(current.trigger, trigger)) return;
+      const same = current !== null && sameTrigger(current.trigger, trigger);
+      if (source.match !== undefined) {
+        if (same && options?.refreshLocal !== true) return;
+        cancelPending();
+        const entries = source.match(trigger.query);
+        if (entries.length === 0) {
+          if (current !== null) setActiveCompletion(null);
+          return;
+        }
+        const element = editorRef.current?.getElement() ?? null;
+        if (element === null) return;
+        setActiveCompletion({
+          trigger,
+          entries,
+          activeIndex: same ? Math.min(current.activeIndex, entries.length - 1) : 0,
+          anchor: same ? current.anchor : createAnchor(element),
+        });
+        return;
+      }
+      if (same) return;
       const element = editorRef.current?.getElement() ?? null;
       if (element === null) return;
       startSearch(source, trigger, createAnchor(element));
     },
-    [close, editorRef, startSearch],
+    [cancelPending, close, editorRef, setActiveCompletion, startSearch],
   );
 
   const dismiss = useCallback(
@@ -329,10 +402,17 @@ export function useComposerAutocomplete({
       close();
       return;
     }
+    const current = activeRef.current;
+    if (current !== null && sources[current.trigger.kind] === undefined) {
+      close();
+      return;
+    }
     const editor = editorRef.current;
     if (editor === null) return;
-    evaluate(editor.getSelection(), editor.getValue());
-  }, [close, editorRef, enabled, evaluate]);
+    const element = editor.getElement();
+    if (current === null && (element === null || document.activeElement !== element)) return;
+    evaluate(editor.getSelection(), editor.getValue(), { refreshLocal: true });
+  }, [close, editorRef, enabled, evaluate, sources]);
 
   const menuOpen = active !== null && active.entries.length > 0;
   const menu =
@@ -343,7 +423,7 @@ export function useComposerAutocomplete({
         anchor={active.anchor}
         items={active.entries}
         activeIndex={active.activeIndex}
-        listLabel="Files"
+        listLabel={listLabelForTrigger(active.trigger.kind)}
         onActiveIndexChange={(index) => {
           const current = activeRef.current;
           if (current === null || current.activeIndex === index) return;
@@ -388,24 +468,54 @@ export function useFileAutocomplete({
   scope: FileSearchScope | null;
   editorRef: RefObject<PromptEditorHandle | null>;
 }): ComposerAutocompleteController {
+  return useComposerCatalogAutocomplete({
+    client,
+    fileScope: scope,
+    editorRef,
+  });
+}
+
+export function useComposerCatalogAutocomplete({
+  client,
+  fileScope,
+  editorRef,
+  commands,
+  skills,
+  slashCommandsEnabled = false,
+  skillsEnabled = false,
+  catalogResetKey = "",
+}: {
+  client: CorralClient | undefined;
+  fileScope: FileSearchScope | null;
+  editorRef: RefObject<PromptEditorHandle | null>;
+  commands?: readonly AgentCommandItem[] | undefined;
+  skills?: readonly AgentSkillItem[] | undefined;
+  slashCommandsEnabled?: boolean | undefined;
+  skillsEnabled?: boolean | undefined;
+  catalogResetKey?: string | undefined;
+}): ComposerAutocompleteController {
   const features = useServerFeatures(client);
-  const enabled =
-    client !== undefined && scope !== null && features?.includes(FILE_SEARCH_FEATURE) === true;
-  const resetKey =
-    scope === null
+  const filesEnabled =
+    client !== undefined && fileScope !== null && features?.includes(FILE_SEARCH_FEATURE) === true;
+  const hasSlashCommands = slashCommandsEnabled && commands !== undefined && commands.length > 0;
+  const hasSkills = skillsEnabled && skills !== undefined && skills.length > 0;
+  const enabled = filesEnabled || hasSlashCommands || hasSkills;
+  const fileResetKey =
+    fileScope === null
       ? "none"
-      : "taskId" in scope
-        ? `task:${scope.taskId}:${scope.workspaceRevision}`
-        : "sessionId" in scope
-          ? `session:${scope.sessionId}`
-          : `project:${scope.projectId}`;
+      : "taskId" in fileScope
+        ? `task:${fileScope.taskId}:${fileScope.workspaceRevision}`
+        : "sessionId" in fileScope
+          ? `session:${fileScope.sessionId}`
+          : `project:${fileScope.projectId}`;
+  const resetKey = `${fileResetKey}|${catalogResetKey}`;
   const sources = useMemo<ComposerAutocompleteSources>(() => {
-    if (!enabled || client === undefined || scope === null) return {};
-    return {
-      path: {
+    const next: ComposerAutocompleteSources = {};
+    if (filesEnabled && client !== undefined && fileScope !== null) {
+      next.path = {
         async search(query, signal) {
           const result = await client.connection.api.files.search(
-            { scope, query, limit: FILE_SEARCH_LIMIT },
+            { scope: fileScope, query, limit: FILE_SEARCH_LIMIT },
             { signal },
           );
           return result.entries.map(fileMenuItem);
@@ -415,8 +525,30 @@ export function useFileAutocomplete({
           editor.replaceRange(trigger.rangeStart, trigger.rangeEnd, replacement);
           editor.focusAt(trigger.rangeStart + replacement.length);
         },
-      },
-    };
-  }, [client, enabled, scope]);
+      };
+    }
+    if (hasSlashCommands && commands !== undefined) {
+      next["slash-command"] = {
+        isActive: (text, trigger) => isTriggerAtPromptStart(text, trigger.rangeStart),
+        match: (query) => searchCommands(commands, query).map(commandMenuItem),
+        accept(item, trigger, editor) {
+          const replacement = `/${item.key} `;
+          editor.replaceRange(trigger.rangeStart, trigger.rangeEnd, replacement);
+          editor.focusAt(trigger.rangeStart + replacement.length);
+        },
+      };
+    }
+    if (hasSkills && skills !== undefined) {
+      next.skill = {
+        match: (query) => searchSkills(skills, query).map(skillMenuItem),
+        accept(item, trigger, editor) {
+          const replacement = `$${item.key} `;
+          editor.replaceRange(trigger.rangeStart, trigger.rangeEnd, replacement);
+          editor.focusAt(trigger.rangeStart + replacement.length);
+        },
+      };
+    }
+    return next;
+  }, [client, commands, fileScope, filesEnabled, hasSkills, hasSlashCommands, skills]);
   return useComposerAutocomplete({ editorRef, sources, enabled, resetKey });
 }
