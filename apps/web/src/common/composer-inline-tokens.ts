@@ -5,10 +5,22 @@
  * composerContextReferences.ts, and markdownLinks.ts.
  */
 
-export const CORRAL_CONTEXT_PROTOCOL = "corral-context:";
-export const CORRAL_CONTEXT_HREF_PREFIX = `${CORRAL_CONTEXT_PROTOCOL}//v1/`;
+import {
+  CORRAL_CONTEXT_HREF_PREFIX,
+  CORRAL_CONTEXT_PROTOCOL,
+  collectComposerContextReferences,
+  formatComposerContextHref,
+  parseComposerContextHref,
+  type ComposerContextKind,
+} from "@corral/protocol/composer-context";
 
-export type ComposerContextKind = string;
+export {
+  CORRAL_CONTEXT_HREF_PREFIX,
+  CORRAL_CONTEXT_PROTOCOL,
+  formatComposerContextHref,
+  parseComposerContextHref,
+  type ComposerContextKind,
+};
 
 export interface ComposerFileToken {
   readonly type: "file";
@@ -97,13 +109,6 @@ const RELATIVE_FILE_PATH_PATTERN =
 const RELATIVE_FILE_NAME_PATTERN =
   /^[\p{L}\p{M}\p{N}._$+()[\]&',!#%?-]+(?: +[\p{L}\p{M}\p{N}._$+()[\]&',!#%?-]+)*\.[\p{L}\p{M}\p{N}_-]+(?::\d+(?::\d+|-\d+)?)?$/u;
 
-const CONTEXT_KIND_PATTERN = /^[a-z][a-z0-9-]{0,39}$/;
-const CONTEXT_ID_PATTERN = /^[a-z0-9_-]{1,128}$/i;
-const CONTEXT_LINK_REGEX = new RegExp(
-  String.raw`(!?)\[([^[\]\n]{0,${MAX_FILE_LINK_LABEL_LENGTH}})\]\((${CORRAL_CONTEXT_HREF_PREFIX}[^\s)]{1,200})\)`,
-  "g",
-);
-
 export function composerPathBasename(path: string): string {
   const separatorIndex = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return separatorIndex >= 0 ? path.slice(separatorIndex + 1) : path;
@@ -173,29 +178,6 @@ export function composerFileLinkPath(encodedDestination: string, decodedPath: st
 
 export function isCurrencyAmountText(afterDollar: string): boolean {
   return CURRENCY_AMOUNT_PATTERN.test(afterDollar);
-}
-
-export function formatComposerContextHref(kind: ComposerContextKind, contextId: string): string {
-  return `${CORRAL_CONTEXT_HREF_PREFIX}${kind}/${contextId}`;
-}
-
-export function parseComposerContextHref(
-  href: string,
-): { kind: ComposerContextKind; contextId: string } | null {
-  if (!href.startsWith(CORRAL_CONTEXT_HREF_PREFIX)) return null;
-  const rest = href.slice(CORRAL_CONTEXT_HREF_PREFIX.length);
-  const parts = rest.split("/");
-  if (parts.length !== 2) return null;
-  const [kind, contextId] = parts;
-  if (
-    kind === undefined ||
-    contextId === undefined ||
-    !CONTEXT_KIND_PATTERN.test(kind) ||
-    !CONTEXT_ID_PATTERN.test(contextId)
-  ) {
-    return null;
-  }
-  return { kind, contextId };
 }
 
 function* fileLinkMatches(text: string) {
@@ -282,27 +264,16 @@ function collectSkillTokens(
 }
 
 function collectContextTokens(text: string): ComposerContextToken[] {
-  if (!text.includes(`](${CORRAL_CONTEXT_PROTOCOL}`)) return [];
-  const tokens: ComposerContextToken[] = [];
-  for (const match of text.matchAll(CONTEXT_LINK_REGEX)) {
-    const href = match[3];
-    if (href === undefined) continue;
-    const parsed = parseComposerContextHref(href);
-    if (parsed === null) continue;
-    const start = match.index ?? 0;
-    const source = match[0];
-    tokens.push({
-      type: "context",
-      kind: parsed.kind,
-      contextId: parsed.contextId,
-      label: match[2] ?? "",
-      image: match[1] === "!",
-      source,
-      start,
-      end: start + source.length,
-    });
-  }
-  return tokens;
+  return collectComposerContextReferences(text).map((occ) => ({
+    type: "context",
+    kind: occ.kind,
+    contextId: occ.contextId,
+    label: occ.label,
+    image: occ.image,
+    source: occ.source,
+    start: occ.start,
+    end: occ.end,
+  }));
 }
 
 /** Collects non-overlapping canonical inline tokens sorted by start offset. */

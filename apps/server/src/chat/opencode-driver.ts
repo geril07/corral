@@ -8,6 +8,7 @@ import type {
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import { CHAT_MODEL_UNCONFIRMED } from "@corral/protocol/chat";
+import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
 import type { ChatSendMode, AgentStatus } from "@corral/protocol/rpc";
 import { readFileSync } from "node:fs";
 import { OpenCodeVariantNames } from "../models/opencode-variants.ts";
@@ -358,9 +359,11 @@ export class OpenCodeDriver implements ChatDriver {
         const mentionedSkills = await this.#resolveMentionedSkills(text, mentionsFrom);
         const command = mentionsFrom === 0 ? await this.#resolveLeadingCommand(text) : undefined;
         if (command !== undefined) {
-          await this.#command(command.name, command.args, delivery, files, mentionedSkills);
+          const wireArgs = projectComposerContextForProvider(command.args, attachments);
+          await this.#command(command.name, wireArgs, delivery, files, mentionedSkills);
         } else {
-          await this.#prompt(ids.messageId, text, delivery, files, mentionedSkills);
+          const wireText = projectComposerContextForProvider(text, attachments);
+          await this.#prompt(ids.messageId, wireText, delivery, files, mentionedSkills);
         }
         return null;
       } catch (error) {

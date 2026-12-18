@@ -1,3 +1,4 @@
+import { COMPOSER_INLINE_ATTACHMENTS } from "@corral/protocol/composer-context";
 import {
   CATALOG_PROGRESS,
   COMPOSER_COMMANDS,
@@ -19,4 +20,5 @@ export const SERVER_FEATURES: readonly string[] = [
   "sessions.import.v1",
   "files.search.v1",
   COMPOSER_COMMANDS,
+  COMPOSER_INLINE_ATTACHMENTS,
 ];

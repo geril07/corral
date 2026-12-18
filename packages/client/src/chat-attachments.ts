@@ -104,7 +104,10 @@ export function createChatAttachmentClient(
   const headers: Record<string, string> =
     accessToken === undefined ? {} : { [ACCESS_TOKEN_HEADER]: accessToken };
 
-  const streamProgress = ticketAuth === undefined && typeof XMLHttpRequest !== "undefined";
+  const streamProgress =
+    ticketAuth === undefined &&
+    fetchImpl === globalThis.fetch &&
+    typeof XMLHttpRequest !== "undefined";
   return {
     async upload(sessionId, file, options) {
       const url = new URL(CHAT_ATTACHMENTS_PATH, origin);
@@ -192,6 +195,8 @@ function postAttachmentWithProgress(
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url.toString());
+    // Match `fetch`'s `credentials: "same-origin"` so cross-origin `ACAO: *` test servers succeed.
+    xhr.withCredentials = typeof window !== "undefined" && url.origin === window.location.origin;
     for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
     xhr.setRequestHeader(
       "content-type",
@@ -216,6 +221,16 @@ function postAttachmentWithProgress(
           code: "network",
           fileName,
           details: "NetworkError when attempting to fetch resource.",
+        }),
+      );
+    };
+    xhr.ontimeout = () => {
+      cleanup();
+      reject(
+        new AttachmentUploadError({
+          code: "network",
+          fileName,
+          details: "upload timed out",
         }),
       );
     };
@@ -268,20 +283,6 @@ function readAttachment(body: unknown): unknown {
   return body.attachment;
 }
 
-async function attachmentFailure(
-  response: Response,
-  action: string,
-  fileName: string,
-): Promise<AttachmentUploadError> {
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
-    // A non-JSON refusal is still a refusal; the status is enough to name it.
-  }
-  return attachmentFailureFromBody(response.status, body, action, fileName);
-}
-
 function attachmentFailureFromBody(
   status: number,
   body: unknown,
@@ -307,6 +308,20 @@ function attachmentFailureFromBody(
     limitBytes,
     details,
   });
+}
+
+async function attachmentFailure(
+  response: Response,
+  action: string,
+  fileName: string,
+): Promise<AttachmentUploadError> {
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    // A non-JSON refusal is still a refusal; the status is enough to name it.
+  }
+  return attachmentFailureFromBody(response.status, body, action, fileName);
 }
 
 function classifyAttachmentStatus(status: number, serverCode: string): AttachmentUploadErrorCode {

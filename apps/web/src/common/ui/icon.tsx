@@ -12,6 +12,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  CircleDashed,
   CircleX,
   Circle,
   CircleDot,
@@ -57,6 +58,7 @@ import {
   Square,
   Star,
   Pencil,
+  RefreshCw,
   SquarePen,
   SquareTerminal,
   Trash2,
@@ -133,7 +135,9 @@ const ICONS = {
   project: Folder,
   remove: Trash2,
   reset: Undo2,
+  retry: RefreshCw,
   restart: Play,
+  unresolved: CircleDashed,
   settle: Archive,
   settings: Settings,
   skill: Sparkles,
@@ -158,12 +162,13 @@ const ICONS = {
 export type IconName = keyof typeof ICONS;
 
 /** `row` is the 12 px glyph of sidebar rows, `chrome` the 14 px one of tabs and the task header. */
-export type IconSize = "default" | "row" | "chrome";
+export type IconSize = "default" | "row" | "chrome" | "inline";
 
 const SIZES: Readonly<Record<IconSize, string>> = {
   default: "size-4",
   row: "size-3",
   chrome: "size-3.5",
+  inline: "size-[1em]",
 };
 
 /** One lucide glyph at the kit's size step, always hidden from the accessible name. */

@@ -1,5 +1,6 @@
 import type {
   ChatAssistantMessage,
+  ChatAttachmentRef,
   ChatError,
   ChatModelRef,
   ChatNotice,
@@ -8,6 +9,7 @@ import type {
   ChatToolCall,
   ChatUserMessage,
 } from "@corral/protocol/chat";
+import { collectComposerContextReferences } from "@corral/protocol/composer-context";
 import {
   Fragment,
   createContext,
@@ -36,6 +38,7 @@ import {
   IconButton,
   Markdown,
   FileView,
+  MediaLightbox,
   TextShimmer,
   buttonVariants,
   useTruncatedText,
@@ -43,7 +46,13 @@ import {
 } from "../../common/ui/index.ts";
 import { formatTurnDuration } from "./chat-duration.ts";
 import { formatMessageTime, formatMessageTimeTooltip } from "./chat-timestamp.ts";
-import { AttachmentFileChip, AttachmentPreview, isImageAttachment } from "./chat-attachments.tsx";
+import {
+  AttachmentFileChip,
+  AttachmentPreview,
+  formatBytes,
+  isImageAttachment,
+  useAttachmentPreviewUrl,
+} from "./chat-attachments.tsx";
 import { RequestOutcome } from "./chat-request.tsx";
 import { SubagentGroupCard, SubagentResultRow } from "./subagent-row.tsx";
 import {
@@ -400,16 +409,56 @@ export const ChatSkillsContext = createContext<ReadonlySet<string> | undefined>(
  * (`[basename](relative/path)`) and active `$skill` mentions. All other text — including
  * Markdown syntax like `# heading`, `---`, fences, and `**bold**` — stays literal.
  */
+function InlineImageAttachmentChip({
+  attachment,
+  label,
+}: {
+  attachment: ChatAttachmentRef;
+  label: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const { src, failed, setFailed } = useAttachmentPreviewUrl(attachment, open);
+  const name = attachment.filename ?? (label || "Attached image");
+  const title = `${name}\n${formatBytes(attachment.byteSize)}`;
+  return (
+    <>
+      <ContextChip
+        kind="context"
+        title={title}
+        aria-label={`Preview ${name}`}
+        aria-haspopup="dialog"
+        onActivate={() => setOpen(true)}
+      >
+        <FileTypeIcon path={name} size="inline" />
+        <ContextChipLabel>{name}</ContextChipLabel>
+      </ContextChip>
+      {open && src !== undefined && !failed && (
+        <MediaLightbox
+          media={{ kind: "image", src, name }}
+          open
+          onOpenChange={setOpen}
+          onError={() => setFailed(true)}
+        />
+      )}
+    </>
+  );
+}
+
 function UserMessageContent({
   text,
   skills,
+  attachmentsById,
 }: {
   text: string;
   skills?: ReadonlySet<string> | undefined;
+  attachmentsById: ReadonlyMap<string, ChatAttachmentRef>;
 }) {
   const links = useLocalLinks();
   const keyedSegments = useMemo(() => {
-    const segments = tokenizeComposerText(text, { skills });
+    const segments = tokenizeComposerText(text, {
+      skills,
+      includeContextReferences: true,
+    });
     const result: Array<{ key: string; segment: (typeof segments)[number] }> = [];
     let cursor = 0;
     for (const segment of segments) {
@@ -435,6 +484,36 @@ function UserMessageContent({
               <ContextChipLabel>{segment.source}</ContextChipLabel>
             </ContextChip>
           );
+        }
+        if (segment.type === "context") {
+          const attachment = attachmentsById.get(segment.contextId);
+          if (attachment !== undefined && (segment.image || segment.kind === "image")) {
+            return (
+              <InlineImageAttachmentChip key={key} attachment={attachment} label={segment.label} />
+            );
+          }
+          if (attachment !== undefined && segment.kind === "file") {
+            const name = attachment.filename ?? (segment.label || "Attachment");
+            return (
+              <ContextChip
+                key={key}
+                kind="context"
+                title={`${name}\n${formatBytes(attachment.byteSize)}`}
+              >
+                <FileTypeIcon path={name} size="inline" />
+                <ContextChipLabel>{name}</ContextChipLabel>
+              </ContextChip>
+            );
+          }
+          if (segment.kind === "file" || segment.kind === "image") {
+            return (
+              <ContextChip key={key} kind="context" state="unresolved">
+                <Icon name="unresolved" size="inline" />
+                <ContextChipLabel>{segment.label}</ContextChipLabel>
+              </ContextChip>
+            );
+          }
+          return <span key={key}>{segment.source}</span>;
         }
         if (segment.type === "file") {
           const resolved = links?.known.get(segment.path);
@@ -467,7 +546,6 @@ function UserMessageContent({
           }
           return <span key={key}>{segment.source}</span>;
         }
-        return <span key={key}>{segment.source}</span>;
       })}
     </>
   );
@@ -491,7 +569,22 @@ export function UserMessageItem({
   const contextSkills = useContext(ChatSkillsContext);
   const skills = skillsProp ?? contextSkills;
   const displayText = visibleUserText(item.text);
-  const attachments = item.attachments ?? [];
+  const attachments = useMemo(() => item.attachments ?? [], [item.attachments]);
+  const attachmentsById = useMemo(
+    () => new Map(attachments.map((attachment) => [attachment.id, attachment])),
+    [attachments],
+  );
+  const visibleStripAttachments = useMemo(() => {
+    if (attachments.length === 0) return attachments;
+    const inlineFileIds = new Set(
+      collectComposerContextReferences(displayText)
+        .filter((ref) => !ref.image && ref.kind === "file")
+        .map((ref) => ref.contextId),
+    );
+    return attachments.filter(
+      (attachment) => isImageAttachment(attachment) || !inlineFileIds.has(attachment.id),
+    );
+  }, [attachments, displayText]);
   const hasText = displayText.length > 0;
   const [expanded, setExpanded] = useState(false);
   const { observe, tall } = useTallEnoughToFold(hasText);
@@ -509,9 +602,9 @@ export function UserMessageItem({
               Steer
             </span>
           )}
-          {attachments.length > 0 && (
+          {visibleStripAttachments.length > 0 && (
             <div className="flex flex-wrap justify-end gap-1.5">
-              {attachments.map((attachment) =>
+              {visibleStripAttachments.map((attachment) =>
                 isImageAttachment(attachment) ? (
                   <AttachmentPreview key={attachment.id} attachment={attachment} />
                 ) : (
@@ -529,7 +622,11 @@ export function UserMessageItem({
                 data-user-message-body
               >
                 <div ref={observe} data-user-message-content>
-                  <UserMessageContent text={displayText} skills={skills} />
+                  <UserMessageContent
+                    text={displayText}
+                    skills={skills}
+                    attachmentsById={attachmentsById}
+                  />
                 </div>
               </div>
               {tall && (

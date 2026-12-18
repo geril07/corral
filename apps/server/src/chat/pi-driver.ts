@@ -4,6 +4,7 @@ import type {
   ChatModelSelection,
   ChatSessionState,
 } from "@corral/protocol/chat";
+import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
 import type { ChatSendMode } from "@corral/protocol/rpc";
 import { readFileSync } from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -274,7 +275,8 @@ export class PiDriver implements ChatDriver {
     }
     // Read blobs before the user item exists: a missing file is a refused send, not a claim that
     // the agent saw it.
-    const message = piMessage(text, attachments);
+    const baseWireText = projectComposerContextForProvider(text, attachments);
+    const message = piMessage(baseWireText, attachments);
     const images = piImages(attachments);
     const turn =
       mode === "prompt"
@@ -312,8 +314,9 @@ export class PiDriver implements ChatDriver {
         const refreshed = await this.#requestCommand("get_commands").catch(() => undefined);
         if (refreshed !== undefined && !this.#closed) this.#applyDiscoveredCommands(refreshed);
       }
-      const wireText = expandPiSkillMentions(text, this.#skillsByName, mentionsFrom);
-      const wireMessage = wireText === text ? message : piMessage(wireText, attachments);
+      const expanded = expandPiSkillMentions(text, this.#skillsByName, mentionsFrom);
+      const wireText = projectComposerContextForProvider(expanded, attachments);
+      const wireMessage = wireText === baseWireText ? message : piMessage(wireText, attachments);
       return this.#requestCommand(type, {
         message: wireMessage,
         ...(images === undefined ? {} : { images }),

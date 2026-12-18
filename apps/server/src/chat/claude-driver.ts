@@ -4,6 +4,7 @@ import type {
   ChatModelRef,
   ChatModelSelection,
 } from "@corral/protocol/chat";
+import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
 import type { AgentState, ChatSendMode } from "@corral/protocol/rpc";
 import {
   getSessionInfo as sdkGetSessionInfo,
@@ -546,7 +547,8 @@ export class ClaudeDriver implements ChatDriver {
     }
     // Read every blob before the message is recorded: a missing one is a refused send, not a user
     // item claiming an attachment the agent never saw.
-    const content = claudeContent(text, attachments, skillDispatch);
+    const wireText = projectComposerContextForProvider(text, attachments);
+    const content = claudeContent(wireText, attachments, skillDispatch);
     const itemId = this.#projection.userMessage(
       text,
       attachments?.map((attachment) => toAttachmentRef(attachment)),

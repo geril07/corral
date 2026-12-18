@@ -209,6 +209,17 @@
     white-space: nowrap;
   }
 
+  .visual-context-chip-suffix {
+    margin-inline-start: 0.33em;
+    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+  }
+
+  button.visual-context-chip[data-state="invalid"]:hover {
+    background: color-mix(in srgb, var(--status-error) 18%, transparent);
+  }
+
   button.visual-context-chip:hover .visual-context-chip-label {
     text-decoration: underline;
     text-underline-offset: 0.15em;

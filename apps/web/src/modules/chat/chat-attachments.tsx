@@ -30,13 +30,13 @@ export function isImageAttachment(attachment: ChatAttachmentRef): boolean {
  * One image attached to a user message. The bytes are fetched from the authenticated endpoint on
  * mount — never read from `chat_items` — and the object URL is revoked with the row.
  */
-function useAttachmentPreviewUrl(attachment: ChatAttachmentRef) {
+export function useAttachmentPreviewUrl(attachment: ChatAttachmentRef, enabled = true) {
   const api = useContext(ChatAttachmentContext);
   const [src, setSrc] = useState<string>();
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (api === undefined || !isImageAttachment(attachment)) return;
+    if (!enabled || api === undefined || !isImageAttachment(attachment)) return;
     let cancelled = false;
     let created: string | undefined;
     void api.preview(attachment).then(
@@ -56,7 +56,7 @@ function useAttachmentPreviewUrl(attachment: ChatAttachmentRef) {
       cancelled = true;
       if (created !== undefined) URL.revokeObjectURL(created);
     };
-  }, [api, attachment]);
+  }, [api, attachment, enabled]);
 
   return { src, failed, setFailed };
 }
@@ -148,6 +148,8 @@ export interface PendingAttachment {
   localId: string;
   fileName: string;
   mimeType: string;
+  byteSize?: number | undefined;
+  needsReattach?: boolean | undefined;
   previewUrl?: string | undefined;
   sourceFile?: File;
   status: "ready" | "pending" | "failed";
@@ -156,11 +158,15 @@ export interface PendingAttachment {
   attachment?: ChatAttachmentRef;
   error?: DescribedChatError | undefined;
 }
+export function isImagePendingAttachment(entry: Pick<PendingAttachment, "mimeType">): boolean {
+  return entry.mimeType.toLowerCase().startsWith("image/");
+}
 export function readyAttachment(attachment: ChatAttachmentRef): PendingAttachment {
   return {
     localId: attachment.id,
     fileName: attachment.filename ?? "Attachment",
     mimeType: attachment.mimeType,
+    byteSize: attachment.byteSize,
     attachment,
     status: "ready",
   };
@@ -357,7 +363,7 @@ function ComposerFileRow({
   );
 }
 
-function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;

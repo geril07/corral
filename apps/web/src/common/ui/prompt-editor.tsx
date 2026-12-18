@@ -6,7 +6,7 @@ import { Text } from "@tiptap/extension-text";
 import { Placeholder, UndoRedo } from "@tiptap/extensions";
 import type { Fragment as ProseMirrorFragment, Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Slice } from "@tiptap/pm/model";
-import { isHistoryTransaction } from "@tiptap/pm/history";
+import { closeHistory, isHistoryTransaction } from "@tiptap/pm/history";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import {
@@ -16,7 +16,16 @@ import {
   useEditor,
   type NodeViewProps,
 } from "@tiptap/react";
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
 import {
   collectComposerInlineTokens,
   tokenizeComposerText,
@@ -26,12 +35,36 @@ import { useEnterGuard } from "../hooks/use-enter-guard.ts";
 import { cn } from "../lib/cn.ts";
 import { ContextChip, ContextChipLabel, type ContextChipState } from "./context-chip.tsx";
 import { FileTypeIcon } from "./file-type-icon.tsx";
+import { Hint } from "./hint.tsx";
 import { Icon } from "./icon.tsx";
 
 export interface PromptEditorSelection {
   readonly start: number;
   readonly end: number;
 }
+
+export interface ContextChipInfo {
+  readonly kind: string;
+  readonly contextId: string;
+  readonly label: string;
+  readonly image: boolean;
+}
+
+export interface ContextChipPresentation {
+  readonly state?: ContextChipState | undefined;
+  readonly suffix?: string | undefined;
+  readonly tooltip?: string | undefined;
+  readonly accessibleLabel?: string | undefined;
+  readonly onActivate?: (() => void) | undefined;
+}
+
+export type ContextChipResolver = (info: ContextChipInfo) => ContextChipPresentation | undefined;
+
+export interface PromptEditorChangeMeta {
+  readonly fromHistory: boolean;
+}
+
+const ContextChipResolverContext = createContext<ContextChipResolver | undefined>(undefined);
 
 export interface PromptEditorHandle {
   focus: () => void;
@@ -49,7 +82,7 @@ export type PromptEditorLayout = "chat" | "prompt";
 export interface PromptEditorProps {
   ref?: Ref<PromptEditorHandle> | undefined;
   value: string;
-  onChange: (value: string) => void;
+  onChange: (value: string, meta?: PromptEditorChangeMeta) => void;
   onSelectionChange?: ((selection: PromptEditorSelection, value: string) => void) | undefined;
   onEnter?: ((chord: boolean) => void) | undefined;
   onEscape?: (() => void) | undefined;
@@ -63,6 +96,7 @@ export interface PromptEditorProps {
   layout?: PromptEditorLayout | undefined;
   skills?: ReadonlySet<string> | undefined;
   includeContextReferences?: boolean | undefined;
+  renderContextChip?: ContextChipResolver | undefined;
   "aria-label"?: string | undefined;
   "aria-controls"?: string | undefined;
   "aria-activedescendant"?: string | undefined;
@@ -271,30 +305,70 @@ function ComposerSkillNodeView({ node }: NodeViewProps) {
 }
 
 function ComposerContextNodeView({ node }: NodeViewProps) {
+  const resolver = useContext(ContextChipResolverContext);
   const kind = String(node.attrs.kind ?? "context");
+  const contextId = String(node.attrs.contextId ?? "");
   const label = String(node.attrs.label ?? "");
   const source = String(node.attrs.source ?? "");
   const image = node.attrs.image === true;
   const rawState: unknown = node.attrs.state;
-  const state: ContextChipState =
+  const fallbackState: ContextChipState =
     rawState === "unresolved" || rawState === "invalid" ? rawState : "default";
+  const presentation = resolver?.({ kind, contextId, label, image });
+  const state: ContextChipState = presentation?.state ?? fallbackState;
+  const suffix = presentation?.suffix;
+  const icon =
+    state === "unresolved" ? (
+      <Icon name="unresolved" size="inline" />
+    ) : state === "invalid" ? (
+      <Icon name="retry" size="inline" />
+    ) : image ? (
+      <FileTypeIcon path={label || "image.png"} size="inline" />
+    ) : kind === "file" ? (
+      <FileTypeIcon path={label} size="inline" />
+    ) : (
+      <Icon name="attach" size="inline" />
+    );
+  const chip = (
+    <ContextChip
+      kind="context"
+      state={state}
+      contentEditable={false}
+      spellCheck={false}
+      aria-label={presentation?.accessibleLabel}
+      onActivate={presentation?.onActivate}
+      onMouseDown={
+        presentation?.onActivate !== undefined
+          ? (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          : undefined
+      }
+    >
+      {icon}
+      <ContextChipLabel>
+        {label}
+        {suffix !== undefined && suffix !== "" ? (
+          <span className="visual-context-chip-suffix">{suffix}</span>
+        ) : null}
+      </ContextChipLabel>
+    </ContextChip>
+  );
   return (
     <NodeViewWrapper
       as="span"
       className="visual-prompt-chip-wrapper"
       data-prompt-chip="context"
+      data-context-id={contextId}
+      data-context-kind={kind}
       data-source={source}
     >
-      <ContextChip kind="context" state={state} contentEditable={false} spellCheck={false}>
-        {image ? (
-          <FileTypeIcon path={label || "image.png"} size="inline" />
-        ) : kind === "file" ? (
-          <FileTypeIcon path={label} size="inline" />
-        ) : (
-          <Icon name="attach" size="row" />
-        )}
-        <ContextChipLabel>{label}</ContextChipLabel>
-      </ContextChip>
+      {presentation?.tooltip !== undefined && presentation.tooltip !== "" ? (
+        <Hint content={presentation.tooltip}>{chip}</Hint>
+      ) : (
+        chip
+      )}
     </NodeViewWrapper>
   );
 }
@@ -694,7 +768,7 @@ function reconcilePromptDoc(
 interface PlainTextStorage {
   tokenOptions: CollectComposerInlineTokensOptions;
   composing: boolean;
-  onChange: (value: string) => void;
+  onChange: (value: string, meta?: PromptEditorChangeMeta) => void;
   onSelectionChange: ((selection: PromptEditorSelection, value: string) => void) | undefined;
   onEnter: ((chord: boolean) => void) | undefined;
   onEscape: (() => void) | undefined;
@@ -888,6 +962,7 @@ export function PromptEditor({
   layout = "chat",
   skills,
   includeContextReferences = false,
+  renderContextChip,
   "aria-label": ariaLabel,
   "aria-controls": ariaControls,
   "aria-activedescendant": ariaActiveDescendant,
@@ -941,11 +1016,13 @@ export function PromptEditor({
         ),
       },
     },
-    onUpdate({ editor: activeEditor }) {
+    onUpdate({ editor: activeEditor, transaction }) {
       const nextValue = serializePromptDoc(activeEditor.state.doc);
       if (nextValue === lastEmittedRef.current) return;
       lastEmittedRef.current = nextValue;
-      activeEditor.storage.plainTextBehavior.onChange(nextValue);
+      activeEditor.storage.plainTextBehavior.onChange(nextValue, {
+        fromHistory: isHistoryTransaction(transaction),
+      });
     },
     onSelectionUpdate({ editor: activeEditor }) {
       const listener = activeEditor.storage.plainTextBehavior.onSelectionChange;
@@ -1090,16 +1167,24 @@ export function PromptEditor({
           buildPromptDocContent(normalized, editor.storage.plainTextBehavior.tokenOptions),
         );
         const slice = new Slice(replacementDoc.content, 1, 1);
+        // Close the prior group first so inserting a chip is its own undo step, and close again
+        // after so an immediate Backspace never merges with the insertion and wipes both on Undo.
+        editor.view.dispatch(closeHistory(editor.state.tr));
         const tr = editor.state.tr
           .replaceRange(Math.min(from, to), Math.max(from, to), slice)
           .setMeta(TOKENIZE_META, true)
           .scrollIntoView();
         editor.view.dispatch(tr);
+        editor.view.dispatch(closeHistory(editor.state.tr));
       },
       getElement: () => (editor === null ? null : editor.view.dom),
     }),
     [editor, value],
   );
 
-  return <EditorContent editor={editor} />;
+  return (
+    <ContextChipResolverContext value={renderContextChip}>
+      <EditorContent editor={editor} />
+    </ContextChipResolverContext>
+  );
 }

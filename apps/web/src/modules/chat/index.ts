@@ -9,7 +9,18 @@ export { ChatReview } from "./chat-review.tsx";
 export { ChatRewindDialog } from "./chat-rewind-dialog.tsx";
 export { StoppedChatNotice } from "./chat-stopped-notice.tsx";
 export { visibleUserText } from "./chat-items.tsx";
-export { ComposerAttachments, readyAttachment } from "./chat-attachments.tsx";
+export {
+  ComposerAttachments,
+  formatBytes,
+  isImagePendingAttachment,
+  readyAttachment,
+  type PendingAttachment,
+} from "./chat-attachments.tsx";
+export {
+  rewriteAttachmentContextIdsForSend,
+  useDelayedUploadIds,
+  useInlineAttachments,
+} from "./use-inline-attachments.tsx";
 export type { ChatSend } from "./chat-composer.tsx";
 export { ChatView, type ChatViewProps } from "./chat-view.tsx";
 export {
