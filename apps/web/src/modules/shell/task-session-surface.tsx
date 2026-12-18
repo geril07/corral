@@ -32,6 +32,8 @@ export interface ChatDriverInfo {
   modelRefresh?: boolean | undefined;
   reasoningLevels: boolean;
   variants?: boolean | undefined;
+  slashCommands?: boolean | undefined;
+  skills?: boolean | undefined;
 }
 
 export interface TaskSessionSurfaceProps {
@@ -164,6 +166,12 @@ export function TaskSessionSurface({
         steer={driver?.steer}
         variants={driver?.variants ?? false}
         reasoningSupported={driver?.reasoningLevels}
+        slashCommandsSupported={driver?.slashCommands}
+        skillsSupported={driver?.skills}
+        catalogProfileId={session.launch?.profile?.id ?? null}
+        catalogProfileRevision={session.launch?.profile?.revision ?? null}
+        catalogAcpAgentId={session.launch?.acpAgentId ?? session.acpAgentId ?? null}
+        catalogReloadKey={chat.reloadRevision}
         stopped={running ? undefined : { notice: stoppedNotice }}
         modelPickerAnchor={modelAnchor}
         reasoningPickerAnchor={reasoningAnchor}

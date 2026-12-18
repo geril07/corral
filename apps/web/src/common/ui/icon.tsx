@@ -136,6 +136,7 @@ const ICONS = {
   restart: Play,
   settle: Archive,
   settings: Settings,
+  skill: Sparkles,
   source: FileText,
   "hide-sidebar": PanelLeftClose,
   "show-sidebar": PanelLeftOpen,

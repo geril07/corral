@@ -8,6 +8,8 @@ export type ComposerAutocompleteAnchor = NonNullable<PopoverPrimitive.Positioner
 export interface ComposerAutocompleteMenuItem {
   readonly key: string;
   readonly label: string;
+  readonly hint?: string | undefined;
+  readonly meta?: string | undefined;
   readonly description?: string | undefined;
   readonly leading?: ReactNode | undefined;
 }
@@ -102,8 +104,14 @@ export function ComposerAutocomplete({
                   >
                     {item.leading}
                     <span className="visual-autocomplete-label">{item.label}</span>
+                    {item.hint !== undefined && (
+                      <span className="visual-autocomplete-hint">{item.hint}</span>
+                    )}
                     {item.description !== undefined && (
                       <span className="visual-autocomplete-description">{item.description}</span>
+                    )}
+                    {item.meta !== undefined && (
+                      <span className="visual-autocomplete-meta">{item.meta}</span>
                     )}
                   </div>
                 );

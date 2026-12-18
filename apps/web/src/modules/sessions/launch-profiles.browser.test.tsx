@@ -6,6 +6,7 @@ import { render } from "vitest-browser-react";
 import { agentLaunches, setServerEnv } from "../../../test/fake-agents.ts";
 import { createGitRepo } from "../../../test/git-repo.ts";
 import { writeConfig } from "../../../test/config-command.ts";
+import { expectPromptValue } from "../../../test/prompt-value.ts";
 import { realServerClients } from "../../../test/real-client.ts";
 import { App } from "../../../test/render-app.tsx";
 import { appWithProject, taskWithShell } from "../../../test/task-flows.tsx";
@@ -241,7 +242,7 @@ test("the live picker follows model-specific thinking and refuses another agent"
   // The exact option commits and closes, returning focus to the composer.
   await expect.element(levels).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Reasoning Max" })).toBeVisible();
-  await expect.element(message).toHaveValue("Keep the original chat draft");
+  await expectPromptValue(message, "Keep the original chat draft");
   await expect.element(message).toHaveFocus();
   await page.getByRole("button", { name: "Model Stub Two" }).click();
   const profile = models.getByRole("radio", { name: /pi work/ });
@@ -258,7 +259,7 @@ test("the live picker follows model-specific thinking and refuses another agent"
     .not.toBeInTheDocument();
   // The task's one chat stays one session: staging a switch never spawns a second session.
   await vi.waitFor(() => expect(client.sessions.getSnapshot().sessions).toHaveLength(1));
-  await expect.element(message).toHaveValue("Keep the original chat draft");
+  await expectPromptValue(message, "Keep the original chat draft");
 });
 
 test("a configured local ACP agent stages a provider switch by its label", async () => {
@@ -330,7 +331,7 @@ test("browsing the rail stages nothing; a model row commits the switch", async (
   await expect.element(models).not.toBeInTheDocument();
   // Exploring the profile changes neither the next target nor the draft.
   await expect.element(staged).not.toBeInTheDocument();
-  await expect.element(message).toHaveValue("Keep the unsent draft");
+  await expectPromptValue(message, "Keep the unsent draft");
 
   await page.getByRole("button", { name: "Model Stub One" }).click();
   const reopened = page.getByRole("dialog", { name: "Chat model" });
@@ -341,7 +342,7 @@ test("browsing the rail stages nothing; a model row commits the switch", async (
   await reopened.getByRole("option", { name: /Stub One/ }).click();
   await expect.element(reopened).not.toBeInTheDocument();
   await expect.element(staged).toBeVisible();
-  await expect.element(message).toHaveValue("Keep the unsent draft");
+  await expectPromptValue(message, "Keep the unsent draft");
 
   await page.getByRole("button", { name: "Cancel provider switch" }).click();
   await page.getByRole("button", { name: "Model Stub One" }).click();
