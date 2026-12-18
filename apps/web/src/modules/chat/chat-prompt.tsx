@@ -1,5 +1,9 @@
 import type { Ref } from "react";
-import { PromptEditor, type PromptEditorHandle } from "../../common/ui/index.ts";
+import {
+  PromptEditor,
+  type PromptEditorHandle,
+  type PromptEditorSelection,
+} from "../../common/ui/index.ts";
 
 export function ChatPrompt({
   sessionId,
@@ -11,6 +15,11 @@ export function ChatPrompt({
   onComposing,
   onEnter,
   onEscape,
+  onSelectionChange,
+  onKeyDown,
+  ariaControls,
+  ariaActiveDescendant,
+  ariaExpanded,
 }: {
   sessionId: string;
   composerRef: Ref<PromptEditorHandle>;
@@ -21,6 +30,11 @@ export function ChatPrompt({
   onFiles?: ((files: FileList) => void) | undefined;
   onEnter: (chord: boolean) => void;
   onEscape?: (() => void) | undefined;
+  onSelectionChange?: ((selection: PromptEditorSelection, value: string) => void) | undefined;
+  onKeyDown?: ((event: KeyboardEvent) => boolean | void) | undefined;
+  ariaControls?: string | undefined;
+  ariaActiveDescendant?: string | undefined;
+  ariaExpanded?: boolean | undefined;
 }) {
   return (
     <PromptEditor
@@ -37,6 +51,11 @@ export function ChatPrompt({
       onComposing={onComposing}
       onEnter={onEnter}
       onEscape={onEscape}
+      onSelectionChange={onSelectionChange}
+      onKeyDown={onKeyDown}
+      aria-controls={ariaControls}
+      aria-activedescendant={ariaActiveDescendant}
+      aria-expanded={ariaExpanded}
     />
   );
 }

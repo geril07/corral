@@ -43,8 +43,12 @@ async function connected(client: CorralClient) {
   await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
 }
 
-async function appWithProject(name: string, branches: string[] = []) {
-  const repo = await createGitRepo(name, branches);
+async function appWithProject(
+  name: string,
+  branches: string[] = [],
+  files: Record<string, string> = {},
+) {
+  const repo = await createGitRepo(name, branches, files);
   const client = newClient();
   await connected(client);
   const project = await client.connection.api.projects.add({ path: repo });
@@ -910,6 +914,144 @@ test("a disabled instance is filtered from new choices and invalidates the curre
     .element(page.getByRole("radiogroup", { name: "Instances" }).getByRole("radio", { name: "Pi" }))
     .not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
+  await screen.unmount();
+});
+
+test("typing @chat att searches the project workspace and inserts an inline chip without creating", async () => {
+  const { client, project, screen } = await appWithProject("composer-file-search", [], {
+    "apps/web/src/modules/chat/chat-attachments.tsx": "export {};\n",
+    "apps/web/src/modules/chat/chat-prompt.tsx": "export {};\n",
+    "docs/notes.md": "# notes\n",
+  });
+  await openProjectDraft(project);
+  const field = promptField();
+  await expect.element(field).toHaveFocus();
+  await userEvent.keyboard("@chat att");
+
+  const menu = page.getByRole("listbox", { name: "Files" });
+  await expect.element(menu).toBeVisible();
+  const option = menu.getByRole("option", { name: "chat-attachments.tsx" });
+  await expect.element(option).toBeVisible();
+  await expect.element(option).toMatchTextContent("apps/web/src/modules/chat");
+
+  await userEvent.keyboard("{Enter}");
+  await expect.element(menu).not.toBeInTheDocument();
+  await expectPromptValue(
+    field,
+    "[chat-attachments.tsx](apps/web/src/modules/chat/chat-attachments.tsx) ",
+  );
+  expect(field.element().querySelector('[data-prompt-chip="file"]')?.textContent).toBe(
+    "chat-attachments.tsx",
+  );
+  expect(client.tasks.getSnapshot().tasks).toHaveLength(0);
+  await expect.element(composer()).toBeVisible();
+  await screen.unmount();
+});
+
+test("Tab accepts a file result and Escape closes only the autocomplete menu", async () => {
+  const { client, project, screen } = await appWithProject("composer-file-tab", [], {
+    "apps/web/src/modules/chat/chat-attachments.tsx": "export {};\n",
+  });
+  await openProjectDraft(project);
+  const field = promptField();
+  await expect.element(field).toHaveFocus();
+  await field.fill("@chatt");
+
+  const menu = page.getByRole("listbox", { name: "Files" });
+  await expect.element(menu).toBeVisible();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(menu).not.toBeInTheDocument();
+  await expectPromptValue(
+    field,
+    "[chat-attachments.tsx](apps/web/src/modules/chat/chat-attachments.tsx) ",
+  );
+  await expect.element(composer()).toBeVisible();
+
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+  await expectPromptValue(field, "");
+  await userEvent.keyboard("@chatt");
+  await expect.element(menu).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(menu).not.toBeInTheDocument();
+  await expect.element(composer()).toBeVisible();
+  await expectPromptValue(field, "@chatt");
+  expect(client.tasks.getSnapshot().tasks).toHaveLength(0);
+  await screen.unmount();
+});
+
+test("a scratch task does not call files.search for @", async () => {
+  const { client, screen } = await appWithProject("composer-file-scratch");
+  const original = client.connection.api;
+  const search = vi.fn<typeof original.files.search>(original.files.search.bind(original.files));
+  const api = new Proxy(original, {
+    get(target, property, receiver) {
+      if (property !== "files") return Reflect.get(target, property, receiver);
+      const files: object = Reflect.get(target, property, receiver);
+      return new Proxy(files, {
+        get(fileTarget, fileProperty, fileReceiver) {
+          if (fileProperty === "search") return search;
+          return Reflect.get(fileTarget, fileProperty, fileReceiver);
+        },
+      });
+    },
+  });
+  Object.defineProperty(client.connection, "api", { value: api, configurable: true });
+
+  await ctrlAlt("n");
+  await expect.element(composer()).toBeVisible();
+  await expect.element(projectButton()).toHaveTextContent("No project");
+  const field = promptField();
+  await field.click();
+  await userEvent.keyboard("@chatt");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await expect.element(page.getByRole("listbox", { name: "Files" })).not.toBeInTheDocument();
+  expect(search).not.toHaveBeenCalled();
+  await screen.unmount();
+});
+
+test("a server without files.search.v1 keeps @ inactive in the new task composer", async () => {
+  const { client, project, screen } = await appWithProject("composer-file-no-feature", [], {
+    "apps/web/src/modules/chat/chat-attachments.tsx": "export {};\n",
+  });
+  const info = await client.connection.api.server.info();
+  const original = client.connection.api;
+  const search = vi.fn<typeof original.files.search>(original.files.search.bind(original.files));
+  const api = new Proxy(original, {
+    get(target, property, receiver) {
+      if (property === "server") {
+        const server: object = Reflect.get(target, property, receiver);
+        return new Proxy(server, {
+          get(targetServer, serverProperty, serverReceiver) {
+            if (serverProperty === "info")
+              return async () => ({
+                ...info,
+                features: info.features.filter((feature) => feature !== "files.search.v1"),
+              });
+            return Reflect.get(targetServer, serverProperty, serverReceiver);
+          },
+        });
+      }
+      if (property === "files") {
+        const files: object = Reflect.get(target, property, receiver);
+        return new Proxy(files, {
+          get(fileTarget, fileProperty, fileReceiver) {
+            if (fileProperty === "search") return search;
+            return Reflect.get(fileTarget, fileProperty, fileReceiver);
+          },
+        });
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  Object.defineProperty(client.connection, "api", { value: api, configurable: true });
+
+  await openProjectDraft(project);
+  const field = promptField();
+  await expect.element(field).toHaveFocus();
+  await userEvent.keyboard("@chatt");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await expect.element(page.getByRole("listbox", { name: "Files" })).not.toBeInTheDocument();
+  expect(search).not.toHaveBeenCalled();
   await screen.unmount();
 });
 

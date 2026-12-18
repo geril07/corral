@@ -32,6 +32,7 @@ export function useServer(
     publicUrl?: string;
     /** Server-side upload caps; tests that pin the rejection use tiny values. */
     attachmentLimits?: Parameters<typeof startServer>[0]["attachmentLimits"];
+    fileSearch?: Parameters<typeof startServer>[0]["fileSearch"];
   } = {},
 ) {
   let server: RunningServer;
@@ -63,6 +64,7 @@ export function useServer(
       ...(fixture.attachmentLimits === undefined
         ? {}
         : { attachmentLimits: fixture.attachmentLimits }),
+      ...(fixture.fileSearch === undefined ? {} : { fileSearch: fixture.fileSearch }),
     });
   const disconnectClients = () => {
     for (const stream of streams) stream.close();

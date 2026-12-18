@@ -58,6 +58,7 @@ import { watchConfigFile } from "../config/config-watcher.ts";
 import { configNaming } from "../config/naming.ts";
 import { configTaskSettings } from "../config/task-settings.ts";
 import { FilesService } from "../files/files-service.ts";
+import type { WorkspaceFileSearchOptions } from "../files/workspace-file-search.ts";
 import { AgentToolSessions, handleMcpRequest, MCP_PATH } from "../mcp/session-tools.ts";
 import { IssueImportService, issueImportTimeoutMs } from "../issues/issue-import.ts";
 import { ProjectService } from "../projects/project-service.ts";
@@ -136,6 +137,8 @@ export function startServer(options: {
   pairRateLimit?: PairRateLimitOptions;
   /** Server-side upload caps; tests shrink them, production runs the defaults. */
   attachmentLimits?: Partial<ChatAttachmentLimits>;
+  /** Test seam: bounds the `files.search` index so truncation is observable without 25k files. */
+  fileSearch?: WorkspaceFileSearchOptions;
   /** Chat retention and SQLite maintenance; tests shorten the windows and interval. */
   chatMaintenance?: Partial<Omit<ChatMaintenanceOptions, "dataDir" | "db">>;
   /**
@@ -406,7 +409,14 @@ export function startServer(options: {
   });
   // A private import that never published is not a task the user made: drop it and its rows.
   imports.recover();
-  const files = new FilesService({ tasks, sessions: sessionStore, terminals, config });
+  const files = new FilesService({
+    tasks,
+    sessions: sessionStore,
+    projects,
+    terminals,
+    config,
+    fileSearch: options.fileSearch,
+  });
   const rpc = new RPCHandler(
     createRpcRouter({
       admission,

@@ -11,6 +11,7 @@
 @import "../common/ui/controls.css";
 @import "../common/ui/chrome.css";
 @import "../common/ui/floating-surface.css";
+@import "../common/ui/composer-autocomplete.css";
 @import "../common/ui/workspace.css";
 @import "../common/ui/tabs.css";
 @import "../common/ui/pane.css";

@@ -1093,6 +1093,31 @@ const FileScope = z.union([
   z.strictObject({ sessionId: SessionId }),
 ]);
 export type FileScope = z.infer<typeof FileScope>;
+
+/** The workspace a file search reads: a task's checkout, a session's cwd, or a project's main checkout. */
+export const FileSearchScope = z.union([
+  z.strictObject({ taskId: TaskId, workspaceRevision: WorkspaceRevision }),
+  z.strictObject({ sessionId: SessionId }),
+  z.strictObject({ projectId: ProjectId }),
+]);
+export type FileSearchScope = z.infer<typeof FileSearchScope>;
+
+/** One file or directory a `files.search` query matches. */
+export const FileSearchEntry = z.object({
+  path: z.string().min(1),
+  name: z.string().min(1),
+  kind: z.enum(["file", "directory"]),
+});
+export type FileSearchEntry = z.infer<typeof FileSearchEntry>;
+
+/** The most results one `files.search` call returns. */
+export const FILE_SEARCH_LIMIT_MAX = 80;
+
+export const FileSearchOutput = z.object({
+  entries: z.array(FileSearchEntry),
+  truncated: z.boolean(),
+});
+export type FileSearchOutput = z.infer<typeof FileSearchOutput>;
 /** Input the wire schema accepts but a handler still refuses; `message` is shown to the user. */
 const badRequest = { BAD_REQUEST: { data: z.object({ message: z.string() }) } };
 /** The recorded native conversation of an imported session is gone. */
@@ -2026,6 +2051,27 @@ export const contract = {
         }),
       )
       .output(z.object({ results: z.array(FileResolution) })),
+    /**
+     * Fuzzy-searches the workspace's files with full relative-path matching. The index honors
+     * Git's ignore rules in a repository and a bounded walk elsewhere; `.git` internals and
+     * paths escaping the workspace through symlinks never appear.
+     */
+    search: authenticated
+      .errors({
+        ...taskNotFound,
+        ...sessionNotFound,
+        ...projectNotFound,
+        ...workspaceChanged,
+        ...badRequest,
+      })
+      .input(
+        z.object({
+          scope: FileSearchScope,
+          query: z.string().max(FILE_PATH_MAX),
+          limit: z.number().int().min(1).max(FILE_SEARCH_LIMIT_MAX).optional(),
+        }),
+      )
+      .output(FileSearchOutput),
     /**
      * Serves an image's or video's bytes for an inline preview. Bounded by `FILE_PREVIEW_LIMITS`
      * and base64 in one reply: there is no range request and no second HTTP route, so the bytes

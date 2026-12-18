@@ -53,7 +53,7 @@ export interface CollectComposerInlineTokensOptions {
   readonly includeContextReferences?: boolean | undefined;
 }
 
-const SCRIPT_PUNCTUATION = /(?=[　-〿＀-￯،؛؟۔])[\p{P}\p{S}]/u;
+export const SCRIPT_PUNCTUATION = /(?=[　-〿＀-￯،؛؟۔])[\p{P}\p{S}]/u;
 
 // Amounts and ranges of them (`$20k`, `$40mn`, `$50-100k`, `$1,000+`, `$20/month`) are money, not skills.
 const AMOUNT = String.raw`[0-9][0-9,._]*(?:[kK]|[mMbBtT]n?|[eE][0-9]+)?`;

@@ -255,6 +255,7 @@ const RPC_REQUIRED_SCOPES = {
   "changes.createPullRequest": "write",
   "changes.pullRequest": "read",
   "files.resolve": "read",
+  "files.search": "read",
   "files.read": "read",
   "files.openEditor": "write",
   "terminals.list": "read",
@@ -541,6 +542,7 @@ function chatError(
 interface FileHandlerErrors {
   readonly TASK_NOT_FOUND?: (options: { data: { id: string } }) => Error;
   readonly SESSION_NOT_FOUND: (options: { data: { id: string } }) => Error;
+  readonly PROJECT_NOT_FOUND?: (options: { data: { id: string } }) => Error;
   readonly WORKSPACE_CHANGED: () => Error;
   readonly FILE_OUTSIDE_WORKSPACE?: (options: { data: { path: string } }) => Error;
   readonly FILE_NOT_FOUND?: (options: { data: { path: string } }) => Error;
@@ -560,6 +562,8 @@ function localFileError(error: unknown, errors: FileHandlerErrors): Error | unde
     return errors.TASK_NOT_FOUND?.({ data: { id: error.id } });
   if (error instanceof SessionNotFoundError)
     return errors.SESSION_NOT_FOUND({ data: { id: error.id } });
+  if (error instanceof ProjectNotFoundError)
+    return errors.PROJECT_NOT_FOUND?.({ data: { id: error.id } });
   if (error instanceof WorkspaceChangedError) return errors.WORKSPACE_CHANGED();
   if (error instanceof FileOutsideWorkspaceError)
     return errors.FILE_OUTSIDE_WORKSPACE?.({ data: { path: error.path } });
@@ -1529,6 +1533,12 @@ export function createRpcRouter({
           () => files.resolve(input.scope, input.paths),
           (error) => localFileError(error, errors),
         ).then((results) => ({ results })),
+      ),
+      search: os.files.search.handler(({ input, errors }) =>
+        translating(
+          () => files.search(input.scope, input.query, input.limit),
+          (error) => localFileError(error, errors),
+        ),
       ),
       read: os.files.read.handler(({ input, errors }) =>
         translating(
