@@ -33,11 +33,18 @@ test("fromEnv and secretRef entries both resolve, expand native roots, and colle
     { targetName: "TOKEN", secretRef: "work-token" },
     { targetName: "CLAUDE_CONFIG_DIR", fromEnv: "SOURCE_ROOT" },
     { targetName: "CODEX_HOME", secretRef: "codex-root" },
+    { targetName: "PI_CODING_AGENT_DIR", fromEnv: "PI_ROOT" },
+    { targetName: "GEMINI_HOME", fromEnv: "GEMINI_ROOT" },
   ] as const;
 
   const resolved = resolveLaunchEnv(
     entries,
-    { SOURCE_PLAIN: "plain-value", SOURCE_ROOT: "~/claude" },
+    {
+      SOURCE_PLAIN: "plain-value",
+      SOURCE_ROOT: "~/claude",
+      PI_ROOT: "~/pi",
+      GEMINI_ROOT: "~/gemini-work",
+    },
     store({ "work-token": "secret-value", "codex-root": "~" }),
     "profile",
     HOME,
@@ -48,8 +55,17 @@ test("fromEnv and secretRef entries both resolve, expand native roots, and colle
     TOKEN: "secret-value",
     CLAUDE_CONFIG_DIR: `${HOME}/claude`,
     CODEX_HOME: HOME,
+    PI_CODING_AGENT_DIR: `${HOME}/pi`,
+    GEMINI_HOME: `${HOME}/gemini-work`,
   });
-  expect(resolved.sensitiveValues).toEqual(["plain-value", "secret-value", `${HOME}/claude`, HOME]);
+  expect(resolved.sensitiveValues).toEqual([
+    "plain-value",
+    "secret-value",
+    `${HOME}/claude`,
+    HOME,
+    `${HOME}/pi`,
+    `${HOME}/gemini-work`,
+  ]);
 });
 
 test("an empty resolved value is not added to the redaction list", () => {

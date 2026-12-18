@@ -14,6 +14,16 @@ const perModelLevels = process.env.FAKE_ACP_PER_MODEL_LEVELS === "1";
 const noConfig = process.env.FAKE_ACP_NO_CONFIG === "1";
 const levelExit = process.env.FAKE_ACP_LEVEL_EXIT === "1";
 
+function advertisedCommands() {
+  if (!process.env.FAKE_ACP_COMMANDS) return null;
+  try {
+    const parsed = JSON.parse(process.env.FAKE_ACP_COMMANDS);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 // The launch journal every fake agent writes, so a server test can see the executable's argv.
 if (launchLogPath !== undefined) {
   appendFileSync(
@@ -205,12 +215,20 @@ function handle(message) {
           agentInfo: { name: "fake-antigravity", version: "1.5.0" },
         });
         return;
-      case "session/new":
+      case "session/new": {
         respond(message.id, {
           sessionId: "acp-session-new",
           configOptions: noConfig ? [] : configOptions(),
         });
+        const commands = advertisedCommands();
+        if (commands !== null) {
+          update("acp-session-new", {
+            sessionUpdate: "available_commands_update",
+            availableCommands: commands,
+          });
+        }
         return;
+      }
       case "session/list": {
         let sessions = [];
         try {
@@ -240,6 +258,13 @@ function handle(message) {
           });
         }
         respond(message.id, { configOptions: noConfig ? [] : configOptions() });
+        const commands = advertisedCommands();
+        if (commands !== null) {
+          update(sessionId, {
+            sessionUpdate: "available_commands_update",
+            availableCommands: commands,
+          });
+        }
         return;
       }
       case "session/set_config_option": {

@@ -18,7 +18,7 @@ const RESERVED_EXACT: ReadonlySet<string> = new Set([
 
 const RESERVED_PREFIXES = ["CORRAL_", "XDG_", "LD_", "DYLD_", "PI_CODING_AGENT_"];
 
-/** Block process control and unintegrated config overrides, except the three named native roots. */
+/** Block process control and unintegrated config overrides, except the four named native roots. */
 export function isReservedEnvName(name: string): boolean {
   const upper = name.toUpperCase();
   if (NATIVE_ROOTS.has(upper)) return false;
@@ -30,7 +30,12 @@ export function isReservedEnvName(name: string): boolean {
   );
 }
 
-const NATIVE_ROOTS = new Set(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"]);
+const NATIVE_ROOTS = new Set([
+  "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
+  "PI_CODING_AGENT_DIR",
+  "GEMINI_HOME",
+]);
 
 export interface ResolvedLaunchEnv {
   /** The entries' values by target name, with a native root's leading `~` expanded. */

@@ -34,6 +34,7 @@ import { PrincipalConnectionRegistry } from "../auth/principal-connection-regist
 import { PublicDomainStore } from "../auth/public-domains.ts";
 import { WsTicketStore, type WsTicketTarget } from "../auth/ws-tickets.ts";
 import { ModelPreferencesStore } from "../models/model-preferences.ts";
+import { CommandCatalogService } from "../models/command-catalog.ts";
 import { ModelCatalogService } from "../models/model-catalog.ts";
 import { ChatService } from "../chat/chat-service.ts";
 import {
@@ -131,6 +132,7 @@ export function startServer(options: {
   pullRequestTimeoutMs?: number;
   /** Metadata process deadline; tests shorten it against isolated fake CLIs. */
   modelCatalogTimeoutMs?: number;
+  commandCatalogTimeoutMs?: number;
   /** Test seam for Claude's SDK metadata probe; production uses the installed Agent SDK. */
   claudeSdk?: ClaudeSdk;
   /** Test seam for `POST /auth/pair` rate limiting; production uses 10 attempts per 5 minutes. */
@@ -269,6 +271,16 @@ export function startServer(options: {
     ...(options.modelCatalogTimeoutMs === undefined
       ? {}
       : { timeoutMs: options.modelCatalogTimeoutMs }),
+    ...(options.claudeSdk === undefined ? {} : { claudeSdk: options.claudeSdk }),
+  });
+  const commandCatalog = new CommandCatalogService({
+    config,
+    projects: projectStore,
+    tasks: taskStore,
+    dataDir,
+    ...(options.commandCatalogTimeoutMs === undefined
+      ? {}
+      : { timeoutMs: options.commandCatalogTimeoutMs }),
     ...(options.claudeSdk === undefined ? {} : { claudeSdk: options.claudeSdk }),
   });
   // Known once the agent listener is bound, which is before any session starts.
@@ -441,6 +453,7 @@ export function startServer(options: {
       files,
       modelPreferences,
       modelCatalog,
+      commandCatalog,
     }),
   );
   const handleAuthHttp = createAuthHttpHandler({
@@ -627,6 +640,7 @@ export function startServer(options: {
     clientHttp.closeAllConnections();
     agentHttp.closeAllConnections();
     await modelCatalog.close();
+    await commandCatalog.close();
     await sessions.shutDown();
     await Promise.all([terminals.closeAll(), closeListener(clientHttp), closeListener(agentHttp)]);
     database.close();

@@ -480,6 +480,24 @@ export const ChatContextUsage = z.object({
 });
 export type ChatContextUsage = z.infer<typeof ChatContextUsage>;
 
+/** One slash command advertised by an agent runtime (without the leading `/`). */
+export const AgentCommandItem = z.object({
+  name: z.string().min(1),
+  description: z.string().optional(),
+  argumentHint: z.string().optional(),
+});
+export type AgentCommandItem = z.infer<typeof AgentCommandItem>;
+
+/** One user-invocable skill advertised by an agent runtime (referenced as `$name`). */
+export const AgentSkillItem = z.object({
+  name: z.string().min(1),
+  displayName: z.string().optional(),
+  description: z.string().optional(),
+  scope: z.enum(["user", "project", "plugin", "system"]).optional(),
+  userInvocationOnly: z.boolean().optional(),
+});
+export type AgentSkillItem = z.infer<typeof AgentSkillItem>;
+
 /** Everything about a session that is not one item of its timeline. */
 export const ChatWaitingOnSubagents = z.object({
   startedAt: z.number().int().nonnegative(),
@@ -574,6 +592,10 @@ export const ChatSessionState = z.object({
    * item: a compaction replaces the reading instead of adding a row to the transcript.
    */
   context: ChatContextUsage.nullable(),
+  /** Live slash commands advertised by the running driver; absent until reported. */
+  commands: z.array(AgentCommandItem).optional(),
+  /** Live user-invocable skills advertised by the running driver; absent until reported. */
+  skills: z.array(AgentSkillItem).optional(),
 });
 export type ChatSessionState = z.infer<typeof ChatSessionState>;
 
@@ -708,5 +730,9 @@ export const ChatDriverCapabilities = z.object({
   variants: z.boolean().optional(),
   /** Whether this driver accepts chat attachments. */
   attachments: z.boolean().optional(),
+  /** Whether this driver advertises `/` slash commands. */
+  slashCommands: z.boolean().optional(),
+  /** Whether this driver advertises `$` skills. */
+  skills: z.boolean().optional(),
 });
 export type ChatDriverCapabilities = z.infer<typeof ChatDriverCapabilities>;

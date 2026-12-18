@@ -6,6 +6,7 @@ import type {
   SDKSessionInfo,
   SDKUserMessage,
   SessionMessage,
+  SlashCommand,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeSdk, ClaudeSdkQuery } from "../../src/chat/claude-driver.ts";
@@ -30,6 +31,8 @@ export class FakeClaudeSdk implements ClaudeSdk {
   /** Every `getSessionMessages` call, so a test can assert the id and project dir it was given. */
   readonly historyCalls: { sessionId: string; dir: string | undefined }[] = [];
   readonly models: ModelInfo[];
+  readonly commands: readonly SlashCommand[];
+  readonly #commandsByConfigDir: Readonly<Record<string, readonly SlashCommand[]>> | undefined;
   #history: SessionMessage[];
   #historyFails: boolean;
   #modelsFails: string | undefined;
@@ -45,6 +48,8 @@ export class FakeClaudeSdk implements ClaudeSdk {
     options: {
       history?: SessionMessage[];
       models?: ModelInfo[];
+      commands?: readonly SlashCommand[];
+      commandsByConfigDir?: Readonly<Record<string, readonly SlashCommand[]>>;
       /** Fail the transcript read, as an unreadable config directory would. */
       historyFails?: boolean;
       /** Reject `supportedModels()` with this message, as an SDK resume of a missing id does. */
@@ -70,6 +75,8 @@ export class FakeClaudeSdk implements ClaudeSdk {
   ) {
     this.#history = options.history ?? [];
     this.models = options.models ?? DEFAULT_MODELS;
+    this.commands = options.commands ?? [];
+    this.#commandsByConfigDir = options.commandsByConfigDir;
     this.#historyFails = options.historyFails ?? false;
     this.#modelsFails = options.modelsFails;
     this.#spawnChild = options.spawnChild ?? false;
@@ -127,6 +134,14 @@ export class FakeClaudeSdk implements ClaudeSdk {
     _options?: { dir?: string },
   ): Promise<SDKSessionInfo | undefined> {
     return this.sessions.find((session) => session.sessionId === sessionId);
+  }
+
+  /** Commands served by `initializationResult()`, keyed optionally by `CLAUDE_CONFIG_DIR`. */
+  commandsFor(configDir: string | undefined): readonly SlashCommand[] {
+    if (configDir !== undefined && this.#commandsByConfigDir?.[configDir] !== undefined) {
+      return this.#commandsByConfigDir[configDir];
+    }
+    return this.commands;
   }
 
   /** Makes later metadata reads fail, as an unavailable or signed-out CLI would. */
@@ -279,6 +294,13 @@ export class FakeClaudeQuery implements ClaudeSdkQuery {
     if (this.#options.modelsHang) return new Promise<ModelInfo[]>(() => {});
     if (this.#options.modelsFails !== undefined) throw new Error(this.#options.modelsFails);
     return this.#sdk.models;
+  }
+
+  async initializationResult(): Promise<{ commands?: readonly SlashCommand[] }> {
+    const configDir = this.options.env?.["CLAUDE_CONFIG_DIR"];
+    return {
+      commands: this.#sdk.commandsFor(configDir),
+    };
   }
 
   /** Waits until the driver has handed the SDK `count` user messages. */

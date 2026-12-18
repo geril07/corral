@@ -1,4 +1,6 @@
 import type {
+  AgentCommandItem,
+  AgentSkillItem,
   ChatAnswer,
   ChatModel,
   ChatModelRef,
@@ -37,6 +39,12 @@ import {
 } from "./opencode-projection.ts";
 import { OpenCodeSubagentTracker } from "./opencode-subagents.ts";
 import { openCodeAuthHeaders } from "./opencode-server.ts";
+import { parseOpenCodeCommands, parseOpenCodeSkills } from "./opencode-commands.ts";
+import {
+  collectSkillMentions,
+  handoffEndOffset,
+  parseLeadingSlashCommand,
+} from "./skill-mentions.ts";
 import { readNativeHistory, type ChatNativeHistory } from "./chat-reconcile.ts";
 import { ServerSentEvents } from "./server-sent-events.ts";
 import type { ChatTimeline } from "./timeline.ts";
@@ -160,6 +168,10 @@ export class OpenCodeDriver implements ChatDriver {
   #failureError: Error | undefined;
   /** The selection the service prepared for the next prompt; see `prepareSelection`. */
   #prepared: ChatModelSelection | null = null;
+  #commands: AgentCommandItem[] = [];
+  #skills: AgentSkillItem[] = [];
+  #commandsLoaded = false;
+  #skillsLoaded = false;
   #lastDurableSequence = -1;
   readonly #turnBoundaries = new Map<
     string,
@@ -342,7 +354,14 @@ export class OpenCodeDriver implements ChatDriver {
           resolve: boundary.resolve,
         });
       try {
-        await this.#prompt(ids.messageId, text, delivery, files);
+        const mentionsFrom = handoffEndOffset(text);
+        const mentionedSkills = await this.#resolveMentionedSkills(text, mentionsFrom);
+        const command = mentionsFrom === 0 ? await this.#resolveLeadingCommand(text) : undefined;
+        if (command !== undefined) {
+          await this.#command(command.name, command.args, delivery, files, mentionedSkills);
+        } else {
+          await this.#prompt(ids.messageId, text, delivery, files, mentionedSkills);
+        }
         return null;
       } catch (error) {
         // A 4xx answer is the server rejecting the request; a lost connection or 5xx may have
@@ -847,6 +866,8 @@ export class OpenCodeDriver implements ChatDriver {
       const [history, catalog] = await Promise.all([
         skipHistory ? Promise.resolve(undefined) : this.#history(session),
         this.#modelCatalog(),
+        this.#refreshCommands(),
+        this.#refreshSkills(),
       ]);
       const list = history?.messages ?? [];
       this.#projection.setModelWindows(catalog.windows);
@@ -914,18 +935,94 @@ export class OpenCodeDriver implements ChatDriver {
     }
   }
 
+  #locationQuery(): string {
+    return `location[directory]=${encodeURIComponent(this.#request.cwd)}`;
+  }
+
+  async #refreshCommands(): Promise<AgentCommandItem[]> {
+    try {
+      const body = await this.#json("GET", `/api/command?${this.#locationQuery()}`);
+      this.#commands = parseOpenCodeCommands(body);
+      this.#commandsLoaded = true;
+      if (!this.#closed) this.timeline.setState({ commands: this.#commands });
+    } catch {
+      // Older servers or transient discovery errors must not fail the session or send.
+    }
+    return this.#commands;
+  }
+
+  async #refreshSkills(): Promise<AgentSkillItem[]> {
+    try {
+      const body = await this.#json("GET", `/api/skill?${this.#locationQuery()}`);
+      this.#skills = parseOpenCodeSkills(body);
+      this.#skillsLoaded = true;
+      if (!this.#closed) this.timeline.setState({ skills: this.#skills });
+    } catch {
+      // Older servers or transient discovery errors must not fail the session or send.
+    }
+    return this.#skills;
+  }
+
+  async #resolveMentionedSkills(
+    text: string,
+    mentionsFrom: number,
+  ): Promise<readonly { id: string }[] | undefined> {
+    const mentions = collectSkillMentions(text, mentionsFrom);
+    if (mentions.length === 0) return undefined;
+    const uniqueNames = [...new Set(mentions.map((mention) => mention.name))];
+    let known = new Set(this.#skills.map((skill) => skill.name));
+    if (!this.#skillsLoaded || uniqueNames.some((name) => !known.has(name))) {
+      await this.#refreshSkills();
+      known = new Set(this.#skills.map((skill) => skill.name));
+    }
+    const matched = uniqueNames.filter((name) => known.has(name)).map((id) => ({ id }));
+    return matched.length === 0 ? undefined : matched;
+  }
+
+  async #resolveLeadingCommand(text: string): Promise<{ name: string; args: string } | undefined> {
+    const parsed = parseLeadingSlashCommand(text);
+    if (parsed === undefined) return undefined;
+    if (!this.#commandsLoaded || !this.#commands.some((entry) => entry.name === parsed.name)) {
+      await this.#refreshCommands();
+    }
+    return this.#commands.some((entry) => entry.name === parsed.name) ? parsed : undefined;
+  }
+
   async #prompt(
     messageId: string,
     text: string,
     delivery: string | undefined,
     files?: readonly OpenCodePromptFile[],
+    skills?: readonly { id: string }[],
   ): Promise<void> {
     await this.#json("POST", `/api/session/${encodeURIComponent(this.#session())}/prompt`, {
       id: messageId,
       text,
       ...(delivery === undefined ? {} : { delivery }),
       ...(files === undefined ? {} : { files }),
+      ...(skills === undefined ? {} : { skills }),
     });
+  }
+
+  async #command(
+    name: string,
+    args: string,
+    delivery: string | undefined,
+    files?: readonly OpenCodePromptFile[],
+    skills?: readonly { id: string }[],
+  ): Promise<void> {
+    await this.#json(
+      "POST",
+      `/api/session/${encodeURIComponent(this.#session())}/command`,
+      {
+        name,
+        text: args,
+        ...(delivery === undefined ? {} : { delivery }),
+        ...(files === undefined ? {} : { files }),
+        ...(skills === undefined ? {} : { skills }),
+      },
+      204,
+    );
   }
 
   /** Creates the session under Corral's id when the server does not know it (a fresh server). */
@@ -954,6 +1051,14 @@ export class OpenCodeDriver implements ChatDriver {
     if (this.#closed) return;
     const type = typeOfEvent(event);
     if (type === undefined) return;
+    if (type === "command.updated") {
+      if (!replay) void this.#refreshCommands();
+      return;
+    }
+    if (type === "skill.updated") {
+      if (!replay) void this.#refreshSkills();
+      return;
+    }
     const data = recordOf(recordField(event, "data"));
     if (data === undefined) return;
     const sessionId = stringField(data, "sessionID");
@@ -1372,6 +1477,8 @@ export const openCodeChatDriver: ChatDriverRegistration = {
     reasoningLevels: false,
     variants: true,
     attachments: true,
+    slashCommands: true,
+    skills: true,
   },
   args: openCodeChatArgs,
   create: (launch) => new OpenCodeDriver(launch),

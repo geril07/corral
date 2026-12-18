@@ -1,4 +1,9 @@
-import type { ChatAnswer, ChatModelRef, ChatModelSelection } from "@corral/protocol/chat";
+import type {
+  AgentCommandItem,
+  ChatAnswer,
+  ChatModelRef,
+  ChatModelSelection,
+} from "@corral/protocol/chat";
 import type { AgentState, ChatSendMode } from "@corral/protocol/rpc";
 import {
   getSessionInfo as sdkGetSessionInfo,
@@ -14,6 +19,7 @@ import {
   type SDKSessionInfo,
   type SDKUserMessage,
   type SessionMessage,
+  type SlashCommand,
   type SpawnOptions,
   type SpawnedProcess,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -44,6 +50,17 @@ import type {
 import { isChatImageMime, toAttachmentRef } from "./chat-attachments.ts";
 import { ClaudeProjection, type ClaudeAction } from "./claude-projection.ts";
 import { ClaudeSubagentTracker } from "./claude-subagents.ts";
+import {
+  dedupeClaudeCommands,
+  discoverClaudeSkillsSync,
+  toOfferedClaudeSkills,
+} from "./claude-skills.ts";
+import {
+  planClaudeSkillDispatch,
+  type ClaudeSkillDispatch,
+  type ClaudeSkillTarget,
+} from "./claude-skill-dispatch.ts";
+import { handoffEndOffset, hasSkillMention } from "./skill-mentions.ts";
 import { readNativeHistory, type ChatNativeHistory } from "./chat-reconcile.ts";
 import type { ChatTimeline } from "./timeline.ts";
 
@@ -71,6 +88,7 @@ export interface ClaudeSdkQuery extends AsyncIterable<SDKMessage> {
   setModel(model?: string): Promise<void>;
   applyFlagSettings(settings: { effortLevel?: EffortLevel | null }): Promise<void>;
   supportedModels(): Promise<ModelInfo[]>;
+  initializationResult?(): Promise<{ commands?: readonly SlashCommand[] }>;
 }
 
 export interface ClaudeSdk {
@@ -107,17 +125,17 @@ type ClaudeUserContent = Extract<ClaudeUserMessage, { role: "user" }>["content"]
  * files as a path reference the agent's own file tools can open. Text may be empty when only
  * files are attached.
  */
-function claudeContent(
-  text: string,
+function claudeAttachmentBlocks(
   attachments: readonly ChatDispatchAttachment[] | undefined,
-): ClaudeUserContent {
-  if (attachments === undefined || attachments.length === 0) return text;
+): Array<
+  | { type: "text"; text: string }
+  | { type: "image"; source: { type: "base64"; media_type: string; data: string } }
+> {
   const blocks: Array<
     | { type: "text"; text: string }
     | { type: "image"; source: { type: "base64"; media_type: string; data: string } }
   > = [];
-  if (text.length > 0) blocks.push({ type: "text", text });
-  for (const attachment of attachments) {
+  for (const attachment of attachments ?? []) {
     if (isChatImageMime(attachment.mimeType)) {
       blocks.push({
         type: "image",
@@ -134,7 +152,62 @@ function claudeContent(
       });
     }
   }
+  return blocks;
+}
+
+function claudeContent(
+  text: string,
+  attachments: readonly ChatDispatchAttachment[] | undefined,
+  skillDispatch?: ClaudeSkillDispatch,
+): ClaudeUserContent {
+  if (skillDispatch !== undefined) {
+    const attachmentBlocks = claudeAttachmentBlocks(attachments);
+    if (skillDispatch.leadingText === undefined && attachmentBlocks.length === 0) {
+      return skillDispatch.commandText;
+    }
+    const blocks: Array<
+      | { type: "text"; text: string }
+      | { type: "image"; source: { type: "base64"; media_type: string; data: string } }
+    > = [];
+    if (skillDispatch.leadingText !== undefined) {
+      blocks.push({ type: "text", text: skillDispatch.leadingText });
+    }
+    blocks.push(...attachmentBlocks);
+    // Claude expands only a skill whose `/name` opens the message's final text block.
+    blocks.push({ type: "text", text: skillDispatch.commandText });
+    return blocks as ClaudeUserContent;
+  }
+  if (attachments === undefined || attachments.length === 0) return text;
+  const blocks: Array<
+    | { type: "text"; text: string }
+    | { type: "image"; source: { type: "base64"; media_type: string; data: string } }
+  > = [];
+  if (text.length > 0) blocks.push({ type: "text", text });
+  blocks.push(...claudeAttachmentBlocks(attachments));
   return blocks as ClaudeUserContent;
+}
+
+/** Converts Claude SDK `SlashCommand` entries into Corral wire items. */
+export function claudeCommandsOf(
+  commands: readonly Partial<SlashCommand>[] | undefined,
+): AgentCommandItem[] {
+  if (commands === undefined || commands.length === 0) return [];
+  const items: AgentCommandItem[] = [];
+  const seen = new Set<string>();
+  for (const command of commands) {
+    const name = typeof command.name === "string" ? command.name.trim() : "";
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const description = typeof command.description === "string" ? command.description.trim() : "";
+    const argumentHint =
+      typeof command.argumentHint === "string" ? command.argumentHint.trim() : "";
+    items.push({
+      name,
+      ...(description ? { description } : {}),
+      ...(argumentHint ? { argumentHint } : {}),
+    });
+  }
+  return items;
 }
 
 /**
@@ -184,6 +257,7 @@ export class ClaudeDriver implements ChatDriver {
   #stopping = false;
   #aborting = false;
   #models: ModelInfo[] = [];
+  #nativeCommands: AgentCommandItem[] = [];
   #prepared = false;
   #buffered: SDKMessage[] = [];
   #initModel: string | null = null;
@@ -446,9 +520,33 @@ export class ClaudeDriver implements ChatDriver {
     acceptedAt: number | null = Date.now(),
   ): ChatSendReceipt {
     if (this.#closed) throw this.#unavailable();
+    const mentionsFrom = handoffEndOffset(text);
+    let skillDispatch: ClaudeSkillDispatch | undefined;
+    if (hasSkillMention(text, mentionsFrom)) {
+      const discovered = discoverClaudeSkillsSync({
+        cwd: this.#request.cwd,
+        env: this.#request.env,
+        args: this.#request.args,
+      });
+      const targets = new Map<string, ClaudeSkillTarget>();
+      for (const skill of discovered) {
+        if (skill.enabled && skill.userInvocable !== false) {
+          targets.set(skill.name, {
+            path: skill.path,
+            ...(skill.userInvocationOnly === true ? { userInvocationOnly: true } : {}),
+          });
+        }
+      }
+      skillDispatch = planClaudeSkillDispatch(text, targets, mentionsFrom);
+      if (skillDispatch !== undefined && mode === "steer") {
+        throw new ChatRefusalError(
+          "Skills cannot be used while steering a running turn. Queue a follow-up instead.",
+        );
+      }
+    }
     // Read every blob before the message is recorded: a missing one is a refused send, not a user
     // item claiming an attachment the agent never saw.
-    const content = claudeContent(text, attachments);
+    const content = claudeContent(text, attachments, skillDispatch);
     const itemId = this.#projection.userMessage(
       text,
       attachments?.map((attachment) => toAttachmentRef(attachment)),
@@ -607,6 +705,11 @@ export class ClaudeDriver implements ChatDriver {
       }
     }
     if (message.type === "system" && message.subtype === "init") this.#init(message);
+    if (message.type === "system" && message.subtype === "commands_changed") {
+      this.#nativeCommands = claudeCommandsOf(message.commands);
+      this.#publishCommandsAndSkills();
+      return;
+    }
     if (!this.#prepared) {
       this.#buffered.push(message);
       return;
@@ -665,6 +768,12 @@ export class ClaudeDriver implements ChatDriver {
     if (this.#closed) return;
     this.#models = models;
     this.#projection.setModels(models, this.#initModel ?? this.#request.model, this.#initEffort);
+    const init = await query.initializationResult?.().catch(() => undefined);
+    if (this.#closed) return;
+    if (init?.commands !== undefined) {
+      this.#nativeCommands = claudeCommandsOf(init.commands);
+    }
+    this.#publishCommandsAndSkills();
     const skipHistory = this.#request.hasPersistedHistory === true;
     let history: SessionMessage[] | null = null;
     if (!skipHistory) {
@@ -689,6 +798,18 @@ export class ClaudeDriver implements ChatDriver {
     for (const message of this.#buffered.splice(0)) this.#apply(message);
     this.#sendPromptIfNeeded(history);
     this.#ready.resolve();
+  }
+
+  #publishCommandsAndSkills(): void {
+    const discovered = discoverClaudeSkillsSync({
+      cwd: this.#request.cwd,
+      env: this.#request.env,
+      args: this.#request.args,
+    });
+    this.timeline.setState({
+      commands: dedupeClaudeCommands(this.#nativeCommands, discovered),
+      skills: toOfferedClaudeSkills(discovered),
+    });
   }
 
   /**
@@ -1072,6 +1193,8 @@ export const claudeChatDriver: ChatDriverRegistration = {
     modelSwitch: true,
     reasoningLevels: true,
     attachments: true,
+    slashCommands: true,
+    skills: true,
   },
   args: claudeChatArgs,
   create: (launch) => new ClaudeDriver(launch),

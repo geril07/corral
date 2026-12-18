@@ -2,6 +2,8 @@ import { eventIterator } from "@orpc/contract";
 import { z } from "zod";
 import { authenticated } from "./auth.ts";
 import {
+  AgentCommandItem,
+  AgentSkillItem,
   ChatModel,
   ChatModelRef,
   ChatRememberedChoice,
@@ -11,6 +13,7 @@ import {
 import { AcpAgentId, AgentKind } from "./config.ts";
 
 export const MODEL_SELECTION_MEMORY = "models.selection.v1";
+export const COMPOSER_COMMANDS = "composer.commands.v1";
 
 export const ModelScope = z.object({
   kind: AgentKind,
@@ -227,6 +230,27 @@ export const ModelCatalog = z.object({
     .optional(),
 });
 export type ModelCatalog = z.infer<typeof ModelCatalog>;
+
+export const CommandsCatalogInput = z.object({
+  scope: ModelScope,
+  context: ModelContext,
+  acpAgentId: AcpAgentId.optional(),
+  expectedProfileRevision: z.string().optional(),
+  refresh: z.boolean().optional(),
+  /** Opt into a saved snapshot followed by an ordinary catalog read for the outcome. */
+  interim: z.boolean().optional(),
+});
+export type CommandsCatalogInput = z.infer<typeof CommandsCatalogInput>;
+
+export const CommandsCatalog = z.object({
+  checking: z.boolean().optional(),
+  status: z.enum(["ready", "partial", "stale", "error", "unsupported"]),
+  fetchedAt: z.number().nullable(),
+  message: z.string().nullable().optional(),
+  commands: z.array(AgentCommandItem),
+  skills: z.array(AgentSkillItem),
+});
+export type CommandsCatalog = z.infer<typeof CommandsCatalog>;
 
 /**
  * The complete identity of an explicitly selected model: which agent and configured profile or

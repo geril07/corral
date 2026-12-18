@@ -1,4 +1,8 @@
-import { CATALOG_PROGRESS, MODEL_SELECTION_MEMORY } from "@corral/protocol/models";
+import {
+  CATALOG_PROGRESS,
+  COMPOSER_COMMANDS,
+  MODEL_SELECTION_MEMORY,
+} from "@corral/protocol/models";
 /**
  * Optional server functionality this build implements, named `<area>.<name>.v<N>`. Clients ignore
  * unknown strings and never send a capability-gated request before the server advertises it.
@@ -14,4 +18,5 @@ export const SERVER_FEATURES: readonly string[] = [
   "tasks.attachments.v1",
   "sessions.import.v1",
   "files.search.v1",
+  COMPOSER_COMMANDS,
 ];
