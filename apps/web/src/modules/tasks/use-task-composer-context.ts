@@ -28,7 +28,7 @@ export function useTaskComposerContext(
     focusRequest,
     onModalChange,
   }: ComposerContextProps,
-  field: RefObject<HTMLElement | null>,
+  field: RefObject<{ focus: () => void } | null>,
 ) {
   const [picker, setPicker] = useState<Picker | null>(null);
   const modal = picker === "project" || picker === "agent";

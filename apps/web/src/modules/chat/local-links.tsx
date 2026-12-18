@@ -17,7 +17,7 @@ import {
   ActionLink,
   Hint,
   Button,
-  Icon,
+  FileTypeIcon,
   LinkAnchor,
   MediaPreview,
   type MarkdownLinks,
@@ -71,11 +71,14 @@ const LocalLinksContext = createContext<LocalLinksState | undefined>(undefined);
 export function LocalLinks({
   files,
   texts,
+  extraPaths,
   children,
 }: {
   files: ChatFiles;
   /** The Message texts currently rendered; only new candidates trigger a lookup. */
   texts: readonly string[];
+  /** Explicit already-decoded paths (e.g. user-message `[basename](path)` tokens). */
+  extraPaths?: readonly string[] | undefined;
   children: ReactNode;
 }) {
   const [known, setKnown] = useState<ReadonlyMap<string, FileTarget>>(() => new Map());
@@ -96,8 +99,11 @@ export function LocalLinks({
   const objectUrls = useRef(new Map<string, string>());
   // Bare tokens and the destinations of explicit links both name files a message may want.
   const candidates = useMemo(
-    () => texts.flatMap((text) => [...pathCandidates(text), ...linkTargetCandidates(text)]),
-    [texts],
+    () => [
+      ...texts.flatMap((text) => [...pathCandidates(text), ...linkTargetCandidates(text)]),
+      ...(extraPaths ?? []),
+    ],
+    [texts, extraPaths],
   );
 
   useEffect(() => {
@@ -395,7 +401,7 @@ function FileMedia({ file, target }: { file: FileTarget; target: LocalTarget }) 
 function FileRow({ file, note, onOpen }: { file: FileTarget; note: string; onOpen: () => void }) {
   return (
     <span className="my-1 flex max-w-full items-center gap-2 rounded-md border border-border px-2 py-1 align-middle">
-      <Icon name="task" size="row" />
+      <FileTypeIcon path={file.path} size="row" />
       <Hint content={file.path}>
         <span className="truncate font-mono text-xs">{file.path}</span>
       </Hint>

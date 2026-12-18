@@ -45,6 +45,7 @@ import {
   Spinner,
   toast,
   useTruncatedText,
+  type PromptEditorHandle,
 } from "../../common/ui/index.ts";
 import { draftLeftAfterSend } from "./chat-draft.ts";
 import {
@@ -179,6 +180,8 @@ export interface ChatComposerProps {
       ) => Promise<void>)
     | undefined;
   attachments?: ChatAttachmentApi | undefined;
+  /** Active enabled user-invocable skill names recognized as `$skill` chips. */
+  skills?: ReadonlySet<string> | undefined;
 }
 
 export function useComposerState(
@@ -602,12 +605,13 @@ export function ChatComposer({
   onRetryQueuedSwitch,
   onSwitchProvider,
   attachments: attachmentApi,
+  skills,
 }: ChatComposerProps & {
   refreshRequests: (() => void) | undefined;
   sessionId: string;
   state: ReturnType<typeof useComposerState>;
   snapshot: ChatStoreSnapshot;
-  composerRef: Ref<HTMLTextAreaElement>;
+  composerRef: Ref<PromptEditorHandle>;
   focusComposer: () => void;
 }) {
   const {
@@ -1159,6 +1163,7 @@ export function ChatComposer({
             sessionId={sessionId}
             composerRef={composerRef}
             draft={draft}
+            skills={skills}
             onChange={(text) => {
               setSteerChoice(null);
               dock.typed();

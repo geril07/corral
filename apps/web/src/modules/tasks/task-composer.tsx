@@ -7,7 +7,6 @@ import type { ChatAttachmentRef } from "@corral/protocol/chat";
 import type { CreateTaskInput } from "@corral/protocol/rpc";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useCorralClient } from "../connection/index.ts";
-import { useEnterGuard } from "../../common/hooks/use-enter-guard.ts";
 import {
   Button,
   Combobox,
@@ -26,9 +25,10 @@ import {
   IconButton,
   Input,
   ModelPickerButton,
-  Textarea,
+  PromptEditor,
   toast,
   type ModelPickerHandle,
+  type PromptEditorHandle,
 } from "../../common/ui/index.ts";
 import type { ModelContext } from "@corral/protocol/models";
 import {
@@ -95,6 +95,8 @@ export interface TaskComposerProps extends ComposerContextProps {
   onSetPinned: (id: string, pinned: boolean) => Promise<void>;
   creating: boolean;
   failure: string | undefined;
+  /** Active enabled user-invocable skill names recognized as `$skill` chips. */
+  skills?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -124,13 +126,14 @@ export function TaskComposer(props: TaskComposerProps) {
     onSetPinned,
     creating,
     failure,
+    skills,
   } = props;
   const client = useCorralClient();
   const modelMemory = useSyncExternalStore(
     client.modelMemory?.subscribe ?? NOOP_SUBSCRIBE,
     client.modelMemory ? () => client.modelMemory.getSnapshot() : NO_MODEL_MEMORY,
   );
-  const prompt = useRef<HTMLTextAreaElement>(null);
+  const prompt = useRef<PromptEditorHandle>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const previewUrls = useRef(new Set<string>());
   const [pendingAttachments, setPendingAttachments] = useState<
@@ -140,7 +143,6 @@ export function TaskComposer(props: TaskComposerProps) {
   const [uploadFailure, setUploadFailure] = useState<string>();
   const agentAnchor = useRef<HTMLButtonElement>(null);
   const agentPicker = useRef<ModelPickerHandle>(null);
-  const guard = useEnterGuard();
   const {
     project,
     projectMissing,
@@ -302,27 +304,15 @@ export function TaskComposer(props: TaskComposerProps) {
           event.preventDefault();
           void addFiles(event.dataTransfer.files);
         }}
-        onCompositionStart={guard.start}
-        onCompositionEnd={guard.end}
         onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            // An open context popup owns Escape; the draft behind it must survive.
-            if (picker !== null || event.defaultPrevented) return;
-            event.preventDefault();
-            event.stopPropagation();
-            // A failed create is no reason to trap the keyboard: closing keeps the draft and its
-            // error, so the shell must let the user leave.
-            onCancel();
-            return;
-          }
-          if (event.key !== "Enter") {
-            guard.noteKey(event.key);
-            return;
-          }
-          if (guard.isComposition(event)) {
-            guard.consume();
-            event.preventDefault();
-          }
+          if (event.key !== "Escape") return;
+          // An open context popup owns Escape; the draft behind it must survive.
+          if (picker !== null || event.defaultPrevented) return;
+          event.preventDefault();
+          event.stopPropagation();
+          // A failed create is no reason to trap the keyboard: closing keeps the draft and its
+          // error, so the shell must let the user leave.
+          onCancel();
         }}
       >
         <ComposerSurface>
@@ -339,35 +329,18 @@ export function TaskComposer(props: TaskComposerProps) {
               }
             />
           )}
-          <Textarea
-            frame="composer"
-            layout="prompt"
+          <PromptEditor
             ref={prompt}
+            layout="prompt"
             aria-label="Prompt"
             placeholder="What should the agent do?"
-            rows={4}
             autoFocus
             spellCheck={false}
             value={draft.prompt}
-            onChange={(event) => onDraftChange({ ...draft, prompt: event.target.value })}
-            onPaste={(event) => {
-              if (!canAttach) return;
-              const files = event.clipboardData.files;
-              if (files.length === 0) return;
-              event.preventDefault();
-              void addFiles(files);
-            }}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter") return;
-              if (guard.isComposition(event)) {
-                guard.consume();
-                event.preventDefault();
-                return;
-              }
-              if (event.shiftKey) return;
-              event.preventDefault();
-              submit();
-            }}
+            skills={skills}
+            onChange={(text) => onDraftChange({ ...draft, prompt: text })}
+            onFiles={canAttach ? (files) => void addFiles(files) : undefined}
+            onEnter={() => submit()}
           />
           <div className="flex items-center gap-chrome min-w-0 px-chrome-row pb-chrome-row">
             <div className="flex flex-auto items-center gap-chrome-half min-w-0">
@@ -633,7 +606,7 @@ export function TaskComposer(props: TaskComposerProps) {
           }}
           onSetPinned={onSetPinned}
           onClose={() => onPickerChange("project")(false)}
-          finalFocus={() => prompt.current}
+          finalFocus={() => prompt.current?.getElement() ?? null}
         />
       )}
 

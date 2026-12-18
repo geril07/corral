@@ -5,6 +5,7 @@ import { expect, test } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { ToastProvider } from "../../common/ui/index.ts";
+import { expectPromptValue } from "../../../test/prompt-value.ts";
 import { chatTranscriptStore } from "./chat-transcript.ts";
 import { ChatView } from "./chat-view.tsx";
 import type { ChatFiles } from "./local-links.tsx";
@@ -272,9 +273,10 @@ test("undelivered restore preserves existing composer draft and attachments with
   await editBtn.click();
 
   await expect.element(editBtn).not.toBeInTheDocument();
-  await expect
-    .element(page.getByRole("textbox", { name: "Message" }))
-    .toHaveValue("Existing draft\n\nUnsent prompt");
+  await expectPromptValue(
+    page.getByRole("textbox", { name: "Message" }),
+    "Existing draft\n\nUnsent prompt",
+  );
   await expect.element(page.getByText("notes.txt")).toBeVisible();
   close();
 });

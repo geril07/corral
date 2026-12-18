@@ -1,3 +1,4 @@
+import { expectPromptValue } from "../../../test/prompt-value.ts";
 import { Store } from "@corral/client/store";
 import type { ChatStoreSnapshot } from "@corral/client/chat-state";
 import type { ChatItem, ChatSubagentDescriptor } from "@corral/protocol/chat";
@@ -467,7 +468,7 @@ test("group changes and reload preserve the draft, split and a running shell", a
   // The non-closable agent can move; the running shell is left in the first group.
   await prefixShifted("o");
   await expect.element(companionTabs().getByRole("tab", { name: /^pi/ })).toBeVisible();
-  await expect.element(draft).toHaveValue("A draft that stays");
+  await expectPromptValue(draft, "A draft that stays");
   await userEvent.click(sessionTab(/^shell/));
   await userEvent.keyboard("CORRAL_KEEP=alive{Enter}");
   await userEvent.keyboard("printf 'before_%s\\n' \"$CORRAL_KEEP\"{Enter}");
@@ -479,7 +480,7 @@ test("group changes and reload preserve the draft, split and a running shell", a
   await prefixShifted("w");
   await expect.element(companionTabs()).toBeVisible();
   await expect.element(sessionTabs()).not.toBeInTheDocument();
-  await expect.element(draft).toHaveValue("A draft that stays");
+  await expectPromptValue(draft, "A draft that stays");
   await prefixShifted("b");
   await expect.element(sessionTabs()).toBeVisible();
   await expect.element(companionTabs()).toBeVisible();
@@ -492,7 +493,7 @@ test("group changes and reload preserve the draft, split and a running shell", a
   await prefixThen("c");
   await expect.element(companionShells()).toHaveLength(2);
   await userEvent.click(companionTabs().getByRole("tab", { name: /^pi/ }));
-  await expect.element(draft).toHaveValue("A draft that stays");
+  await expectPromptValue(draft, "A draft that stays");
   await prefixShifted("b");
   await expect.element(sessionTabs()).not.toBeInTheDocument();
 
@@ -501,13 +502,13 @@ test("group changes and reload preserve the draft, split and a running shell", a
   await page.getByRole("button", { name: /Alpha/ }).click();
   await expect.element(companionTabs().getByRole("tab", { name: /^pi/ })).toBeVisible();
   await expect.element(sessionTabs()).not.toBeInTheDocument();
-  await expect.element(draft).toHaveValue("A draft that stays");
+  await expectPromptValue(draft, "A draft that stays");
 
   await screen.unmount();
   await open(seeded);
   await expect.element(companionTabs().getByRole("tab", { name: /^pi/ })).toBeVisible();
   await expect.element(sessionTabs()).not.toBeInTheDocument();
-  await expect.element(draft).toHaveValue("A draft that stays");
+  await expectPromptValue(draft, "A draft that stays");
   await prefixShifted("w");
   await userEvent.click(sessionTab(/^shell$/));
   await userEvent.keyboard("printf 'after_%s\\n' \"$CORRAL_KEEP\"{Enter}");
@@ -536,7 +537,7 @@ test("a chat draft stays editable and warns once through the toast stack", async
     await expect.element(warning).toBeVisible();
     // One warning for the device's drafts, not one per writer.
     expect(warning.elements()).toHaveLength(1);
-    await expect.element(draft).toHaveValue("Keep this text");
+    await expectPromptValue(draft, "Keep this text");
   } finally {
     storage.mockRestore();
   }

@@ -1,3 +1,4 @@
+import { expectPromptValue } from "../../../test/prompt-value.ts";
 import type {
   ChatDriverCapabilities,
   ChatModelRef,
@@ -241,14 +242,14 @@ test("a chat session renders its tab and lane, and prefix . reaches chat.abort",
       ],
     });
     await page.getByRole("tab", { name: /^claude/ }).click();
-    await expect.element(composer).toHaveValue("");
+    await expectPromptValue(composer, "");
     await composer.fill("Unsent claude draft");
     await page.getByRole("tab", { name: /^pi/ }).click();
-    await expect.element(composer).toHaveValue("Unsent pi draft");
+    await expectPromptValue(composer, "Unsent pi draft");
     await page.getByRole("tab", { name: /^claude/ }).click();
-    await expect.element(composer).toHaveValue("Unsent claude draft");
+    await expectPromptValue(composer, "Unsent claude draft");
     await page.getByRole("tab", { name: /^pi/ }).click();
-    await expect.element(composer).toHaveValue("Unsent pi draft");
+    await expectPromptValue(composer, "Unsent pi draft");
 
     // `prefix .` runs the action's `chat.abort` with the selected session. The pending state
     // lives with the RPC, so this path and the button share the Stopping control and busy row.
@@ -374,7 +375,7 @@ test("OpenCode steers with Enter and queues with Ctrl+Enter, like pi", async () 
         mode: "steer",
       }),
     );
-    await expect.element(composer).toHaveValue("");
+    await expectPromptValue(composer, "");
 
     await composer.fill("Queue for OpenCode");
     await userEvent.keyboard("{Control>}{Enter}{/Control}");
@@ -491,7 +492,7 @@ test("an unknown capability queues a follow-up, and a loaded answer turns the ch
     // The loaded record changes the chord in place; the chat stays selected and keeps its draft.
     await composer.fill("Keep this while the answer loads");
     capabilities.set({ loaded: true, failed: false, drivers: [pi] });
-    await expect.element(composer).toHaveValue("Keep this while the answer loads");
+    await expectPromptValue(composer, "Keep this while the answer loads");
     await userEvent.keyboard("{Control>}{Enter}{/Control}");
     await vi.waitFor(() =>
       expect(send).toHaveBeenLastCalledWith({

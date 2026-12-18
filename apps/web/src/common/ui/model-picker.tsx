@@ -240,7 +240,7 @@ export type RailItem = PickerInstance | (Omit<PickerInstance, "kind"> & { kind: 
 function composerNear(anchor: HTMLElement | null): HTMLElement | null {
   for (let node = anchor?.parentElement ?? null; node !== null; node = node.parentElement) {
     const field = node.querySelector<HTMLElement>(
-      'textarea[aria-label="Message"], textarea[aria-label="Prompt"]',
+      'textarea[aria-label="Message"], [contenteditable="true"][aria-label="Message"], textarea[aria-label="Prompt"], [contenteditable="true"][aria-label="Prompt"]',
     );
     if (field !== null) return field;
   }

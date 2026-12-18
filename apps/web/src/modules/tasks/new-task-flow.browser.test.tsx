@@ -1,3 +1,4 @@
+import { expectPromptValue } from "../../../test/prompt-value.ts";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { writeConfig } from "../../../test/config-command.ts";
@@ -158,7 +159,7 @@ test("each project's own defaults prefill the composer and name the agent the ta
   await userEvent.keyboard("Prefilled work");
   await expect.element(picker(/^Agent /)).toHaveAccessibleName("Agent Pi");
   // The draft pins its launch when it opens, so a project switch would not re-resolve the agent.
-  await expect.element(promptField()).toHaveValue("Prefilled work");
+  await expectPromptValue(promptField(), "Prefilled work");
   await userEvent.click(promptField());
   await userEvent.keyboard("{Enter}");
 
@@ -277,7 +278,7 @@ test("choosing the draft's project with prefix t refocuses its prompt", async ()
 
   await openDraft(project.name);
   await userEvent.keyboard("typedafterthekey");
-  await expect.element(promptField()).toHaveValue("typedafterthekey");
+  await expectPromptValue(promptField(), "typedafterthekey");
 });
 
 test("a configured local ACP agent is offered by its label in the agent picker", async () => {

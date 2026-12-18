@@ -13,8 +13,8 @@ const AREA_ATTRIBUTE = "data-focus-area";
  * selector would return DOM order, putting the tab strip ahead of the pane it controls.
  */
 const PANE_SELECTORS: readonly string[] = [
-  'textarea[aria-label="Message"]',
-  'textarea[aria-label="Prompt"]',
+  'textarea[aria-label="Message"], [contenteditable="true"][aria-label="Message"]',
+  'textarea[aria-label="Prompt"], [contenteditable="true"][aria-label="Prompt"]',
   ".terminal-host .xterm-helper-textarea",
   // A child conversation without a composer still lands in its own pane, not on the tab that
   // opened it: the selected tab is the fallback that would otherwise paint a ring there.

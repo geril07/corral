@@ -44,7 +44,22 @@ export { Slider } from "./slider.tsx";
 export { Spinner } from "./spinner.tsx";
 export { ActionLink, TextLink, LinkAnchor } from "./text-link.tsx";
 export { MediaPreview, type MediaSource } from "./media-preview.tsx";
+export {
+  ContextChip,
+  ContextChipLabel,
+  type ContextChipKind,
+  type ContextChipProps,
+  type ContextChipState,
+} from "./context-chip.tsx";
+export { FileTypeIcon, type FileTypeIconSize } from "./file-type-icon.tsx";
 export { Textarea } from "./textarea.tsx";
+export {
+  PromptEditor,
+  type PromptEditorHandle,
+  type PromptEditorLayout,
+  type PromptEditorProps,
+  type PromptEditorSelection,
+} from "./prompt-editor.tsx";
 export { ComposerSurface, ComposerToolbar } from "./composer.tsx";
 export { ProgressRing, type ProgressRingTone } from "./progress-ring.tsx";
 export { QrCode } from "./qr-code.tsx";

@@ -6,6 +6,7 @@ import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { ChatViewHarness } from "../../../test/chat-view-harness.tsx";
+import { expectPromptValue } from "../../../test/prompt-value.ts";
 import { IDLE_CHAT } from "../../../test/recorded-chat.ts";
 import { ToastProvider } from "../../common/ui/index.ts";
 import type { ChatAttachmentApi } from "./chat-attachments.tsx";
@@ -112,7 +113,7 @@ test("a send waits for pending uploads and retries only the failed file without 
   await page.getByText("Details").click();
   await expect.element(page.getByText(/Failed to fetch/)).toBeVisible();
   expect(page.getByRole("button", { name: "Dismiss notification" }).elements()).toHaveLength(1);
-  await expect.element(field).toHaveValue("draft");
+  await expectPromptValue(field, "draft");
   await expect.element(page.getByRole("button", { name: "Remove ok.txt" })).toBeVisible();
   await retry.click();
   await page.getByRole("button", { name: "Send" }).click();
