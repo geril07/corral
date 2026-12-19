@@ -284,7 +284,10 @@ test("an attachment-only edit retains the draft and both file sets across task s
   await page.getByRole("alertdialog").getByRole("button", { name: "Edit from here" }).click();
   await expect.element(page.getByRole("button", { name: "Remove history.png" })).toBeVisible();
   await expect.element(chip).toBeVisible();
-  await expectPromptValue(field, "draft");
+  // Dropping an image into a non-empty prompt keeps the text and inserts its inline image chip.
+  await expect
+    .poll(() => readPromptValue(field.element()))
+    .toMatch(/^draft !\[draft\.png\]\(corral-context:\/\/v1\/image\/[^)]+\)\s*$/);
 });
 
 /** Hold one write at the transport boundary while keeping the real task and transcript watches. */

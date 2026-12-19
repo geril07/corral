@@ -1,3 +1,5 @@
+import { replaceComposerContextReferences } from "@corral/protocol/composer-context";
+
 /** The longest seed title, ellipsis included; short enough for a sidebar row. */
 export const SEED_TITLE_LENGTH = 60;
 
@@ -8,12 +10,14 @@ const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /**
  * The title a task created from a prompt shows at once: the prompt's first non-empty line with
- * its whitespace collapsed, cut at a word boundary to `SEED_TITLE_LENGTH` with an ellipsis. A
- * generated title replaces it later; until then it is the task's name.
+ * inline context references unwrapped to their labels and whitespace collapsed, cut at a word
+ * boundary to `SEED_TITLE_LENGTH` with an ellipsis. A generated title replaces it later; until
+ * then it is the task's name.
  */
 export function seedTitle(prompt: string): string {
   const firstLine = prompt.split("\n").find((line) => line.trim() !== "") ?? "";
-  const collapsed = firstLine.trim().replace(/\s+/g, " ");
+  const readable = replaceComposerContextReferences(firstLine, (occ) => occ.label);
+  const collapsed = readable.trim().replace(/\s+/g, " ");
   // Counted and cut per grapheme, not per UTF-16 unit: a cut inside a surrogate pair or a joined
   // emoji leaves half a character, which SQLite keeps as replacement glyphs.
   const characters = Array.from(GRAPHEMES.segment(collapsed), (each) => each.segment);

@@ -616,16 +616,15 @@ test("a file alone creates a structured chat task named by the file", async () =
   await expect.element(composer().getByRole("button", { name: "Attach files" })).toBeEnabled();
 
   dropFile(new File(["hello"], "notes.txt", { type: "text/plain" }));
-  await expect
-    .element(composer().getByRole("group", { name: "Attached files" }))
-    .toMatchTextContent("notes.txt");
+  await expect.element(promptField().getByText("notes.txt")).toBeVisible();
   await composer().getByRole("button", { name: "Create task" }).click();
 
   await expect.element(card("notes.txt")).toHaveAttribute("aria-current", "true");
   const task = client.tasks
     .getSnapshot()
     .tasks.find((candidate) => candidate.title === "notes.txt");
-  expect(task).toMatchObject({ title: "notes.txt", titleSource: "seed", prompt: null });
+  expect(task).toMatchObject({ title: "notes.txt", titleSource: "seed" });
+  expect(task?.prompt).toMatch(/^\[notes\.txt\]\(corral-context:\/\/v1\/file\/[^)]+\)$/);
   expect(task?.primarySessionId).not.toBeNull();
   const session = client.sessions
     .getSnapshot()
@@ -659,7 +658,7 @@ test("a first launch that fails before dispatch keeps the file and offers Retry 
     expect(session).toMatchObject({
       state: "stopped",
       pendingFirstTurn: {
-        text: "",
+        text: expect.stringMatching(/^\[notes\.txt\]\(corral-context:\/\/v1\/file\/[^)]+\)$/),
         error: expect.stringContaining("/nonexistent/pi"),
         target: { kind: "pi" },
       },
@@ -776,12 +775,12 @@ test("removing the only attached file leaves the composer without a submittable 
   await expect.element(composer().getByRole("button", { name: "Attach files" })).toBeEnabled();
 
   dropFile(new File(["hello"], "notes.txt", { type: "text/plain" }));
+  await expect.element(promptField().getByText("notes.txt")).toBeVisible();
   await expect.element(composer().getByRole("button", { name: "Create task" })).toBeEnabled();
-  await composer().getByRole("button", { name: "Remove notes.txt" }).click();
+  await promptField().click();
+  await userEvent.keyboard("{End}{Backspace}{Backspace}");
 
-  await expect
-    .element(composer().getByRole("group", { name: "Attached files" }))
-    .not.toBeInTheDocument();
+  await expect.element(promptField().getByText("notes.txt")).not.toBeInTheDocument();
   await expect.element(composer().getByRole("button", { name: "Create task" })).toBeDisabled();
 });
 
@@ -798,9 +797,7 @@ test("the New Task picker and paste paths add attachment chips", async () => {
   picked.items.add(new File(["picked"], "picked.txt", { type: "text/plain" }));
   input.files = picked.files;
   input.dispatchEvent(new Event("change", { bubbles: true }));
-  await expect
-    .element(composer().getByRole("group", { name: "Attached files" }))
-    .toMatchTextContent("picked.txt");
+  await expect.element(promptField().getByText("picked.txt")).toBeVisible();
 
   const pasted = new DataTransfer();
   pasted.items.add(new File(["pasted"], "pasted.txt", { type: "text/plain" }));
@@ -813,9 +810,7 @@ test("the New Task picker and paste paths add attachment chips", async () => {
         clipboardData: pasted,
       }),
     );
-  await expect
-    .element(composer().getByRole("group", { name: "Attached files" }))
-    .toMatchTextContent("pasted.txt");
+  await expect.element(promptField().getByText("pasted.txt")).toBeVisible();
 });
 
 test("chips disable Send when the server stops advertising attachment support", async () => {

@@ -15,9 +15,9 @@ import {
 import { isAlive, readEndpoint, readLaunches, test } from "./fixtures.ts";
 
 /** The launches of sessions, not the catalog probes that carry no Corral session id. */
-const sessionLaunches = (stateDir: string) =>
+const sessionLaunches = (stateDir: string, agent = "pi") =>
   readLaunches(stateDir).filter(
-    (launch) => launch.agent === "pi" && launch.env["CORRAL_SESSION_ID"] !== undefined,
+    (launch) => launch.agent === agent && launch.env["CORRAL_SESSION_ID"] !== undefined,
   );
 
 // MVP step 3: shells and agents in a task are sessions; the server brings back those that were running.
@@ -175,5 +175,5 @@ test("dragging and expanding groups keeps the agent and shell alive", async ({
   await window.keyboard.type("printf 'after_%s\\n' \"$CORRAL_KEEP\"");
   await window.keyboard.press("Enter");
   await expect.poll(() => unwrappedScreenText(window)).toContain("after_alive");
-  expect(readLaunches(stateDir).filter((launch) => launch.agent === "claude")).toHaveLength(1);
+  expect(sessionLaunches(stateDir, "claude")).toHaveLength(1);
 });

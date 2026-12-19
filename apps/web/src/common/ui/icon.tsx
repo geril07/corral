@@ -58,7 +58,6 @@ import {
   Square,
   Star,
   Pencil,
-  RefreshCw,
   SquarePen,
   SquareTerminal,
   Trash2,
