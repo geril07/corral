@@ -68,6 +68,7 @@ function launch(stateDirectory = stateDir): Launched {
       CORRAL_STATE_DIR: stateDirectory,
       CORRAL_DATA_DIR: path.join(stateDir, "data"),
       CORRAL_CONFIG_DIR: path.join(stateDir, "config"),
+      CORRAL_PREWARM_MODEL_CATALOG: "0",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

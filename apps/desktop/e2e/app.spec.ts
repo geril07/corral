@@ -50,6 +50,7 @@ const test = base.extend<Fixtures>({
             CORRAL_STATE_DIR: stateDir,
             CORRAL_DATA_DIR: `${stateDir}/data`,
             CORRAL_CONFIG_DIR: `${stateDir}/config`,
+            CORRAL_PREWARM_MODEL_CATALOG: "0",
             SHELL: "/bin/sh",
           },
         });
@@ -104,6 +105,7 @@ function disableAgents(stateDir: string) {
       codex: { enabled: false },
       opencode: { enabled: false },
       pi: { enabled: false },
+      antigravity: { enabled: false },
     },
   });
 }
@@ -233,6 +235,7 @@ function startServer(stateDir: string): void {
         CORRAL_STATE_DIR: stateDir,
         CORRAL_DATA_DIR: `${stateDir}/data`,
         CORRAL_CONFIG_DIR: `${stateDir}/config`,
+        CORRAL_PREWARM_MODEL_CATALOG: "0",
         SHELL: "/bin/sh",
       },
     },

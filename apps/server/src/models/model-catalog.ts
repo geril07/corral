@@ -17,6 +17,13 @@ import { readNativeCatalog, type CatalogLaunch } from "./native-catalog.ts";
 
 /** A list this recent is used without another native start; a manual refresh bypasses it. */
 const TTL_MS = 5 * 60_000;
+/** Failed probes back off briefly so reopening the picker does not retry a broken CLI every time. */
+const ERROR_BACKOFF_MS = 30_000;
+/** Isolate slow providers while keeping a bounded total probe count. */
+const MAX_PER_KIND_CONCURRENCY = 2;
+const MAX_GLOBAL_CONCURRENCY = 6;
+const MAX_QUEUE_LENGTH = 24;
+const PREWARM_KINDS = ["claude", "codex", "pi", "opencode", "antigravity"] as const;
 /** Claude initialization can take longer than a lightweight pi or OpenCode metadata run. */
 const DEFAULT_TIMEOUT_MS: Readonly<Record<string, number>> = {
   claude: 25_000,
@@ -42,7 +49,8 @@ export class ModelCatalogService {
   readonly #cache = new Map<string, CachedCatalog>();
   readonly #inflight = new Map<string, Promise<ModelCatalog>>();
   readonly #active = new Set<() => Promise<void>>();
-  readonly #queue: (() => void)[] = [];
+  readonly #queue: { kind: string; resolve: (acquired: boolean) => void }[] = [];
+  readonly #runningByKind = new Map<string, number>();
   readonly #recovery: Promise<unknown>;
   #running = 0;
   #closed = false;
@@ -182,14 +190,10 @@ export class ModelCatalogService {
     const cached = this.#cache.get(key);
     let pending = this.#inflight.get(key);
     // Even a fresh entry may have a manual check in flight. Its ordinary readers join it.
-    if (
-      !pending &&
-      !input.refresh &&
-      cached &&
-      cached.catalog.status !== "error" &&
-      Date.now() - cached.checkedAt < TTL_MS
-    )
-      return cached.catalog;
+    if (!pending && !input.refresh && cached) {
+      const ttl = cached.catalog.status === "error" ? ERROR_BACKOFF_MS : TTL_MS;
+      if (Date.now() - cached.checkedAt < ttl) return cached.catalog;
+    }
     const previous = cached?.catalog.fetchedAt != null ? cached.catalog : this.#readDisk(key);
     if (!pending) {
       pending = this.#read(key, launch, previous).finally(() => {
@@ -210,6 +214,55 @@ export class ModelCatalogService {
     const disk = this.#readDisk(resolved.key);
     return disk && { ...disk, status: "stale" };
   }
+  /** Warms default configured launch contexts asynchronously without blocking server startup. */
+  prewarm(): Promise<void> {
+    if (this.#closed) return Promise.resolve();
+    const state = this.#config.state();
+    const targets: ModelCatalogInput[] = [];
+    for (const kind of PREWARM_KINDS) {
+      if (!state.config.agents[kind].enabled.value) continue;
+      if (!state.agents.some((agent) => agent.kind === kind && agent.found)) continue;
+      targets.push({ scope: { kind, profileId: null }, context: {} });
+    }
+    return Promise.allSettled(
+      targets.map((input) =>
+        this.catalog(input).catch((error: unknown) => {
+          console.error(
+            `model-catalog prewarm failed for ${input.scope.kind}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }),
+      ),
+    ).then(() => undefined);
+  }
+
+  #canStart(kind: string): boolean {
+    return (
+      this.#running < MAX_GLOBAL_CONCURRENCY &&
+      (this.#runningByKind.get(kind) ?? 0) < MAX_PER_KIND_CONCURRENCY
+    );
+  }
+
+  #reserve(kind: string): void {
+    this.#running++;
+    this.#runningByKind.set(kind, (this.#runningByKind.get(kind) ?? 0) + 1);
+  }
+
+  #release(kind: string): void {
+    this.#running--;
+    const left = (this.#runningByKind.get(kind) ?? 1) - 1;
+    if (left <= 0) this.#runningByKind.delete(kind);
+    else this.#runningByKind.set(kind, left);
+    if (this.#closed) return;
+    while (this.#running < MAX_GLOBAL_CONCURRENCY) {
+      const idx = this.#queue.findIndex((waiter) => this.#canStart(waiter.kind));
+      if (idx < 0) break;
+      const [waiter] = this.#queue.splice(idx, 1);
+      // Reserve synchronously before waking so a concurrent arrival cannot steal the slot.
+      this.#reserve(waiter!.kind);
+      waiter!.resolve(true);
+    }
+  }
+
   async #read(
     key: string,
     launch: CatalogLaunch,
@@ -219,13 +272,17 @@ export class ModelCatalogService {
     let catalog: ModelCatalog;
     try {
       await this.#recovery;
-      if (this.#running >= 2) {
-        if (this.#queue.length >= 24) throw new Error("metadata queue full");
-        await new Promise<void>((resolve) => this.#queue.push(resolve));
+      if (this.#closed) throw new Error("shutting down");
+      if (this.#canStart(launch.kind)) {
+        this.#reserve(launch.kind);
+        acquired = true;
+      } else {
+        if (this.#queue.length >= MAX_QUEUE_LENGTH) throw new Error("metadata queue full");
+        acquired = await new Promise<boolean>((resolve) =>
+          this.#queue.push({ kind: launch.kind, resolve }),
+        );
       }
       if (this.#closed) throw new Error("shutting down");
-      this.#running++;
-      acquired = true;
       const result = await readNativeCatalog(launch, this.#active, this.#claudeSdk);
       const secrets = launch.sensitiveValues.toSorted((a, b) => b.length - a.length);
       const safeModels = result.models
@@ -291,10 +348,7 @@ export class ModelCatalogService {
               "Could not read models. Check the executable, credentials and extensions, then retry.",
           };
     } finally {
-      if (acquired) {
-        this.#running--;
-        this.#queue.shift()?.();
-      }
+      if (acquired) this.#release(launch.kind);
     }
     this.#cache.delete(key);
     this.#cache.set(key, { catalog, checkedAt: Date.now() });
@@ -332,7 +386,7 @@ export class ModelCatalogService {
 
   async close(): Promise<void> {
     this.#closed = true;
-    for (const release of this.#queue.splice(0)) release();
+    for (const waiter of this.#queue.splice(0)) waiter.resolve(false);
     await Promise.all([...this.#active].map((stop) => stop()));
     await Promise.allSettled(this.#inflight.values());
   }

@@ -14,8 +14,13 @@ export async function readCodexCatalog(
   launch: CatalogLaunch,
   active: Set<() => Promise<void>>,
 ): Promise<NativeCatalog> {
-  const support = await codexCatalogSupport(launch.command, launch.env);
+  const probeDeadline = Date.now() + launch.timeoutMs;
+  const support = await codexCatalogSupport(launch.command, launch.env, {
+    timeoutMs: Math.max(1, probeDeadline - Date.now()),
+  });
   if (!support.supported) throw new Error("unsupported Codex version");
+  const remainingMs = probeDeadline - Date.now();
+  if (remainingMs <= 0) throw new Error("Codex metadata timed out");
   const path = writerPath(launch.recordDir, "codex-metadata");
   await releasePreviousWriter(path);
   const child = spawn(launch.command, ["app-server"], {
@@ -136,7 +141,7 @@ export async function readCodexCatalog(
     return stopping;
   };
   active.add(stop);
-  const timer = setTimeout(() => failed(new Error("Codex metadata timed out")), launch.timeoutMs);
+  const timer = setTimeout(() => failed(new Error("Codex metadata timed out")), remainingMs);
   timer.unref();
   try {
     await call("initialize", { clientInfo: { name: "corral", version: "0.1.0" } });

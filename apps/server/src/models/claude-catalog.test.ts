@@ -72,9 +72,14 @@ test("Claude discovery fails without a launch and reuses its last successful lis
   const failed = await api.models.catalog(input);
   expect(failed.status).toBe("error");
   expect(failed.models).toEqual([]);
+  const failedCount = sdk.queries.length;
 
   sdk.setModelsFails(undefined);
-  const ready = await api.models.catalog(input);
+  // Automatic reads back off after an error; an explicit refresh bypasses the backoff.
+  expect((await api.models.catalog(input)).status).toBe("error");
+  expect(sdk.queries).toHaveLength(failedCount);
+
+  const ready = await api.models.catalog({ ...input, refresh: true });
   expect(ready.status).toBe("ready");
   expect(ready.models.map((model) => model.id)).toEqual(["default", "sonnet"]);
 

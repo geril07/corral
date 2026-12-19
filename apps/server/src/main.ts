@@ -102,6 +102,9 @@ if (!standDownIfLockLost()) {
   if (endpoint !== undefined) {
     // Parents (desktop app, tests) wait for this line to learn the URL.
     console.log(`corral-server listening ${server.url}`);
+    if (process.env["CORRAL_PREWARM_MODEL_CATALOG"] !== "0") {
+      server.prewarmModelCatalog();
+    }
     setInterval(standDownIfLockLost, LOCK_CHECK_INTERVAL_MS).unref();
   }
 }

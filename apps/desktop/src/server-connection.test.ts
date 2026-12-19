@@ -24,6 +24,7 @@ beforeEach(() => {
   // The spawned server inherits our environment; keep its database and config out of the user's dirs.
   vi.stubEnv("CORRAL_DATA_DIR", path.join(stateDir, "data"));
   vi.stubEnv("CORRAL_CONFIG_DIR", path.join(stateDir, "config"));
+  vi.stubEnv("CORRAL_PREWARM_MODEL_CATALOG", "0");
 });
 
 afterEach(() => {

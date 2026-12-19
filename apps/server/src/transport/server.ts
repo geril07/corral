@@ -93,6 +93,8 @@ export interface RunningServer {
   readonly agentUrl: string;
   /** Per-run secret every client must present; clients get it from the endpoint file. */
   readonly accessToken: string;
+  /** Warm default enabled/found model catalogs asynchronously if the server has not begun closing. */
+  prewarmModelCatalog(): void;
   close(): Promise<void>;
 }
 
@@ -133,6 +135,11 @@ export function startServer(options: {
   /** Metadata process deadline; tests shorten it against isolated fake CLIs. */
   modelCatalogTimeoutMs?: number;
   commandCatalogTimeoutMs?: number;
+  /**
+   * Warm default enabled/found model catalogs asynchronously once listeners are ready.
+   * Defaults to `false` so tests that start a server never spawn host or fake CLIs unexpectedly.
+   */
+  prewarmModelCatalog?: boolean;
   /** Test seam for Claude's SDK metadata probe; production uses the installed Agent SDK. */
   claudeSdk?: ClaudeSdk;
   /** Test seam for `POST /auth/pair` rate limiting; production uses 10 attempts per 5 minutes. */
@@ -681,12 +688,20 @@ export function startServer(options: {
       agentOrigin = `http://127.0.0.1:${agentPort}`;
       sessions.restore();
       chatMaintenance.start();
+      const prewarmModelCatalog = () => {
+        if (closing !== undefined) return;
+        queueMicrotask(() => {
+          if (closing === undefined) void modelCatalog.prewarm();
+        });
+      };
       resolve({
         url: `ws://${loopbackHost(options.host)}:${clientPort}`,
         agentUrl: agentOrigin,
         accessToken,
+        prewarmModelCatalog,
         close: () => (closing ??= shutDown()),
       });
+      if (options.prewarmModelCatalog) prewarmModelCatalog();
     };
     clientHttp.once("error", fail);
     agentHttp.once("error", fail);

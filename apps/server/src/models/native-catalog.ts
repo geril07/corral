@@ -64,6 +64,7 @@ export async function readNativeCatalog(
   if (launch.kind === "antigravity") {
     const path = writerPath(launch.recordDir, "antigravity");
     await releasePreviousWriter(path);
+    const deadline = Date.now() + launch.timeoutMs;
     const driver = new AcpDriver(
       {
         ...launch,
@@ -95,8 +96,8 @@ export async function readNativeCatalog(
     try {
       driver.start();
       await driver.whenReady();
-      const catalog = await driver.modelCatalog();
-      await driver.discardSession();
+      const catalog = await driver.modelCatalog(deadline);
+      await driver.discardSession(deadline - Date.now());
       return catalog;
     } finally {
       await stop();

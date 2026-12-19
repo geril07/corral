@@ -428,3 +428,24 @@ test("forwards images as ACP image blocks and files as resource links", async ()
     await h.stop();
   }
 });
+
+test("modelCatalog respects a passed shared deadline and returns unprobed models as partial", async () => {
+  const h = await harness();
+  try {
+    h.driver.start();
+    await h.driver.whenReady();
+    const expired = Date.now() - 1;
+    const before = (await h.requests()).length;
+    const result = await h.driver.modelCatalog(expired);
+    expect(result.partial).toBe(true);
+    expect(result.models).toEqual([
+      { provider: null, id: "gemini-test-low", name: "Gemini Test Low" },
+      { provider: null, id: "gemini-test-high", name: "Gemini Test High" },
+    ]);
+    await h.driver.discardSession(expired - Date.now());
+    // No probing, restore, or cleanup requests should be issued after the shared deadline expired.
+    expect((await h.requests()).length).toBe(before);
+  } finally {
+    await h.stop();
+  }
+});

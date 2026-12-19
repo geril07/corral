@@ -44,6 +44,7 @@ export const test = base.extend<Fixtures>({
             CORRAL_STATE_DIR: stateDir,
             CORRAL_DATA_DIR: `${stateDir}/data`,
             CORRAL_CONFIG_DIR: `${stateDir}/config`,
+            CORRAL_PREWARM_MODEL_CATALOG: "0",
             SHELL: "/bin/sh",
             PATH: `${issueBin}${path.delimiter}${FAKE_AGENTS_BIN}${path.delimiter}${process.env["PATH"] ?? ""}`,
             CODEX_HOME: `${stateDir}/codex`,

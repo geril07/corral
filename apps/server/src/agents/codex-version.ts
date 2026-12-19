@@ -30,6 +30,7 @@ const cache = new Map<string, Promise<string | undefined>>();
 function codexVersion(
   command: string,
   env: Record<string, string | undefined>,
+  timeoutMs: number = VERSION_TIMEOUT_MS,
 ): Promise<string | undefined> {
   const cached = cache.get(command);
   if (cached !== undefined) return cached;
@@ -37,7 +38,7 @@ function codexVersion(
     execFile(
       command,
       ["--version"],
-      { env, timeout: VERSION_TIMEOUT_MS, windowsHide: true },
+      { env, timeout: Math.max(1, Math.min(VERSION_TIMEOUT_MS, timeoutMs)), windowsHide: true },
       (error, stdout) => {
         const version = error === null ? parseCodexVersion(stdout) : undefined;
         // A failure is not cached: a binary that was missing, busy or broken for one read must be
@@ -58,8 +59,9 @@ function codexVersion(
 export async function codexCatalogSupport(
   command: string,
   env: Record<string, string | undefined>,
+  options?: { timeoutMs?: number },
 ): Promise<{ supported: true; version: string } | { supported: false; reason: string }> {
-  const version = await codexVersion(command, env);
+  const version = await codexVersion(command, env, options?.timeoutMs);
   if (version === TESTED_CODEX_VERSION) return { supported: true, version };
   if (version === undefined)
     return {

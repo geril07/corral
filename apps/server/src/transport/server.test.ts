@@ -9,11 +9,12 @@ import {
   ProtocolMismatchReason,
   protocolUrl,
 } from "@corral/protocol/handshake";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { WebSocket as WsWebSocket } from "ws";
+import { FAKE_BIN } from "../../test/fake-agents.ts";
 import { sh } from "../../test/programs.ts";
 import { connectRpc } from "../../test/rpc-client.ts";
 import { StreamClient } from "../../test/stream-client.ts";
@@ -291,3 +292,90 @@ function processExists(pid: number): boolean {
     return false;
   }
 }
+
+test("prewarmModelCatalog warms enabled found agents after listen without blocking startup", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "corral-prewarm-"));
+  const marker = join(dir, "pi-started");
+  const wrapper = join(dir, "slow-pi");
+  const dataDir = join(dir, "data");
+  let prewarmServer: RunningServer | undefined;
+  try {
+    await writeFile(
+      wrapper,
+      `#!/bin/sh\necho "$$" > "${marker}"\nsleep 0.5\nexec "${join(FAKE_BIN, "pi")}" "$@"\n`,
+    );
+    await chmod(wrapper, 0o700);
+    const settings = {
+      agents: {
+        claude: { enabled: false },
+        codex: { enabled: false },
+        opencode: { enabled: false },
+        antigravity: { enabled: false },
+        pi: { enabled: true, command: wrapper },
+      },
+    };
+    await writeFile(join(dir, "settings.json"), JSON.stringify(settings));
+    vi.stubEnv("CORRAL_CONFIG_DIR", dir);
+
+    const startedAt = Date.now();
+    prewarmServer = await startServer({
+      host: "127.0.0.1",
+      port: 0,
+      dataDir,
+      prewarmModelCatalog: true,
+      modelCatalogTimeoutMs: 2_000,
+    });
+    expect(Date.now() - startedAt).toBeLessThan(400);
+
+    await expect.poll(() => readFile(marker, "utf8").catch(() => "")).not.toBe("");
+    const pid = Number((await readFile(marker, "utf8")).trim());
+    await prewarmServer.close();
+    prewarmServer = undefined;
+    expect(processExists(pid)).toBe(false);
+  } finally {
+    await prewarmServer?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("prewarmModelCatalog() does not spawn a probe after close", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "corral-prewarm-closed-"));
+  const marker = join(dir, "pi-started");
+  const wrapper = join(dir, "pi");
+  const dataDir = join(dir, "data");
+  let closedServer: RunningServer | undefined;
+  try {
+    await writeFile(
+      wrapper,
+      `#!/bin/sh\necho "$$" > "${marker}"\nexec "${join(FAKE_BIN, "pi")}" "$@"\n`,
+    );
+    await chmod(wrapper, 0o700);
+    await writeFile(
+      join(dir, "settings.json"),
+      JSON.stringify({
+        agents: {
+          claude: { enabled: false },
+          codex: { enabled: false },
+          opencode: { enabled: false },
+          antigravity: { enabled: false },
+          pi: { enabled: true, command: wrapper },
+        },
+      }),
+    );
+    vi.stubEnv("CORRAL_CONFIG_DIR", dir);
+
+    closedServer = await startServer({
+      host: "127.0.0.1",
+      port: 0,
+      dataDir,
+      modelCatalogTimeoutMs: 2_000,
+    });
+    await closedServer.close();
+    closedServer.prewarmModelCatalog();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect(readFile(marker, "utf8")).rejects.toThrow(/ENOENT/);
+  } finally {
+    await closedServer?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

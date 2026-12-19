@@ -360,7 +360,9 @@ export class AcpDriver implements ChatDriver {
    * a level the agent refuses is not offered for that model, which is how a per-model restriction
    * (for example Carbon rejecting `xhigh`) stays visible without a static table.
    */
-  async modelCatalog(): Promise<{ models: ChatModel[]; partial: boolean }> {
+  async modelCatalog(
+    deadline = Date.now() + this.#request.readyTimeoutMs,
+  ): Promise<{ models: ChatModel[]; partial: boolean }> {
     const sessionId = this.#session;
     const configId = this.#projection.modelConfigId();
     if (sessionId === null || configId === undefined)
@@ -371,9 +373,12 @@ export class AcpDriver implements ChatDriver {
     const originalModel = this.state.model?.id;
     const originalLevel = this.state.reasoning;
     const models: ChatModel[] = [];
-    const deadline = Date.now() + this.#request.readyTimeoutMs;
     let partial = false;
     for (const value of values) {
+      if (Date.now() >= deadline) {
+        partial = true;
+        break;
+      }
       const model: ChatModel = { provider: null, id: value, name: names.get(value) ?? value };
       const selected = await this.#client
         .request(
@@ -384,14 +389,25 @@ export class AcpDriver implements ChatDriver {
         .catch(() => undefined);
       if (selected === undefined) partial = true;
       else if (isRecord(selected)) this.#projection.loadModelState(selected["configOptions"]);
-      const levels = thoughtId === undefined ? [] : await this.#acceptedLevels(thoughtId, deadline);
+      const levels =
+        thoughtId === undefined
+          ? []
+          : Date.now() >= deadline
+            ? undefined
+            : await this.#acceptedLevels(thoughtId, deadline);
       // `undefined` means the level read did not complete; leaving the field absent keeps it
       // unknown rather than claiming this model offers no level.
       if (levels === undefined) partial = true;
       else if (levels.length > 0) model.reasoningLevels = levels;
       models.push(model);
     }
-    if (originalModel !== undefined)
+    if (models.length < values.length) {
+      // Leave unprobed models visible without levels so a short deadline never claims they are gone.
+      for (const value of values.slice(models.length)) {
+        models.push({ provider: null, id: value, name: names.get(value) ?? value });
+      }
+    }
+    if (originalModel !== undefined && Date.now() < deadline)
       await this.#client
         .request(
           "session/set_config_option",
@@ -399,7 +415,7 @@ export class AcpDriver implements ChatDriver {
           Math.max(1, deadline - Date.now()),
         )
         .catch(() => undefined);
-    if (thoughtId !== undefined && originalLevel !== null)
+    if (thoughtId !== undefined && originalLevel !== null && Date.now() < deadline)
       await this.#client
         .request(
           "session/set_config_option",
@@ -417,6 +433,7 @@ export class AcpDriver implements ChatDriver {
     const offered = this.#projection.offeredLevels();
     const accepted: string[] = [];
     for (const level of offered) {
+      if (Date.now() >= deadline) return undefined;
       try {
         await this.#client.request(
           "session/set_config_option",
@@ -438,18 +455,18 @@ export class AcpDriver implements ChatDriver {
    * when the agent advertises it; `session/delete` removes it from `session/list` where offered.
    * A failed cleanup must not fail the catalog.
    */
-  async discardSession(): Promise<void> {
+  async discardSession(timeoutMs = this.#request.readyTimeoutMs): Promise<void> {
     const sessionId = this.#session;
-    if (sessionId === null || this.#closed) return;
+    if (sessionId === null || this.#closed || timeoutMs <= 0) return;
     if (this.#closeSessionSupported) {
       await this.#client
-        .request("session/close", { sessionId }, this.#request.readyTimeoutMs)
+        .request("session/close", { sessionId }, Math.max(1, timeoutMs))
         .catch(() => undefined);
       return;
     }
     if (!this.#deleteSessionSupported) return;
     await this.#client
-      .request("session/delete", { sessionId }, this.#request.readyTimeoutMs)
+      .request("session/delete", { sessionId }, Math.max(1, timeoutMs))
       .catch(() => undefined);
   }
 
