@@ -777,7 +777,9 @@ export class ChatService {
     // Flush any throttled streaming deltas from a live frontend before reading SQLite.
     const live = this.#drivers.get(subject.sessionId);
     if (live !== undefined && !live.closed) live.timeline.flush();
-    return this.#timelines.history(subject.sessionId, query);
+    const page = this.#timelines.history(subject.sessionId, query);
+    if (query?.subagentId !== undefined) return page;
+    return { ...page, selection: this.#choices.selection(subject.sessionId) };
   }
 
   /** Stops every frontend; the server is shutting down and cleans up after itself. */

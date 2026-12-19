@@ -7,6 +7,7 @@ import {
   ChatDriverCapabilities,
   ChatItemId,
   ChatModelRef,
+  ChatModelSelection,
   ChatPendingFirstTurn,
   ChatQueuedMessage,
   ChatQueueStatus,
@@ -754,6 +755,11 @@ export const ChatHistoryOutput = z.object({
   hasOlder: z.boolean(),
   oldestSeq: z.number().int().positive().nullable(),
   newestSeq: z.number().int().positive().nullable(),
+  /**
+   * The root session's stored next-turn choice, read without a live frontend. Absent on child
+   * conversation pages, which have no session-level choice.
+   */
+  selection: ChatModelSelection.nullable().optional(),
 });
 export type ChatHistoryOutput = z.infer<typeof ChatHistoryOutput>;
 

@@ -348,6 +348,35 @@ test("a failed older page is surfaced and cleared before the next attempt", asyn
   }
 });
 
+test("cold history applies the root session's next-turn selection and older pages keep it", async () => {
+  const selection = {
+    model: { provider: "stub", id: "stub-1" },
+    level: null,
+  };
+  const chat = fakeChat({
+    watch: false,
+    history: async (input) => ({
+      epoch: "epoch-1",
+      items: input.beforeSeq === undefined ? [{ seq: 2, item: assistant("Done", false) }] : [],
+      hasOlder: input.beforeSeq === undefined,
+      oldestSeq: input.beforeSeq === undefined ? 2 : null,
+      newestSeq: input.beforeSeq === undefined ? 2 : null,
+      selection:
+        input.beforeSeq === undefined
+          ? selection
+          : { model: { provider: "stub", id: "stub-2" }, level: "high" },
+    }),
+  });
+  try {
+    await waitFor(() => expect(chat.store.getSnapshot().loaded).toBe(true));
+    expect(chat.store.getSnapshot().state.selection).toEqual(selection);
+    await chat.store.loadOlder();
+    expect(chat.store.getSnapshot().state.selection).toEqual(selection);
+  } finally {
+    chat.stop();
+  }
+});
+
 test("a delayed search page cannot restore rows after a rewind", async () => {
   const page = Promise.withResolvers<ChatHistoryOutput>();
   const chat = fakeChat({ history: () => page.promise });

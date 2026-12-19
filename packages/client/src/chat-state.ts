@@ -98,6 +98,10 @@ export function applyChatHistoryPage(
       ...current,
       loaded: true,
       epoch: page.epoch,
+      state:
+        mode === "initial" && page.selection !== undefined
+          ? { ...current.state, selection: page.selection }
+          : current.state,
       items: pageItems,
       hasOlder: page.hasOlder,
       oldestSeq: page.oldestSeq,

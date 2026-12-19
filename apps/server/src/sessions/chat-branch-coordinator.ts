@@ -43,8 +43,10 @@ function forkTarget(
     };
   }
   const stored = runtime.chat.selection(source.id);
+  const confirmed = runtime.chat.liveModel(source.id);
   const model =
     stored?.model ??
+    confirmed ??
     (source.launch?.model == null
       ? undefined
       : { provider: source.launch.provider, id: source.launch.model });

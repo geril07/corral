@@ -31,8 +31,9 @@ import { z } from "zod";
  * 45 addresses fork and rewind by item id and returns the restored message on rewind.
  * 46 adds subagent results and waiting status, unknown to older timeline readers.
  * 47 adds shared model target order and provider display names on models.
+ * 48 adds the stored next-turn selection to cold chat history.
  */
-export const PROTOCOL_VERSION = 47;
+export const PROTOCOL_VERSION = 48;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

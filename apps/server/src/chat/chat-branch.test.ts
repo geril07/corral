@@ -258,6 +258,12 @@ test("chat.fork copies only the conversation up to the message and leaves the so
   expect(fork.session.state).toBe("stopped");
 
   const copied = await history(api, fork.session.id);
+  // The fork copied the source's confirmed model, so its stopped composer can name it.
+  expect(source.selection).toBeNull();
+  expect(copied.selection).toEqual({
+    model: { provider: "stub", id: "pi-model-1" },
+    level: null,
+  });
   expect(source.items[0]?.item).toMatchObject({
     acceptedAt: expect.any(Number),
     turn: { startedAt: expect.any(Number), endedAt: expect.any(Number), outcome: "settled" },
@@ -279,6 +285,22 @@ test("chat.fork copies only the conversation up to the message and leaves the so
   expect(forkLaunch?.sent[0]).toContain("first message");
   expect(forkLaunch?.sent[0]).not.toContain("second message");
   expect(forkLaunch?.sent[0]).toContain("continue the fork");
+});
+
+test("cold chat history returns the stored next-turn selection of a stopped session", async () => {
+  const { api, session } = await chatTask("Stopped choice", "history-selection-app");
+  await send(api, session.id, "prime the driver");
+  await api.chat.setModel({
+    sessionId: session.id,
+    model: { provider: "stub", id: "pi-model-1" },
+    level: "high",
+  });
+  await api.sessions.stop({ id: session.id });
+  const page = await history(api, session.id);
+  expect(page.selection).toEqual({
+    model: { provider: "stub", id: "pi-model-1" },
+    level: "high",
+  });
 });
 
 test("chat.fork can start the copy on another provider and its first prompt carries the handoff", async () => {
