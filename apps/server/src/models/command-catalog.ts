@@ -21,12 +21,17 @@ import type { CatalogLaunch } from "./native-catalog.ts";
 import { readNativeCommandsCatalog } from "./native-commands-catalog.ts";
 
 const TTL_MS = 5 * 60_000;
+const EMPTY_PARTIAL_TTL_MS = 5_000;
 const DEFAULT_TIMEOUT_MS: Readonly<Record<string, number>> = {
   claude: 25_000,
   pi: 8_000,
-  opencode: 8_000,
+  opencode: 15_000,
   antigravity: 15_000,
 };
+
+function isEmptyCatalog(catalog: Pick<CommandsCatalog, "commands" | "skills">): boolean {
+  return catalog.commands.length === 0 && catalog.skills.length === 0;
+}
 const PARTIAL_MESSAGE = "Incomplete startup snapshot. Refresh to look for more commands.";
 const EMPTY: CommandsCatalog = {
   commands: [],
@@ -237,16 +242,23 @@ export class CommandCatalogService {
     const { key, launch } = resolved;
     const cached = this.#cache.get(key);
     let pending = this.#inflight.get(key);
+    const ttl =
+      cached && cached.catalog.status === "partial" && isEmptyCatalog(cached.catalog)
+        ? EMPTY_PARTIAL_TTL_MS
+        : TTL_MS;
     if (
       !pending &&
       !input.refresh &&
       cached &&
       cached.catalog.status !== "error" &&
-      Date.now() - cached.checkedAt < TTL_MS
+      Date.now() - cached.checkedAt < ttl
     ) {
       return cached.catalog;
     }
-    const previous = cached?.catalog.fetchedAt != null ? cached.catalog : this.#readDisk(key);
+    const previous =
+      cached?.catalog.fetchedAt != null && !isEmptyCatalog(cached.catalog)
+        ? cached.catalog
+        : this.#readDisk(key);
     if (!pending) {
       pending = this.#read(key, launch, previous).finally(() => {
         this.#inflight.delete(key);
@@ -321,6 +333,7 @@ export class CommandCatalogService {
       if (!parsed.success) return undefined;
       const { commands, skills, status, fetchedAt } = parsed.data;
       if (fetchedAt === null || (status !== "ready" && status !== "partial")) return undefined;
+      if (isEmptyCatalog({ commands, skills })) return undefined;
       return {
         commands,
         skills,
@@ -334,6 +347,7 @@ export class CommandCatalogService {
   }
 
   #writeDisk(key: string, catalog: CommandsCatalog): void {
+    if (isEmptyCatalog(catalog)) return;
     try {
       writeFileSync(this.#diskPath(key), JSON.stringify({ ...catalog, message: null }), {
         mode: 0o600,

@@ -1,4 +1,6 @@
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, test, vi } from "vite-plus/test";
 import { ConfigState } from "@corral/protocol/config";
@@ -8,6 +10,9 @@ import { FakeClaudeSdk } from "../../test/fake-agents/fake-claude-sdk.ts";
 import { connectRpc } from "../../test/rpc-client.ts";
 import { addProject } from "../../test/project-fixture.ts";
 import { useServer, within } from "../../test/server-fixture.ts";
+import { boundedJson } from "./catalog-json.ts";
+import { CommandCatalogService } from "./command-catalog.ts";
+import { pollOpenCodeCommandsCatalog } from "./native-commands-catalog.ts";
 
 useFakeAgents();
 
@@ -194,5 +199,269 @@ test("chat.commandsCatalog isolates Claude CLAUDE_CONFIG_DIR, Antigravity GEMINI
     expect(roCatalog.skills.map((s) => s.name)).toEqual(["beta"]);
   } finally {
     reader.close();
+  }
+});
+
+test("pollOpenCodeCommandsCatalog waits for built-ins, plugin activation, and large skill payloads", async () => {
+  let phase = 0;
+  const bigContent = "x".repeat(350_000);
+  let commands: { name: string; description: string }[] = [];
+  let skills: { id: string; name: string; description: string; content: string }[] = [];
+  let plugins: { id: string; state: { status: string } }[] = [];
+
+  const stub = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    res.writeHead(200, { "content-type": "application/json" });
+    if (url.pathname === "/api/command") {
+      phase += 1;
+      if (phase === 2) {
+        commands = [{ name: "init", description: "Init" }];
+        skills = [{ id: "opencode", name: "opencode", description: "Core", content: "core" }];
+      } else if (phase === 4) {
+        plugins = [{ id: "plugin-a", state: { status: "active" } }];
+        commands = [
+          { name: "init", description: "Init" },
+          { name: "deploy", description: "Deploy" },
+        ];
+        skills = [
+          { id: "opencode", name: "opencode", description: "Core", content: "core" },
+          { id: "big-skill", name: "Big Skill", description: "Large body", content: bigContent },
+        ];
+      }
+      res.end(JSON.stringify({ data: commands }));
+      return;
+    }
+    if (url.pathname === "/api/skill") {
+      res.end(JSON.stringify({ data: skills }));
+      return;
+    }
+    if (url.pathname === "/api/plugin") {
+      res.end(JSON.stringify({ data: plugins }));
+      return;
+    }
+    res.writeHead(404);
+    res.end("{}");
+  });
+
+  await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
+  const address = stub.address() as AddressInfo;
+  try {
+    const result = await pollOpenCodeCommandsCatalog(
+      { url: `http://127.0.0.1:${address.port}`, password: "pw" },
+      "/work/repo",
+      {
+        pollIntervalMs: 25,
+        settleMs: 120,
+        pluginWaitMs: 500,
+        deadline: Date.now() + 3_000,
+      },
+    );
+    expect(result.partial).toBe(false);
+    expect(result.commands.map((c) => c.name)).toEqual(["init", "deploy"]);
+    expect(result.skills).toEqual([
+      { name: "opencode", description: "Core" },
+      { name: "big-skill", displayName: "Big Skill", description: "Large body" },
+    ]);
+  } finally {
+    await new Promise<void>((resolve) => stub.close(() => resolve()));
+  }
+});
+
+test("pollOpenCodeCommandsCatalog tolerates 404 /api/plugin and returns partial when empty at deadline", async () => {
+  let emptyMode = false;
+  let pluginCalls = 0;
+  const stub = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/api/plugin") {
+      pluginCalls += 1;
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end("{}");
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    if (url.pathname === "/api/command") {
+      res.end(
+        JSON.stringify({ data: emptyMode ? [] : [{ name: "review", description: "Review" }] }),
+      );
+      return;
+    }
+    if (url.pathname === "/api/skill") {
+      res.end(JSON.stringify({ data: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end("{}");
+  });
+
+  await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
+  const address = stub.address() as AddressInfo;
+  try {
+    const settled = await pollOpenCodeCommandsCatalog(
+      { url: `http://127.0.0.1:${address.port}`, password: "pw" },
+      "/work/repo",
+      {
+        pollIntervalMs: 20,
+        settleMs: 80,
+        pluginWaitMs: 300,
+        deadline: Date.now() + 2_000,
+      },
+    );
+    expect(settled.partial).toBe(false);
+    expect(settled.commands).toEqual([{ name: "review", description: "Review" }]);
+    expect(pluginCalls).toBe(1);
+
+    emptyMode = true;
+    const empty = await pollOpenCodeCommandsCatalog(
+      { url: `http://127.0.0.1:${address.port}`, password: "pw" },
+      "/work/repo",
+      {
+        pollIntervalMs: 20,
+        settleMs: 60,
+        pluginWaitMs: 120,
+        deadline: Date.now() + 140,
+      },
+    );
+    expect(empty).toEqual({ commands: [], skills: [], partial: true });
+  } finally {
+    await new Promise<void>((resolve) => stub.close(() => resolve()));
+  }
+});
+
+test("boundedJson respects custom byte limit", async () => {
+  const payload = JSON.stringify({ data: "a".repeat(2_000) });
+  await expect(boundedJson(new Response(payload), 1_024)).rejects.toThrow(
+    "model response too large",
+  );
+  await expect(boundedJson(new Response(payload), 4_096)).resolves.toEqual({
+    data: "a".repeat(2_000),
+  });
+});
+
+test("CommandCatalogService skips persisting empty snapshots and ignores poisoned empty disk cache", async () => {
+  const fakeOpenCodeScript = join(server.scratchDir, "fake-empty-opencode.mjs");
+  const modeFile = join(server.scratchDir, "fake-opencode-mode");
+  await writeFile(modeFile, "empty");
+  await writeFile(
+    fakeOpenCodeScript,
+    `import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+const mode = () => readFileSync(${JSON.stringify(modeFile)}, "utf8").trim();
+if (mode() === "fail") process.exit(1);
+const srv = createServer((req, res) => {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  res.writeHead(200, { "content-type": "application/json" });
+  if (url.pathname === "/api/command") {
+    res.end(JSON.stringify({ data: mode() === "ready" ? [{ name: "init", description: "Init" }] : [] }));
+    return;
+  }
+  if (url.pathname === "/api/skill" || url.pathname === "/api/plugin") {
+    res.end(JSON.stringify({ data: [] }));
+    return;
+  }
+  res.writeHead(404);
+  res.end("{}");
+});
+srv.listen(0, "127.0.0.1", () => {
+  const addr = srv.address();
+  console.log("server listening on http://127.0.0.1:" + addr.port);
+  console.log("server password test-pw");
+});
+process.on("SIGTERM", () => srv.close(() => process.exit(0)));
+`,
+  );
+  const fakeOpenCode = join(server.scratchDir, "fake-empty-opencode");
+  await writeFile(
+    fakeOpenCode,
+    `#!/bin/sh\nexec "${process.execPath}" "${fakeOpenCodeScript}" "$@"\n`,
+  );
+  await chmod(fakeOpenCode, 0o700);
+
+  const isolatedDataDir = join(server.scratchDir, "cmd-cache-isolated");
+  const fakeConfig = {
+    state: () => ({
+      profiles: [],
+      config: {
+        agents: {
+          opencode: {
+            enabled: { value: true },
+            command: { value: fakeOpenCode },
+          },
+        },
+      },
+    }),
+    resolveInstance: () => undefined,
+  } as unknown as ConstructorParameters<typeof CommandCatalogService>[0]["config"];
+  const emptyProjects = {
+    get: (id: string) => (id === "p1" ? { id: "p1", path: server.scratchDir } : undefined),
+  } as unknown as ConstructorParameters<typeof CommandCatalogService>[0]["projects"];
+  const emptyTasks = { get: () => undefined } as unknown as ConstructorParameters<
+    typeof CommandCatalogService
+  >[0]["tasks"];
+
+  const serviceA = new CommandCatalogService({
+    config: fakeConfig,
+    projects: emptyProjects,
+    tasks: emptyTasks,
+    dataDir: isolatedDataDir,
+    timeoutMs: 600,
+  });
+  const cacheDir = join(isolatedDataDir, "command-catalog-cache");
+  try {
+    const emptyResult = await serviceA.catalog({
+      scope: { kind: "opencode", profileId: null },
+      context: { projectId: "p1" },
+    });
+    expect(emptyResult.status).toBe("partial");
+    expect(emptyResult.commands).toEqual([]);
+    expect(emptyResult.skills).toEqual([]);
+    expect(await readdir(cacheDir)).toEqual([]);
+
+    // Populate a non-empty entry on disk, then poison it to empty and restart with a fresh service.
+    await writeFile(modeFile, "ready");
+    const populated = await serviceA.catalog({
+      scope: { kind: "opencode", profileId: null },
+      context: { projectId: "p1" },
+      refresh: true,
+    });
+    expect(populated.commands).toEqual([{ name: "init", description: "Init" }]);
+    const files = await readdir(cacheDir);
+    expect(files.length).toBe(1);
+    const cacheFile = join(cacheDir, files[0]!);
+    const saved = JSON.parse(await readFile(cacheFile, "utf8")) as Record<string, unknown>;
+    expect(saved["commands"]).toEqual([{ name: "init", description: "Init" }]);
+
+    await writeFile(
+      cacheFile,
+      JSON.stringify({
+        commands: [],
+        skills: [],
+        status: "ready",
+        fetchedAt: Date.now(),
+        message: null,
+      }),
+    );
+  } finally {
+    await serviceA.close();
+  }
+
+  await writeFile(modeFile, "fail");
+  const serviceB = new CommandCatalogService({
+    config: fakeConfig,
+    projects: emptyProjects,
+    tasks: emptyTasks,
+    dataDir: isolatedDataDir,
+    timeoutMs: 600,
+  });
+  try {
+    // If #readDisk accepted the poisoned empty file, this failure would degrade to "stale".
+    const afterPoison = await serviceB.catalog({
+      scope: { kind: "opencode", profileId: null },
+      context: { projectId: "p1" },
+    });
+    expect(afterPoison.status).toBe("error");
+    expect(afterPoison.commands).toEqual([]);
+    expect(afterPoison.skills).toEqual([]);
+  } finally {
+    await serviceB.close();
   }
 });

@@ -53,3 +53,13 @@ export function parseOpenCodeSkills(body: unknown): AgentSkillItem[] {
   }
   return skills;
 }
+
+/** Order-independent fingerprint of normalized OpenCode commands and skills for startup settling. */
+export function openCodeCatalogSignature(
+  commands: readonly AgentCommandItem[],
+  skills: readonly AgentSkillItem[],
+): string {
+  const sortedCommands = commands.toSorted((a, b) => a.name.localeCompare(b.name));
+  const sortedSkills = skills.toSorted((a, b) => a.name.localeCompare(b.name));
+  return JSON.stringify([sortedCommands, sortedSkills]);
+}

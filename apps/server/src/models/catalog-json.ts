@@ -1,9 +1,9 @@
-const LIMIT = 8 * 1024 * 1024;
+const DEFAULT_LIMIT = 8 * 1024 * 1024;
 
 /** Native plugins may supply the catalog; a streaming response must obey the same size bound. */
-export async function boundedJson(response: Response): Promise<unknown> {
+export async function boundedJson(response: Response, limit = DEFAULT_LIMIT): Promise<unknown> {
   if (!response.body) throw new Error("empty model response");
-  if (Number(response.headers.get("content-length") ?? 0) > LIMIT) {
+  if (Number(response.headers.get("content-length") ?? 0) > limit) {
     await response.body.cancel();
     throw new Error("model response too large");
   }
@@ -16,7 +16,7 @@ export async function boundedJson(response: Response): Promise<unknown> {
       const { done, value } = await reader.read();
       if (done) break;
       length += value.byteLength;
-      if (length > LIMIT) throw new Error("model response too large");
+      if (length > limit) throw new Error("model response too large");
       chunks.push(value);
     }
     return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
