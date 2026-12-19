@@ -18,6 +18,7 @@ import {
   Hint,
   Button,
   FileTypeIcon,
+  Icon,
   LinkAnchor,
   MediaPreview,
   type MarkdownLinks,
@@ -232,22 +233,6 @@ export function useMarkdownLinks(): MarkdownLinks {
   return MARKDOWN_LINKS;
 }
 
-function FileMark({ name }: { name: string }) {
-  const extension = name.split(".").at(-1)?.toLowerCase();
-  if (extension === "ts" || extension === "tsx" || extension === "js" || extension === "jsx") {
-    const ts = extension.startsWith("ts");
-    return (
-      <span
-        aria-hidden
-        className={`inline-flex size-3.5 items-center justify-center rounded-sm font-mono font-medium ${ts ? "bg-primary-text/15 text-primary-text" : "bg-status-blocked/15 text-status-blocked"}`}
-      >
-        <span className="text-chrome-caption">{ts ? "TS" : "JS"}</span>
-      </span>
-    );
-  }
-  return <Icon name={extension === "md" ? "source" : "file"} size="chrome" />;
-}
-
 /**
  * Every anchor the lane's Markdown renders. A local file link opens the editor with the position
  * the message named; media is previewed inline instead; an ordinary web link goes to the OS browser
@@ -287,7 +272,7 @@ function LocalLinkAnchor({ href, children }: { href?: string | undefined; childr
           onActivate={() => links.open(target)}
         >
           <span className="me-1 inline-flex align-middle">
-            <FileMark name={file.name} />
+            <FileTypeIcon path={file.path} size="chrome" />
           </span>
           {children}
         </ActionLink>

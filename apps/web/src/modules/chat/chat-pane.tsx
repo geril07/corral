@@ -91,7 +91,13 @@ export function useChatPane(
   );
   // A request takes the keyboard; the composer takes it back only when no request remains.
   useEffect(() => {
-    if (!focusAllowed.current || document.activeElement?.getAttribute("role") === "tab") return;
+    if (
+      !focusAllowed.current ||
+      document.activeElement?.getAttribute("role") === "tab" ||
+      document.activeElement?.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') !==
+        null
+    )
+      return;
     if (requestId === undefined) focusComposer();
   }, [requestId, focusComposer]);
 

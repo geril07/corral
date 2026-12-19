@@ -55,3 +55,12 @@ test("a prompt of emoji is cut between characters, never inside one", () => {
   expect(joined).toBe(`${family.repeat(SEED_TITLE_LENGTH - 1)}…`);
   expect(joined.endsWith("\u200d…")).toBe(false);
 });
+
+test("inline context references unwrap to their labels in the seed title", () => {
+  expect(seedTitle("[notes.txt](corral-context://v1/file/att-123)")).toBe("notes.txt");
+  expect(
+    seedTitle(
+      "Review ![shot.png](corral-context://v1/image/att-456) and [spec.pdf](corral-context://v1/file/att-789)",
+    ),
+  ).toBe("Review shot.png and spec.pdf");
+});

@@ -518,6 +518,14 @@ function UserMessageContent({
         if (segment.type === "file") {
           const resolved = links?.known.get(segment.path);
           if (links !== undefined && resolved !== undefined) {
+            if (resolved.kind === "directory") {
+              return (
+                <ContextChip key={key} kind="file" title={resolved.path}>
+                  <Icon name="folder" size="inline" />
+                  <ContextChipLabel>{segment.label}</ContextChipLabel>
+                </ContextChip>
+              );
+            }
             return (
               <ContextChip
                 key={key}

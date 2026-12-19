@@ -262,7 +262,9 @@ function RequestForm({
       holdFocus ||
       busy ||
       focusAllowed?.current === false ||
-      document.activeElement?.getAttribute("role") === "tab"
+      document.activeElement?.getAttribute("role") === "tab" ||
+      document.activeElement?.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') !==
+        null
     )
       return;
     const control = choice

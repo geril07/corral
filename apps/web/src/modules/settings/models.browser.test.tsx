@@ -22,6 +22,7 @@ import { renderApp } from "../../../test/render-app.tsx";
 import { createGitRepo } from "../../../test/git-repo.ts";
 import { realServerClients } from "../../../test/real-client.ts";
 import { writeConfig } from "../../../test/config-command.ts";
+import { expectPromptValue } from "../../../test/prompt-value.ts";
 import { promptField, newTaskView, openTaskDraftForProject } from "../../../test/task-flows.tsx";
 
 const { newClient } = realServerClients();
@@ -427,7 +428,7 @@ test("allowlist mode saves immediately and closing Settings returns to the compo
   await settings().getByRole("button", { name: "Close settings" }).click();
   await expect.element(settings()).not.toBeInTheDocument();
   expect(promptField().element()).toBe(composer);
-  await expect.element(promptField()).toHaveValue("Keep this prompt and selection");
+  await expectPromptValue(promptField(), "Keep this prompt and selection");
   await expect.element(settingsEntry()).toHaveFocus();
   await vi.waitFor(() => expect(client.tasks.getSnapshot().tasks).toHaveLength(0));
 });
@@ -520,7 +521,7 @@ test("hiding a live model keeps its session, thinking, draft and composer node; 
 
     await userEvent.keyboard("{Escape}");
     expect(message.element()).toBe(composer);
-    await expect.element(message).toHaveValue("An independent live draft");
+    await expectPromptValue(message, "An independent live draft");
     await expect.element(message).toHaveFocus();
     expect(client.sessions.getSnapshot().sessions.filter((s) => s.taskId === task.id)).toHaveLength(
       1,

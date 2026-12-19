@@ -143,7 +143,7 @@ test("pressing Enter with a failed file retries it and sends once it succeeds", 
     expect(onSend).toHaveBeenCalledWith("retry me", "prompt", "retry me", ["retry.txt"]),
   );
   expect(upload).toHaveBeenCalledTimes(2);
-  await expect.element(field).toHaveValue("");
+  await expectPromptValue(field, "");
 });
 test("upload progress replaces the spinner and removal aborts the transport", async () => {
   const gate = Promise.withResolvers<ChatAttachmentRef>();

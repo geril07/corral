@@ -282,6 +282,10 @@ test("a server restart with a new access token reconnects without quitting the a
   await window.keyboard.press("Alt+KeyA");
   await window.keyboard.press("KeyC");
   await expect(shells).toHaveCount(beforeCount + 1);
+  await expect(window.locator(".xterm-helper-textarea")).toBeFocused();
+  await expect
+    .poll(() => window.evaluate<string>('window.corralScreenText?.() ?? ""'))
+    .not.toBe("");
   await window.keyboard.type("echo after-restart-$((4*5))");
   await window.keyboard.press("Enter");
   await expect
