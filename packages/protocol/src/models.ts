@@ -25,8 +25,16 @@ export type ModelScope = z.infer<typeof ModelScope>;
 export function modelScopeKey(scope: ModelScope): string {
   return JSON.stringify({ kind: scope.kind, profileId: scope.profileId });
 }
+// Printable ASCII excluding `"` and `\`: safe to inline without JSON escaping or array allocation.
+const PLAIN_MODEL_PART = /^[\u0020-\u0021\u0023-\u005b\u005d-\u007e]*$/;
 export function modelKey(model: ModelRef): string {
-  return JSON.stringify([model.provider, model.id]);
+  const { provider, id } = model;
+  if (provider === null) {
+    return PLAIN_MODEL_PART.test(id) ? `[null,"${id}"]` : JSON.stringify([provider, id]);
+  }
+  return PLAIN_MODEL_PART.test(provider) && PLAIN_MODEL_PART.test(id)
+    ? `["${provider}","${id}"]`
+    : JSON.stringify([provider, id]);
 }
 
 export const ModelRule = z.discriminatedUnion("type", [
@@ -61,24 +69,62 @@ export function defaultModelPolicy(): ModelPolicy {
 
 /** Favorites keep their own order; ordinary models group by provider, then the configured order. */
 export function orderModels<T extends ModelRef>(policy: ModelPolicy, models: readonly T[]): T[] {
-  const favorites = new Map(policy.favorites.map((model, index) => [modelKey(model), index]));
+  if (models.length <= 1) return models.slice();
+  // With no configured order or favorites, group by first-seen provider in one pass without keying models.
+  if (
+    policy.favorites.length === 0 &&
+    policy.providerOrder.length === 0 &&
+    policy.modelOrder.length === 0
+  ) {
+    const groups = new Map<string | null, T[]>();
+    for (const model of models) {
+      let group = groups.get(model.provider);
+      if (group === undefined) {
+        group = [];
+        groups.set(model.provider, group);
+      }
+      group.push(model);
+    }
+    if (groups.size <= 1) return models.slice();
+    const result: T[] = [];
+    for (const group of groups.values()) {
+      for (const model of group) result.push(model);
+    }
+    return result;
+  }
+  const favorites = new Map<string, number>();
+  for (let index = 0; index < policy.favorites.length; index++) {
+    favorites.set(modelKey(policy.favorites[index]!), index);
+  }
   const providers = new Map<string | null, number>();
-  for (const provider of [...policy.providerOrder, ...models.map((model) => model.provider)]) {
+  for (const provider of policy.providerOrder) {
     if (!providers.has(provider)) providers.set(provider, providers.size);
   }
-  const order = new Map(policy.modelOrder.map((model, index) => [modelKey(model), index]));
-  return models.toSorted((a, b) => {
-    const favoriteA = favorites.get(modelKey(a)) ?? Infinity;
-    const favoriteB = favorites.get(modelKey(b)) ?? Infinity;
-    if (favoriteA !== favoriteB) return favoriteA - favoriteB;
-    if (favoriteA !== Infinity) return 0;
-    const providerA = providers.get(a.provider)!;
-    const providerB = providers.get(b.provider)!;
-    if (providerA !== providerB) return providerA - providerB;
-    const modelA = order.get(modelKey(a)) ?? Infinity;
-    const modelB = order.get(modelKey(b)) ?? Infinity;
-    return modelA === modelB ? 0 : modelA - modelB;
+  for (const model of models) {
+    if (!providers.has(model.provider)) providers.set(model.provider, providers.size);
+  }
+  const order = new Map<string, number>();
+  for (let index = 0; index < policy.modelOrder.length; index++) {
+    order.set(modelKey(policy.modelOrder[index]!), index);
+  }
+  const decorated = models.map((model, index) => {
+    const key = modelKey(model);
+    return {
+      model,
+      favorite: favorites.get(key) ?? Infinity,
+      provider: providers.get(model.provider)!,
+      modelRank: order.get(key) ?? Infinity,
+      index,
+    };
   });
+  decorated.sort((a, b) => {
+    if (a.favorite !== b.favorite) return a.favorite - b.favorite;
+    if (a.favorite !== Infinity) return a.index - b.index;
+    if (a.provider !== b.provider) return a.provider - b.provider;
+    if (a.modelRank !== b.modelRank) return a.modelRank - b.modelRank;
+    return a.index - b.index;
+  });
+  return decorated.map((entry) => entry.model);
 }
 export function matchesModel(rule: ModelRule, model: ModelRef): boolean {
   return rule.provider === model.provider && (rule.type === "provider" || rule.id === model.id);

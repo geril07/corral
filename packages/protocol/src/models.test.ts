@@ -104,6 +104,15 @@ test("identities do not collide on delimiters, null providers, or same-id profil
   expect(modelScopeKey({ kind: "pi", profileId: null })).not.toBe(
     modelScopeKey({ kind: "pi", profileId: "null" }),
   );
+  for (const ref of [
+    { provider: null, id: "plain-model:1/2@3+4_5.6" },
+    { provider: "openrouter", id: "deepseek/deepseek-v4-pro" },
+    { provider: 'weird"quote', id: "back\\slash" },
+    { provider: "ctrl\nchar", id: "tab\there" },
+    { provider: "unicode-λ", id: "模型" },
+  ]) {
+    expect(modelKey(ref)).toBe(JSON.stringify([ref.provider, ref.id]));
+  }
 });
 
 test("favorite order is independent of provider and ordinary model ordering", () => {
@@ -140,4 +149,11 @@ test("unlisted models stay in reported order within first-seen provider groups",
     unlisted,
   ]);
   expect(policy.modelOrder).toEqual([missing]);
+  expect(orderModels(defaultModelPolicy(), [one, other, sibling, unlisted])).toEqual([
+    one,
+    sibling,
+    other,
+    unlisted,
+  ]);
+  expect(orderModels(defaultModelPolicy(), [one, sibling])).toEqual([one, sibling]);
 });
