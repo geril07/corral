@@ -116,13 +116,17 @@ async function startStubOpenCodeServer() {
     url: `http://127.0.0.1:${address.port}`,
     password: "secret",
     requests,
-    setCommands(next: typeof commands) {
+    setCommands(next: typeof commands, emitEvent = true) {
       commands = next;
-      for (const client of sseClients) writeSse(client, { type: "command.updated", data: {} });
+      if (emitEvent) {
+        for (const client of sseClients) writeSse(client, { type: "command.updated", data: {} });
+      }
     },
-    setSkills(next: typeof skills) {
+    setSkills(next: typeof skills, emitEvent = true) {
       skills = next;
-      for (const client of sseClients) writeSse(client, { type: "skill.updated", data: {} });
+      if (emitEvent) {
+        for (const client of sseClients) writeSse(client, { type: "skill.updated", data: {} });
+      }
     },
     close: () =>
       new Promise<void>((resolve) => {
@@ -242,6 +246,68 @@ test("OpenCodeDriver discovers commands/skills, refreshes on SSE, routes /comman
       text: "also check $audit",
       steer: true,
     });
+  } finally {
+    await driver.stop();
+    await server.close();
+  }
+});
+
+test("OpenCodeDriver picks up delayed commands and skills without SSE update events", async () => {
+  const server = await startStubOpenCodeServer();
+  server.setCommands([], false);
+  server.setSkills([], false);
+  const timeline = new ChatTimeline(0);
+  const driver = new OpenCodeDriver({
+    sessionId: "s-delayed",
+    agentSessionId: "ses_1",
+    timeline,
+    command: "opencode",
+    args: [],
+    cwd: "/work/repo",
+    env: {},
+    model: null,
+    how: "resume",
+    prompt: null,
+    server: { url: server.url, password: server.password },
+    writer: { record: () => undefined, release: () => undefined },
+    dialogTimeoutMs: 2000,
+    readyTimeoutMs: 5000,
+    exitGraceMs: 300,
+    onStatus: () => undefined,
+    onExit: () => undefined,
+  });
+
+  driver.start();
+  try {
+    // Initial hydrate resolves immediately even when commands/skills are still empty.
+    await driver.whenReady();
+    expect(driver.state.commands).toEqual([]);
+    expect(driver.state.skills).toEqual([]);
+
+    // Populate built-ins, then plugin commands/skills, with no SSE command.updated/skill.updated.
+    server.setCommands([{ name: "init", description: "Init" }], false);
+    server.setSkills([{ id: "opencode", name: "opencode", description: "Core" }], false);
+    await expect.poll(() => driver.state.commands?.map((c) => c.name)).toEqual(["init"]);
+    await expect.poll(() => driver.state.skills?.map((s) => s.name)).toEqual(["opencode"]);
+
+    server.setCommands(
+      [
+        { name: "init", description: "Init" },
+        { name: "goal", description: "Goal" },
+      ],
+      false,
+    );
+    server.setSkills(
+      [
+        { id: "opencode", name: "opencode", description: "Core" },
+        { id: "plugin-skill", name: "Plugin Skill", description: "Plugin" },
+      ],
+      false,
+    );
+    await expect.poll(() => driver.state.commands?.map((c) => c.name)).toEqual(["init", "goal"]);
+    await expect
+      .poll(() => driver.state.skills?.map((s) => s.name))
+      .toEqual(["opencode", "plugin-skill"]);
   } finally {
     await driver.stop();
     await server.close();

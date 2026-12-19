@@ -40,7 +40,11 @@ import {
 } from "./opencode-projection.ts";
 import { OpenCodeSubagentTracker } from "./opencode-subagents.ts";
 import { openCodeAuthHeaders } from "./opencode-server.ts";
-import { parseOpenCodeCommands, parseOpenCodeSkills } from "./opencode-commands.ts";
+import {
+  openCodeCatalogSignature,
+  parseOpenCodeCommands,
+  parseOpenCodeSkills,
+} from "./opencode-commands.ts";
 import {
   collectSkillMentions,
   handoffEndOffset,
@@ -99,6 +103,14 @@ const HISTORY_PAGE_LIMIT = 200;
  */
 const LIVE_REFRESH_TIMEOUT_MS = 1_500;
 const LIVE_REFRESH_DELAY_MS = 150;
+/**
+ * Background settle window for commands/skills after hydrate. OpenCode's initial `/api/command`
+ * and `/api/skill` calls can return empty or built-ins only while plugins activate, and `/api/event`
+ * does not emit `command.updated` / `skill.updated` for that startup activation.
+ */
+const COMMANDS_SETTLE_DELAY_MS = 250;
+const COMMANDS_SETTLE_QUIET_MS = 2_000;
+const COMMANDS_SETTLE_MAX_MS = 12_000;
 /**
  * The most pages one hydration walks. A cursor that repeats or a server that keeps inventing a
  * `cursor.next` must end the walk instead of holding the frontend on the hydrate path, so the
@@ -173,6 +185,7 @@ export class OpenCodeDriver implements ChatDriver {
   #skills: AgentSkillItem[] = [];
   #commandsLoaded = false;
   #skillsLoaded = false;
+  #commandsSettleAbort: AbortController | undefined;
   #lastDurableSequence = -1;
   readonly #turnBoundaries = new Map<
     string,
@@ -907,6 +920,7 @@ export class OpenCodeDriver implements ChatDriver {
       else if (isBusy(this.timeline.state.turn)) this.#report({ state: "working" });
       else this.#report({ state: "done" });
       this.#sendPromptIfNeeded();
+      this.#scheduleCommandsSettle();
       return undefined;
     } catch (error) {
       return `the opencode session could not be read: ${messageOf(error)}`;
@@ -942,24 +956,90 @@ export class OpenCodeDriver implements ChatDriver {
     return `location[directory]=${encodeURIComponent(this.#request.cwd)}`;
   }
 
-  async #refreshCommands(): Promise<AgentCommandItem[]> {
+  #scheduleCommandsSettle(): void {
+    this.#commandsSettleAbort?.abort();
+    const controller = new AbortController();
+    this.#commandsSettleAbort = controller;
+    const { signal } = controller;
+    const startedAt = Date.now();
+    let lastChangedAt = startedAt;
+    let signature = openCodeCatalogSignature(this.#commands, this.#skills);
+
+    void (async () => {
+      try {
+        while (!this.#closed && !this.#stopping && !signal.aborted) {
+          // oxlint-disable-next-line no-await-in-loop -- bounded background settle poll
+          await delay(COMMANDS_SETTLE_DELAY_MS, signal);
+          if (this.#closed || this.#stopping || signal.aborted) return;
+          // oxlint-disable-next-line no-await-in-loop -- wait for each poll before scheduling the next
+          await Promise.all([this.#refreshCommands(signal), this.#refreshSkills(signal)]);
+          if (this.#closed || this.#stopping || signal.aborted) return;
+          const now = Date.now();
+          const nextSignature = openCodeCatalogSignature(this.#commands, this.#skills);
+          if (nextSignature !== signature) {
+            signature = nextSignature;
+            lastChangedAt = now;
+          }
+          const hasItems = this.#commands.length > 0 || this.#skills.length > 0;
+          if (hasItems && now - lastChangedAt >= COMMANDS_SETTLE_QUIET_MS) return;
+          if (now - startedAt >= COMMANDS_SETTLE_MAX_MS) return;
+        }
+      } finally {
+        if (this.#commandsSettleAbort === controller) this.#commandsSettleAbort = undefined;
+      }
+    })();
+  }
+
+  async #refreshCommands(signal?: AbortSignal): Promise<AgentCommandItem[]> {
     try {
-      const body = await this.#json("GET", `/api/command?${this.#locationQuery()}`);
-      this.#commands = parseOpenCodeCommands(body);
+      const body = await this.#json(
+        "GET",
+        `/api/command?${this.#locationQuery()}`,
+        undefined,
+        undefined,
+        undefined,
+        signal,
+      );
+      if (signal?.aborted) return this.#commands;
+      const previous = this.#commands;
+      const next = parseOpenCodeCommands(body);
+      const first = !this.#commandsLoaded;
+      this.#commands = next;
       this.#commandsLoaded = true;
-      if (!this.#closed) this.timeline.setState({ commands: this.#commands });
+      if (
+        !this.#closed &&
+        (first || openCodeCatalogSignature(previous, []) !== openCodeCatalogSignature(next, []))
+      ) {
+        this.timeline.setState({ commands: this.#commands });
+      }
     } catch {
       // Older servers or transient discovery errors must not fail the session or send.
     }
     return this.#commands;
   }
 
-  async #refreshSkills(): Promise<AgentSkillItem[]> {
+  async #refreshSkills(signal?: AbortSignal): Promise<AgentSkillItem[]> {
     try {
-      const body = await this.#json("GET", `/api/skill?${this.#locationQuery()}`);
-      this.#skills = parseOpenCodeSkills(body);
+      const body = await this.#json(
+        "GET",
+        `/api/skill?${this.#locationQuery()}`,
+        undefined,
+        undefined,
+        undefined,
+        signal,
+      );
+      if (signal?.aborted) return this.#skills;
+      const previous = this.#skills;
+      const next = parseOpenCodeSkills(body);
+      const first = !this.#skillsLoaded;
+      this.#skills = next;
       this.#skillsLoaded = true;
-      if (!this.#closed) this.timeline.setState({ skills: this.#skills });
+      if (
+        !this.#closed &&
+        (first || openCodeCatalogSignature([], previous) !== openCodeCatalogSignature([], next))
+      ) {
+        this.timeline.setState({ skills: this.#skills });
+      }
     } catch {
       // Older servers or transient discovery errors must not fail the session or send.
     }
@@ -1220,6 +1300,8 @@ export class OpenCodeDriver implements ChatDriver {
     this.#requestTimers.clear();
     if (this.#reconnectTimer !== undefined) clearTimeout(this.#reconnectTimer);
     this.#reconnectTimer = undefined;
+    this.#commandsSettleAbort?.abort();
+    this.#commandsSettleAbort = undefined;
   }
 
   #clearRequestTimer(itemId: string): void {
@@ -1252,9 +1334,11 @@ export class OpenCodeDriver implements ChatDriver {
     body?: unknown,
     expectedStatus?: number,
     deadline?: number,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const timeout =
       deadline === undefined ? REQUEST_TIMEOUT_MS : Math.max(1, deadline - Date.now());
+    const timeoutSignal = AbortSignal.timeout(timeout);
     const response = await fetch(this.#url(path), {
       method,
       headers: {
@@ -1263,7 +1347,7 @@ export class OpenCodeDriver implements ChatDriver {
         accept: "application/json",
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(timeout),
+      signal: signal === undefined ? timeoutSignal : AbortSignal.any([timeoutSignal, signal]),
     });
     if (!response.ok) {
       const text = await response.text().catch(() => "");
@@ -1456,8 +1540,23 @@ function seconds(ms: number): string {
   return `${Math.round(ms / 1000)} s`;
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, Math.max(1, ms)).unref());
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(
+      () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      },
+      Math.max(1, ms),
+    );
+    timer.unref();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /** The chat argv a launch of this driver would use: the driver is an HTTP client, so there is none. */
