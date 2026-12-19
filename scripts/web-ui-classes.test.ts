@@ -285,11 +285,17 @@ describe("spine scales", () => {
       ["transition-all", "motion outside the budget in class name: transition-all"],
       ["transition-colors", "motion outside the budget in class name: transition-colors"],
       ["ease-in", "motion outside the budget in class name: ease-in"],
+      ["ease-out", "motion outside the budget in class name: ease-out"],
       ["ease-in-out", "motion outside the budget in class name: ease-in-out"],
       ["ease-linear", "motion outside the budget in class name: ease-linear"],
       ["duration-100", "motion outside the budget in class name: duration-100"],
-      ["animation-duration-100", "motion outside the budget in class name: animation-duration-100"],
+      ["duration-200", "motion outside the budget in class name: duration-200"],
+      ["animation-duration-200", "motion outside the budget in class name: animation-duration-200"],
+      ["animate-in", "motion outside the budget in class name: animate-in"],
       ["animate-pulse", "motion outside the budget in class name: animate-pulse"],
+      ["fade-in-0", "motion outside the budget in class name: fade-in-0"],
+      ["zoom-in-95", "motion outside the budget in class name: zoom-in-95"],
+      ["slide-in-from-top-2", "motion outside the budget in class name: slide-in-from-top-2"],
       ["blur-in", "motion outside the budget in class name: blur-in"],
       ["text-primary", "primary as a text colour in class name: text-primary"],
     ]) {
@@ -339,9 +345,11 @@ describe("spine scales", () => {
       // One ring width and offset.
       "focus-visible:ring-2",
       "ring-2",
-      // Tailwind's default timing function (no class).
-      "duration-200",
-      "duration-200!",
+      // Motion tokens from motion.css / @theme inline.
+      "duration-(--motion-control)",
+      "duration-(--motion-panel)!",
+      "ease-enter",
+      "ease-exit",
       // Derived gutters: a step plus the control it clears (icon, indicator, close button).
       "pl-7",
       "pr-8",
@@ -387,38 +395,25 @@ describe("spine scales", () => {
     }
   });
 
-  it("requires entry animations to be motion-safe, while transitions keep a reduce partner", () => {
-    // A reduce partner cannot beat the later data-open rule at equal specificity, so a bare entry
-    // is a violation in the kit and in a module even when the partner is present.
+  it("requires TSX transitions to pair with a reduce override and bans raw animations", () => {
     for (const location of ["kit", "module"] as const) {
       expect(messages('const cls = "data-open:animate-in";', "sample.tsx", location)).toEqual([
-        "1:entry animation without motion-safe in class name: data-open:animate-in",
+        "1:motion outside the budget in class name: data-open:animate-in",
       ]);
+      expect(
+        messages(
+          'const cls = "transition-transform duration-(--motion-control) ease-enter";',
+          "sample.tsx",
+          location,
+        ),
+      ).toEqual(["1:motion without a reduced-motion pair in class name: transition-transform"]);
     }
-    expect(
-      messages('const cls = "animate-in fade-in-0 motion-reduce:animate-none";', "kit.tsx", "kit"),
-    ).toEqual(["1:entry animation without motion-safe in class name: animate-in"]);
 
     for (const source of [
-      'const cls = "data-open:motion-safe:animate-in data-open:motion-safe:fade-in-0";',
-      'const cls = "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-95";',
-      'const cls = "motion-safe:data-open:animate-in";',
-      // Exit animations belong to the same budget: dialogs fade and scale out through motion-safe.
-      'const cls = "data-closed:motion-safe:animate-out data-closed:motion-safe:fade-out-0 data-closed:motion-safe:zoom-out-95";',
-      // The reduce partner itself stays legal, and a non-entry animation may keep one.
       'const cls = "motion-reduce:animate-none";',
-      'const cls = "animate-wiggle motion-reduce:animate-none";',
-      'const cls = "transition-transform motion-reduce:transition-none";',
+      'const cls = "transition-transform duration-(--motion-control) ease-enter motion-reduce:transition-none";',
     ]) {
       expect(messages(source, "kit.tsx", "kit")).toEqual([]);
-    }
-
-    // The partner cannot win against a later data-variant rule or an important animation.
-    for (const source of [
-      'const cls = "data-open:animate-[wiggle_1s] motion-reduce:animate-none";',
-      'const cls = "animate-[wiggle_1s]! motion-reduce:animate-none";',
-    ]) {
-      expect(messages(source, "kit.tsx", "kit").length).toBeGreaterThan(0);
     }
   });
 });
@@ -528,5 +523,39 @@ describe("guard CLI", () => {
     const result = guard(root);
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
+  });
+
+  it("enforces motion tokens and reduced-motion rules in CSS outside motion.css", () => {
+    const root = fixture({
+      "apps/web/src/common/ui/motion.css":
+        ":root { --motion-popup-in: 100ms; --motion-ease-enter: cubic-bezier(0.2, 0, 0, 1); }\n",
+      "apps/web/src/common/ui/good.css": [
+        "/* 200ms ease inside a comment is ignored. */",
+        ".good { transition: opacity var(--motion-popup-in) var(--motion-ease-enter); }",
+        "@media (prefers-reduced-motion: reduce) { .good { transition: none; } }",
+      ].join("\n"),
+    });
+    expect(guard(root).status).toBe(0);
+
+    writeFileSync(
+      path.join(root, "apps/web/src/common/ui/bad.css"),
+      [
+        ".bad-all { transition: all var(--motion-popup-in) var(--motion-ease-enter); }",
+        ".bad-time { transition: opacity 150ms var(--motion-ease-enter); }",
+        ".bad-ease { transition: opacity var(--motion-popup-in) ease-out; }",
+        ".bad-var { --local-time: 200ms; }",
+      ].join("\n"),
+    );
+    const flagged = guard(root);
+    expect(flagged.status).toBe(1);
+    expect(flagged.stderr).toContain(
+      "bad.css:1: motion outside the budget in stylesheet: transition: all",
+    );
+    expect(flagged.stderr).toContain("bad.css:2: raw motion duration in stylesheet: 150ms");
+    expect(flagged.stderr).toContain("bad.css:3: raw motion easing in stylesheet: ease-out");
+    expect(flagged.stderr).toContain("bad.css:4: raw motion duration in stylesheet: 200ms");
+    expect(flagged.stderr).toContain(
+      "bad.css:1: motion without a prefers-reduced-motion rule in stylesheet",
+    );
   });
 });

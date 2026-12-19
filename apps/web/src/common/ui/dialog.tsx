@@ -30,10 +30,7 @@ function DialogOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) 
       // scrim instead; the outer one already sits behind an opaque panel, so only that panel's
       // margin darkens twice.
       forceRender
-      className={cn(
-        "fixed inset-0 isolate z-50 bg-scrim data-open:motion-safe:animate-in data-open:motion-safe:fade-in-0 data-closed:motion-safe:animate-out data-closed:motion-safe:fade-out-0 motion-safe:animation-duration-200",
-        className,
-      )}
+      className={cn("visual-dialog-overlay fixed inset-0 isolate z-50 bg-scrim", className)}
       {...props}
     />
   );
@@ -42,9 +39,8 @@ function DialogOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) 
 /** Stock footers cancel the content box padding with negative margins; `none` has none to cancel. */
 const DialogContentPadding = React.createContext<"default" | "none">("default");
 
-// `motion-safe:animation-duration-200` carries the enter/exit duration without `transition-duration`. Tailwind's
-// `duration-200` would leave `transition-property: all` in place, so a text-scale change would
-// animate the popup's size and position instead of re-laying out at once.
+// Enter/exit motion lives on `.visual-dialog` in `dialog.css` and transitions only `opacity` and
+// `scale`, so an interface text-scale change re-lays out dialog geometry immediately.
 
 function DialogContent({
   className,
@@ -66,7 +62,7 @@ function DialogContent({
         data-slot="dialog-content"
         data-padding={padding}
         className={cn(
-          "visual-dialog fixed left-1/2 z-50 outline-none will-change-transform data-open:motion-safe:animate-in data-open:motion-safe:fade-in-0 data-open:motion-safe:zoom-in-95 data-closed:motion-safe:animate-out data-closed:motion-safe:fade-out-0 data-closed:motion-safe:zoom-out-95 motion-safe:animation-duration-200",
+          "visual-dialog fixed left-1/2 z-50 outline-none will-change-transform",
           className,
         )}
         {...props}

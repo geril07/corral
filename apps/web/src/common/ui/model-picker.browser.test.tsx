@@ -640,11 +640,10 @@ function expectSameGeometry(
 
 async function settledGeometry() {
   const dialog = page.getByRole("dialog", { name: "Models" }).element();
-  await Promise.all(
-    dialog
-      .getAnimations({ subtree: true })
-      .map((animation) => animation.finished.catch(() => undefined)),
-  );
+  await vi.waitFor(() => {
+    expect(dialog.hasAttribute("data-starting-style")).toBe(false);
+    expect(dialog.getAnimations({ subtree: true })).toHaveLength(0);
+  });
   return geometry();
 }
 

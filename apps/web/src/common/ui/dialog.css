@@ -1,8 +1,31 @@
 @layer components {
+  /* The modal scrim shares the dialog's enter/exit cadence. Native `@starting-style` drives
+   dialogs mounted already open (`TaskDialog`, `ModelPicker`), while Base UI's `data-starting-style`
+   and `data-ending-style` drive trigger-opened and closing transitions. */
+  .visual-dialog-overlay {
+    opacity: 1;
+    transition: opacity var(--motion-dialog-in) var(--motion-ease-enter);
+
+    @starting-style {
+      opacity: 0;
+    }
+  }
+
+  .visual-dialog-overlay[data-starting-style],
+  .visual-dialog-overlay[data-ending-style] {
+    opacity: 0;
+  }
+
+  .visual-dialog-overlay[data-ending-style] {
+    transition-duration: var(--motion-dialog-out);
+    transition-timing-function: var(--motion-ease-exit);
+  }
+
   /* The one modal card, for a dialog and for a confirm. It takes the picker's surface — the base
    colour, the floating shadow's hairline as its edge, the kit's radius — and OpenCode's dialog
    type: a 15/20 title at 530 over 13/20 text. A card that places its own parts (settings, the
-   pickers, the palette) passes `padding="none"` and keeps them. */
+   pickers, the palette) passes `padding="none"` and keeps them. Only opacity and scale transition,
+   so a text-scale change re-lays out dialog geometry immediately. */
   .visual-dialog {
     top: 50%;
     translate: -50% -50%;
@@ -14,6 +37,34 @@
     box-shadow: var(--elevation-floating);
     font-size: 0.8125rem;
     line-height: 1rem;
+    opacity: 1;
+    scale: 1;
+    transition:
+      opacity var(--motion-dialog-in) var(--motion-ease-enter),
+      scale var(--motion-dialog-in) var(--motion-ease-enter);
+
+    @starting-style {
+      opacity: 0;
+      scale: var(--motion-dialog-scale);
+    }
+  }
+
+  .visual-dialog[data-starting-style],
+  .visual-dialog[data-ending-style] {
+    opacity: 0;
+    scale: var(--motion-dialog-scale);
+  }
+
+  .visual-dialog[data-ending-style] {
+    transition-duration: var(--motion-dialog-out);
+    transition-timing-function: var(--motion-ease-exit);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .visual-dialog-overlay,
+    .visual-dialog {
+      transition: none;
+    }
   }
 
   /* 16 px around the parts and between them; the card scrolls instead of overgrowing the viewport. */

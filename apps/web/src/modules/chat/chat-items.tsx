@@ -136,7 +136,7 @@ function ActivityRow({
       {expanded !== undefined && (
         <span
           className={[
-            "flex w-3 shrink-0 items-center transition-opacity duration-200 motion-reduce:transition-none",
+            "flex w-3 shrink-0 items-center",
             expanded
               ? "opacity-100"
               : "opacity-0 group-hover/activity:opacity-100 group-focus-visible/activity:opacity-100",
@@ -350,7 +350,7 @@ export function MessageActions({
     <HintGroup>
       <div
         className={[
-          "chat-message-actions pointer-events-none flex min-w-0 max-w-full items-center gap-1 text-xs text-muted-foreground opacity-0 tabular-nums transition-opacity duration-200 motion-reduce:transition-none",
+          "chat-message-actions pointer-events-none flex min-w-0 max-w-full items-center gap-1 text-xs text-muted-foreground opacity-0 tabular-nums",
           "group-hover/message:pointer-events-auto group-hover/message:opacity-100",
           "focus-within:pointer-events-auto focus-within:opacity-100",
           className,

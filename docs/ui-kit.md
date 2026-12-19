@@ -48,8 +48,17 @@ parallel document-level popup lifecycle.
   not a promise the web client can keep.
 - **Input preservation:** opening Settings must not destroy the mounted workspace, terminal
   attachments or drafts. Failed creation and refused sends retain the user's input.
-- **Motion:** no continuously looping animation; respect reduced motion. Do not animate dialog
-  geometry when interface scale changes. Popup teardown and focus restoration must remain bounded.
+- **Motion:** all timings, curves and scales live in
+  [`motion.css`](../apps/web/src/common/ui/motion.css) (`--motion-*`, exposed to Tailwind via
+  `duration-(--motion-*)` and `ease-enter` / `ease-exit` in `@theme inline`) and are enforced in
+  both TSX and CSS by [`check-web-ui.mjs`](../scripts/check-web-ui.mjs). Interactive chrome
+  (hover, pressed buttons, rows, tabs, chat folds) is instant (`0ms`). Overlays (tooltips,
+  popups, dialogs) use Base UI `data-starting-style` / `data-ending-style` CSS transitions with
+  both enter and exit motion (`exit <= enter`, opacity + subtle scale, no slide). Do not animate
+  dialog geometry when interface scale changes, and keep popup teardown and focus restoration
+  bounded. Decorative loops are forbidden; only active-work indicators (`spinner`,
+  `text-shimmer`, refresh) may loop while work is running, and every transition or loop must
+  respect `prefers-reduced-motion`.
 - **Feedback:** copy confirmations and workspace feedback use the window's bottom-right toast
   stack (`common/ui/toast.tsx`). Draft discard Undo and device-local draft storage warnings do
   not time out. Config problems and the prefix hint stay in the shell chrome, connection

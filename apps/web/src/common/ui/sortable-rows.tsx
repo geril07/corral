@@ -74,7 +74,7 @@ export function SortableRow({
         transform: CSS.Translate.toString(transform && { ...transform, x: 0 }),
         transition,
       }}
-      className={`group/sortable relative flex items-center border-b border-border ps-1 pe-3 ${isDragging ? "z-10 bg-layer-02 shadow-floating" : selected ? "bg-layer-02" : "hover:bg-hover"}`}
+      className={`visual-sortable-row group/sortable relative flex items-center border-b border-border ps-1 pe-3 ${isDragging ? "z-10 bg-layer-02 shadow-floating" : selected ? "bg-layer-02" : "hover:bg-hover"}`}
       onPointerDown={(event) => {
         if (!(event.target as Element).closest('[role="switch"]'))
           listeners?.onPointerDown?.(event);

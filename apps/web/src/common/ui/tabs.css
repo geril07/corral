@@ -73,7 +73,7 @@
     width: 24px;
     pointer-events: none;
     opacity: 0;
-    transition: opacity 150ms ease;
+    transition: opacity var(--motion-control) var(--motion-ease-enter);
   }
 
   .visual-tab-fade[data-edge="start"] {
@@ -113,6 +113,10 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .visual-tab-fade {
+      transition: none;
+    }
+
     .visual-tab {
       transition: none !important;
     }

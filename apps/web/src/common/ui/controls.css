@@ -157,7 +157,6 @@
     font-weight: 530;
     line-height: 1.35;
     vertical-align: baseline;
-    transition: background-color 200ms ease-out;
   }
 
   .visual-context-chip[data-kind="file"] {
@@ -225,9 +224,10 @@
     text-underline-offset: 0.15em;
   }
 
+  /* dnd-kit writes an inline reorder transition on sortable rows; reduced motion overrides it. */
   @media (prefers-reduced-motion: reduce) {
-    .visual-context-chip {
-      transition: none;
+    .visual-sortable-row {
+      transition: none !important;
     }
   }
 
@@ -450,7 +450,7 @@
    * reader who asked for reduced motion sees the same ring at rest.
    */
   [data-slot="spinner"] {
-    animation: composer-spinner 800ms linear infinite;
+    animation: composer-spinner var(--motion-loop-spin) linear infinite;
   }
 
   @media (prefers-reduced-motion: reduce) {

@@ -217,7 +217,7 @@
 
   @media (prefers-reduced-motion: no-preference) {
     .model-picker-refreshing {
-      animation: model-picker-refresh 1s linear 25;
+      animation: model-picker-refresh var(--motion-loop-refresh) linear 25;
     }
   }
 
@@ -383,7 +383,7 @@
 
   @media (prefers-reduced-motion: no-preference) {
     .model-picker-levels-popover[data-closing] {
-      animation: model-picker-levels-out 200ms ease both;
+      animation: model-picker-levels-out var(--motion-dialog-out) var(--motion-ease-exit) both;
     }
   }
 

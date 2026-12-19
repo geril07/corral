@@ -25,23 +25,23 @@
     pointer-events: none;
     translate: -50% -50%;
     transition:
-      opacity 110ms cubic-bezier(0.4, 0, 1, 1),
-      background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      opacity var(--motion-popup-out) var(--motion-ease-exit),
+      background-color var(--motion-control) var(--motion-ease-enter);
   }
 
   .visual-resize-handle:hover::after {
     opacity: 1;
     transition:
-      opacity 150ms cubic-bezier(0.2, 0.8, 0.2, 1) 200ms,
-      background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      opacity var(--motion-control) var(--motion-ease-enter) var(--motion-hover-delay),
+      background-color var(--motion-control) var(--motion-ease-enter);
   }
 
   .visual-resize-handle[data-dragging="true"]::after {
     opacity: 1;
     background: var(--icon);
     transition:
-      opacity 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      opacity var(--motion-control) var(--motion-ease-enter),
+      background-color var(--motion-control) var(--motion-ease-enter);
   }
 
   .visual-resize-handle:focus-visible::after {

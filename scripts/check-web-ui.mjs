@@ -5,7 +5,7 @@
 // select on the kit's `data-slot` marker. The class rules live in web-ui-classes.mjs.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { classViolations } from "./web-ui-classes.mjs";
+import { classViolations, cssViolations } from "./web-ui-classes.mjs";
 
 // An explicit repository root lets tests run the real CLI over a temporary tree.
 const repository = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, ".."));
@@ -24,14 +24,6 @@ function filesIn(directory) {
   return found;
 }
 
-/**
- * A module stylesheet may not reach a kit control through the `data-slot` marker the kit sets. Every
- * attribute form names a slot — `[data-slot="button"]`, `[data-slot=button]`, `[data-slot^="dialog"]`
- * — so the selector itself is the violation, whatever value it names. The kit's own stylesheet
- * is where those selectors belong.
- */
-const KIT_SLOT_SELECTOR = /\[data-slot[^\]]*\]/g;
-
 const problems = [];
 for (const file of filesIn(root)) {
   const relative = path.relative(repository, file);
@@ -39,17 +31,10 @@ for (const file of filesIn(root)) {
   // only; a module answers every rule.
   const location = file.startsWith(`${kit}${path.sep}`) ? "kit" : "module";
   const source = readFileSync(file, "utf8");
-  if (file.endsWith(".css")) {
-    if (location === "kit") continue;
-    for (const match of source.matchAll(KIT_SLOT_SELECTOR)) {
-      const line = source.slice(0, match.index).split("\n").length;
-      problems.push(
-        `${relative}:${line}: module stylesheet selects on the kit's data-slot: ${match[0]}`,
-      );
-    }
-    continue;
-  }
-  for (const { line, message } of classViolations(source, file, location)) {
+  const diagnostics = file.endsWith(".css")
+    ? cssViolations(source, file, location)
+    : classViolations(source, file, location);
+  for (const { line, message } of diagnostics) {
     problems.push(`${relative}:${line}: ${message}`);
   }
 }

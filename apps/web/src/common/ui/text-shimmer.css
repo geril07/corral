@@ -8,9 +8,9 @@
  */
 
   [data-component="text-shimmer"] {
-    --text-shimmer-step: 45ms;
-    --text-shimmer-duration: 1200ms;
-    --text-shimmer-swap: 220ms;
+    --text-shimmer-step: var(--motion-loop-shimmer-step);
+    --text-shimmer-duration: var(--motion-loop-shimmer);
+    --text-shimmer-swap: var(--motion-panel);
     --text-shimmer-index: 0;
     --text-shimmer-spread: 5.2ch;
     --text-shimmer-gutter: calc(var(--text-shimmer-spread) + 1ch);
@@ -43,7 +43,7 @@
   [data-component="text-shimmer"] [data-slot="text-shimmer-base"] {
     color: inherit;
     opacity: 1;
-    transition: opacity var(--text-shimmer-swap) ease-out;
+    transition: opacity var(--text-shimmer-swap) var(--motion-ease-enter);
   }
 
   /* Clipped to its box, so the sweep's travel never widens the row. */
@@ -51,7 +51,7 @@
     position: relative;
     color: var(--text-shimmer-base-color);
     opacity: 0;
-    transition: opacity var(--text-shimmer-swap) ease-out;
+    transition: opacity var(--text-shimmer-swap) var(--motion-ease-enter);
   }
 
   [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-base"] {

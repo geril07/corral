@@ -1,0 +1,38 @@
+/* Single source of truth for interface motion. Every CSS and Tailwind transition reads from these
+   tokens (enforced by scripts/check-web-ui.mjs). Setting --motion-scale: 0 zeroes every
+   token-driven transition duration under prefers-reduced-motion; individual rules still declare
+   reduced-motion overrides so transition properties and active-work loops stop cleanly. */
+:root {
+  --motion-scale: 1;
+
+  --motion-control: calc(100ms * var(--motion-scale));
+  --motion-popup-in: calc(100ms * var(--motion-scale));
+  --motion-popup-out: calc(80ms * var(--motion-scale));
+  --motion-dialog-in: calc(120ms * var(--motion-scale));
+  --motion-dialog-out: calc(100ms * var(--motion-scale));
+  --motion-panel: calc(180ms * var(--motion-scale));
+  --motion-toast: calc(240ms * var(--motion-scale));
+  --motion-progress: calc(300ms * var(--motion-scale));
+  --motion-hover-delay: calc(200ms * var(--motion-scale));
+
+  --motion-popup-scale: 0.97;
+  --motion-dialog-scale: 0.985;
+
+  --motion-ease-enter: cubic-bezier(0.2, 0, 0, 1);
+  --motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  /* Active-work loops and attention pulses; always gated by prefers-reduced-motion. */
+  --motion-loop-spin: 800ms;
+  --motion-loop-refresh: 1000ms;
+  --motion-loop-shimmer: 1200ms;
+  --motion-loop-shimmer-step: 45ms;
+  /* Two pulses match the 1300 ms highlight timer in settings-screen.tsx. */
+  --motion-pulse: 650ms;
+  --motion-ease-pulse: ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-scale: 0;
+  }
+}

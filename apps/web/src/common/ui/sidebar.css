@@ -8,7 +8,7 @@
     min-height: 0;
     /* The frame stays open so the resize grip can straddle its edge; the layer below clips. */
     overflow: visible;
-    transition: width 240ms cubic-bezier(0.2, 0, 0, 1);
+    transition: width var(--motion-panel) var(--motion-ease-enter);
   }
 
   .visual-shell-sidebar[data-resizing="true"] {
@@ -40,12 +40,12 @@
      column's edge. The footer's bottom edge then sits on the tab band's. */
     padding: 8px 0 8px 8px;
     opacity: 1;
-    transition: opacity 120ms ease-out;
+    transition: opacity var(--motion-popup-in) var(--motion-ease-enter);
   }
 
   .visual-shell-sidebar[data-hidden="true"] .visual-sidebar-surface {
     opacity: 0;
-    transition: opacity 80ms ease-in 100ms;
+    transition: opacity var(--motion-popup-out) var(--motion-ease-exit) var(--motion-popup-out);
   }
 
   @media (prefers-reduced-motion: reduce) {

@@ -161,7 +161,8 @@
     background: var(--canvas);
     border-radius: 0 0 8px 8px;
     overflow: hidden;
-    transition: opacity 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    /* Fades in when revealed; hiding collapses layout space immediately via visibility/width. */
+    transition: opacity var(--motion-popup-in) var(--motion-ease-enter);
   }
 
   /* The split group takes its width from the handle, not from an even share. */

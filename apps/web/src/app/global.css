@@ -1,5 +1,5 @@
 @import "tailwindcss";
-@import "tw-animate-css";
+@import "../common/ui/motion.css";
 @import "../common/ui/shadcn.css";
 @import "../common/ui/dialog.css";
 @import "../common/ui/picker-frame.css";
@@ -107,6 +107,8 @@
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) * 1.4);
+  --ease-enter: var(--motion-ease-enter);
+  --ease-exit: var(--motion-ease-exit);
 }
 /* OpenCode oc-2, MIT © 2025 opencode. See ../common/ui/visual-shell.LICENSE. */
 :root {

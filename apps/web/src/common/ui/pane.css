@@ -33,10 +33,4 @@
     right: calc(var(--group-companion-width, 0px) + 4px);
     z-index: 6;
   }
-
-  @media (prefers-reduced-motion: reduce) {
-    .visual-tab-fade {
-      transition: none;
-    }
-  }
 }

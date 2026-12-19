@@ -744,11 +744,19 @@ test("the search field is a borderless Search field with a caret-only focus", as
   expect(getComputedStyle(search.element()).outlineStyle).toBe("none");
 });
 
+/** A Base UI popup holds `data-starting-style` for one frame before its CSS transition starts. */
+async function waitUntilSettled(element: Element) {
+  await vi.waitFor(() => {
+    expect(element.hasAttribute("data-starting-style")).toBe(false);
+    expect(element.getAnimations({ subtree: true })).toHaveLength(0);
+  });
+}
+
 test("a pointer click leaves no focus ring, while Tab still shows one", async () => {
   const client = newClient();
   await renderSettings(client);
-  // The dialog's enter animation moves every box inside it; let it settle before pointing.
-  await vi.waitFor(() => expect(settingsDialog().element().getAnimations()).toHaveLength(0));
+  // The dialog's enter transition scales every box inside it; let it settle before pointing.
+  await waitUntilSettled(settingsDialog().element());
   const rowTitle = page.getByText("Interface text scale", { exact: true });
   await rowTitle.click();
   const row = rowTitle.element().closest<HTMLElement>(".settings-row");
@@ -766,7 +774,7 @@ test("a pointer click leaves no focus ring, while Tab still shows one", async ()
   await expect.element(option).toBeVisible();
   const popup = document.querySelector<HTMLElement>('[data-slot="combobox-content"]');
   if (popup === null) throw new Error("the select popup did not open");
-  await vi.waitFor(() => expect(popup.getAnimations({ subtree: true })).toHaveLength(0));
+  await waitUntilSettled(popup);
   await userEvent.keyboard("{Escape}");
   await expect.element(option).not.toBeInTheDocument();
   await expect.element(settingsHeading()).toBeVisible();
@@ -813,8 +821,8 @@ test("session tab position is a select row with Top and Bottom", async () => {
   expect(popupStyle.borderRadius).toBe("6px");
   expect(popupStyle.padding).toBe("4px");
   const bottom = page.getByRole("option", { name: "Bottom", exact: true }).element();
-  // The enter animation scales the panel, so the row's own height is read once it settles.
-  await vi.waitFor(() => expect(popup.getAnimations({ subtree: true })).toHaveLength(0));
+  // The enter transition scales the panel, so the row's own height is read once it settles.
+  await waitUntilSettled(popup);
   expect(bottom.getBoundingClientRect().height).toBe(28);
   expect(getComputedStyle(bottom).fontSize).toBe("13px");
   await page.getByRole("option", { name: "Bottom", exact: true }).click();
@@ -1087,8 +1095,8 @@ test("the dialog never scrolls: the content column is its one inset scroller", a
     const dialog = settingsDialog().element();
     const content = document.querySelector<HTMLElement>(".settings-content");
     if (content === null) throw new Error("no settings scroller");
-    // The open animation scales the popup; measure its settled box.
-    await vi.waitFor(() => expect(dialog.getAnimations({ subtree: true })).toHaveLength(0));
+    // The open transition scales the popup; measure its settled box.
+    await waitUntilSettled(dialog);
 
     // At the 1024x640 minimum window the Keyboard page is taller than the column.
     await vi.waitFor(() => expect(content.scrollHeight).toBeGreaterThan(content.clientHeight));

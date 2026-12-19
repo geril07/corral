@@ -180,7 +180,7 @@
     }
 
     .settings-page [data-highlight="true"] {
-      animation: settings-target-pulse 650ms ease-in-out 2;
+      animation: settings-target-pulse var(--motion-pulse) var(--motion-ease-pulse) 2;
     }
 
     .settings-page [data-highlight="true"]:focus {

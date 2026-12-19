@@ -31,15 +31,41 @@ function elementAt(selector: string): HTMLElement {
   return element;
 }
 
-function animationAt(selector: string): string {
-  return getComputedStyle(elementAt(selector)).animationName;
+function transitionAt(selector: string): { property: string; duration: string } {
+  const style = getComputedStyle(elementAt(selector));
+  return { property: style.transitionProperty, duration: style.transitionDuration };
+}
+
+/**
+ * Observes the Base UI exit phase synchronously when `data-ending-style` lands, so short exit
+ * durations (80–100 ms) cannot finish before Playwright's input round-trip returns.
+ */
+function watchExit(
+  element: HTMLElement,
+  onEnding?: () => void,
+): { sawEnding: () => boolean; endingDuration: () => string | null; disconnect: () => void } {
+  let sawEnding = false;
+  let endingDuration: string | null = null;
+  const observer = new MutationObserver(() => {
+    if (!sawEnding && element.hasAttribute("data-ending-style")) {
+      sawEnding = true;
+      endingDuration = getComputedStyle(element).transitionDuration;
+      onEnding?.();
+    }
+  });
+  observer.observe(element, { attributes: true, attributeFilter: ["data-ending-style"] });
+  return {
+    sawEnding: () => sawEnding,
+    endingDuration: () => endingDuration,
+    disconnect: () => observer.disconnect(),
+  };
 }
 
 afterEach(async () => {
   await clearMotion();
 });
 
-test("a menu enters only when motion is allowed", async () => {
+test("a menu enters and exits only when motion is allowed", async () => {
   await emulateMotion("reduce");
   await render(
     <DropdownMenu>
@@ -53,11 +79,23 @@ test("a menu enters only when motion is allowed", async () => {
   await userEvent.click(page.getByRole("button", { name: "Open menu" }));
   const menu = '[data-slot="dropdown-menu-content"]';
   await vi.waitFor(() => expect(document.querySelector(menu)).not.toBeNull());
-  // No animation class applies, so no animation runs either.
-  expect(animationAt(menu)).toBe("none");
+  expect(transitionAt(menu)).toEqual({ property: "none", duration: "0s" });
 
   await emulateMotion("no-preference");
-  await vi.waitFor(() => expect(animationAt(menu)).toBe("enter"));
+  await vi.waitFor(() =>
+    expect(transitionAt(menu)).toEqual({ property: "opacity, transform", duration: "0.1s, 0.1s" }),
+  );
+
+  // Closing runs the shorter exit transition through Base UI's ending state before unmounting.
+  const exit = watchExit(elementAt(menu));
+  try {
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(document.querySelector(menu)).toBeNull());
+    expect(exit.sawEnding()).toBe(true);
+    expect(exit.endingDuration()).toBe("0.08s");
+  } finally {
+    exit.disconnect();
+  }
 });
 
 test("a dialog and its scrim enter only when motion is allowed", async () => {
@@ -75,12 +113,14 @@ test("a dialog and its scrim enter only when motion is allowed", async () => {
   const dialog = '[data-slot="dialog-content"]';
   const scrim = '[data-slot="dialog-overlay"]';
   await vi.waitFor(() => expect(document.querySelector(dialog)).not.toBeNull());
-  expect(animationAt(dialog)).toBe("none");
-  expect(animationAt(scrim)).toBe("none");
+  expect(transitionAt(dialog)).toEqual({ property: "none", duration: "0s" });
+  expect(transitionAt(scrim)).toEqual({ property: "none", duration: "0s" });
 
   await emulateMotion("no-preference");
-  await vi.waitFor(() => expect(animationAt(dialog)).toBe("enter"));
-  expect(animationAt(scrim)).toBe("enter");
+  await vi.waitFor(() =>
+    expect(transitionAt(dialog)).toEqual({ property: "opacity, scale", duration: "0.12s, 0.12s" }),
+  );
+  expect(transitionAt(scrim)).toEqual({ property: "opacity", duration: "0.12s" });
 });
 
 test("a dialog fades out before it unmounts", async () => {
@@ -99,14 +139,38 @@ test("a dialog fades out before it unmounts", async () => {
   const scrim = '[data-slot="dialog-overlay"]';
   await vi.waitFor(() => expect(document.querySelector(dialog)).not.toBeNull());
 
-  await userEvent.click(page.getByRole("button", { name: "Close" }));
-  await vi.waitFor(() => expect(animationAt(dialog)).toBe("exit"));
-  expect(animationAt(scrim)).toBe("exit");
-  // The popup leaves the DOM only after the exit animation, so nothing closes with a cut.
-  await vi.waitFor(() => expect(document.querySelector(dialog)).toBeNull());
+  const dialogExit = watchExit(elementAt(dialog));
+  const scrimExit = watchExit(elementAt(scrim));
+  try {
+    await userEvent.click(page.getByRole("button", { name: "Close" }));
+    // The popup leaves the DOM only after the exit transition, so nothing closes with a cut.
+    await vi.waitFor(() => expect(document.querySelector(dialog)).toBeNull());
+    expect(dialogExit.sawEnding()).toBe(true);
+    expect(scrimExit.sawEnding()).toBe(true);
+    expect(dialogExit.endingDuration()).toBe("0.1s");
+    expect(scrimExit.endingDuration()).toBe("0.1s");
+  } finally {
+    dialogExit.disconnect();
+    scrimExit.disconnect();
+  }
 });
 
-test("TaskDialog unmounts its owner only once the exit animation ends", async () => {
+test("TaskDialog animates in when mounted already open", async () => {
+  await emulateMotion("no-preference");
+  await render(
+    <TaskDialog title="Settings" onClose={() => undefined}>
+      <button type="button">Save</button>
+    </TaskDialog>,
+  );
+  const dialog = elementAt('[data-slot="dialog-content"]');
+  const scrim = elementAt('[data-slot="dialog-overlay"]');
+  // Base UI omits `data-starting-style` on mount-open dialogs; CSS `@starting-style` drives enter.
+  expect(dialog.getAnimations().length).toBeGreaterThan(0);
+  expect(scrim.getAnimations().length).toBeGreaterThan(0);
+  await vi.waitFor(() => expect(dialog.getAnimations()).toHaveLength(0));
+});
+
+test("TaskDialog unmounts its owner only once the exit completes", async () => {
   await emulateMotion("no-preference");
   const close = vi.fn<() => void>();
   await render(
@@ -115,12 +179,20 @@ test("TaskDialog unmounts its owner only once the exit animation ends", async ()
     </TaskDialog>,
   );
   const dialog = '[data-slot="dialog-content"]';
-  await userEvent.click(page.getByRole("button", { name: "Close" }));
-  await vi.waitFor(() => expect(animationAt(dialog)).toBe("exit"));
-  // Still mounted while the animation runs, so the caller reacts to close only after it.
-  expect(close).not.toHaveBeenCalled();
-  await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
-  expect(document.querySelector(dialog)).toBeNull();
+  let calledDuringExit: boolean | undefined;
+  const exit = watchExit(elementAt(dialog), () => {
+    calledDuringExit = close.mock.calls.length > 0;
+  });
+  try {
+    await userEvent.click(page.getByRole("button", { name: "Close" }));
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    // Still mounted while the exit runs, so the caller reacts to close only after it finishes.
+    expect(exit.sawEnding()).toBe(true);
+    expect(calledDuringExit).toBe(false);
+    expect(document.querySelector(dialog)).toBeNull();
+  } finally {
+    exit.disconnect();
+  }
 });
 
 test("a button does not move while it is pressed", async () => {

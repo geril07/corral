@@ -24,6 +24,43 @@
     outline: none;
   }
 
+  /* Shared Base UI popup enter/exit motion for menus, comboboxes, autocomplete and popovers. */
+  .visual-surface,
+  .visual-popover-surface {
+    opacity: 1;
+    transform: scale(1);
+    transform-origin: var(--transform-origin);
+    transition:
+      opacity var(--motion-popup-in) var(--motion-ease-enter),
+      transform var(--motion-popup-in) var(--motion-ease-enter);
+
+    @starting-style {
+      opacity: 0;
+      transform: scale(var(--motion-popup-scale));
+    }
+  }
+
+  .visual-surface[data-starting-style],
+  .visual-surface[data-ending-style],
+  .visual-popover-surface[data-starting-style],
+  .visual-popover-surface[data-ending-style] {
+    opacity: 0;
+    transform: scale(var(--motion-popup-scale));
+  }
+
+  .visual-surface[data-ending-style],
+  .visual-popover-surface[data-ending-style] {
+    transition-duration: var(--motion-popup-out);
+    transition-timing-function: var(--motion-ease-exit);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .visual-surface,
+    .visual-popover-surface {
+      transition: none;
+    }
+  }
+
   .visual-surface [data-slot="dropdown-menu-item"],
   .visual-surface [data-slot="dropdown-menu-sub-trigger"] {
     display: flex;

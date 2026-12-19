@@ -7,7 +7,7 @@ import { parseSync } from "oxc-parser";
 const PALETTE =
   /(?:^|[\s:])!?(?:bg|text|border|ring|outline|fill|stroke|from|via|to|shadow|decoration|accent|caret|divide|placeholder)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|white|black)(?:-\d{1,3})?(?:\/\d{1,3})?!?(?=$|\s)/;
 const CLASS_LIKE =
-  /(?:^|[\s:])(?:flex|grid|block|inline|hidden|absolute|relative|fixed|sticky|w-|h-|min-|max-|p-|px-|py-|pt-|pb-|pl-|pr-|m-|mx-|my-|gap-|items-|justify-|text-|bg-|border|rounded|font-|leading-|tracking-|overflow-|truncate|whitespace-|cursor-|select-|shadow|ring-|outline-|opacity-|transition|duration-|ease-|animate-|animation-|fade-|zoom-|blur-|backdrop-|z-|top-|left-|right-|bottom-|inset-|col-|row-|self-|place-|content-|list-|object-|align-|order-|basis-|grow|shrink|space-|divide-|fill-|stroke-|from-|via-|to-)/;
+  /(?:^|[\s:])(?:flex|grid|block|inline|hidden|absolute|relative|fixed|sticky|w-|h-|min-|max-|p-|px-|py-|pt-|pb-|pl-|pr-|m-|mx-|my-|gap-|items-|justify-|text-|bg-|border|rounded|font-|leading-|tracking-|overflow-|truncate|whitespace-|cursor-|select-|shadow|ring-|outline-|opacity-|transition|duration-|ease-|animate-|animation-|fade-|zoom-|slide-|blur-|backdrop-|z-|top-|left-|right-|bottom-|inset-|col-|row-|self-|place-|content-|list-|object-|align-|order-|basis-|grow|shrink|space-|divide-|fill-|stroke-|from-|via-|to-)/;
 const ARBITRARY = /\[[^\]]+\]/;
 const OBSOLETE_TOKEN =
   /(?:^|[\s:])(?:bg-surface(?:-raised|-active)?|text-text(?:-muted)?|(?:bg|text|border)-danger(?:-strong|-foreground)?|(?:bg|text|border)-accent-strong|(?:bg|text|border)-status-(?!(?:working|done|error|blocked|attention)(?=\/|\s|$))[a-z-]+|outline-focus-ring|rounded-(?:control|panel|\(--control-radius\)))(?=\/|\s|$)/;
@@ -25,14 +25,21 @@ const SURFACE =
 const FOCUS =
   /(?:^|[\s:])(?<!aria-invalid:)(?:ring-[a-z][a-z0-9-]*\/\d{1,3}|ring-3!?(?=$|[\s])|ring-\[3px\]!?(?=$|[\s])|focus-within:ring-)/;
 const MOTION =
-  /(?:^|[\s:])(?:transition!?(?=$|[\s])|transition-(?:all|colors|\[)|ease-(?:in|in-out|linear)!?(?=$|[\s])|animate-(?:ping|pulse|spin|bounce)(?=$|[\s])|blur-(?:in|out)(?=$|[\s-])|(?:animation-)?duration-(?!200!?(?=$|[\s])))/;
-/** Transitions pair with a reduce override; enter and exit animations instead sit behind `motion-safe`. */
+  /(?:^|[\s:])(?:transition!?(?=$|[\s])|transition-(?:all|colors|\[)|ease-(?!(?:enter|exit)!?(?=$|[\s]))[^\s]+|animate-(?!none!?(?=$|[\s]))[^\s]+|animation-duration-[^\s]+|(?:blur|fade|zoom|slide)-(?:in|out)(?=$|[\s-])|duration-(?!\(--motion-[a-z-]+\)!?(?=$|[\s]))[^\s]+)/;
+/** Transitions in TSX pair with a reduce override; overlay and loop animations live in kit CSS. */
 const MOTION_USE = /(?:^|[\s:])transition-/;
 const MOTION_REDUCE = /motion-reduce:/;
-const MOTION_SAFE = /(?:^|:)motion-safe:(?:[^\s:]+:)*animate-/;
-const MOTION_ENTRY = /(?:^|:)animate-in(?=$|[\s!])/;
-const ANIMATE_REDUCE = /(?:^|[\s:])motion-reduce:animate-none(?=$|[\s])/;
 const PRIMARY_TEXT = /(?:^|[\s:])text-primary(?![\w-])/;
+
+const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
+const KIT_SLOT_SELECTOR = /\[data-slot[^\]]*\]/g;
+const CSS_MOTION_DECL =
+  /(?:^|[{;])\s*(--[a-z0-9-]+|(?:transition|animation)(?:-(?:property|duration|timing-function|delay))?)\s*:\s*([^;{}]+?)(?=[;}])/gi;
+const CSS_NONZERO_TIME = /(?<![\w-])(?:0*[1-9]\d*(?:\.\d+)?|\d+\.\d*[1-9]\d*)m?s\b/i;
+const CSS_RAW_BEZIER = /\bcubic-bezier\s*\([^)]*\)/i;
+const CSS_RAW_EASE = /(?<![\w-])ease(?:-in(?:-out)?|-out)?\b/i;
+const CSS_LINEAR = /(?<![\w-])linear\b/i;
+const CSS_REDUCED_MOTION = /@media[^{]*prefers-reduced-motion/i;
 
 /**
  * The class-string rules. `scope: "module"` binds only files outside `common/ui`; `scope: "all"`
@@ -136,10 +143,8 @@ export function classViolations(source, filename, location = "module") {
         }`,
       });
     }
-    // Per-element reduced motion, without a global kill switch. A transition
-    // keeps its own reduce override. An entry animation is conditional on motion being allowed:
-    // a bare `animate-in` loses to its `data-open:` rule even when a reduce partner exists, so
-    // only `motion-safe` may carry it. A non-entry animation may still pair with `animate-none`.
+    // Per-element reduced motion, without a global kill switch. A transition in TSX keeps its own
+    // reduce override; overlay and active-work animations live in kit CSS (`motion.css` tokens).
     if (classLike && MOTION_USE.test(value) && !MOTION_REDUCE.test(value)) {
       const match = MOTION_USE.exec(value);
       const token = classTokenAt(value, match.index + leadingSpace(match));
@@ -148,25 +153,124 @@ export function classViolations(source, filename, location = "module") {
         message: `motion without a reduced-motion pair in class name: ${token.value}`,
       });
     }
-    if (classLike) {
-      for (const match of value.matchAll(/\S+/g)) {
-        const token = match[0];
-        if (!/(?:^|:)animate-/.test(token) || MOTION_SAFE.test(token)) continue;
-        const entry = MOTION_ENTRY.test(token);
-        // A reduce partner cannot beat a `data-*`/`aria-*` rule emitted later, and `!` beats
-        // everything, so the escape hatch is only sound for an unforced, variant-free animation.
-        const variantDependent = /(?:^|:)(?:data|aria)-/.test(token);
-        const forced = token.endsWith("!");
-        if (!entry && !variantDependent && !forced && ANIMATE_REDUCE.test(value)) continue;
+  }
+  return diagnostics;
+}
+
+/**
+ * Diagnostics for one stylesheet: `{ line, message }`. Module stylesheets cannot select kit
+ * `data-slot` markers, and every stylesheet outside `common/ui/motion.css` must take transition
+ * and animation timings and curves from `--motion-*` tokens and carry a `prefers-reduced-motion`
+ * rule whenever it defines motion.
+ */
+export function cssViolations(source, filename, location = "module") {
+  // Blank comment interiors while preserving newlines so line offsets stay exact and prose inside
+  // comments is never mistaken for a selector or duration.
+  const stripped = source.replace(CSS_COMMENT, (comment) => comment.replace(/[^\r\n]/g, " "));
+  const line = lineAt(source);
+  const diagnostics = [];
+
+  if (location === "module") {
+    for (const match of stripped.matchAll(KIT_SLOT_SELECTOR)) {
+      diagnostics.push({
+        line: line(match.index),
+        message: `module stylesheet selects on the kit's data-slot: ${match[0]}`,
+      });
+    }
+  }
+
+  // `common/ui/motion.css` is the single definition site for duration and easing tokens.
+  const normalized = filename.replaceAll("\\", "/");
+  if (location === "kit" && /(?:^|\/)motion\.css$/.test(normalized)) {
+    return diagnostics;
+  }
+
+  const hasReducedMotion = CSS_REDUCED_MOTION.test(stripped);
+  let firstMotionLine;
+
+  for (const match of stripped.matchAll(CSS_MOTION_DECL)) {
+    const property = match[1].toLowerCase();
+    const rawValue = match[2];
+    const value = rawValue.replace(/\s*!important\s*$/i, "").trim();
+    const propertyOffset = match.index + match[0].indexOf(match[1]);
+    const declLine = line(propertyOffset);
+
+    if (property.startsWith("--")) {
+      const time = CSS_NONZERO_TIME.exec(value);
+      if (time !== null) {
         diagnostics.push({
-          line: line(literal.start + match.index),
-          message: entry
-            ? `entry animation without motion-safe in class name: ${token}`
-            : `motion without a reduced-motion pair in class name: ${token}`,
+          line: declLine,
+          message: `raw motion duration in stylesheet: ${time[0]}; use a --motion-* token from motion.css`,
+        });
+      }
+      const bezier = CSS_RAW_BEZIER.exec(value);
+      if (bezier !== null) {
+        diagnostics.push({
+          line: declLine,
+          message: `raw motion easing in stylesheet: ${bezier[0]}; use a --motion-ease-* token from motion.css`,
+        });
+      }
+      continue;
+    }
+
+    if (value === "none") continue;
+    if (
+      (property === "transition-duration" || property === "animation-duration") &&
+      /^0m?s$/i.test(value)
+    ) {
+      continue;
+    }
+
+    firstMotionLine ??= declLine;
+
+    if (
+      (property === "transition" || property === "transition-property") &&
+      /\ball\b/i.test(value)
+    ) {
+      diagnostics.push({
+        line: declLine,
+        message: `motion outside the budget in stylesheet: ${property}: all`,
+      });
+    }
+
+    const time = CSS_NONZERO_TIME.exec(value);
+    if (time !== null) {
+      diagnostics.push({
+        line: declLine,
+        message: `raw motion duration in stylesheet: ${time[0]}; use a --motion-* token from motion.css`,
+      });
+    }
+
+    const bezier = CSS_RAW_BEZIER.exec(value);
+    if (bezier !== null) {
+      diagnostics.push({
+        line: declLine,
+        message: `raw motion easing in stylesheet: ${bezier[0]}; use a --motion-ease-* token from motion.css`,
+      });
+    } else {
+      const ease = CSS_RAW_EASE.exec(value);
+      if (ease !== null) {
+        diagnostics.push({
+          line: declLine,
+          message: `raw motion easing in stylesheet: ${ease[0]}; use a --motion-ease-* token from motion.css`,
+        });
+      } else if (property.startsWith("transition") && CSS_LINEAR.test(value)) {
+        diagnostics.push({
+          line: declLine,
+          message:
+            "raw motion easing in stylesheet: linear; use a --motion-ease-* token from motion.css",
         });
       }
     }
   }
+
+  if (firstMotionLine !== undefined && !hasReducedMotion) {
+    diagnostics.push({
+      line: firstMotionLine,
+      message: "motion without a prefers-reduced-motion rule in stylesheet",
+    });
+  }
+
   return diagnostics;
 }
 

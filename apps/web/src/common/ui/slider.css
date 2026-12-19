@@ -46,8 +46,8 @@
     background: var(--canvas);
     box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 12%, transparent);
     transition:
-      transform 120ms ease,
-      box-shadow 120ms ease;
+      transform var(--motion-control) var(--motion-ease-enter),
+      box-shadow var(--motion-control) var(--motion-ease-enter);
   }
 
   .visual-slider::-moz-range-thumb {
@@ -58,8 +58,8 @@
     background: var(--canvas);
     box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 12%, transparent);
     transition:
-      transform 120ms ease,
-      box-shadow 120ms ease;
+      transform var(--motion-control) var(--motion-ease-enter),
+      box-shadow var(--motion-control) var(--motion-ease-enter);
   }
 
   .visual-slider:hover::-webkit-slider-thumb,
