@@ -114,7 +114,7 @@ test("the last explicitly selected model and each model's thinking survive new t
 
   let app = await freshApp(first);
   await openTaskDraftForProject(project.name);
-  await expectDraft("stub/stub-2", "High");
+  await expectDraft("Stub Two", "High");
 
   // Select Pi Stub One · medium; the last selected model and its own thinking are remembered.
   await pickModel("Stub One");
@@ -130,7 +130,7 @@ test("the last explicitly selected model and each model's thinking survive new t
     .element(page.getByRole("button", { name: "Reasoning Default (Medium)" }))
     .toBeVisible();
   await openTaskDraftForProject(project.name);
-  await expectDraft("stub/stub-1", "Medium");
+  await expectDraft("Stub One", "Medium");
   await closeDraft();
 
   // Changing the old conversation's thinking to high updates only Stub Two's preference, not the
@@ -151,20 +151,20 @@ test("the last explicitly selected model and each model's thinking survive new t
 
   app = await freshApp(app);
   await openTaskDraftForProject(project.name);
-  await expectDraft("stub/stub-1", "Medium");
+  await expectDraft("Stub One", "Medium");
 
   // Explicitly selecting Stub Two restores its remembered high preference.
   await pickModel("Stub Two");
-  await expectDraft("stub/stub-2", "High");
+  await expectDraft("Stub Two", "High");
 
   // The new selection and its thinking survive another client restart.
   app = await freshApp(app);
   await openTaskDraftForProject(project.name);
-  await expectDraft("stub/stub-2", "High");
+  await expectDraft("Stub Two", "High");
 
   // Selecting Stub One again restores its own remembered medium preference.
   await pickModel("Stub One");
-  await expectDraft("stub/stub-1", "Medium");
+  await expectDraft("Stub One", "Medium");
   await app.unmount();
 }, 60_000);
 
@@ -190,7 +190,7 @@ test("selecting a model whose remembered thinking is unavailable falls back to D
   const { project, rendered } = await appWithProject(client);
   await expect.poll(() => client.modelMemory.getSnapshot().loaded).toBe(true);
   await openTaskDraftForProject(project.name);
-  await expectDraft("stub/stub-1", "Default");
+  await expectDraft("Stub One", "Default");
 
   await agentButton().click();
   const dialog = page.getByRole("dialog", { name: "Agent and model" });
@@ -261,6 +261,58 @@ test("explicitly selecting Default clears that model's remembered thinking level
   await expect
     .element(composer().getByRole("button", { name: "Reasoning Default", exact: true }))
     .toBeVisible();
+  expect(composer().getByRole("button", { name: "Reasoning High" }).elements()).toHaveLength(0);
+  await next.unmount();
+}, 60_000);
+
+test("choosing Default on a non-current model clears its remembered thinking level and remembers that model", async () => {
+  const client = newClient();
+  await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
+  const initialized = await appWithProject(client);
+  await expect.poll(() => client.modelMemory.getSnapshot().loaded).toBe(true);
+  const project = initialized.project;
+
+  await openTaskDraftForProject(project.name);
+  await pickModel("Stub Two");
+  await pickLevel("High");
+  await pickModel("Stub One");
+
+  await agentButton().click();
+  const dialog = page.getByRole("dialog", { name: "Agent and model" });
+  await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
+  const stubTwo = dialog.getByRole("option", { name: /Stub Two/ });
+  await expect.element(stubTwo).toBeVisible();
+  await stubTwo.hover();
+  const defaultButton = page.getByRole("button", { name: "Default", exact: true });
+  await expect.element(defaultButton).toBeVisible();
+  await defaultButton.click();
+  await expect.element(dialog).not.toBeInTheDocument();
+
+  await expectDraft("Stub Two", "Default");
+  await expect
+    .poll(async () =>
+      client.connection.api.models.thinking({
+        scope: { kind: "pi", profileId: null },
+        model: { provider: "stub", id: "stub-2" },
+      }),
+    )
+    .toEqual({ level: null, variant: null });
+  await expect
+    .poll(() => client.modelMemory.getSnapshot().memory)
+    .toEqual({
+      target: {
+        kind: "pi",
+        profileId: null,
+        profileRevision: null,
+        model: { provider: "stub", id: "stub-2" },
+      },
+      thinking: { level: null, variant: null },
+    });
+
+  const app = { client, unmount: initialized.rendered.unmount };
+  const next = await freshApp(app);
+  await openTaskDraftForProject(project.name);
+  await expectDraft("Stub Two", "Default");
   expect(composer().getByRole("button", { name: "Reasoning High" }).elements()).toHaveLength(0);
   await next.unmount();
 }, 60_000);

@@ -18,6 +18,7 @@ import {
   launchChoice,
   launchKey,
   launchModel,
+  launchModelLabel,
   launchName,
   launchOptions,
   launchProblem,
@@ -203,6 +204,55 @@ test("the picker's selection maps to exactly one catalog row, including pi's pro
       [stubOne, { ...stubOne, provider: "other", name: "Other Stub One" }],
     ),
   ).toBe(stubOne);
+  // Multi-provider raw-ID collision: Pi's qualified `deepseek/deepseek-v4-pro` must not be made
+  // ambiguous by another provider reporting raw `id: "deepseek/deepseek-v4-pro"`.
+  const deepseek: ChatModel = {
+    provider: "deepseek",
+    id: "deepseek-v4-pro",
+    name: "DeepSeek V4 Pro",
+  };
+  const openrouterCollision: ChatModel = {
+    provider: "openrouter",
+    id: "deepseek/deepseek-v4-pro",
+    name: "OpenRouter DeepSeek V4 Pro",
+  };
+  expect(
+    launchCatalogRow({ kind: "pi", profile: null, model: "deepseek/deepseek-v4-pro" }, [
+      deepseek,
+      openrouterCollision,
+    ]),
+  ).toBe(deepseek);
+  // Exact `expectedModel` resolves directly even when raw ids collide across providers.
+  expect(
+    launchCatalogRow(
+      {
+        kind: "pi",
+        profile: null,
+        model: "deepseek/deepseek-v4-pro",
+        expectedModel: { provider: "deepseek", id: "deepseek-v4-pro" },
+      },
+      [deepseek, openrouterCollision],
+    ),
+  ).toBe(deepseek);
+});
+
+test("launchModelLabel prefers the catalog display name over raw wire ids", () => {
+  const deepseek: ChatModel = {
+    provider: "deepseek",
+    id: "deepseek-v4-pro",
+    name: "DeepSeek V4 Pro",
+  };
+  const selection = {
+    kind: "pi" as const,
+    profile: null,
+    model: "deepseek/deepseek-v4-pro",
+    expectedModel: { provider: "deepseek", id: "deepseek-v4-pro" },
+  };
+  expect(launchModelLabel(selection, [deepseek])).toBe("DeepSeek V4 Pro");
+  expect(launchModelLabel(selection, [])).toBe("deepseek-v4-pro");
+  expect(
+    launchModelLabel({ kind: "pi", profile: null, model: "deepseek/deepseek-v4-pro" }, []),
+  ).toBe("deepseek/deepseek-v4-pro");
 });
 
 test("the configured default is one row in the edited scope and is skipped when it cannot launch", () => {
@@ -260,7 +310,7 @@ test("the current launch model is its own row only when the visible catalog does
   expect(launchCurrentModelRow(selection, [stubOne], [modelKey(stubOne)])).toBeUndefined();
   expect(launchCurrentModelRow(selection, [stubOne], [])).toMatchObject({
     key: CURRENT_ROW_KEY,
-    name: "stub-1",
+    name: "Stub One",
     detail: "Current · hidden by filter",
     current: true,
   });

@@ -143,7 +143,7 @@ test("provider headings stick to the scrolling group and follow filtered results
   expect(page.getByText("Alpha", { exact: true }).elements()).toHaveLength(0);
 });
 
-test("the level submenu follows the highlighted row", async () => {
+test("the level submenu aligns to dialog right edge and tracks the active row Y without remounting", async () => {
   const onModel = vi.fn<(key: string) => void>();
   await render(
     <ModelPicker
@@ -164,18 +164,218 @@ test("the level submenu follows the highlighted row", async () => {
       onClose={() => {}}
     />,
   );
-  const submenuTop = () =>
-    Math.round(document.querySelector(".model-picker-levels-popover")!.getBoundingClientRect().top);
+  // Does not auto-open on initial render before hover or ArrowRight.
+  expect(document.querySelector(".model-picker-levels-popover")).toBeNull();
 
-  await page.getByRole("option", { name: /Beta/ }).hover();
+  const beta = page.getByRole("option", { name: /Beta/ });
+  const gamma = page.getByRole("option", { name: /Gamma/ });
+  await beta.hover();
   await expect.element(page.getByRole("button", { name: "high" })).toBeVisible();
-  // The submenu hangs off the row's own top edge, so the choice stays beside the model.
-  expect(Math.abs(submenuTop() - rowTop(/Beta/))).toBeLessThan(12);
+  const dialogBox = page.getByRole("dialog", { name: "Models" }).element().getBoundingClientRect();
+  const betaBox = beta.element().getBoundingClientRect();
+  const firstPopover = document.querySelector(".model-picker-levels-popover")!;
+  await vi.waitFor(() => {
+    const firstBox = firstPopover.getBoundingClientRect();
+    expect(Math.abs(firstBox.top - betaBox.top)).toBeLessThan(2);
+    expect(Math.abs(firstBox.top - dialogBox.top)).toBeGreaterThan(20);
+    expect(firstBox.left).toBeGreaterThanOrEqual(dialogBox.right + 6);
+    expect(firstBox.left).toBeLessThanOrEqual(dialogBox.right + 12);
+  });
+  const firstTop = firstPopover.getBoundingClientRect().top;
 
-  await page.getByRole("option", { name: /Gamma/ }).hover();
+  await gamma.hover();
   await expect.element(page.getByRole("button", { name: "low" })).toBeVisible();
-  expect(Math.abs(submenuTop() - rowTop(/Gamma/))).toBeLessThan(12);
+  const secondPopover = document.querySelector(".model-picker-levels-popover")!;
+  expect(secondPopover).toBe(firstPopover);
+  const gammaBox = gamma.element().getBoundingClientRect();
+  await vi.waitFor(() => {
+    const secondBox = secondPopover.getBoundingClientRect();
+    expect(Math.abs(secondBox.top - gammaBox.top)).toBeLessThan(2);
+    expect(secondBox.top).toBeGreaterThan(firstTop + 10);
+    expect(secondBox.left).toBeGreaterThanOrEqual(dialogBox.right + 6);
+  });
+
+  // Moving with ArrowUp while open moves the card back up to Beta's Y position.
+  await userEvent.keyboard("{ArrowUp}");
+  await expect.element(page.getByRole("button", { name: "high" })).toBeVisible();
+  await vi.waitFor(() => {
+    const upBox = secondPopover.getBoundingClientRect();
+    expect(Math.abs(upBox.top - betaBox.top)).toBeLessThan(2);
+  });
   expect(onModel).not.toHaveBeenCalled();
+});
+
+test("leaving rows closes the hover reasoning card while keeping data-active, and crossing the gap keeps it open", async () => {
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={[
+        { key: "a", name: "Alpha", provider: "stub", current: true },
+        { key: "b", name: "Beta", provider: "stub", levels: ["high", "max"] },
+        { key: "c", name: "Gamma", provider: "stub" },
+      ]}
+      levels={["off", "medium"]}
+      level="medium"
+      onLevel={() => {}}
+      onModelLevel={() => {}}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const beta = page.getByRole("option", { name: /Beta/ });
+  const gamma = page.getByRole("option", { name: /Gamma/ });
+  const search = page.getByRole("combobox", { name: "Search models" });
+
+  // Moving across the 8px gap from Beta into the popover keeps it open.
+  await beta.hover();
+  const high = page.getByRole("button", { name: "high", exact: true });
+  await expect.element(high).toBeVisible();
+  const popover = document.querySelector(".model-picker-levels-popover")!;
+  await high.hover();
+  await new Promise((resolve) => window.setTimeout(resolve, 220));
+  expect(document.querySelector(".model-picker-levels-popover")).toBe(popover);
+
+  // Leaving the popover outside the rows closes it while keeping Beta highlighted.
+  await search.hover();
+  await vi.waitFor(() => {
+    expect(document.querySelector(".model-picker-levels-popover")).toBeNull();
+  });
+  expect(beta.element().hasAttribute("data-active")).toBe(true);
+
+  // Re-hovering Beta opens it; moving to the search bar closes it while keeping data-active.
+  await beta.hover();
+  await expect.element(high).toBeVisible();
+  await search.hover();
+  await vi.waitFor(() => {
+    expect(document.querySelector(".model-picker-levels-popover")).toBeNull();
+  });
+  expect(beta.element().hasAttribute("data-active")).toBe(true);
+
+  // Hovering a row without levels closes it cleanly.
+  await beta.hover();
+  await expect.element(high).toBeVisible();
+  await gamma.hover();
+  await expect
+    .element(page.getByRole("group", { name: "Thinking levels" }))
+    .not.toBeInTheDocument();
+  expect(gamma.element().hasAttribute("data-active")).toBe(true);
+});
+
+test("scrolling the anchored row out of view hides the reasoning card cleanly", async () => {
+  const models = Array.from({ length: 30 }, (_, index) => ({
+    key: `m-${index}`,
+    name: `Model ${index}`,
+    provider: "Alpha",
+    levels: ["low", "high"],
+  }));
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={models}
+      onModelLevel={() => {}}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const first = page.getByRole("option", { name: /Model 0/ });
+  await first.hover();
+  await expect.element(page.getByRole("button", { name: "high" })).toBeVisible();
+
+  const list = page.getByRole("listbox", { name: "Models" }).element();
+  list.scrollTop = 600;
+  list.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => {
+    expect(document.querySelector(".model-picker-levels-popover")).toBeNull();
+  });
+
+  // Scrolling back brings the anchored row and its reasoning card back.
+  list.scrollTop = 0;
+  list.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => {
+    expect(document.querySelector(".model-picker-levels-popover")).not.toBeNull();
+  });
+});
+
+test("reasoning card opened via ArrowRight stays open on pointer leave and closes on ArrowDown to a row without levels", async () => {
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={[
+        { key: "a", name: "Alpha", provider: "stub", current: true },
+        { key: "b", name: "Beta", provider: "stub", levels: ["high"] },
+        { key: "c", name: "Gamma", provider: "stub" },
+      ]}
+      levels={["low", "high"]}
+      level="low"
+      onLevel={() => {}}
+      onModelLevel={() => {}}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const beta = page.getByRole("option", { name: /Beta/ });
+  const search = page.getByRole("combobox", { name: "Search models" });
+  await userEvent.keyboard("{ArrowDown}{ArrowRight}");
+  await expect.element(page.getByRole("button", { name: "high", exact: true })).toHaveFocus();
+
+  // Moving pointer out of the row does not close a keyboard-opened card.
+  await beta.hover();
+  await search.hover();
+  await new Promise((resolve) => window.setTimeout(resolve, 220));
+  expect(document.querySelector(".model-picker-levels-popover")).not.toBeNull();
+
+  // Returning focus to search and moving to a row without levels closes the card.
+  search.element().focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect
+    .element(page.getByRole("group", { name: "Thinking levels" }))
+    .not.toBeInTheDocument();
+});
+
+test("reasoning card opens via ArrowRight, closes via ArrowLeft, and never auto-opens on mount", async () => {
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={[
+        { key: "a", name: "Alpha", provider: "stub", current: true },
+        { key: "b", name: "Beta", provider: "stub", levels: ["high"] },
+      ]}
+      levels={["low", "high"]}
+      level="low"
+      onLevel={() => {}}
+      onModelLevel={() => {}}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const search = page.getByRole("combobox", { name: "Search models" });
+  await expect.element(search).toHaveFocus();
+  expect(document.querySelector(".model-picker-levels-popover")).toBeNull();
+
+  // Moving highlight with ArrowDown keeps the reasoning card closed until explicit open.
+  await userEvent.keyboard("{ArrowDown}");
+  expect(document.querySelector(".model-picker-levels-popover")).toBeNull();
+
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(page.getByRole("button", { name: "high", exact: true })).toHaveFocus();
+
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(search).toHaveFocus();
+  await expect
+    .element(page.getByRole("group", { name: "Thinking levels" }))
+    .not.toBeInTheDocument();
 });
 
 test("a model without levels opens no submenu", async () => {
@@ -282,6 +482,7 @@ test("current model uses onLevel and another candidate stays disabled without at
       onClose={() => {}}
     />,
   );
+  await page.getByRole("option", { name: "Alpha" }).hover();
   await page.getByRole("button", { name: "Low" }).click();
   expect(onLevel).toHaveBeenCalledExactlyOnceWith("Low");
   await page.getByRole("option", { name: "Beta" }).hover();
@@ -309,6 +510,7 @@ test("filtering previews the visible candidate instead of the hidden current mod
   );
   const search = page.getByRole("combobox", { name: "Search models" });
   await search.fill("Beta");
+  await page.getByRole("option", { name: "Beta" }).hover();
   await expect.element(page.getByRole("button", { name: "high" })).toBeVisible();
   expect(page.getByRole("button", { name: "low" }).elements()).toHaveLength(0);
   await search.fill("nothing");
@@ -455,6 +657,7 @@ test("choosing a reasoning level keeps the picker open and focuses the chosen le
       onClose={() => {}}
     />,
   );
+  await page.getByRole("option", { name: "Alpha" }).hover();
   await page.getByRole("button", { name: "high", exact: true }).click();
   expect(onLevel).toHaveBeenCalledExactlyOnceWith("high");
   await expect.element(page.getByRole("dialog", { name: "Models" })).toBeVisible();
@@ -609,10 +812,6 @@ function rectOf(element: Element) {
   return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
 }
 
-function rowTop(name: RegExp) {
-  return Math.round(page.getByRole("option", { name }).element().getBoundingClientRect().top);
-}
-
 function geometry() {
   return {
     dialog: rectOf(page.getByRole("dialog", { name: "Models" }).element()),
@@ -665,6 +864,7 @@ test("the dialog and each column keep their geometry across typing, switches and
   await page.getByRole("option", { name: /Gamma/ }).click();
   expectSameGeometry(baseline, await settledGeometry());
 
+  await page.getByRole("option", { name: /Gamma/ }).hover();
   await page.getByRole("button", { name: "high", exact: true }).click();
   expectSameGeometry(baseline, await settledGeometry());
   await expect.element(page.getByRole("button", { name: "high", exact: true })).toHaveFocus();
@@ -694,6 +894,7 @@ test("an error is visible without moving the picker", async () => {
 
 test("unknown levels show skeleton rows and aria-busy, never the previous levels", async () => {
   await render(<GeometryFixture levelsPending />);
+  await page.getByRole("option", { name: /Alpha/ }).hover();
   const thinking = page.getByRole("group", { name: "Thinking levels" });
   await expect.element(thinking).toHaveAttribute("aria-busy", "true");
   expect(thinking.element().querySelectorAll(".model-picker-level-skeleton")).toHaveLength(3);
@@ -777,8 +978,10 @@ test("the picker and its submenu stay within supported viewports, including enla
         onClose={() => {}}
       />,
     );
+    await page.getByRole("option", { name: /Useful model name/ }).hover();
     await assertPickerViewport(1024, 640);
     await assertPickerViewport(1920, 1080);
+    await assertPickerViewport(793, 727);
     document.documentElement.style.fontSize = "125%";
     await assertPickerViewport(1024, 640);
     expect(page.getByRole("dialog", { name: "Models" }).elements()).toHaveLength(1);
@@ -812,7 +1015,8 @@ async function assertPickerViewport(width: number, height: number) {
   }
   expect(dialog.left).toBeGreaterThanOrEqual(0);
   expect(dialog.right).toBeLessThanOrEqual(width);
-  // The submenu is portaled beside the row, so it must stay inside the viewport instead.
+  // The submenu is portaled beside the dialog (or falls back below on tight viewports) and stays
+  // inside the viewport without overlapping the model list controls/scrollbar.
   const submenu = document.querySelector(".model-picker-levels-popover");
   expect(submenu).not.toBeNull();
   await vi.waitFor(() => {
@@ -821,6 +1025,13 @@ async function assertPickerViewport(width: number, height: number) {
     expect(submenuBox.right).toBeLessThanOrEqual(width);
     expect(submenuBox.top).toBeGreaterThanOrEqual(0);
     expect(submenuBox.bottom).toBeLessThanOrEqual(height);
+    const listBox = document.querySelector(".model-picker-list")!.getBoundingClientRect();
+    const overlapsList =
+      submenuBox.left < listBox.right - 1 &&
+      submenuBox.right > listBox.left + 1 &&
+      submenuBox.top < listBox.bottom - 1 &&
+      submenuBox.bottom > listBox.top + 1;
+    expect(overlapsList).toBe(false);
   });
 }
 
@@ -869,6 +1080,7 @@ test("busy picker does not apply choices or close", async () => {
   expect(onModel).not.toHaveBeenCalled();
   expect(onLevel).not.toHaveBeenCalled();
   expect(onClose).not.toHaveBeenCalled();
+  await page.getByRole("option", { name: "Alpha" }).hover();
   await expect.element(page.getByRole("button", { name: "High" })).toBeDisabled();
   await expect.element(page.getByRole("dialog", { name: "Models" })).toBeVisible();
 });
@@ -1035,6 +1247,7 @@ test("the pending option carries aria-busy while the level column stays busy", a
       onClose={() => {}}
     />,
   );
+  await page.getByRole("option", { name: "Alpha" }).hover();
   const high = page.getByRole("button", { name: "high", exact: true });
   await expect.element(high).toHaveAttribute("aria-busy", "true");
   expect(high.element().dataset["pending"]).toBe("true");
@@ -1044,4 +1257,95 @@ test("the pending option carries aria-busy while the level column stays busy", a
   await expect
     .element(page.getByRole("button", { name: "low", exact: true }))
     .not.toHaveAttribute("aria-busy", "true");
+});
+
+test("updating level props while open refreshes the current row and callbacks", async () => {
+  const models = [{ key: "a", name: "Alpha", provider: "stub", current: true }];
+  const firstOnModel = vi.fn<(key: string) => void>();
+  const secondOnModel = vi.fn<(key: string) => void>();
+  const picker = (props: Partial<ComponentProps<typeof ModelPicker>> = {}) => (
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={models}
+      onModel={firstOnModel}
+      onLevel={() => {}}
+      onClose={() => {}}
+      {...props}
+    />
+  );
+
+  const screen = await render(picker({ levels: [] }));
+  const alpha = page.getByRole("option", { name: /Alpha/ });
+  await expect.element(alpha).toBeVisible();
+  expect(alpha.element().querySelector(".model-picker-option-level")).toBeNull();
+  expect(alpha.element().querySelector(".model-picker-arrow")).toBeNull();
+
+  await screen.rerender(picker({ levels: [], levelsPending: true }));
+  await alpha.hover();
+  const group = page.getByRole("group", { name: "Thinking levels" });
+  await expect.element(group).toHaveAttribute("aria-busy", "true");
+  expect(group.element().querySelectorAll(".model-picker-level-skeleton")).toHaveLength(3);
+
+  await screen.rerender(picker({ levels: ["low", "high"], level: "high", levelsPending: false }));
+  await expect
+    .poll(() => alpha.element().querySelector(".model-picker-option-level")?.textContent)
+    .toBe("high");
+  expect(alpha.element().querySelector(".model-picker-arrow")).not.toBeNull();
+  await expect.element(page.getByRole("button", { name: "high", exact: true })).toBeVisible();
+
+  await screen.rerender(picker({ levels: ["low", "high"], level: "low", levelsPending: false }));
+  await expect
+    .poll(() => alpha.element().querySelector(".model-picker-option-level")?.textContent)
+    .toBe("low");
+
+  await screen.rerender(
+    picker({
+      levels: ["low", "high"],
+      level: "low",
+      levelsPending: false,
+      onModel: secondOnModel,
+    }),
+  );
+  await alpha.click();
+  expect(firstOnModel).not.toHaveBeenCalled();
+  expect(secondOnModel).toHaveBeenCalledExactlyOnceWith("a");
+});
+
+test("filtering a scrolled-out row back into view clears clipping so hovering opens the reasoning card", async () => {
+  const models = Array.from({ length: 30 }, (_, index) => ({
+    key: `m-${index}`,
+    name: `Model ${index}`,
+    provider: "Alpha",
+    levels: ["low", "high"],
+  }));
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={models}
+      onModelLevel={() => {}}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const first = page.getByRole("option", { name: /Model 0/ });
+  await first.hover();
+  await expect.element(page.getByRole("button", { name: "high", exact: true })).toBeVisible();
+
+  const list = page.getByRole("listbox", { name: "Models" }).element();
+  list.scrollTop = 600;
+  list.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => {
+    expect(document.querySelector(".model-picker-levels-popover")).toBeNull();
+  });
+
+  await page.getByRole("combobox", { name: "Search models" }).fill("Model 0");
+  await expect.element(first).toBeVisible();
+  await first.hover();
+  await expect.element(page.getByRole("button", { name: "high", exact: true })).toBeVisible();
 });

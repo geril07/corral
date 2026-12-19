@@ -24,9 +24,18 @@ const MAX_ENTRIES = 32;
 
 function publish(entry: Entry, catalog: ModelCatalog, checking: boolean) {
   // Memory is a live read, not inventory. A later mount must not inherit another draft's preview.
-  const { models, status, message, fetchedAt } = catalog;
+  const { models, status, message, fetchedAt, rememberedThinking } = catalog;
   entry.snapshot = {
-    catalog: status === "error" ? undefined : { models, status, message, fetchedAt },
+    catalog:
+      status === "error"
+        ? undefined
+        : {
+            models,
+            status,
+            message,
+            fetchedAt,
+            ...(rememberedThinking === undefined ? {} : { rememberedThinking }),
+          },
     checking,
   };
   for (const view of entry.views) view.set({ catalog, checking });

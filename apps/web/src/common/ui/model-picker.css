@@ -40,7 +40,6 @@
   .model-picker-rail {
     display: flex;
     flex-direction: column;
-    gap: 4px;
     min-height: 0;
     overflow: hidden;
     padding: 0.4375rem 0.25rem;
@@ -48,16 +47,21 @@
   }
 
   .model-picker-rail-list {
+    display: flex;
     flex: 1;
+    flex-direction: column;
+    gap: 4px;
     min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
   }
 
   .model-picker-instance {
     position: relative;
     display: flex;
+    flex: none;
     width: 100%;
     height: 2.25rem;
-    margin-bottom: 4px;
     align-items: center;
     justify-content: center;
     border: 0;
@@ -129,6 +133,10 @@
     letter-spacing: 0.02em;
     line-height: 0.6875rem;
     text-transform: uppercase;
+  }
+
+  .model-picker-columns[data-searching] .model-picker-models {
+    border-left: 0;
   }
 
   .model-picker-models {
@@ -365,6 +373,7 @@
   .model-picker-levels-popover {
     display: flex;
     width: 12rem;
+    max-width: min(12rem, var(--available-width, 12rem));
     max-height: var(--available-height, calc(100dvh - 2rem));
     flex-direction: column;
     overflow: hidden;
@@ -373,28 +382,6 @@
     background: var(--canvas);
     color: var(--foreground);
     box-shadow: var(--elevation-floating);
-  }
-
-  /* The submenu is portaled out of the card, so the card's exit classes never reach it; without
-   this it would sit fully opaque through the fade and vanish only when the picker unmounts. */
-  .model-picker-levels-popover[data-closing] {
-    opacity: 0;
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .model-picker-levels-popover[data-closing] {
-      animation: model-picker-levels-out var(--motion-dialog-out) var(--motion-ease-exit) both;
-    }
-  }
-
-  @keyframes model-picker-levels-out {
-    from {
-      opacity: 1;
-    }
-
-    to {
-      opacity: 0;
-    }
   }
 
   /* The submenu has no heading of its own: the rows carry the inset, matching the row padding of

@@ -19,6 +19,7 @@ export {
   launchCatalogRow,
   launchModel,
   launchModelLabel,
+  modelDisplayName,
   launchName,
   agentLabel,
   launchProblem,
@@ -35,6 +36,7 @@ export {
 } from "./launch-choice.ts";
 export {
   FAVORITES_KEY,
+  favoriteKeySet,
   hasVisibleFavorite,
   isFavorite,
   pickerModelKey,

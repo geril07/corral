@@ -64,15 +64,35 @@ export function pickerModelKey(scopeKey: string, model: ChatModelRef): string {
   return JSON.stringify([scopeKey, model.provider, model.id]);
 }
 
+export function favoriteKeySet(policy: ModelPolicy): ReadonlySet<string> {
+  if (policy.favorites.length === 0) return EMPTY_FAVORITES;
+  const set = new Set<string>();
+  for (const favorite of policy.favorites) set.add(modelKey(favorite));
+  return set;
+}
+
+const EMPTY_FAVORITES: ReadonlySet<string> = new Set();
+
 export function isFavorite(policy: ModelPolicy, model: ChatModelRef): boolean {
-  return policy.favorites.some((favorite) => modelKey(favorite) === modelKey(model));
+  if (policy.favorites.length === 0) return false;
+  const key = modelKey(model);
+  return policy.favorites.some((favorite) => modelKey(favorite) === key);
 }
 
 export function favoriteRows(policy: ModelPolicy, models: readonly ChatModel[]): ChatModel[] {
-  const favorites = new Map(policy.favorites.map((model, index) => [modelKey(model), index]));
-  return models
-    .filter((model) => modelVisible(policy, model) && favorites.has(modelKey(model)))
-    .toSorted((a, b) => favorites.get(modelKey(a))! - favorites.get(modelKey(b))!);
+  if (policy.favorites.length === 0 || models.length === 0) return [];
+  const favorites = new Map<string, number>();
+  for (let index = 0; index < policy.favorites.length; index++) {
+    favorites.set(modelKey(policy.favorites[index]!), index);
+  }
+  const matched: { model: ChatModel; rank: number }[] = [];
+  for (const model of models) {
+    if (!modelVisible(policy, model)) continue;
+    const rank = favorites.get(modelKey(model));
+    if (rank !== undefined) matched.push({ model, rank });
+  }
+  matched.sort((a, b) => a.rank - b.rank);
+  return matched.map((entry) => entry.model);
 }
 
 export function hasVisibleFavorite(policy: ModelPolicy): boolean {

@@ -3,6 +3,9 @@ import type { ChatVariantChoice } from "@corral/protocol/chat";
 /** The picker's value for OpenCode's native `Default`, which no named variant can spell. */
 export const DEFAULT_VARIANT_KEY = "\u0000default";
 
+/** The picker's value for a level-based model's native `Default` (clears explicit level). */
+export const DEFAULT_LEVEL_KEY = "\u0000level-default";
+
 /** The picker's comparable value for a remembered or confirmed variant. */
 export function variantChoiceKey(
   variant: ChatVariantChoice | string | null | undefined,
@@ -27,6 +30,7 @@ export function capitalizeChoiceLabel(value: string): string {
 
 /** A reasoning level as a label rather than the lowercase slug the agent protocol carries. */
 export function thinkingLevelLabel(level: string): string {
+  if (level === DEFAULT_LEVEL_KEY) return "Default";
   return capitalizeChoiceLabel(level);
 }
 
@@ -42,4 +46,10 @@ export function variantChoiceLabel(key: string): string {
 /** Default first, then the model's named variants in the agent's order. */
 export function variantPickerKeys(variants: readonly string[] | undefined): string[] {
   return [DEFAULT_VARIANT_KEY, ...(variants ?? [])];
+}
+
+/** Default first, then the model's reported reasoning levels; empty when it reports none. */
+export function levelPickerKeys(levels: readonly string[] | undefined): string[] {
+  if (levels === undefined || levels.length === 0) return [];
+  return [DEFAULT_LEVEL_KEY, ...levels];
 }

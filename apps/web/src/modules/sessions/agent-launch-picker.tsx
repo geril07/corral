@@ -6,8 +6,10 @@ import {
 } from "@corral/protocol/chat";
 import { modelKey, modelVisible, orderModels, setModelFavorite } from "@corral/protocol/models";
 import type { ModelContext } from "@corral/protocol/models";
-import { useEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
 import {
+  DEFAULT_LEVEL_KEY,
+  levelPickerKeys,
   thinkingLevelLabel,
   variantChoiceKey,
   variantChoiceLabel,
@@ -40,6 +42,7 @@ import {
   launchOptions,
   launchCurrentModelRow,
   launchProblem,
+  modelDisplayName,
   CHAT_SUPPORT_CHECK_FAILED,
   CHAT_SUPPORT_CHECK_PENDING,
   CONFIGURED_DEFAULT,
@@ -49,13 +52,13 @@ import {
 } from "./launch-choice.ts";
 import {
   FAVORITES_KEY,
+  favoriteKeySet,
   hasVisibleFavorite,
   isFavorite,
   pickerModelKey,
   pickerTargets,
   railInstances,
   sameModelRef,
-  visibleTargetModels,
   type PickerTarget,
 } from "./picker-favorites.ts";
 
@@ -99,11 +102,6 @@ export function launchPickerInstances(options: readonly LaunchSelection[]): Pick
 /** A center-column choice for an agent whose models cannot be enumerated. */
 const NATIVE_ROW_KEY = "\u0000native";
 
-function displayName(model: { name: string; id: string }): string {
-  const name = model.name.trim();
-  return name === "" ? model.id : name;
-}
-
 function supportsThinkingFor(kind: LaunchSelection["kind"]): boolean {
   return kind === "pi" || kind === "claude" || kind === "antigravity" || kind === "acp";
 }
@@ -121,7 +119,7 @@ function choiceValuesFor(
   model: { reasoningLevels?: string[] | undefined; variants?: string[] | undefined } | undefined,
 ): string[] {
   if (supportsVariantsFor(kind)) return variantPickerKeys(model?.variants);
-  if (supportsThinkingFor(kind)) return model?.reasoningLevels ?? [];
+  if (supportsThinkingFor(kind)) return levelPickerKeys(model?.reasoningLevels);
   return [];
 }
 
@@ -218,7 +216,10 @@ export function AgentLaunchPicker({
   selection: LaunchSelection;
   /** The launch the effective task settings name; a different model here is an override. */
   defaultSelection?: LaunchSelection | undefined;
-  onChange: (selection: LaunchSelection, reason: "instance" | "model" | "level") => void;
+  onChange: (
+    selection: LaunchSelection,
+    reason: "instance" | "model" | "level" | "model-level",
+  ) => void;
   onCommit: (selection: LaunchSelection) => void;
   onClose: () => void;
   error?: string | undefined;
@@ -261,6 +262,7 @@ export function AgentLaunchPicker({
   );
   const instances = useMemo(() => launchPickerInstances(options), [options]);
   const targets = useMemo(() => pickerTargets(options, instances), [options, instances]);
+  const railItems = useMemo(() => railInstances(targets), [targets]);
   const preferenceTargets = useMemo(
     () => targets.filter((target) => target.option.kind !== "acp"),
     [targets],
@@ -364,24 +366,59 @@ export function AgentLaunchPicker({
   const catalogs = useModelCatalogs(catalogTargets, context ?? {});
   const prefsLoaded = preferenceStore.state.loaded;
   const prefsFailure = preferenceStore.failure;
-  const disconnected =
-    catalogTargets.length > 0 && [...catalogs.values()].some((state) => state.disconnected);
-  // Current selection's own catalog drives the current marker and remembered level, even while
-  // browsing another target.
-  const currentCatalog =
-    currentTarget === undefined ? undefined : catalogs.get(currentTarget.catalogKey);
-  const currentPolicy =
-    currentTarget === undefined
-      ? activePolicy
-      : (policies.get(currentTarget.scopeKey) ?? activePolicy);
-  const currentMenu = menuStateFor(
-    currentCatalog,
-    currentPolicy,
+  const disconnected = useMemo(
+    () => catalogTargets.length > 0 && [...catalogs.values()].some((state) => state.disconnected),
+    [catalogTargets.length, catalogs],
+  );
+  // Precompute each target's filtered/ordered menu once per catalog or preference change so typing
+  // in the search field never re-runs orderModels or modelVisible.
+  const menus = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof menuStateFor>>();
+    for (const target of targets) {
+      const policy = policies.get(target.scopeKey) ?? activePolicy;
+      map.set(
+        target.key,
+        menuStateFor(
+          catalogs.get(target.catalogKey),
+          policy,
+          prefsLoaded,
+          prefsFailure,
+          disconnected,
+          preferenceStore.retry,
+        ),
+      );
+    }
+    return map;
+  }, [
+    targets,
+    policies,
+    activePolicy,
+    catalogs,
     prefsLoaded,
     prefsFailure,
     disconnected,
     preferenceStore.retry,
+  ]);
+  const emptyMenu = useMemo(
+    () =>
+      menuStateFor(
+        undefined,
+        activePolicy,
+        prefsLoaded,
+        prefsFailure,
+        disconnected,
+        preferenceStore.retry,
+      ),
+    [activePolicy, prefsLoaded, prefsFailure, disconnected, preferenceStore.retry],
   );
+  // Current selection's own catalog drives the current marker and remembered level, even while
+  // browsing another target.
+  const currentPolicy =
+    currentTarget === undefined
+      ? activePolicy
+      : (policies.get(currentTarget.scopeKey) ?? activePolicy);
+  const currentMenu =
+    currentTarget === undefined ? emptyMenu : (menus.get(currentTarget.key) ?? emptyMenu);
   const currentAll = currentMenu.all;
   const currentChatCarries =
     currentTarget !== undefined && chatCarriesModelFor(currentTarget.option.kind, thinkingEnabled);
@@ -403,161 +440,137 @@ export function AgentLaunchPicker({
     );
   };
 
-  const blockedFor = (target: PickerTarget) =>
-    (blocked === true && target.key === key) ||
-    launchProblem(
-      { ...target.option, model: "", expectedModel: undefined, thinking: undefined },
+  type LaunchRecord = {
+    target: PickerTarget;
+    model: import("@corral/protocol/chat").ChatModel;
+    disabled: boolean;
+    key: string;
+  };
+  const buildTargetRows = useCallback(
+    (
+      target: PickerTarget,
+      modelList: readonly import("@corral/protocol/chat").ChatModel[],
+      outRecords: Map<string, LaunchRecord>,
+    ): PickerModel[] => {
+      const targetPolicy = policies.get(target.scopeKey) ?? activePolicy;
+      const targetMenu = menus.get(target.key) ?? emptyMenu;
+      const favorites = favoriteKeySet(targetPolicy);
+      const catalogState = catalogs.get(target.catalogKey);
+      const allModels = targetMenu.all;
+      const usable = targetMenu.catalogUsable;
+      const disabledTarget =
+        (blocked === true && target.key === key) ||
+        launchProblem(
+          { ...target.option, model: "", expectedModel: undefined, thinking: undefined },
+          profiles,
+          agents,
+          acpAgents ?? {},
+        ) !== undefined;
+      const stale = catalogState?.catalog?.status === "stale";
+      const configuredRow =
+        defaultSelection !== undefined && launchKey(defaultSelection) === target.key
+          ? launchCatalogRow(defaultSelection, allModels)
+          : undefined;
+      const profileRow =
+        target.option.profile?.model != null && usable
+          ? launchCatalogRow(target.option, targetMenu.models)
+          : undefined;
+      return modelList.map((model) => {
+        const keyValue = pickerModelKey(target.catalogKey, model);
+        const modelSelectable = chatCarriesModelFor(target.option.kind, thinkingEnabled)
+          ? true
+          : catalogLaunchModel(target.option, model) !== undefined;
+        const disabled = disabledTarget || !modelSelectable || stale;
+        outRecords.set(keyValue, { target, model, disabled, key: keyValue });
+        const kind = target.option.kind;
+        const variants = supportsVariantsFor(kind);
+        return {
+          key: keyValue,
+          source: target.instance,
+          name: modelDisplayName(model),
+          provider: model.provider ?? undefined,
+          providerName: model.providerName,
+          searchText: model.id,
+          disabled,
+          favorite: favorites.has(modelKey(model)),
+          current:
+            target.key === key && currentRow !== undefined && sameModelRef(currentRow, model),
+          default:
+            (configuredRow !== undefined && sameModelRef(configuredRow, model)) ||
+            (profileRow !== undefined && sameModelRef(profileRow, model)),
+          levels: thinkingEnabled ? choiceValuesFor(kind, model) : undefined,
+          levelTitle: variants ? "Variant" : "Thinking",
+          levelLabel: variants ? variantChoiceLabel : thinkingLevelLabel,
+        };
+      });
+    },
+    [
+      policies,
+      activePolicy,
+      menus,
+      emptyMenu,
+      catalogs,
+      blocked,
+      key,
       profiles,
       agents,
-      acpAgents ?? {},
-    ) !== undefined;
+      acpAgents,
+      defaultSelection,
+      thinkingEnabled,
+      currentRow,
+    ],
+  );
 
-  const rowsFor = (
-    target: PickerTarget,
-    modelList: readonly import("@corral/protocol/chat").ChatModel[],
-    records: Map<
-      string,
-      {
-        target: PickerTarget;
-        model: import("@corral/protocol/chat").ChatModel;
-        disabled: boolean;
-        key: string;
-      }
-    >,
-  ): PickerModel[] => {
-    const targetPolicy = policyFor(target);
-    const catalogState = catalogs.get(target.catalogKey);
-    const allModels = catalogState?.catalog?.models ?? [];
-    const usable = catalogUsable(catalogState);
-    const disabledTarget = blockedFor(target);
-    const stale = catalogState?.catalog?.status === "stale";
-    const visible = prefsLoaded
-      ? orderModels(
-          targetPolicy,
-          allModels.filter((model) => modelVisible(targetPolicy, model)),
-        )
-      : [];
-    const configuredRow =
-      defaultSelection !== undefined && launchKey(defaultSelection) === target.key
-        ? launchCatalogRow(defaultSelection, allModels)
-        : undefined;
-    const profileRow =
-      target.option.profile?.model != null && usable
-        ? launchCatalogRow(target.option, visible)
-        : undefined;
-    return modelList.map((model) => {
-      const keyValue = pickerModelKey(target.catalogKey, model);
-      const modelSelectable = chatCarriesModelFor(target.option.kind, thinkingEnabled)
-        ? true
-        : catalogLaunchModel(target.option, model) !== undefined;
-      const disabled = disabledTarget || !modelSelectable || stale;
-      records.set(keyValue, { target, model, disabled, key: keyValue });
-      const kind = target.option.kind;
-      const variants = supportsVariantsFor(kind);
-      return {
-        key: keyValue,
-        source: target.instance,
-        name: displayName(model),
-        provider: model.provider ?? undefined,
-        providerName: model.providerName,
-        searchText: model.id,
-        disabled,
-        favorite: isFavorite(targetPolicy, model),
-        current: target.key === key && currentRow !== undefined && sameModelRef(currentRow, model),
-        default:
-          (configuredRow !== undefined && sameModelRef(configuredRow, model)) ||
-          (profileRow !== undefined && sameModelRef(profileRow, model)),
-        levels: thinkingEnabled ? choiceValuesFor(kind, model) : undefined,
-        levelTitle: variants ? "Variant" : "Thinking",
-        levelLabel: variants ? variantChoiceLabel : thinkingLevelLabel,
-      };
-    });
-  };
-
-  const records = new Map<
-    string,
-    {
-      target: PickerTarget;
-      model: import("@corral/protocol/chat").ChatModel;
-      disabled: boolean;
-      key: string;
+  // Build search and favorites lists only for the active view, memoized without `query` so each
+  // keystroke only runs the lightweight string filter inside ModelPicker.
+  const searchBuilt = useMemo(() => {
+    const outRecords = new Map<string, LaunchRecord>();
+    if (!searching || !prefsLoaded) return { models: [] as PickerModel[], records: outRecords };
+    const built: PickerModel[] = [];
+    for (const target of preferenceTargets) {
+      const targetMenu = menus.get(target.key);
+      if (targetMenu === undefined || targetMenu.models.length === 0) continue;
+      for (const row of buildTargetRows(target, targetMenu.models, outRecords)) built.push(row);
     }
-  >();
-  const visibleForTarget = (target: PickerTarget) => {
-    if (!prefsLoaded) return [];
-    const policy = policyFor(target);
-    const state = catalogs.get(target.catalogKey);
-    const models = state?.catalog?.models ?? [];
-    return orderModels(policy, visibleTargetModels(policy, models));
-  };
-  const favoriteModelsByTarget = (target: PickerTarget) => {
-    if (!prefsLoaded) return [];
-    const policy = policyFor(target);
-    const state = catalogs.get(target.catalogKey);
-    const models = state?.catalog?.models ?? [];
-    const favorites = new Set(
-      policy.favorites
-        .filter((favorite) => modelVisible(policy, favorite))
-        .map((favorite) => modelKey(favorite)),
-    );
-    return orderModels(
-      policy,
-      models.filter((model) => modelVisible(policy, model) && favorites.has(modelKey(model))),
-    );
-  };
-  const searchModels = preferenceTargets.flatMap((target) =>
-    rowsFor(target, visibleForTarget(target), records),
-  );
-  const favoriteModels = preferenceTargets.flatMap((target) =>
-    rowsFor(target, favoriteModelsByTarget(target), records),
-  );
+    return { models: built, records: outRecords };
+  }, [searching, prefsLoaded, preferenceTargets, menus, buildTargetRows]);
+  const favoriteBuilt = useMemo(() => {
+    const outRecords = new Map<string, LaunchRecord>();
+    if (!favoritesTab || !prefsLoaded) return { models: [] as PickerModel[], records: outRecords };
+    const built: PickerModel[] = [];
+    for (const target of preferenceTargets) {
+      const targetPolicy = policies.get(target.scopeKey);
+      const targetMenu = menus.get(target.key);
+      if (targetPolicy === undefined || targetMenu === undefined || targetMenu.models.length === 0)
+        continue;
+      if (targetPolicy.favorites.length === 0) continue;
+      const favorites = new Set<string>();
+      for (const favorite of targetPolicy.favorites) {
+        if (modelVisible(targetPolicy, favorite)) favorites.add(modelKey(favorite));
+      }
+      if (favorites.size === 0) continue;
+      const favModels = targetMenu.models.filter((model) => favorites.has(modelKey(model)));
+      if (favModels.length === 0) continue;
+      for (const row of buildTargetRows(target, favModels, outRecords)) built.push(row);
+    }
+    return { models: built, records: outRecords };
+  }, [favoritesTab, prefsLoaded, preferenceTargets, policies, menus, buildTargetRows]);
 
   // The target tab keeps its current/unconfirmed row, configured-default fallback and native launch.
   const tabTarget = browsedTarget ?? currentTarget;
-  const tabPolicy = tabTarget === undefined ? activePolicy : policyFor(tabTarget);
   const tabCatalog = tabTarget === undefined ? undefined : catalogs.get(tabTarget.catalogKey);
-  const tabMenu = menuStateFor(
-    tabCatalog,
-    tabPolicy,
-    prefsLoaded,
-    prefsFailure,
-    disconnected,
-    preferenceStore.retry,
-  );
-  const expectedKnown =
-    expectedRef !== undefined && currentAll.some((model) => sameModelRef(model, expectedRef));
+  const tabMenu = tabTarget === undefined ? emptyMenu : (menus.get(tabTarget.key) ?? emptyMenu);
+  const expectedMatch =
+    expectedRef === undefined
+      ? undefined
+      : currentAll.find((model) => sameModelRef(model, expectedRef));
+  const expectedKnown = expectedMatch !== undefined;
   const unconfirmedCurrent =
     !currentMenu.pickerLoading && currentChatCarries && expectedRef !== undefined && !expectedKnown;
-  const currentSynthetic = currentChatCarries
-    ? !browsing &&
-      expectedRef !== undefined &&
-      !currentMenu.models.some((model) => sameModelRef(model, expectedRef))
-      ? {
-          key: CURRENT_ROW_KEY,
-          name: expectedRef.id,
-          current: true,
-          disabled: blocked,
-          detail: expectedKnown ? "Current · hidden by filter" : "Current · not confirmed",
-          favorite: isFavorite(currentPolicy, expectedRef),
-        }
-      : undefined
-    : !browsing
-      ? launchCurrentModelRow(selection, currentMenu.all, currentMenu.models.map(modelKey), blocked)
-      : undefined;
   const browseCatalogUsable = catalogUsable(tabCatalog);
   const browseConfiguredRow =
     browsing && browseCatalogUsable && tabTarget !== undefined
       ? launchCatalogRow(browseSelection, tabMenu.models)
-      : undefined;
-  const browseDefault =
-    browsing && browseSelection.profile?.model != null && browseConfiguredRow === undefined
-      ? {
-          key: CURRENT_ROW_KEY,
-          name: browseSelection.profile.model,
-          detail: CONFIGURED_DEFAULT,
-          default: true,
-          disabled: false,
-        }
       : undefined;
   const nativeChoice =
     browsing &&
@@ -565,26 +578,86 @@ export function AgentLaunchPicker({
     browseSelection.profile?.model == null &&
     (tabMenu.models.length === 0 || tabMenu.catalog?.status === "stale") &&
     tabMenu.catalog !== undefined;
-  const targetModels: PickerModel[] =
-    tabTarget === undefined
-      ? []
-      : [
-          ...(currentSynthetic === undefined ? [] : [currentSynthetic]),
-          ...(browseDefault === undefined ? [] : [browseDefault]),
-          ...rowsFor(tabTarget, tabMenu.models, records),
-          ...(nativeChoice
-            ? [
-                {
-                  key: NATIVE_ROW_KEY,
-                  name: CONFIGURED_DEFAULT,
-                  detail: "Native defaults",
-                  disabled: false,
-                },
-              ]
-            : []),
-        ];
-
   const combined = searching || favoritesTab;
+  const targetBuilt = useMemo(() => {
+    const outRecords = new Map<string, LaunchRecord>();
+    if (combined || tabTarget === undefined)
+      return { models: [] as PickerModel[], records: outRecords };
+    const currentSynthetic = currentChatCarries
+      ? !browsing &&
+        expectedRef !== undefined &&
+        !currentMenu.models.some((model) => sameModelRef(model, expectedRef))
+        ? {
+            key: CURRENT_ROW_KEY,
+            name: modelDisplayName(expectedMatch ?? expectedRef),
+            current: true,
+            disabled: blocked,
+            detail: expectedKnown ? "Current · hidden by filter" : "Current · not confirmed",
+            favorite: isFavorite(currentPolicy, expectedRef),
+          }
+        : undefined
+      : !browsing
+        ? launchCurrentModelRow(
+            selection,
+            currentMenu.all,
+            currentMenu.models.map(modelKey),
+            blocked,
+          )
+        : undefined;
+    const browseDefault =
+      browsing && browseSelection.profile?.model != null && browseConfiguredRow === undefined
+        ? {
+            key: CURRENT_ROW_KEY,
+            name: browseSelection.profile.model,
+            detail: CONFIGURED_DEFAULT,
+            default: true,
+            disabled: false,
+          }
+        : undefined;
+    const built: PickerModel[] = [
+      ...(currentSynthetic === undefined ? [] : [currentSynthetic]),
+      ...(browseDefault === undefined ? [] : [browseDefault]),
+      ...buildTargetRows(tabTarget, tabMenu.models, outRecords),
+      ...(nativeChoice
+        ? [
+            {
+              key: NATIVE_ROW_KEY,
+              name: CONFIGURED_DEFAULT,
+              detail: "Native defaults",
+              disabled: false,
+            },
+          ]
+        : []),
+    ];
+    return { models: built, records: outRecords };
+  }, [
+    combined,
+    tabTarget,
+    currentChatCarries,
+    browsing,
+    expectedRef,
+    currentMenu.models,
+    currentMenu.all,
+    expectedMatch,
+    blocked,
+    expectedKnown,
+    currentPolicy,
+    selection,
+    browseSelection.profile?.model,
+    browseConfiguredRow,
+    buildTargetRows,
+    tabMenu.models,
+    nativeChoice,
+  ]);
+  const records = searching
+    ? searchBuilt.records
+    : favoritesTab
+      ? favoriteBuilt.records
+      : targetBuilt.records;
+  const searchModels = searchBuilt.models;
+  const favoriteModels = favoriteBuilt.models;
+  const targetModels = targetBuilt.models;
+
   const favoriteTargetsForChecks = preferenceTargets.filter((target) =>
     favoriteTargetKeys.includes(target.scopeKey),
   );
@@ -595,6 +668,18 @@ export function AgentLaunchPicker({
       ? favoriteTargetsForChecks
       : [];
   const combinedStates = combinedRelevantTargets.map((target) => catalogs.get(target.catalogKey));
+  const combinedRefreshableStates = combinedStates.filter(
+    (state): state is ModelCatalogState =>
+      state !== undefined &&
+      !state.known &&
+      !state.disconnected &&
+      state.catalog !== undefined &&
+      (state.catalog.status === "ready" ||
+        state.catalog.status === "partial" ||
+        state.catalog.status === "stale" ||
+        state.catalog.status === "error" ||
+        state.catalog.status === "unsupported"),
+  );
   const combinedPending = !prefsLoaded
     ? false
     : combinedStates.some((state) => state !== undefined && state.loading && !state.disconnected);
@@ -606,17 +691,7 @@ export function AgentLaunchPicker({
         state.catalog.status === "unsupported"),
   );
   const combinedRefresh = () => {
-    for (const state of combinedStates) {
-      if (
-        state?.catalog !== undefined &&
-        (state.catalog.status === "ready" ||
-          state.catalog.status === "partial" ||
-          state.catalog.status === "stale" ||
-          state.catalog.status === "error" ||
-          state.catalog.status === "unsupported")
-      )
-        state.refresh();
-    }
+    for (const state of combinedRefreshableStates) state.refresh();
   };
   const combinedStatus =
     prefsFailure !== undefined
@@ -637,7 +712,11 @@ export function AgentLaunchPicker({
   const checking = combined
     ? combinedStates.some((state) => state?.refreshing === true)
     : tabMenu.refreshing;
-  const onRefresh = combined ? combinedRefresh : tabMenu.refreshInventory;
+  const onRefresh = combined
+    ? combinedRefreshableStates.length > 0
+      ? combinedRefresh
+      : undefined
+    : tabMenu.refreshInventory;
 
   const currentKind = currentTarget?.option.kind;
   const currentSupportsThinking = currentKind !== undefined && supportsThinkingFor(currentKind);
@@ -661,7 +740,12 @@ export function AgentLaunchPicker({
       ? variantChoiceKey(selection.thinking.variant)
       : showCurrentLevels
         ? (selection.thinking?.level ??
-          (currentSupportsVariants ? currentVariantMemory : currentMemory?.level))
+          (currentSupportsVariants
+            ? currentVariantMemory
+            : (currentMemory?.level ??
+              (currentSupportsThinking && currentRow !== undefined && (levels?.length ?? 0) > 0
+                ? DEFAULT_LEVEL_KEY
+                : undefined))))
         : undefined;
 
   const highlightedRecord = highlight === null ? undefined : records.get(highlight);
@@ -704,7 +788,9 @@ export function AgentLaunchPicker({
         ? { model: ref, variant: variantChoiceOf(levelValue) }
         : undefined;
     const rememberedLevel =
-      supportsThinking && levelValue !== undefined ? { model: ref, level: levelValue } : undefined;
+      supportsThinking && levelValue !== undefined && levelValue !== DEFAULT_LEVEL_KEY
+        ? { model: ref, level: levelValue }
+        : undefined;
     const base =
       target.key === key
         ? selection
@@ -722,7 +808,7 @@ export function AgentLaunchPicker({
     };
   };
 
-  const commit = (target: LaunchSelection, reason: "model" | "level" = "model") => {
+  const commit = (target: LaunchSelection, reason: "model" | "level" | "model-level" = "model") => {
     onChange(target, reason);
     onCommit(target);
   };
@@ -867,10 +953,10 @@ export function AgentLaunchPicker({
     setBrowsedKey(next);
   };
 
-  const search = (next: string) => {
+  const search = useCallback((next: string) => {
     if (next.trim() !== "") interacted.current = true;
     setQuery(next);
-  };
+  }, []);
 
   // Initial open resolves to Favorites once preferences arrive, unless no eligible favorite exists.
   const anyVisibleFavorite = prefsLoaded && favoriteTargetKeys.length > 0;
@@ -953,7 +1039,7 @@ export function AgentLaunchPicker({
       title={title}
       anchor={anchor}
       restoreFocus={restoreFocus}
-      instances={railInstances(targets)}
+      instances={railItems}
       instance={browsedKey}
       onInstance={browse}
       models={pickerLoading && combined ? [] : displayedModels}
@@ -1027,7 +1113,9 @@ export function AgentLaunchPicker({
                   ...selection,
                   thinking: currentSupportsVariants
                     ? { model, variant: variantChoiceOf(levelValue) }
-                    : { model, level: levelValue },
+                    : levelValue === DEFAULT_LEVEL_KEY
+                      ? undefined
+                      : { model, level: levelValue },
                 },
                 "level",
               );
@@ -1039,7 +1127,7 @@ export function AgentLaunchPicker({
           ? (modelKeyValue, levelValue) => {
               const record = records.get(modelKeyValue);
               if (record === undefined || record.disabled) return;
-              commit(targetFor(record.target, record.model, levelValue));
+              commit(targetFor(record.target, record.model, levelValue), "model-level");
             }
           : undefined
       }

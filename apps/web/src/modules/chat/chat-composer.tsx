@@ -57,6 +57,8 @@ import {
   type ChatAttachmentApi,
 } from "./chat-attachments.tsx";
 import {
+  DEFAULT_LEVEL_KEY,
+  levelPickerKeys,
   thinkingLevelLabel,
   variantChoiceKey,
   variantChoiceLabel,
@@ -65,6 +67,7 @@ import {
 } from "../../common/chat-variants.ts";
 import { thinkingLabel } from "../../common/thinking-label.ts";
 import { useOptionalCorralClient } from "../connection/index.ts";
+import { modelDisplayName } from "../sessions/index.ts";
 import { useModelCatalog } from "../settings/index.ts";
 import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
 import { stagedSwitchOf } from "./chat-choice-dialog.tsx";
@@ -575,14 +578,14 @@ function StagedCatalogLevelMenu({
             value: key,
             label: variantChoiceLabel(key),
           }))
-        : (row.reasoningLevels ?? []).map((level) => ({
+        : levelPickerKeys(row.reasoningLevels).map((level) => ({
             value: level,
             label: thinkingLevelLabel(level),
           }));
   return (
     <ReasoningDropdown
       variants={variants}
-      levelValue={levelValue}
+      levelValue={levelValue ?? (!variants && options.length > 0 ? DEFAULT_LEVEL_KEY : undefined)}
       options={options}
       loading={model !== null && catalog.loading && !catalog.disconnected}
       anchor={anchor}
@@ -747,11 +750,13 @@ export function ChatComposer({
   const chosenName =
     chosen === null
       ? undefined
-      : sameModel
-        ? applied.name
-        : (snapshot.state.models.find(
-            (model) => model.id === chosen.id && model.provider === chosen.provider,
-          )?.name ?? chosen.id);
+      : modelDisplayName(
+          sameModel
+            ? applied
+            : (snapshot.state.models.find(
+                (model) => model.id === chosen.id && model.provider === chosen.provider,
+              ) ?? chosen),
+        );
   // A selected level the live driver has not confirmed is not what a send would use, so it is not
   // shown as the composer's level either; only a report for the chosen model can stand in for it.
   const selectionIssue = snapshot.state.selectionIssue ?? null;
@@ -960,7 +965,7 @@ export function ChatComposer({
     const { variant: _previousVariant, ...base } = staged.target;
     const target: ChatSwitchTarget = variantMode
       ? { ...base, level: null, variant: variantChoiceOf(value) }
-      : { ...base, level: value };
+      : { ...base, level: value === DEFAULT_LEVEL_KEY ? null : value };
     void Promise.resolve(onStageSwitch({ ...staged, target })).catch((error) => {
       report("change staged reasoning", error);
     });

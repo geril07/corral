@@ -161,7 +161,11 @@ function Harness({
         stagedSwitch={
           optimistic === null
             ? null
-            : { key: "native:opencode", label: "OpenCode", target: optimistic }
+            : {
+                key: `native:${optimistic.kind}`,
+                label: optimistic.kind === "claude" ? "Claude" : "OpenCode",
+                target: optimistic,
+              }
         }
         chatDriverKinds={chatDriverKinds as never}
         onStageSwitch={onStageSwitch}
@@ -319,6 +323,7 @@ test("the current option closes when identical and reports a refusal in its own 
   const dialog = page.getByRole("dialog", { name: "Chat model" });
   await expect.element(dialog).toBeVisible();
   await dialog.getByRole("radio", { name: "Pi", exact: true }).click();
+  await dialog.getByRole("option", { name: /Stub One/ }).hover();
 
   await page.getByRole("button", { name: /^High/ }).click();
   await expect
@@ -530,4 +535,136 @@ test("a stage call that misses its deadline drops the pick and reports the failu
     .element(dialog.getByRole("alert"))
     .toHaveTextContent("Staging the provider switch timed out.");
   expect(onClose).not.toHaveBeenCalled();
+});
+
+test("favorites hides the refresh button when no refreshable catalog targets exist", async () => {
+  const client = fakeClient();
+  await render(
+    <Harness
+      client={client}
+      onSetModel={async () => undefined}
+      onSetReasoning={async () => undefined}
+      onStageSwitch={async () => undefined}
+      onClose={() => undefined}
+      staged={null}
+    />,
+  );
+  const dialog = page.getByRole("dialog", { name: "Chat model" });
+  await dialog.getByRole("radio", { name: "Favorites", exact: true }).click();
+  await expect.element(dialog.getByText("No favorites yet")).toBeVisible();
+  expect(dialog.getByRole("button", { name: "Refresh" }).elements()).toHaveLength(0);
+});
+
+test("staged level-based models offer Default and clear the staged level to null", async () => {
+  const client = fakeClient((kind) =>
+    Promise.resolve({
+      models:
+        kind === "claude"
+          ? [
+              {
+                provider: "anthropic",
+                id: "claude-sonnet-4-5",
+                name: "Claude Sonnet 4.5",
+                reasoningLevels: ["low", "high"],
+              },
+            ]
+          : [],
+      status: "ready" as const,
+      fetchedAt: null,
+      message: null,
+    }),
+  );
+  const onStageSwitch = vi.fn<(next: StagedProviderSwitch | null) => Promise<void>>(
+    async () => undefined,
+  );
+  await render(
+    <Harness
+      client={client}
+      onSetModel={async () => undefined}
+      onSetReasoning={async () => undefined}
+      onStageSwitch={onStageSwitch}
+      onClose={() => undefined}
+      staged={null}
+    />,
+  );
+  const dialog = page.getByRole("dialog", { name: "Chat model" });
+  await dialog.getByRole("radio", { name: "Claude", exact: true }).click();
+  await dialog.getByRole("option", { name: /Claude Sonnet 4.5/ }).hover();
+  await expect.element(page.getByRole("button", { name: "Default", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Default", exact: true }).click();
+  await vi.waitFor(() => expect(onStageSwitch).toHaveBeenCalledTimes(1));
+  expect(onStageSwitch.mock.calls[0]?.[0]?.target.level).toBeNull();
+});
+
+test("reopening with a staged level-based switch renders Default, checks it when level is null, and clears high to null", async () => {
+  const client = fakeClient((kind) =>
+    Promise.resolve({
+      models:
+        kind === "claude"
+          ? [
+              {
+                provider: "anthropic",
+                id: "claude-sonnet-4-5",
+                name: "Claude Sonnet 4.5",
+                reasoningLevels: ["low", "high"],
+              },
+            ]
+          : [],
+      status: "ready" as const,
+      fetchedAt: null,
+      message: null,
+    }),
+  );
+  const stagedBase: ChatSwitchTarget = {
+    kind: "claude",
+    profileId: null,
+    profileRevision: null,
+    model: { provider: "anthropic", id: "claude-sonnet-4-5" },
+    level: null,
+  };
+  const onStageSwitch = vi.fn<(next: StagedProviderSwitch | null) => Promise<void>>(
+    async () => undefined,
+  );
+  const screen = await render(
+    <Harness
+      client={client}
+      onSetModel={async () => undefined}
+      onSetReasoning={async () => undefined}
+      onStageSwitch={onStageSwitch}
+      onClose={() => undefined}
+      staged={stagedBase}
+    />,
+  );
+  const dialog = page.getByRole("dialog", { name: "Chat model" });
+  const option = dialog.getByRole("option", { name: /Claude Sonnet 4.5/ });
+  await expect.element(option).toBeVisible();
+  await option.hover();
+  const defaultButton = page.getByRole("button", { name: "Default", exact: true });
+  await expect.element(defaultButton).toBeVisible();
+  await expect.element(defaultButton).toHaveAttribute("aria-pressed", "true");
+
+  await screen.unmount();
+
+  await render(
+    <Harness
+      client={client}
+      onSetModel={async () => undefined}
+      onSetReasoning={async () => undefined}
+      onStageSwitch={onStageSwitch}
+      onClose={() => undefined}
+      staged={{ ...stagedBase, level: "high" }}
+    />,
+  );
+  const reopened = page.getByRole("dialog", { name: "Chat model" });
+  const reopenedOption = reopened.getByRole("option", { name: /Claude Sonnet 4.5/ });
+  await expect.element(reopenedOption).toBeVisible();
+  await reopenedOption.hover();
+  const reopenedDefault = page.getByRole("button", { name: "Default", exact: true });
+  const reopenedHigh = page.getByRole("button", { name: "High", exact: true });
+  await expect.element(reopenedDefault).toBeVisible();
+  await expect.element(reopenedDefault).toHaveAttribute("aria-pressed", "false");
+  await expect.element(reopenedHigh).toHaveAttribute("aria-pressed", "true");
+  await reopenedDefault.click();
+  await vi.waitFor(() => expect(onStageSwitch).toHaveBeenCalledTimes(1));
+  expect(onStageSwitch.mock.calls[0]?.[0]?.target.level).toBeNull();
 });

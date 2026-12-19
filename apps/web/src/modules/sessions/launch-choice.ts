@@ -175,9 +175,9 @@ export const CONFIGURED_DEFAULT = "Configured default";
 /** The synthetic current row a launch needs when no visible catalog row names its model. */
 export const CURRENT_ROW_KEY = "current";
 
-export function launchCurrentModelRow(
+export function launchCurrentModelRow<T extends ChatModelRef & { name?: string }>(
   selection: LaunchSelection,
-  catalog: readonly ChatModelRef[],
+  catalog: readonly T[],
   visible: readonly string[],
   blocked = false,
 ) {
@@ -187,7 +187,7 @@ export function launchCurrentModelRow(
   if (row !== undefined && visible.includes(modelKey(row))) return undefined;
   return {
     key: CURRENT_ROW_KEY,
-    name: model,
+    name: row !== undefined ? modelDisplayName(row) : model,
     current: true,
     disabled: blocked,
     detail:
@@ -204,13 +204,24 @@ export function launchCatalogRow<T extends ChatModelRef>(
   selection: LaunchSelection,
   models: readonly T[],
 ): T | undefined {
+  const eligible = models.filter((model) => catalogLaunchModel(selection, model) !== undefined);
+  if (selection.expectedModel !== undefined) {
+    const exact = eligible.find(
+      (model) =>
+        model.provider === selection.expectedModel!.provider &&
+        model.id === selection.expectedModel!.id,
+    );
+    if (exact !== undefined) return exact;
+  }
   const selectedId = modelOverride(selection.model) ?? selection.profile?.model;
-  const candidates = models.filter(
-    (model) =>
-      catalogLaunchModel(selection, model) !== undefined &&
-      (catalogLaunchModel(selection, model) === selectedId || model.id === selectedId),
-  );
-  return candidates.length === 1 ? candidates[0] : undefined;
+  if (!selectedId) return undefined;
+  // Prefer an exact provider-qualified launch match so another provider's raw id collision
+  // (e.g. `id: "deepseek/deepseek-v4-pro"`) cannot turn a valid selection ambiguous.
+  const qualified = eligible.filter((model) => catalogLaunchModel(selection, model) === selectedId);
+  if (qualified.length === 1) return qualified[0];
+  if (qualified.length > 1) return undefined;
+  const byId = eligible.filter((model) => model.id === selectedId);
+  return byId.length === 1 ? byId[0] : undefined;
 }
 
 /** The row the configured default launch uses in `scope`; no row when it cannot launch there. */
@@ -256,12 +267,32 @@ export function launchModel(selection: LaunchSelection): string | undefined {
   return model === "" ? undefined : model;
 }
 
+/** One visible label for a model: trimmed catalog display name, or its id when there is none. */
+export function modelDisplayName(model: { name?: string | null | undefined; id: string }): string {
+  const name = model.name?.trim() ?? "";
+  return name === "" ? model.id : name;
+}
+
 /**
- * The model a launch button names. pi carries it on the launch flag; OpenCode carries it on the
- * chat conversation, so its catalog choice is the only name there is.
+ * The model a launch button names. Prefers the matched catalog display name, then the structured
+ * ref id, and falls back to the raw launch string only when neither is known.
  */
-export function launchModelLabel(selection: LaunchSelection): string | undefined {
-  return launchModel(selection) ?? selection.expectedModel?.id;
+export function launchModelLabel(
+  selection: LaunchSelection,
+  models?: readonly (ChatModelRef & { name: string })[],
+): string | undefined {
+  if (models !== undefined && models.length > 0) {
+    const matched =
+      (selection.expectedModel !== undefined
+        ? models.find(
+            (model) =>
+              model.provider === selection.expectedModel!.provider &&
+              model.id === selection.expectedModel!.id,
+          )
+        : undefined) ?? launchCatalogRow(selection, models);
+    if (matched !== undefined) return modelDisplayName(matched);
+  }
+  return selection.expectedModel?.id ?? launchModel(selection);
 }
 
 export function launchChoice(selection: LaunchSelection): AgentLaunchChoice {

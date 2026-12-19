@@ -140,13 +140,16 @@ export function rememberedLaunchSelection(
     model: "",
     expectedModel: target.model,
   };
-  const raw =
-    catalogLaunchModel(base, target.model) ??
-    (!supportsModel(target.kind)
-      ? ""
-      : target.model.provider === null
-        ? target.model.id
-        : `${target.model.provider}/${target.model.id}`);
+  const chatCarriesModel =
+    target.kind === "opencode" || target.kind === "antigravity" || target.kind === "acp";
+  const raw = chatCarriesModel
+    ? ""
+    : (catalogLaunchModel(base, target.model) ??
+      (!supportsModel(target.kind)
+        ? ""
+        : target.model.provider === null
+          ? target.model.id
+          : `${target.model.provider}/${target.model.id}`));
   const thinking = rememberedThinking(target.model, memory.thinking);
   return {
     ...base,

@@ -8,7 +8,7 @@ import {
 } from "@corral/protocol/config";
 import type { ChatAttachmentRef } from "@corral/protocol/chat";
 import type { CreateTaskInput, FileSearchScope } from "@corral/protocol/rpc";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useCorralClient } from "../connection/index.ts";
 import { useComposerCatalogAutocomplete } from "../../common/composer-autocomplete.tsx";
 import { useServerFeatures } from "../../common/hooks/use-server-features.ts";
@@ -37,6 +37,7 @@ import {
 } from "../../common/ui/index.ts";
 import type { ModelContext } from "@corral/protocol/models";
 import {
+  DEFAULT_LEVEL_KEY,
   thinkingLevelLabel,
   variantChoiceKey,
   variantChoiceLabel,
@@ -44,7 +45,12 @@ import {
   variantPickerKeys,
 } from "../../common/chat-variants.ts";
 import { thinkingLabel } from "../../common/thinking-label.ts";
-import { useCommandsCatalog, useDriverCapabilities, useModelMenu } from "../settings/index.ts";
+import {
+  useCommandsCatalog,
+  useDriverCapabilities,
+  useModelCatalog,
+  useModelMenu,
+} from "../settings/index.ts";
 import {
   ComposerAttachments,
   rewriteAttachmentContextIdsForSend,
@@ -61,6 +67,7 @@ import {
   defaultLaunch,
   launchCatalogRow,
   launchChoice,
+  launchModel,
   launchModelLabel,
   launchModelRef,
   launchModelTarget,
@@ -369,13 +376,28 @@ export function TaskComposer(props: TaskComposerProps) {
 
   const rememberLaunchSelection = (
     next: LaunchSelection,
-    reason: "instance" | "model" | "level",
+    reason: "instance" | "model" | "level" | "model-level",
   ) => {
-    const target = reason === "model" ? launchModelTarget(next) : undefined;
+    const target =
+      reason === "model" || reason === "model-level" ? launchModelTarget(next) : undefined;
     const thinking =
       next.thinking !== undefined && next.thinking.remembered !== true
         ? launchThinkingPreference(next, next.thinking)
-        : undefined;
+        : (reason === "level" || reason === "model-level") && next.thinking === undefined
+          ? (() => {
+              const model = launchModelRef(next);
+              return model === undefined
+                ? undefined
+                : {
+                    scope: { kind: next.kind, profileId: next.profile?.id ?? null },
+                    ...(next.kind === "acp" && next.acpAgent
+                      ? { acpAgentId: next.acpAgent.id }
+                      : {}),
+                    model,
+                    choice: { level: null, variant: null },
+                  };
+            })()
+          : undefined;
     if (target === undefined && thinking === undefined) return;
     void client.modelMemory
       ?.remember({
@@ -570,14 +592,11 @@ export function TaskComposer(props: TaskComposerProps) {
                 </Hint>
               )}
               {agent !== undefined ? (
-                <ModelPickerButton
-                  ref={agentAnchor}
-                  kind={agent.kind}
-                  label={launchModelLabel(agent) ?? launchName(agent)}
-                  aria-label={`Agent ${[launchName(agent), launchModelLabel(agent)]
-                    .filter(Boolean)
-                    .join(" · ")}`}
-                  onClick={() => onPickerChange("agent")(true)}
+                <TaskAgentButton
+                  agent={agent}
+                  context={draft.projectId === null ? {} : { projectId: draft.projectId }}
+                  anchorRef={agentAnchor}
+                  onOpen={() => onPickerChange("agent")(true)}
                 />
               ) : (
                 <Hint content="Every agent is disabled in the config file, so this task starts no agent.">
@@ -842,13 +861,46 @@ export function TaskComposer(props: TaskComposerProps) {
   );
 }
 
+function TaskAgentButton({
+  agent,
+  context,
+  anchorRef,
+  onOpen,
+}: {
+  agent: LaunchSelection;
+  context: ModelContext;
+  anchorRef: RefObject<HTMLButtonElement | null>;
+  onOpen: () => void;
+}) {
+  const active = launchModel(agent) !== undefined || agent.expectedModel !== undefined;
+  const catalog = useModelCatalog(
+    {
+      scope: launchScope(agent),
+      context,
+      ...(agent.acpAgent ? { acpAgentId: agent.acpAgent.id } : {}),
+      ...(agent.profile?.revision === undefined
+        ? {}
+        : { expectedProfileRevision: agent.profile.revision }),
+    },
+    active,
+  );
+  const label = launchModelLabel(agent, catalog.catalog?.models);
+  return (
+    <ModelPickerButton
+      ref={anchorRef}
+      kind={agent.kind}
+      label={label ?? launchName(agent)}
+      aria-label={`Agent ${[launchName(agent), label].filter(Boolean).join(" · ")}`}
+      onClick={onOpen}
+    />
+  );
+}
+
 /**
  * The draft's level menu: the chosen model's own variants or reasoning levels, applied to the
  * draft. It shares the composer's dropdown shape with a running chat, but reads the launch
  * catalog, which is the only place those levels exist before a session starts.
  */
-const DEFAULT_LEVEL_KEY = "\u0000level-default";
-
 function TaskLevelMenu({
   agent,
   context,
