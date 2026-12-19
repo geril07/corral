@@ -378,8 +378,7 @@ test("OpenCode probes its own server, gets enabled provider/model identities and
     scope: { kind: "opencode", profileId: null },
     context: { projectId: project.id },
   });
-  // Equal startup snapshots do not prove plugin loading finished, so the inventory is partial.
-  expect(catalog.status).toBe("partial");
+  expect(catalog.status).toBe("ready");
   expect(catalog.models).toEqual([
     {
       provider: "stub",
@@ -419,7 +418,7 @@ test("partial OpenCode refreshes retain useful models and saved rules, while gro
   const resumed = await server.rpc();
   expect(await resumed.models.catalog({ ...input, interim: true })).toMatchObject({
     checking: true,
-    status: "partial",
+    status: "ready",
     models: full.models,
   });
   const partial = await resumed.models.catalog(input);
@@ -427,7 +426,7 @@ test("partial OpenCode refreshes retain useful models and saved rules, while gro
   expect(partial.models).toEqual(full.models);
   await writeFile(join(agents.openCodeState, "catalog-mode"), "growing");
   const growing = await resumed.models.catalog({ ...input, refresh: true });
-  expect(growing.status).toBe("partial");
+  expect(growing.status).toBe("ready");
   expect(growing.models).toEqual(full.models);
 });
 

@@ -126,11 +126,17 @@ function profileVariables(profile: LaunchProfile): VariableDraft[] {
 function availabilityFor(
   availability: readonly AgentAvailability[],
   kind: AgentKind,
-): { found?: boolean; chatDriver?: boolean } {
+): { found?: boolean; chatDriver?: boolean; version?: string } {
   const entry = availability.find(
     (candidate) => candidate.kind === kind && candidate.acpAgentId === undefined,
   );
-  return entry === undefined ? {} : { found: entry.found, chatDriver: entry.chatDriver };
+  return entry === undefined
+    ? {}
+    : {
+        found: entry.found,
+        chatDriver: entry.chatDriver,
+        ...(entry.version === undefined ? {} : { version: entry.version }),
+      };
 }
 
 function problemsFor(
@@ -250,7 +256,7 @@ export function AgentSettingsSection({
       context,
       ...(expectedProfileRevision === undefined ? {} : { expectedProfileRevision }),
     },
-    active,
+    active && target.enabled,
   );
 
   const projects = useSyncExternalStore(
@@ -277,62 +283,67 @@ export function AgentSettingsSection({
 
   const policy = preferences.policy;
   const catalogModels = useMemo(() => catalogHook.catalog?.models ?? [], [catalogHook.catalog]);
-  const rows: ModelRow[] = useMemo(
-    () =>
-      orderModels(policy, catalogModels).map((model) => ({
+  const rows: ModelRow[] = useMemo(() => {
+    const favoriteKeys = new Set(policy.favorites.map(modelKey));
+    const defaultKey = configuredDefault === undefined ? undefined : modelKey(configuredDefault);
+    return orderModels(policy, catalogModels).map((model) => {
+      const key = modelKey(model);
+      return {
         id: model.id,
         name: model.name,
         provider: model.provider,
         providerName: model.providerName,
-        favorite: policy.favorites.some((entry) => modelKey(entry) === modelKey(model)),
+        favorite: favoriteKeys.has(key),
         enabled: modelVisible(policy, model),
-        configuredDefault:
-          configuredDefault !== undefined && modelKey(configuredDefault) === modelKey(model),
-      })),
-    [policy, catalogModels, configuredDefault],
-  );
+        configuredDefault: defaultKey !== undefined && defaultKey === key,
+      };
+    });
+  }, [policy, catalogModels, configuredDefault]);
   const providers = useMemo(
     () => uniqueProviders(orderModels({ ...policy, favorites: [] }, catalogModels)),
     [policy, catalogModels],
   );
   const ready =
+    target.enabled &&
     preferences.loaded &&
     catalogHook.catalog !== undefined &&
     catalogHook.catalog.status !== "error" &&
     catalogHook.catalog.status !== "stale" &&
     catalogHook.catalog.status !== "unsupported";
   const catalogFailed =
-    catalogHook.catalog?.status === "error" ||
-    catalogHook.catalog?.status === "stale" ||
-    catalogHook.catalog?.status === "unsupported";
-  const catalogStatus = catalogHook.disconnected
-    ? "Disconnected. Reconnect to load models."
-    : catalogHook.catalog?.status === "partial"
-      ? (catalogHook.catalog.message ?? undefined)
-      : catalogFailed
-        ? (catalogHook.catalog?.message ?? "Could not load models.")
-        : undefined;
-  const missingRules: MissingRule[] =
-    catalogHook.catalog?.status === "ready"
-      ? (["allow", "deny"] as const).flatMap((action) =>
-          [...new Map(policy[action].map((rule) => [JSON.stringify(rule), rule])).values()]
-            .filter(
-              (rule) =>
-                !catalogModels.some((model) =>
-                  matchesModel(rule, { provider: model.provider, id: model.id }),
-                ),
-            )
-            .map((rule) => ({ action, rule })),
+    target.enabled &&
+    (catalogHook.catalog?.status === "error" ||
+      catalogHook.catalog?.status === "stale" ||
+      catalogHook.catalog?.status === "unsupported");
+  const catalogStatus = !target.enabled
+    ? undefined
+    : catalogHook.disconnected
+      ? "Disconnected. Reconnect to load models."
+      : catalogHook.catalog?.status === "partial"
+        ? (catalogHook.catalog.message ?? undefined)
+        : catalogFailed
+          ? (catalogHook.catalog?.message ?? "Could not load models.")
+          : undefined;
+  const { missingRules, missingFavorites } = useMemo(() => {
+    if (catalogHook.catalog?.status !== "ready") {
+      return { missingRules: [] as MissingRule[], missingFavorites: [] as MissingFavorite[] };
+    }
+    const modelKeys = new Set(catalogModels.map(modelKey));
+    const rules: MissingRule[] = (["allow", "deny"] as const).flatMap((action) =>
+      [...new Map(policy[action].map((rule) => [JSON.stringify(rule), rule])).values()]
+        .filter(
+          (rule) =>
+            !catalogModels.some((model) =>
+              matchesModel(rule, { provider: model.provider, id: model.id }),
+            ),
         )
-      : [];
-  const missingFavorites: MissingFavorite[] =
-    catalogHook.catalog?.status === "ready"
-      ? policy.favorites
-          .filter(
-            (favorite) => !catalogModels.some((model) => modelKey(model) === modelKey(favorite)),
-          )
-          .map((favorite) => ({ provider: favorite.provider, id: favorite.id }))
-      : [];
+        .map((rule) => ({ action, rule })),
+    );
+    const favs: MissingFavorite[] = policy.favorites
+      .filter((favorite) => !modelKeys.has(modelKey(favorite)))
+      .map((favorite) => ({ provider: favorite.provider, id: favorite.id }));
+    return { missingRules: rules, missingFavorites: favs };
+  }, [catalogHook.catalog?.status, catalogModels, policy]);
 
   const mutate = (update: (current: ModelPolicy) => ModelPolicy) => {
     void preferences.mutate(update);
@@ -513,16 +524,28 @@ export function AgentSettingsSection({
         }}
       >
         <AgentModels
+          targetDisabled={!target.enabled}
+          disconnected={catalogHook.disconnected}
           rows={rows}
           providers={providers}
           policy={policy}
           mode={policy.mode}
           ready={ready}
           checking={catalogHook.refreshing}
-          catalogLoading={active && catalogHook.catalog === undefined}
+          catalogLoading={
+            active &&
+            target.enabled &&
+            !catalogHook.disconnected &&
+            catalogHook.catalog === undefined
+          }
           catalogFailed={catalogFailed}
           catalogStatus={catalogStatus}
-          preferencesLoading={!preferences.loaded && !preferences.failure}
+          preferencesLoading={
+            target.enabled &&
+            !catalogHook.disconnected &&
+            !preferences.loaded &&
+            !preferences.failure
+          }
           preferencesFailure={preferences.failure !== undefined}
           preferencesRetry={preferences.retry}
           mutationError={preferences.error}

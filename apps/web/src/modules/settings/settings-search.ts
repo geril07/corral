@@ -1,30 +1,20 @@
 import { ACTION_IDS, DIRECT_ACTION_IDS, DIRECT_ACTION_LABELS } from "@corral/client/resolve-keymap";
-import {
-  AgentKind,
-  taskSettingsFor,
-  type ClientConfig,
-  type LaunchProfile,
-} from "@corral/protocol/config";
-import type { Project } from "@corral/protocol/rpc";
+import { AgentKind, type LaunchProfile } from "@corral/protocol/config";
 import { ACTION_LABELS } from "../keymap/index.ts";
-import { taskSettingRows } from "./task-settings-rows.ts";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./settings-sections.ts";
 
 /**
- * One searchable row. `id` is the row's DOM id unless `targetId` names a shared destination (a
- * project result selects the project, then reveals the selected-project header). Only the title,
- * the section label and the authored aliases enter the index; descriptions are prose, not names.
+ * One searchable row. `id` is the row's DOM id unless `targetId` names a shared destination.
+ * Only the title, the section label and the authored aliases enter the index.
  */
 export interface SettingsSearchItem {
   id: string;
   title: string;
   section: SettingsSectionId;
   aliases?: readonly string[];
-  /** Generated rows (actions, profiles, agents, projects) rank after authored settings. */
+  /** Generated rows (actions, profiles, agents) rank after authored settings. */
   secondary?: boolean;
   targetId?: string;
-  /** Selecting the result selects this project before revealing the target. */
-  projectPath?: string;
 }
 
 export function normalizeSearchText(value: string): string {
@@ -90,88 +80,6 @@ const DIRECT_ITEMS: readonly SettingsSearchItem[] = DIRECT_ACTION_IDS.map((actio
   secondary: true,
 }));
 
-const DEFAULT_ITEMS: readonly SettingsSearchItem[] = [
-  {
-    id: "settings-defaults-agent",
-    title: "Agent",
-    section: "defaults",
-    aliases: ["default agent", "runtime"],
-  },
-  {
-    id: "settings-defaults-profile",
-    title: "Launch profile",
-    section: "defaults",
-    aliases: ["profile", "preset"],
-  },
-  { id: "settings-defaults-model", title: "Model", section: "defaults", aliases: ["llm"] },
-  {
-    id: "settings-defaults-workspace",
-    title: "Workspace",
-    section: "defaults",
-    aliases: ["worktree mode", "checkout"],
-  },
-  {
-    id: "settings-defaults-worktree-root",
-    title: "Worktree root",
-    section: "defaults",
-    aliases: ["worktrees", "path"],
-  },
-  {
-    id: "settings-defaults-branch-prefix",
-    title: "Branch prefix",
-    section: "defaults",
-    aliases: ["branch"],
-  },
-  {
-    id: "settings-defaults-slug-mode",
-    title: "Slug mode",
-    section: "defaults",
-    aliases: ["title", "generated"],
-  },
-  {
-    id: "settings-defaults-view",
-    title: "View",
-    section: "defaults",
-    aliases: ["chat", "terminal", "default view"],
-  },
-];
-
-const NAMING_ITEMS: readonly SettingsSearchItem[] = [
-  {
-    id: "settings-naming-profile",
-    title: "Naming profile",
-    section: "naming",
-    aliases: ["launch profile", "title"],
-  },
-  {
-    id: "settings-naming-agent",
-    title: "Naming agent",
-    section: "naming",
-    aliases: ["title", "runtime"],
-  },
-  {
-    id: "settings-naming-model",
-    title: "Naming model",
-    section: "naming",
-    aliases: ["title", "llm"],
-  },
-  {
-    id: "settings-naming-timeout",
-    title: "Naming timeout",
-    section: "naming",
-    aliases: ["seconds", "title"],
-  },
-];
-
-const SNOOZE_ITEMS: readonly SettingsSearchItem[] = [
-  {
-    id: "settings-snooze-presets",
-    title: "Snooze presets",
-    section: "snooze",
-    aliases: ["wake", "later", "remind", "wake time"],
-  },
-];
-
 const AUTHORED_ITEMS: readonly SettingsSearchItem[] = [
   {
     id: "settings-appearance-tabs",
@@ -224,72 +132,14 @@ const AUTHORED_ITEMS: readonly SettingsSearchItem[] = [
     aliases: ["catalog", "favorites", "allow", "deny", "order"],
     targetId: "settings-providers-models",
   },
-  {
-    id: "settings-projects-picker",
-    title: "Project settings",
-    section: "projects",
-    aliases: ["overrides", "per-project", "repository"],
-    targetId: "settings-panel-projects-title",
-  },
-  {
-    id: "settings-diagnostics-path",
-    title: "Config file path",
-    section: "diagnostics",
-    aliases: ["settings.json", "location", "copy"],
-  },
-  {
-    id: "settings-diagnostics-problems",
-    title: "Config problems",
-    section: "diagnostics",
-    aliases: ["errors", "warnings", "rejected"],
-  },
 ];
 
-function projectName(path: string): string {
-  if (path === "") return "No project";
-  return path.replace(/\/+$/, "").split("/").pop() || path;
-}
-
-/**
- * The full index: authored rows, generated action and profile rows, and project rows. A project
- * row selects its project before revealing the selected-project header, so it needs no row of its
- * own to exist yet.
- */
+/** The full index: authored rows, generated action, profile and agent rows. */
 export function settingsSearchItems({
-  config,
   profiles,
-  projects,
-  selectedProjectPath,
 }: {
-  config: ClientConfig;
   profiles: readonly LaunchProfile[];
-  projects: readonly Project[];
-  selectedProjectPath: string | undefined;
 }): SettingsSearchItem[] {
-  const addedPaths = new Set(projects.map((project) => project.path));
-  const configPaths = Object.keys(config.projects);
-  const projectRows: SettingsSearchItem[] = [
-    ...projects.map((project) => ({
-      id: `settings-project-${project.id}`,
-      title: project.name,
-      section: "projects" as const,
-      aliases: [project.path],
-      secondary: true,
-      targetId: "settings-projects-selected",
-      projectPath: project.path,
-    })),
-    ...configPaths
-      .filter((path) => !addedPaths.has(path))
-      .map((path) => ({
-        id: `settings-project-config-${path}`,
-        title: projectName(path),
-        section: "projects" as const,
-        aliases: [path, "not added"],
-        secondary: true,
-        targetId: "settings-projects-selected",
-        projectPath: path,
-      })),
-  ];
   const profileRows: SettingsSearchItem[] = profiles.map((profile) => ({
     id: `settings-profile-${profile.id}`,
     title: profile.name,
@@ -297,6 +147,7 @@ export function settingsSearchItems({
     aliases: [profile.id, profile.agent, profile.model ?? "", profile.provider ?? ""].filter(
       (part) => part !== "",
     ),
+    targetId: `settings-provider-profile:${profile.id}`,
     secondary: true,
   }));
   const agentRows: SettingsSearchItem[] = AgentKind.options
@@ -305,29 +156,9 @@ export function settingsSearchItems({
       id: `settings-agent-${kind}`,
       title: kind,
       section: "providers",
-      aliases: ["agent", "provider", "command", "found", "chat"],
+      aliases: ["agent", "provider", "command"],
+      targetId: `settings-provider-native:${kind}`,
       secondary: true,
     }));
-  const taskRows: SettingsSearchItem[] =
-    selectedProjectPath === undefined
-      ? []
-      : taskSettingRows(taskSettingsFor(config, selectedProjectPath)).map((row) => ({
-          id: `settings-project-${row.key}`,
-          title: row.label,
-          section: "projects" as const,
-          aliases: [row.label, "project task setting"],
-          secondary: true,
-        }));
-  return [
-    ...AUTHORED_ITEMS,
-    ...DEFAULT_ITEMS,
-    ...SNOOZE_ITEMS,
-    ...NAMING_ITEMS,
-    ...taskRows,
-    ...profileRows,
-    ...agentRows,
-    ...projectRows,
-    ...ACTION_ITEMS,
-    ...DIRECT_ITEMS,
-  ];
+  return [...AUTHORED_ITEMS, ...profileRows, ...agentRows, ...ACTION_ITEMS, ...DIRECT_ITEMS];
 }

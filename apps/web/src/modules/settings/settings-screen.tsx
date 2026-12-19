@@ -1,19 +1,23 @@
 import type { ModelContext } from "@corral/protocol/models";
-import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Button, Icon, IconButton, Input, Kbd, TaskDialog } from "../../common/ui/index.ts";
-import { useCorralClient } from "../connection/index.ts";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Button,
+  Icon,
+  IconButton,
+  Input,
+  Kbd,
+  TaskDialog,
+  useTaskDialogClose,
+} from "../../common/ui/index.ts";
 import { useConfig } from "../keymap/index.ts";
 import { AppearanceSection } from "./appearance-section.tsx";
 import { AgentSettingsSection } from "./agent-settings-section.tsx";
 import { DevicesSection } from "./devices-section.tsx";
-import { DiagnosticsSection } from "./diagnostics-section.tsx";
 import { KeyboardSection } from "./keyboard-section.tsx";
-import { ProjectsSection } from "./projects-section.tsx";
 import { SETTINGS_GROUPS, SETTINGS_SECTIONS, type SettingsSectionId } from "./settings-sections.ts";
 import { searchSettings, settingsSearchItems, type SettingsSearchItem } from "./settings-search.ts";
 import { SettingsSection } from "./settings-primitives.tsx";
 import { useSettingsActivity } from "./settings-activity.tsx";
-import { NamingSection, SnoozeSection, TaskDefaultsSection } from "./task-sections.tsx";
 
 const panelId = (id: SettingsSectionId) => `settings-panel-${id}`;
 
@@ -22,28 +26,25 @@ function revealResult(row: HTMLLIElement | null) {
   row?.scrollIntoView({ block: "nearest" });
 }
 
+function SettingsCloseButton() {
+  const close = useTaskDialogClose();
+  return (
+    <IconButton label="Close settings" icon="close" size="icon-sm" onClick={() => close?.()} />
+  );
+}
+
 export function SettingsScreen({
   onClose,
-  projectTarget,
   context = {},
 }: {
   onClose: () => void;
-  /** A project path: opens Projects with that project selected. */
-  projectTarget?: string | undefined;
   /** The workspace the model catalogs are discovered in; server home when absent. */
   context?: ModelContext | undefined;
 }) {
-  const client = useCorralClient();
-  const { config, profiles } = useConfig();
+  const { profiles } = useConfig();
   const registerSettings = useSettingsActivity()?.register;
   useLayoutEffect(() => registerSettings?.(), [registerSettings]);
-  const projectState = useSyncExternalStore(client.projects.subscribe, client.projects.getSnapshot);
-  const [current, setCurrent] = useState<SettingsSectionId>(() =>
-    projectTarget !== undefined ? "projects" : "appearance",
-  );
-  const [selectedProjectPath, setSelectedProjectPath] = useState<string | undefined>(
-    () => projectTarget,
-  );
+  const [current, setCurrent] = useState<SettingsSectionId>("appearance");
   const [query, setQuery] = useState("");
   const [activeResult, setActiveResult] = useState(0);
   const [reveal, setReveal] = useState<{ id: string; nonce: number }>();
@@ -54,16 +55,7 @@ export function SettingsScreen({
   const highlightTimer = useRef<number | undefined>(undefined);
   const revealNonce = useRef(0);
 
-  const searchItems = useMemo(
-    () =>
-      settingsSearchItems({
-        config,
-        profiles,
-        projects: projectState.projects,
-        selectedProjectPath,
-      }),
-    [config, profiles, projectState.projects, selectedProjectPath],
-  );
+  const searchItems = useMemo(() => settingsSearchItems({ profiles }), [profiles]);
   const results = useMemo(() => searchSettings(query, searchItems), [query, searchItems]);
   const activeIndex = Math.min(activeResult, Math.max(0, results.length - 1));
   const active = results[activeIndex];
@@ -76,7 +68,7 @@ export function SettingsScreen({
   useLayoutEffect(() => {
     if (content.current) content.current.scrollTop = positions.current.get(current) ?? 0;
   }, [current, content, positions]);
-  // The reveal runs after React has switched the hidden panel and inserted a selected project.
+  // The reveal runs after React has switched the hidden panel.
   useLayoutEffect(() => {
     if (reveal === undefined) return;
     const target = document.getElementById(reveal.id);
@@ -126,7 +118,6 @@ export function SettingsScreen({
     setActiveResult(0);
   };
   const selectResult = (item: SettingsSearchItem) => {
-    if (item.projectPath !== undefined) setSelectedProjectPath(item.projectPath);
     positions.current.set(current, content.current?.scrollTop ?? 0);
     if (item.section !== current) setCurrent(item.section);
     changeQuery("");
@@ -156,16 +147,14 @@ export function SettingsScreen({
     }
   };
 
-  const initialFocus =
-    projectTarget !== undefined
-      ? () => document.getElementById("settings-projects-selected")
-      : () => document.getElementById(`settings-nav-${current}`);
+  const initialFocus = () => document.getElementById(`settings-nav-${current}`);
 
   return (
     <TaskDialog
       title="Settings"
       layout="settings"
       onClose={onClose}
+      showCloseButton={false}
       initialFocus={initialFocus}
       closeLabel="Close settings"
     >
@@ -285,42 +274,36 @@ export function SettingsScreen({
             )}
           </div>
         </nav>
-        <div
-          ref={content}
-          className="settings-content flex flex-auto flex-col min-w-0 min-h-0 me-chrome-row overflow-y-auto overscroll-contain"
-        >
+        <div className="flex flex-auto flex-col min-w-0 min-h-0">
+          <div className="settings-header flex flex-none items-center justify-between gap-chrome-row px-chrome-section border-b border-border">
+            <div className="flex items-center gap-2 text-body">
+              <span className="text-muted-foreground">Settings</span>
+              <span className="text-faint" aria-hidden="true">
+                /
+              </span>
+              <span className="text-foreground font-label">{SETTINGS_SECTIONS[current].title}</span>
+            </div>
+            <SettingsCloseButton />
+          </div>
           <div
-            data-section={current}
-            className="settings-page flex w-full grow shrink-0 flex-col gap-chrome-section mx-auto"
+            ref={content}
+            className="settings-content flex flex-auto flex-col min-w-0 min-h-0 overflow-y-auto overscroll-contain"
           >
-            <SettingsSection id="appearance" current={current}>
-              <AppearanceSection />
-            </SettingsSection>
-            <SettingsSection id="keyboard" current={current}>
-              <KeyboardSection />
-            </SettingsSection>
-            <SettingsSection id="devices" current={current}>
-              <DevicesSection active={current === "devices"} />
-            </SettingsSection>
-            <SettingsSection id="defaults" current={current}>
-              <TaskDefaultsSection />
-            </SettingsSection>
-            <SettingsSection id="snooze" current={current}>
-              <SnoozeSection />
-            </SettingsSection>
-            <SettingsSection id="naming" current={current}>
-              <NamingSection />
-            </SettingsSection>
-            <AgentSettingsSection current={current} context={context} />
-            <SettingsSection id="projects" current={current}>
-              <ProjectsSection
-                selectedPath={selectedProjectPath}
-                onSelect={setSelectedProjectPath}
-              />
-            </SettingsSection>
-            <SettingsSection id="diagnostics" current={current}>
-              <DiagnosticsSection />
-            </SettingsSection>
+            <div
+              data-section={current}
+              className="settings-page flex w-full grow shrink-0 flex-col gap-chrome-section mx-auto"
+            >
+              <SettingsSection id="appearance" current={current}>
+                <AppearanceSection />
+              </SettingsSection>
+              <SettingsSection id="keyboard" current={current}>
+                <KeyboardSection />
+              </SettingsSection>
+              <SettingsSection id="devices" current={current}>
+                <DevicesSection active={current === "devices"} />
+              </SettingsSection>
+              <AgentSettingsSection current={current} context={context} />
+            </div>
           </div>
         </div>
       </div>

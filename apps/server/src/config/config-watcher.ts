@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { existsSync, readFileSync, watch, type FSWatcher, type WatchEventType } from "node:fs";
 import { basename, dirname, relative, sep } from "node:path";
 import { homedir } from "node:os";
@@ -23,6 +24,14 @@ import { applyConfigUpdate, configRevision, ConfigInvalidError } from "./config-
 const DEBOUNCE_MS = 50;
 /** After a failed or lost watch (the directory was removed, permissions): try again. */
 const REARM_MS = 1000;
+/** Version probes run asynchronously in the background and never block config reads. */
+const VERSION_PROBE_TIMEOUT_MS = 2500;
+const SEMVER_RE = /\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/;
+
+function parseCliVersion(output: string): string | undefined {
+  const match = SEMVER_RE.exec(output);
+  return match?.[1];
+}
 
 /** A watcher built without a store treats every `secretRef` as missing rather than ambient. */
 const NO_SECRETS: SecretReader = { get: () => undefined, sha256: () => undefined };
@@ -63,11 +72,14 @@ export interface ResolvedInstance extends Omit<PrivateProfile, "env" | "command"
  */
 export function watchConfigFile(
   filePath: string,
-  options: { dataDir: string; secrets?: SecretReader },
+  options: { dataDir: string; secrets?: SecretReader; probeVersions?: boolean },
 ): ConfigWatcher {
   const changes = new ChangeFeed();
   const secrets = options.secrets ?? NO_SECRETS;
-  let current = readConfigFile(filePath, options.dataDir, secrets);
+  const shouldProbeVersions = options.probeVersions === true;
+  const versions = new Map<string, string | null>();
+  const inflightVersions = new Set<string>();
+  let current = readConfigFile(filePath, options.dataDir, secrets, versions);
   let state = current.state;
   let watcher: FSWatcher | undefined;
   let watchedDir: string | undefined;
@@ -78,9 +90,38 @@ export function watchConfigFile(
   // validate the same bytes and overwrite each other's result.
   let writeQueue: Promise<unknown> = Promise.resolve();
 
+  function probeVersions(config: ClientConfig) {
+    if (!shouldProbeVersions) return;
+    const pathEnv = process.env["PATH"] ?? "";
+    for (const kind of AgentKind.options) {
+      if (kind === "acp") continue;
+      const command = config.agents[kind].command.value;
+      if (!isExecutable(command, pathEnv)) continue;
+      const key = `${command}\0${pathEnv}`;
+      if (versions.has(key) || inflightVersions.has(key)) continue;
+      inflightVersions.add(key);
+      const child = execFile(
+        command,
+        ["--version"],
+        { timeout: VERSION_PROBE_TIMEOUT_MS, windowsHide: true },
+        (error, stdout, stderr) => {
+          inflightVersions.delete(key);
+          const version = error ? undefined : parseCliVersion(`${stdout}\n${stderr}`);
+          versions.set(key, version ?? null);
+          if (version !== undefined && !closed) {
+            state = withAvailability(state, versions);
+            changes.notify();
+          }
+        },
+      );
+      child.unref();
+    }
+  }
+
   function refresh() {
-    const next = readConfigFile(filePath, options.dataDir, secrets);
+    const next = readConfigFile(filePath, options.dataDir, secrets, versions);
     current = next;
+    probeVersions(next.state.config);
     if (sameState(next.state, state)) return;
     state = next.state;
     changes.notify();
@@ -174,6 +215,7 @@ export function watchConfigFile(
   }
 
   arm();
+  probeVersions(state.config);
 
   return {
     state: () => state,
@@ -195,7 +237,8 @@ export function watchConfigFile(
         // "found" is a fact about the machine, not the file: ask the filesystem on every new
         // subscription (four `accessSync` calls), so installing an agent shows up when Settings
         // opens instead of waiting for the next save.
-        state = withAvailability(state);
+        state = withAvailability(state, versions);
+        probeVersions(state.config);
         return state;
       }, signal),
     update: (expectedRevision, patch) =>
@@ -212,8 +255,9 @@ export function watchConfigFile(
         // ancestor, so move onto the file's own directory before resolving rather than waiting
         // for an ancestor event or a pending re-arm.
         arm();
-        const next = readConfigFile(filePath, options.dataDir, secrets);
+        const next = readConfigFile(filePath, options.dataDir, secrets, versions);
         current = next;
+        probeVersions(next.state.config);
         if (!sameState(next.state, state)) {
           state = next.state;
           changes.notify();
@@ -238,6 +282,7 @@ function readConfigFile(
   filePath: string,
   dataDir: string,
   secrets: SecretReader,
+  versions: ReadonlyMap<string, string | null>,
 ): { state: ConfigState; privateProfiles: PrivateProfile[]; editorCommand: string } {
   let bytes: Buffer;
   try {
@@ -255,7 +300,7 @@ function readConfigFile(
           revision: EMPTY_CONFIG_REVISION,
           config,
           profiles: [],
-          agents: agentAvailability(config),
+          agents: agentAvailability(config, versions),
           problems: [],
         },
       };
@@ -270,7 +315,7 @@ function readConfigFile(
         revision: configRevision(undefined),
         config,
         profiles: [],
-        agents: agentAvailability(config),
+        agents: agentAvailability(config, versions),
         problems: [
           {
             severity: "error",
@@ -299,14 +344,17 @@ function readConfigFile(
       config: parsed.config,
       profiles: parsed.profiles,
       problems: parsed.problems,
-      agents: agentAvailability(parsed.config),
+      agents: agentAvailability(parsed.config, versions),
     },
   };
 }
 
 /** The state with its availability re-read; a subscription uses it so `found` is a live fact. */
-function withAvailability(state: ConfigState): ConfigState {
-  return { ...state, agents: agentAvailability(state.config) };
+function withAvailability(
+  state: ConfigState,
+  versions: ReadonlyMap<string, string | null>,
+): ConfigState {
+  return { ...state, agents: agentAvailability(state.config, versions) };
 }
 
 /**
@@ -317,18 +365,28 @@ function withAvailability(state: ConfigState): ConfigState {
  * `acp` is reported once per configured entry, because each names its own executable; a host with
  * no `acpAgents` rows reports no `acp` row at all.
  */
-function agentAvailability(config: ClientConfig): AgentAvailability[] {
+function agentAvailability(
+  config: ClientConfig,
+  versions: ReadonlyMap<string, string | null>,
+): AgentAvailability[] {
+  const pathEnv = process.env["PATH"] ?? "";
   const builtins = AgentKind.options
     .filter((kind) => kind !== "acp")
-    .map((kind) => ({
-      kind,
-      found: isExecutable(config.agents[kind].command.value, process.env["PATH"]),
-      chatDriver: hasChatDriver(kind),
-    }));
+    .map((kind): AgentAvailability => {
+      const command = config.agents[kind].command.value;
+      const found = isExecutable(command, pathEnv);
+      const version = found ? (versions.get(`${command}\0${pathEnv}`) ?? undefined) : undefined;
+      return {
+        kind,
+        found,
+        chatDriver: hasChatDriver(kind),
+        ...(version === undefined ? {} : { version }),
+      };
+    });
   const acp = Object.entries(config.acpAgents).map(([acpAgentId, agent]) => ({
     kind: "acp" as const,
     acpAgentId,
-    found: isExecutable(agent.command, process.env["PATH"]),
+    found: isExecutable(agent.command, pathEnv),
     chatDriver: hasChatDriver("acp"),
   }));
   return [...builtins, ...acp];

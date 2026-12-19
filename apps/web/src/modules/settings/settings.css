@@ -1,7 +1,11 @@
 @layer components {
   .settings-nav {
-    flex: 0 0 240px;
-    width: 240px;
+    flex: 0 0 228px;
+    width: 228px;
+  }
+
+  .settings-header {
+    height: 44px;
   }
 
   /* Reserve both gutters so the centered page stays still when overflow changes. */
@@ -11,21 +15,22 @@
   }
 
   .settings-page {
-    max-width: 720px;
-    padding: 32px 40px 64px;
+    max-width: 760px;
+    padding: 28px 36px 56px;
   }
 
-  .settings-content:has(> [data-section="agents"]) {
+  .settings-content:has(> [data-section="providers"]) {
     overflow: hidden;
+    scrollbar-gutter: auto;
   }
 
-  .settings-page[data-section="agents"] {
-    max-width: 1040px;
+  .settings-page[data-section="providers"] {
+    max-width: 1200px;
     height: 100%;
-    padding-block: 1.5rem;
+    padding: 20px 28px;
   }
 
-  #settings-panel-agents {
+  #settings-panel-providers {
     min-height: 0;
     flex: 1;
   }
@@ -38,7 +43,7 @@
 
   .agent-settings-grid {
     display: grid;
-    grid-template-columns: minmax(12rem, 30%) minmax(0, 1fr);
+    grid-template-columns: minmax(13rem, 26%) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     height: 100%;
     overflow: hidden;
@@ -49,6 +54,11 @@
   .agent-settings-targets {
     overflow-y: auto;
     border-inline-end: 1px solid var(--border);
+  }
+
+  .agent-settings-detail {
+    min-height: 0;
+    overflow: hidden;
   }
 
   @container (max-width: 580px) {
@@ -62,13 +72,17 @@
       border-inline-end: none;
       border-bottom: 1px solid var(--border);
     }
+
+    .agent-settings-detail {
+      overflow: visible;
+    }
   }
 
-  #settings-agents-models {
+  #settings-providers-models {
     outline: none;
   }
 
-  #settings-agents-models:focus-visible {
+  #settings-providers-models:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 4px;
     border-radius: 8px;
@@ -120,21 +134,9 @@
     min-width: 48px;
   }
 
-  .settings-path {
-    outline: none;
-  }
-
-  .settings-path:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-  }
-
   .settings-source {
     padding: 1px 5px;
     color: var(--faint);
-  }
-  .settings-source[data-source="project"] {
-    color: var(--foreground);
   }
 
   .settings-note code,
@@ -143,28 +145,9 @@
     font-size: 0.6875rem;
   }
 
-  .settings-problem-severity {
-    color: var(--muted-foreground);
-  }
-  .settings-problem-severity[data-severity="error"] {
-    color: var(--status-error);
-  }
-
-  .settings-picker-item + .settings-picker-item {
-    border-block-start: 0.5px solid var(--border);
-  }
-
-  .settings-model-panel {
-    min-height: 480px;
-  }
-
-  .settings-model-panel > * {
-    min-height: 0;
-  }
-
   @media (max-width: 767px) {
     .settings-page {
-      padding: 24px 24px 48px;
+      padding: 20px 20px 44px;
     }
   }
 

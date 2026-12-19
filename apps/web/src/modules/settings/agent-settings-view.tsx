@@ -1,6 +1,6 @@
 import type { AgentKind } from "@corral/protocol/rpc";
 import type { ModelPolicy } from "@corral/protocol/models";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AgentIcon,
   Badge,
@@ -13,8 +13,6 @@ import {
   ComboboxList,
   DialogActions,
   FormError,
-  Hint,
-  HintGroup,
   Icon,
   IconButton,
   Input,
@@ -24,8 +22,8 @@ import {
   SortableRow,
   SortableRows,
   TaskDialog,
+  VirtualWindow,
   useTaskDialogClose,
-  useTruncatedText,
 } from "../../common/ui/index.ts";
 
 export interface VariableDraft {
@@ -51,7 +49,13 @@ export interface AgentTarget {
   enabled: boolean;
   isProfile?: boolean | undefined;
   variables?: readonly VariableDraft[] | undefined;
-  availability?: { found?: boolean | undefined; chatDriver?: boolean | undefined } | undefined;
+  availability?:
+    | {
+        found?: boolean | undefined;
+        chatDriver?: boolean | undefined;
+        version?: string | undefined;
+      }
+    | undefined;
   problems?: readonly string[] | undefined;
 }
 
@@ -75,15 +79,12 @@ export interface MissingFavorite {
   id: string;
 }
 
-function Clipped({ text }: { text: string }) {
-  const { observe, clipped } = useTruncatedText(text);
-  return (
-    <Hint content={clipped ? text : undefined}>
-      <span ref={observe} className="block min-w-0 truncate">
-        {text}
-      </span>
-    </Hint>
-  );
+function providerStatus(target: AgentTarget): string | undefined {
+  if (!target.enabled) return "Disabled";
+  if (target.availability?.found === undefined) return undefined;
+  if (!target.availability.found) return "Not found";
+  if (target.availability.chatDriver === false) return "Unavailable";
+  return "Ready";
 }
 
 function Order({
@@ -228,7 +229,6 @@ function ProfileFields({
   kind,
   showDisplayName,
   autoFocusName,
-  commandSource,
   onChange,
   onCommit,
   onBlur,
@@ -237,7 +237,6 @@ function ProfileFields({
   kind: AgentKind;
   showDisplayName: boolean;
   autoFocusName?: boolean;
-  commandSource?: "default" | "global" | undefined;
   onChange: (patch: Partial<ProfileDraft>) => void;
   onCommit?: (value: ProfileDraft) => void;
   onBlur?: (value: ProfileDraft) => void;
@@ -269,12 +268,7 @@ function ProfileFields({
         </div>
       )}
       <div className="flex items-center justify-between gap-3 py-2 text-body">
-        <span>
-          Command
-          {commandSource !== undefined && (
-            <span className="ms-2 text-caption text-faint">{commandSource} command</span>
-          )}
-        </span>
+        <span className="shrink-0">Command</span>
         <span className="w-3/5">
           <Input
             aria-label="Command"
@@ -415,44 +409,38 @@ function AgentDetail({
         setError(reason instanceof Error ? reason.message : String(reason));
       });
   };
-  const status = [
-    target.availability?.found === undefined
-      ? "host unknown"
-      : target.availability.found
-        ? "found"
-        : "not found",
-    target.availability?.chatDriver === undefined
-      ? "chat unknown"
-      : target.availability.chatDriver
-        ? "chat driver"
-        : "terminal only",
-  ].join(" · ");
+  const title = target.displayName.trim() || target.name;
+  const status = providerStatus(target);
+  const version = target.availability?.version;
   return (
-    <div key={target.key} className="flex min-w-0 flex-col gap-4 overflow-y-auto p-4">
-      <h3 className="m-0 flex shrink-0 items-center gap-2 text-title font-title">
-        <AgentIcon kind={target.kind} />
-        <Clipped text={target.displayName.trim() || target.name} />
-      </h3>
-      <p className="m-0 text-caption text-faint">{status}</p>
+    <div key={target.key} className="agent-settings-detail flex min-w-0 flex-col gap-3 p-4">
+      <div className="flex shrink-0 flex-col gap-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <AgentIcon kind={target.kind} />
+          <h3 className="m-0 min-w-0 truncate text-title font-title" title={title}>
+            {title}
+          </h3>
+          {version !== undefined && (
+            <span className="shrink-0 font-mono text-caption text-faint">v{version}</span>
+          )}
+        </div>
+        {status !== undefined && <p className="m-0 text-caption text-muted-foreground">{status}</p>}
+      </div>
       <ProfileFields
         value={draft}
         kind={target.kind}
         showDisplayName={target.isProfile === true}
-        commandSource={target.commandSource}
         onChange={(patch) => setDraft({ ...draft, ...patch })}
         onCommit={commit}
         onBlur={commit}
       />
       {error !== undefined && <FormError>{error}</FormError>}
       {target.problems !== undefined && target.problems.length > 0 && (
-        <div className="flex flex-col gap-1" role="alert">
+        <div className="flex shrink-0 flex-col gap-1" role="alert">
           {target.problems.map((problem) => (
             <FormError key={problem}>{problem}</FormError>
           ))}
         </div>
-      )}
-      {target.enabled !== undefined && (
-        <span className="sr-only">{target.enabled ? "enabled" : "disabled"}</span>
       )}
       {children}
     </div>
@@ -484,18 +472,36 @@ export function AgentSettingsView({
             {targets.map((entry) => {
               const name = entry.displayName.trim() || entry.name;
               const selected = target.key === entry.key;
+              const status = providerStatus(entry);
+              const version = entry.availability?.version;
               return (
                 <SortableRow key={entry.key} id={entry.key} label={name} selected={selected}>
                   <Button
                     id={`settings-provider-${entry.key}`}
                     variant="activity"
                     layout="agent"
+                    aria-label={name}
                     aria-current={selected || undefined}
                     onClick={() => onSelect(entry.key)}
                   >
                     <AgentIcon kind={entry.kind} />
-                    <span className={`min-w-0 ${entry.enabled ? "text-foreground" : "text-faint"}`}>
-                      <Clipped text={name} />
+                    <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-start">
+                      <span className="flex max-w-full items-baseline gap-1.5">
+                        <span
+                          className={`min-w-0 truncate ${entry.enabled ? "text-foreground" : "text-faint"}`}
+                          title={name}
+                        >
+                          {name}
+                        </span>
+                        {version !== undefined && (
+                          <span className="shrink-0 font-mono text-caption text-faint">
+                            v{version}
+                          </span>
+                        )}
+                      </span>
+                      {status !== undefined && (
+                        <span className="text-caption leading-3.5 text-faint">{status}</span>
+                      )}
                     </span>
                   </Button>
                   <Switch
@@ -518,7 +524,39 @@ export function AgentSettingsView({
   );
 }
 
+const VIRTUALIZE_THRESHOLD = 60;
+const ROW_HEIGHT = 32;
+const HEADER_HEIGHT = 36;
+const OVERSCAN = 10;
+
+type ModelListItem =
+  | { kind: "favorites-header"; key: string; height: number }
+  | {
+      kind: "provider-header";
+      key: string;
+      height: number;
+      provider: string | null;
+      label: string;
+      enabled: number;
+      total: number;
+      providerRows: readonly ModelRow[];
+      blocked: boolean;
+      providerIndex: number;
+      namedCount: number;
+    }
+  | {
+      kind: "model-row";
+      key: string;
+      height: number;
+      row: ModelRow;
+      rowKind: "favorite" | "model";
+      index: number;
+      length: number;
+    };
+
 export function AgentModels({
+  targetDisabled = false,
+  disconnected = false,
   rows,
   providers,
   policy,
@@ -545,6 +583,8 @@ export function AgentModels({
   onUnstarMissing,
   onRefresh,
 }: {
+  targetDisabled?: boolean | undefined;
+  disconnected?: boolean | undefined;
   rows: readonly ModelRow[];
   providers: readonly (string | null)[];
   policy: ModelPolicy;
@@ -576,344 +616,519 @@ export function AgentModels({
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("");
-  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(600);
+
+  const terms = useMemo(() => query.trim().toLowerCase().split(/\s+/).filter(Boolean), [query]);
   const filtering = terms.length > 0 || filter !== "";
-  const providerLabel = (provider: string | null) =>
-    rows.find((row) => row.provider === provider)?.providerName ?? provider ?? "Other";
   const providerKey = (provider: string | null) => JSON.stringify(provider);
-  const visible = rows.filter(
-    (row) =>
-      (filter === "" || providerKey(row.provider) === filter) &&
-      terms.every((term) =>
-        `${row.name} ${row.providerName ?? ""} ${row.provider ?? ""}/${row.id}`
-          .toLowerCase()
-          .includes(term),
-      ),
-  );
-  const favorites = visible.filter((row) => row.favorite);
-  const allFavorites = rows.filter((row) => row.favorite);
-  const count = rows.filter((row) => row.enabled).length;
-  const editable = rows.filter(
-    (row) =>
-      !policy.deny.some((rule) => rule.type === "provider" && rule.provider === row.provider),
-  );
-  const enabledEditable = editable.filter((row) => row.enabled).length;
+
+  const providerLabels = useMemo(() => {
+    const map = new Map<string | null, string>();
+    for (const row of rows) {
+      if (!map.has(row.provider) && row.providerName) map.set(row.provider, row.providerName);
+    }
+    return map;
+  }, [rows]);
+  const providerLabel = (provider: string | null) =>
+    providerLabels.get(provider) ?? provider ?? "Other";
+
+  const blockedProviders = useMemo(() => {
+    const set = new Set<string | null>();
+    for (const rule of policy.deny) {
+      if (rule.type === "provider") set.add(rule.provider);
+    }
+    return set;
+  }, [policy.deny]);
+
+  const { visible, count, editable, enabledEditable, items } = useMemo(() => {
+    let enabledCount = 0;
+    let enabledEditableCount = 0;
+    const editableList: ModelRow[] = [];
+    const visibleList: ModelRow[] = [];
+    const allFavorites: ModelRow[] = [];
+    const visibleFavorites: ModelRow[] = [];
+    const rowsByProvider = new Map<string | null, ModelRow[]>();
+    const nonFavByProvider = new Map<string | null, ModelRow[]>();
+    const visibleNonFavByProvider = new Map<string | null, ModelRow[]>();
+
+    for (const row of rows) {
+      if (row.enabled) enabledCount++;
+      if (!blockedProviders.has(row.provider)) {
+        editableList.push(row);
+        if (row.enabled) enabledEditableCount++;
+      }
+      if (row.favorite) allFavorites.push(row);
+      const pList = rowsByProvider.get(row.provider);
+      if (pList) pList.push(row);
+      else rowsByProvider.set(row.provider, [row]);
+      if (!row.favorite) {
+        const nfList = nonFavByProvider.get(row.provider);
+        if (nfList) nfList.push(row);
+        else nonFavByProvider.set(row.provider, [row]);
+      }
+
+      const matchesFilter = filter === "" || providerKey(row.provider) === filter;
+      const matchesTerms =
+        terms.length === 0 ||
+        (() => {
+          const hay =
+            `${row.name} ${row.providerName ?? ""} ${row.provider ?? ""}/${row.id}`.toLowerCase();
+          return terms.every((term) => hay.includes(term));
+        })();
+      if (matchesFilter && matchesTerms) {
+        visibleList.push(row);
+        if (row.favorite) visibleFavorites.push(row);
+        else {
+          const vList = visibleNonFavByProvider.get(row.provider);
+          if (vList) vList.push(row);
+          else visibleNonFavByProvider.set(row.provider, [row]);
+        }
+      }
+    }
+
+    const flat: ModelListItem[] = [];
+    if (visibleFavorites.length > 0) {
+      flat.push({ kind: "favorites-header", key: "header:favorites", height: HEADER_HEIGHT });
+      const favIndex = new Map(allFavorites.map((row, i) => [row, i]));
+      for (const row of visibleFavorites) {
+        flat.push({
+          kind: "model-row",
+          key: `fav:${row.provider ?? ""}/${row.id}`,
+          height: ROW_HEIGHT,
+          row,
+          rowKind: "favorite",
+          index: favIndex.get(row) ?? -1,
+          length: allFavorites.length,
+        });
+      }
+    }
+
+    const namedProviders = providers.filter((entry): entry is string => entry !== null);
+    const namedIndex = new Map(namedProviders.map((entry, i) => [entry, i]));
+    for (const provider of providers) {
+      const providerRows = rowsByProvider.get(provider) ?? [];
+      const all = nonFavByProvider.get(provider) ?? [];
+      const list = visibleNonFavByProvider.get(provider) ?? [];
+      if (!list.length && (filtering || !all.length)) continue;
+      let providerEnabled = 0;
+      for (const row of providerRows) if (row.enabled) providerEnabled++;
+      const label = providerLabels.get(provider) ?? provider ?? "Other";
+      flat.push({
+        kind: "provider-header",
+        key: `provider:${providerKey(provider)}`,
+        height: HEADER_HEIGHT,
+        provider,
+        label,
+        enabled: providerEnabled,
+        total: providerRows.length,
+        providerRows,
+        blocked: blockedProviders.has(provider),
+        providerIndex: provider === null ? -1 : (namedIndex.get(provider) ?? -1),
+        namedCount: namedProviders.length,
+      });
+      const rowIndex = new Map(all.map((row, i) => [row, i]));
+      for (const row of list) {
+        flat.push({
+          kind: "model-row",
+          key: `model:${row.provider ?? ""}/${row.id}`,
+          height: ROW_HEIGHT,
+          row,
+          rowKind: "model",
+          index: rowIndex.get(row) ?? -1,
+          length: all.length,
+        });
+      }
+    }
+
+    return {
+      visible: visibleList,
+      count: enabledCount,
+      editable: editableList,
+      enabledEditable: enabledEditableCount,
+      items: flat,
+    };
+  }, [rows, providers, blockedProviders, filter, terms, filtering, providerLabels]);
+
+  const virtualized = items.length > VIRTUALIZE_THRESHOLD;
+
+  // Measure the scroll viewport once and keep it updated on resize; only 1 ResizeObserver total.
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (!node || !virtualized) return undefined;
+    const update = () => {
+      if (node.clientHeight > 0) setViewportHeight(node.clientHeight);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [virtualized]);
+
+  const { offsets, totalHeight } = useMemo(() => {
+    const nextOffsets: number[] = [];
+    let y = 0;
+    for (const item of items) {
+      nextOffsets.push(y);
+      y += item.height;
+    }
+    return { offsets: nextOffsets, totalHeight: y };
+  }, [items]);
+
+  const renderedItems = useMemo(() => {
+    if (!virtualized) return { start: 0, slice: items, topPad: 0 };
+    const minY = Math.max(0, scrollTop - OVERSCAN * ROW_HEIGHT);
+    const maxY = scrollTop + viewportHeight + OVERSCAN * ROW_HEIGHT;
+    let lo = 0;
+    let hi = items.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (offsets[mid]! + items[mid]!.height < minY) lo = mid + 1;
+      else hi = mid;
+    }
+    const start = lo;
+    let end = start;
+    while (end < items.length && offsets[end]! < maxY) end++;
+    return {
+      start,
+      slice: items.slice(start, end),
+      topPad: start < items.length ? offsets[start]! : totalHeight,
+    };
+  }, [virtualized, items, offsets, totalHeight, scrollTop, viewportHeight]);
+
   const bulkEnabled = enabledEditable === 0;
   const canBulk = ready && editable.length > 0;
   const disabled = !ready;
-  const blockingRun = (provider: string | null) =>
-    policy.deny.some((rule) => rule.type === "provider" && rule.provider === provider);
-  const renderRows = (
-    list: readonly ModelRow[],
-    all: readonly ModelRow[],
-    kind: "favorite" | "model",
-  ) =>
-    list.map((row) => {
-      const id = `${row.provider ? `${row.provider}/` : ""}${row.id}`;
-      const label = `${row.name} · ${id}`;
-      const index = all.indexOf(row);
-      const blocked = row.provider !== null && blockingRun(row.provider);
-      const providerText = row.providerName ?? row.provider;
+
+  const renderItem = (item: ModelListItem) => {
+    if (item.kind === "favorites-header") {
+      return (
+        <div key={item.key} className="flex h-9 items-center px-2 text-caption text-faint">
+          Favorites
+        </div>
+      );
+    }
+    if (item.kind === "provider-header") {
       return (
         <div
-          key={id}
-          role="group"
-          aria-label={label}
-          className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 hover:bg-hover"
+          key={item.key}
+          className="flex h-9 items-center gap-2 border-t border-border px-2 text-caption"
         >
-          <Hint content={row.favorite ? "Remove from favorites" : "Add to favorites"}>
-            <Button
-              size="icon-micro"
-              variant="ghost"
-              aria-label={`Favorite ${label}`}
-              aria-pressed={row.favorite}
-              disabled={disabled}
-              onClick={() => onStar(row)}
-            >
-              <span className={row.favorite ? "text-status-blocked" : "text-faint"}>
-                <Icon name={row.favorite ? "starred" : "star"} size="row" />
-              </span>
-            </Button>
-          </Hint>
-          <span
-            className={`min-w-0 max-w-2/5 text-xs ${row.enabled ? "text-foreground" : "text-muted-foreground"}`}
-          >
-            <Clipped text={row.name} />
+          <span className="min-w-0 flex-1 truncate" title={item.label}>
+            {item.label}
           </span>
-          {providerText != null && (
-            <span className="min-w-0 text-caption text-muted-foreground">
-              <Clipped text={providerText} />
-            </span>
+          <span>
+            {item.enabled}/{item.total}
+          </span>
+          {item.blocked && item.provider !== null && (
+            <Button size="xs" variant="outline" onClick={() => onUnblockProvider(item.provider!)}>
+              Unblock provider
+            </Button>
           )}
-          <code className="min-w-0 flex-1 font-mono text-caption text-faint">
-            <Clipped text={id} />
-          </code>
-          {row.configuredDefault && (
-            <Badge variant="outline" size="compact">
-              Configured default
-            </Badge>
-          )}
-          {!filtering && (
+          {!filtering && item.provider !== null && (
             <Order
-              label={kind === "favorite" ? `favorite ${label}` : `model ${label}`}
-              index={index}
-              length={all.length}
-              move={(direction) => {
-                if (kind === "favorite") onMoveFavorite(row, direction);
-                else onMoveModel(row, direction);
-              }}
+              label={item.label}
+              index={item.providerIndex}
+              length={item.namedCount}
+              move={(direction) => onMoveProvider(item.provider, direction)}
             />
           )}
-          <Switch
-            aria-label={`Show ${label} in the model picker`}
-            checked={row.enabled}
-            disabled={disabled || blocked}
-            onCheckedChange={(checked) => onEnabled([row], checked)}
+          <Checkbox
+            aria-label={`All models from ${item.label}`}
+            checked={!item.blocked && item.enabled === item.total}
+            indeterminate={!item.blocked && item.enabled > 0 && item.enabled < item.total}
+            disabled={disabled || item.blocked}
+            onCheckedChange={() => onEnabled(item.providerRows, item.enabled !== item.total)}
           />
         </div>
       );
-    });
+    }
+    const { row, rowKind, index, length } = item;
+    const fullId = `${row.provider ? `${row.provider}/` : ""}${row.id}`;
+    const label = `${row.name} · ${fullId}`;
+    const blocked = row.provider !== null && blockedProviders.has(row.provider);
+    const providerText = rowKind === "favorite" ? (row.providerName ?? row.provider) : null;
+    const displayId = rowKind === "favorite" ? fullId : row.id;
+    return (
+      <div
+        key={item.key}
+        role="group"
+        aria-label={label}
+        className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2 hover:bg-hover"
+      >
+        <Button
+          size="icon-micro"
+          variant="ghost"
+          aria-label={`Favorite ${label}`}
+          aria-pressed={row.favorite}
+          disabled={disabled}
+          onClick={() => onStar(row)}
+        >
+          <span className={row.favorite ? "text-status-blocked" : "text-faint"}>
+            <Icon name={row.favorite ? "starred" : "star"} size="row" />
+          </span>
+        </Button>
+        <span
+          className={`min-w-0 max-w-2/5 truncate text-xs ${row.enabled ? "text-foreground" : "text-muted-foreground"}`}
+          title={row.name}
+        >
+          {row.name}
+        </span>
+        {providerText != null && (
+          <span className="min-w-0 shrink-0 truncate text-caption text-muted-foreground">
+            {providerText}
+          </span>
+        )}
+        <code className="min-w-0 flex-1 truncate font-mono text-caption text-faint" title={fullId}>
+          {displayId}
+        </code>
+        {row.configuredDefault && (
+          <Badge variant="outline" size="compact">
+            Configured default
+          </Badge>
+        )}
+        {!filtering && (
+          <Order
+            label={rowKind === "favorite" ? `favorite ${label}` : `model ${label}`}
+            index={index}
+            length={length}
+            move={(direction) => {
+              if (rowKind === "favorite") onMoveFavorite(row, direction);
+              else onMoveModel(row, direction);
+            }}
+          />
+        )}
+        <Switch
+          aria-label={`Show ${label} in the model picker`}
+          checked={row.enabled}
+          disabled={disabled || blocked}
+          onCheckedChange={(checked) => onEnabled([row], checked)}
+        />
+      </div>
+    );
+  };
 
   return (
     <section
       id="settings-providers-models"
       tabIndex={-1}
       aria-label="Models"
-      className="flex min-h-48 flex-1 flex-col gap-2"
+      className="flex min-h-0 flex-1 flex-col gap-2"
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
         <h3 className="m-0 text-body font-label">Models</h3>
-        {rows.length > 0 && (
+        {!targetDisabled && rows.length > 0 && (
           <span className="text-xs text-muted-foreground">
             {count} of {rows.length} enabled
           </span>
         )}
-        <div className="ms-auto flex items-center gap-1">
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={!canBulk}
-            onClick={() => onEnabled(editable, bulkEnabled)}
-          >
-            {bulkEnabled ? "Enable all" : "Disable all"}
-          </Button>
-          {catalogFailed || !catalogLoading ? (
-            <IconButton
-              size="icon-xs"
-              icon="refresh"
-              label="Refresh models"
-              disabled={checking || disabled}
-              onClick={onRefresh}
-            />
-          ) : null}
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="w-48">
-          <SegmentedControl
-            aria-label="Model visibility mode"
-            value={mode}
-            onValueChange={(value) => {
-              if ((value === "all" || value === "allow") && !disabled) onMode(value);
-            }}
-          >
-            <SegmentedOption value="all" disabled={disabled}>
-              Blocklist
-            </SegmentedOption>
-            <SegmentedOption value="allow" disabled={disabled}>
-              Allowlist
-            </SegmentedOption>
-          </SegmentedControl>
-        </div>
-        <span className="text-xs text-muted-foreground">
-          {mode === "all" ? "New models enabled" : "New models disabled"}
-        </span>
-      </div>
-      <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <Input
-            aria-label="Find models"
-            placeholder="Find models, IDs or providers…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && query && !e.nativeEvent.isComposing) {
-                e.stopPropagation();
-                setQuery("");
-              }
-            }}
-          />
-        </div>
-        {providers.length > 1 && (
-          <Combobox
-            items={["", ...providers.map(providerKey)]}
-            value={filter}
-            onValueChange={(value) => setFilter(value ?? "")}
-          >
-            <ComboboxButton layout="bounded" aria-label="Filter by provider">
-              {filter
-                ? providerLabel(providers.find((p) => providerKey(p) === filter) ?? null)
-                : "All providers"}
-            </ComboboxButton>
-            <ComboboxContent>
-              <ComboboxList>
-                {(value: string) => (
-                  <ComboboxItem key={value} value={value}>
-                    {value
-                      ? providerLabel(providers.find((p) => providerKey(p) === value) ?? null)
-                      : "All providers"}
-                  </ComboboxItem>
-                )}
-              </ComboboxList>
-            </ComboboxContent>
-          </Combobox>
+        {!targetDisabled && (
+          <div className="ms-auto flex items-center gap-1">
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={!canBulk}
+              onClick={() => onEnabled(editable, bulkEnabled)}
+            >
+              {bulkEnabled ? "Enable all" : "Disable all"}
+            </Button>
+            {catalogFailed || !catalogLoading ? (
+              <IconButton
+                size="icon-xs"
+                icon="refresh"
+                label="Refresh models"
+                disabled={checking || disabled}
+                onClick={onRefresh}
+              />
+            ) : null}
+          </div>
         )}
       </div>
-      {preferencesLoading ? (
+      {targetDisabled ? (
         <p role="status" className="m-0 text-xs text-muted-foreground">
-          Loading preferences…
+          Provider is disabled.
         </p>
-      ) : preferencesFailure ? (
-        <div className="flex items-center gap-2" role="note">
-          <p className="m-0 text-xs text-muted-foreground">Could not load model preferences.</p>
-          <Button size="sm" variant="outline" onClick={preferencesRetry}>
-            Retry
-          </Button>
-        </div>
-      ) : null}
-      {mutationError != null && (
-        <div className="flex items-center gap-2" role="alert">
-          <FormError>{mutationError.message}</FormError>
-          <Button size="sm" variant="outline" onClick={mutationError.retry}>
-            Retry
-          </Button>
-        </div>
-      )}
-      <div
-        className="min-h-16 flex-1 overflow-y-auto overscroll-contain text-xs text-muted-foreground"
-        aria-busy={checking || catalogLoading}
-      >
-        {catalogLoading ? (
-          <p role="status">Loading models…</p>
-        ) : catalogFailed ? (
-          <div className="flex items-center gap-2">
-            <FormError>{catalogStatus ?? "Could not load models."}</FormError>
-            <Button size="xs" variant="outline" disabled={checking} onClick={onRefresh}>
-              Retry
-            </Button>
-          </div>
-        ) : catalogStatus ? (
-          <p role="status">{catalogStatus}</p>
-        ) : rows.length === 0 ? (
-          <p role="status">No models reported for this provider yet.</p>
-        ) : null}
-        {rows.length > 0 && !visible.length && <p role="status">No models match.</p>}
-        <HintGroup>
-          {favorites.length > 0 && (
-            <>
-              <div className="px-2 py-2 text-caption text-faint">Favorites</div>
-              {renderRows(favorites, allFavorites, "favorite")}
-            </>
-          )}
-          {providers.map((provider) => {
-            const providerRows = rows.filter((row) => row.provider === provider);
-            const all = providerRows.filter((row) => !row.favorite);
-            const list = visible.filter((row) => row.provider === provider && !row.favorite);
-            if (!list.length && (filtering || !all.length)) return null;
-            const enabled = providerRows.filter((row) => row.enabled).length;
-            const label = providerLabel(provider);
-            const blocked = blockingRun(provider);
-            const namedProviders = providers.filter((entry) => entry !== null);
-            const providerIndex = provider === null ? -1 : namedProviders.indexOf(provider);
-            return (
-              <div key={providerKey(provider)} className="mt-2 border-t border-border">
-                <div className="flex items-center gap-2 px-2 py-2 text-caption">
-                  <span className="min-w-0 flex-1">
-                    <Clipped text={label} />
-                  </span>
-                  <span>
-                    {enabled}/{providerRows.length}
-                  </span>
-                  {blocked && provider !== null && (
-                    <Button size="xs" variant="outline" onClick={() => onUnblockProvider(provider)}>
-                      Unblock provider
-                    </Button>
-                  )}
-                  {!filtering && provider !== null && (
-                    <Order
-                      label={label}
-                      index={providerIndex}
-                      length={namedProviders.length}
-                      move={(direction) => onMoveProvider(provider, direction)}
-                    />
-                  )}
-                  <Hint content={enabled === providerRows.length ? "Disable all" : "Enable all"}>
-                    <Checkbox
-                      aria-label={`All models from ${label}`}
-                      checked={!blocked && enabled === providerRows.length}
-                      indeterminate={!blocked && enabled > 0 && enabled < providerRows.length}
-                      disabled={disabled || blocked}
-                      onCheckedChange={() =>
-                        onEnabled(providerRows, enabled !== providerRows.length)
-                      }
-                    />
-                  </Hint>
-                </div>
-                {renderRows(list, all, "model")}
-              </div>
-            );
-          })}
-        </HintGroup>
-        {missingRules.length > 0 || missingFavorites.length > 0 ? (
-          <details className="mt-2 px-2 text-caption text-muted-foreground">
-            <summary>
-              {missingRules.length + missingFavorites.length} entries outside this inventory (kept)
-            </summary>
-            <div className="flex flex-col gap-1 py-1">
-              {missingFavorites.map((favorite) => (
-                <div
-                  key={`favorite:${JSON.stringify([favorite.provider, favorite.id])}`}
-                  className="flex items-center justify-between gap-2"
-                >
-                  <span className="min-w-0 truncate">
-                    Favorite · {favorite.provider ? `${favorite.provider}/` : ""}
-                    {favorite.id}
-                  </span>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={disabled}
-                    onClick={() => onUnstarMissing(favorite)}
-                  >
-                    Remove favorite
-                  </Button>
-                </div>
-              ))}
-              {missingRules.map(({ action, rule }) => (
-                <div
-                  key={`${action}:${JSON.stringify(rule)}`}
-                  className="flex items-center justify-between gap-2"
-                >
-                  <span className="min-w-0 truncate">
-                    {action === "allow" ? "Allow" : "Exclude"} ·{" "}
-                    {rule.type === "provider"
-                      ? `${providerLabel(rule.provider)} (provider)`
-                      : `${rule.provider ? `${rule.provider}/` : ""}${rule.id}`}
-                  </span>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={disabled}
-                    onClick={() => onRemoveRule(action, rule)}
-                  >
-                    Remove rule
-                  </Button>
-                </div>
-              ))}
+      ) : (
+        <>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <div className="w-48">
+              <SegmentedControl
+                aria-label="Model visibility mode"
+                value={mode}
+                onValueChange={(value) => {
+                  if ((value === "all" || value === "allow") && !disabled) onMode(value);
+                }}
+              >
+                <SegmentedOption value="all" disabled={disabled}>
+                  Blocklist
+                </SegmentedOption>
+                <SegmentedOption value="allow" disabled={disabled}>
+                  Allowlist
+                </SegmentedOption>
+              </SegmentedControl>
             </div>
-          </details>
-        ) : null}
-      </div>
+            <span className="text-xs text-muted-foreground">
+              {mode === "all" ? "New models enabled" : "New models disabled"}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <Input
+                aria-label="Find models"
+                placeholder="Find models, IDs or providers…"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  if (scrollRef.current) scrollRef.current.scrollTop = 0;
+                  setScrollTop(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && query && !e.nativeEvent.isComposing) {
+                    e.stopPropagation();
+                    setQuery("");
+                  }
+                }}
+              />
+            </div>
+            {providers.length > 1 && (
+              <Combobox
+                items={["", ...providers.map(providerKey)]}
+                value={filter}
+                onValueChange={(value) => {
+                  setFilter(value ?? "");
+                  if (scrollRef.current) scrollRef.current.scrollTop = 0;
+                  setScrollTop(0);
+                }}
+              >
+                <ComboboxButton layout="bounded" aria-label="Filter by provider">
+                  {filter
+                    ? providerLabel(providers.find((p) => providerKey(p) === filter) ?? null)
+                    : "All providers"}
+                </ComboboxButton>
+                <ComboboxContent>
+                  <ComboboxList>
+                    {(value: string) => (
+                      <ComboboxItem key={value} value={value}>
+                        {value
+                          ? providerLabel(providers.find((p) => providerKey(p) === value) ?? null)
+                          : "All providers"}
+                      </ComboboxItem>
+                    )}
+                  </ComboboxList>
+                </ComboboxContent>
+              </Combobox>
+            )}
+          </div>
+          {!disconnected &&
+            (preferencesLoading ? (
+              <p role="status" className="m-0 shrink-0 text-xs text-muted-foreground">
+                Loading preferences…
+              </p>
+            ) : preferencesFailure ? (
+              <div className="flex shrink-0 items-center gap-2" role="note">
+                <p className="m-0 text-xs text-muted-foreground">
+                  Could not load model preferences.
+                </p>
+                <Button size="sm" variant="outline" onClick={preferencesRetry}>
+                  Retry
+                </Button>
+              </div>
+            ) : null)}
+          {mutationError != null && (
+            <div className="flex shrink-0 items-center gap-2" role="alert">
+              <FormError>{mutationError.message}</FormError>
+              <Button size="sm" variant="outline" onClick={mutationError.retry}>
+                Retry
+              </Button>
+            </div>
+          )}
+          <div
+            ref={scrollRef}
+            className="min-h-0 flex-1 overflow-y-auto text-xs text-muted-foreground"
+            aria-busy={checking || catalogLoading}
+            onScroll={
+              virtualized ? (event) => setScrollTop(event.currentTarget.scrollTop) : undefined
+            }
+          >
+            {disconnected ? (
+              <p role="status">{catalogStatus ?? "Disconnected. Reconnect to load models."}</p>
+            ) : catalogLoading ? (
+              <p role="status">Loading models…</p>
+            ) : catalogFailed ? (
+              <div className="flex items-center gap-2">
+                <FormError>{catalogStatus ?? "Could not load models."}</FormError>
+                <Button size="xs" variant="outline" disabled={checking} onClick={onRefresh}>
+                  Retry
+                </Button>
+              </div>
+            ) : catalogStatus ? (
+              <p role="status">{catalogStatus}</p>
+            ) : rows.length === 0 ? (
+              <p role="status">No models reported for this provider yet.</p>
+            ) : null}
+            {rows.length > 0 && !visible.length && <p role="status">No models match.</p>}
+            {items.length > 0 &&
+              (virtualized ? (
+                <VirtualWindow totalHeight={totalHeight} offset={renderedItems.topPad}>
+                  {renderedItems.slice.map(renderItem)}
+                </VirtualWindow>
+              ) : (
+                <div>{items.map(renderItem)}</div>
+              ))}
+            {missingRules.length > 0 || missingFavorites.length > 0 ? (
+              <details className="mt-2 px-2 text-caption text-muted-foreground">
+                <summary>
+                  {missingRules.length + missingFavorites.length} entries outside this inventory
+                  (kept)
+                </summary>
+                <div className="flex flex-col gap-1 py-1">
+                  {missingFavorites.map((favorite) => (
+                    <div
+                      key={`favorite:${JSON.stringify([favorite.provider, favorite.id])}`}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <span className="min-w-0 truncate">
+                        Favorite · {favorite.provider ? `${favorite.provider}/` : ""}
+                        {favorite.id}
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={disabled}
+                        onClick={() => onUnstarMissing(favorite)}
+                      >
+                        Remove favorite
+                      </Button>
+                    </div>
+                  ))}
+                  {missingRules.map(({ action, rule }) => (
+                    <div
+                      key={`${action}:${JSON.stringify(rule)}`}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <span className="min-w-0 truncate">
+                        {action === "allow" ? "Allow" : "Exclude"} ·{" "}
+                        {rule.type === "provider"
+                          ? `${providerLabel(rule.provider)} (provider)`
+                          : `${rule.provider ? `${rule.provider}/` : ""}${rule.id}`}
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={disabled}
+                        onClick={() => onRemoveRule(action, rule)}
+                      >
+                        Remove rule
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            ) : null}
+          </div>
+        </>
+      )}
     </section>
   );
 }

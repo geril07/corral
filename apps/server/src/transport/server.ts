@@ -140,6 +140,8 @@ export function startServer(options: {
    * Defaults to `false` so tests that start a server never spawn host or fake CLIs unexpectedly.
    */
   prewarmModelCatalog?: boolean;
+  /** Probe installed agent CLIs with `--version` in the background; defaults to `false` for tests. */
+  probeAgentVersions?: boolean;
   /** Test seam for Claude's SDK metadata probe; production uses the installed Agent SDK. */
   claudeSdk?: ClaudeSdk;
   /** Test seam for `POST /auth/pair` rate limiting; production uses 10 attempts per 5 minutes. */
@@ -268,6 +270,9 @@ export function startServer(options: {
   const config = watchConfigFile(settingsFilePath(resolveConfigDir(process.env, home)), {
     dataDir,
     secrets,
+    ...(options.probeAgentVersions === undefined
+      ? {}
+      : { probeVersions: options.probeAgentVersions }),
   });
   const modelPreferences = new ModelPreferencesStore(resolveConfigDir(process.env, home));
   const modelCatalog = new ModelCatalogService({

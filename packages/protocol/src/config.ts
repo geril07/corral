@@ -212,6 +212,8 @@ export const AgentAvailability = z.object({
   found: z.boolean(),
   /** Whether this server build can show the agent as chat (`chat.capabilities`). */
   chatDriver: z.boolean(),
+  /** Semver reported by `<command> --version` when probed; absent while unknown or unavailable. */
+  version: z.string().min(1).optional(),
 });
 export type AgentAvailability = z.infer<typeof AgentAvailability>;
 

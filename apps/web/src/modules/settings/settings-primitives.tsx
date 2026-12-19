@@ -1,4 +1,3 @@
-import type { ConfigProblem } from "@corral/protocol/config";
 import { useId, type ReactNode } from "react";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./settings-sections.ts";
 
@@ -37,7 +36,7 @@ export function SettingsSection({
           </h2>
           {action}
         </div>
-        {id !== "providers" && (
+        {section.description !== "" && (
           <p className="m-0 text-muted-foreground text-body leading-5">{section.description}</p>
         )}
       </header>
@@ -90,7 +89,6 @@ export function SettingsRow({
   title: string;
   description?: string | undefined;
   value?: string | undefined;
-  /** `inherited` and `project` are the project page's two layers; other sections pass the raw one. */
   source?: string | undefined;
   /** A reset control beside the label, shown only when the value differs from its default. */
   reset?: ReactNode | undefined;
@@ -147,63 +145,4 @@ export function SettingsRow({
 
 export function SettingsNote({ children }: { children: ReactNode }) {
   return <p className="settings-note m-0 text-faint text-xs leading-4.5">{children}</p>;
-}
-
-/** Problems where the content lives; Diagnostics keeps the whole list too. */
-export function SettingsProblems({
-  id,
-  problems,
-  title = "Problems",
-  empty,
-}: {
-  id?: string | undefined;
-  problems: readonly ConfigProblem[];
-  title?: string | undefined;
-  empty?: { title: string; description: string } | undefined;
-}) {
-  if (problems.length === 0) {
-    if (empty === undefined) return null;
-    return (
-      <SettingsCard id={id} title={title}>
-        <SettingsRow title={empty.title} description={empty.description} />
-      </SettingsCard>
-    );
-  }
-  return (
-    <SettingsCard id={id} title={title} note={`${problems.length}`}>
-      <div className="flex flex-col gap-chrome-panel py-chrome-section">
-        {problems.map((problem) => (
-          <div
-            key={`${problem.severity}:${problem.path}:${problem.message}`}
-            className="flex flex-col gap-chrome-half"
-          >
-            <div className="flex items-baseline gap-chrome-row">
-              <span
-                className="settings-problem-severity text-caption leading-4 font-label"
-                data-severity={problem.severity}
-              >
-                {problem.severity}
-              </span>
-              <span className="min-w-0 text-faint font-mono text-caption leading-4 wrap-anywhere">
-                {problem.path || "(whole file)"}
-              </span>
-            </div>
-            <p className="m-0 text-foreground text-body leading-4.5 wrap-anywhere">
-              {problem.message}
-            </p>
-          </div>
-        ))}
-      </div>
-    </SettingsCard>
-  );
-}
-
-/** Problems whose dotted path is this table or one of its entries. */
-export function problemsUnder(problems: readonly ConfigProblem[], path: string): ConfigProblem[] {
-  return problems.filter((problem) => problem.path === path || problem.path.startsWith(`${path}.`));
-}
-
-/** The project page's own table path, quoted the way the config file writes it. */
-export function projectProblemPath(path: string): string {
-  return `projects."${path}"`;
 }

@@ -20,7 +20,5 @@ function SettingsRoute() {
       : search.project !== undefined
         ? { projectId: search.project }
         : {};
-  return (
-    <SettingsScreen onClose={close} projectTarget={search.settingsProject} context={context} />
-  );
+  return <SettingsScreen onClose={close} context={context} />;
 }

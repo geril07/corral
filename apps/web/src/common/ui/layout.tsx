@@ -21,3 +21,20 @@ export function MeasuredBox({
     </div>
   );
 }
+
+/** A fixed-height virtualized slice positioned by `offset` inside a `totalHeight` track. */
+export function VirtualWindow({
+  totalHeight,
+  offset,
+  children,
+}: {
+  totalHeight: number;
+  offset: number;
+  children: ReactNode;
+}) {
+  return (
+    <div className="relative" style={{ height: totalHeight }}>
+      <div style={{ transform: `translateY(${offset}px)` }}>{children}</div>
+    </div>
+  );
+}

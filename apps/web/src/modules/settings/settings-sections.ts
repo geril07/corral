@@ -2,15 +2,11 @@ import type { IconName } from "../../common/ui/index.ts";
 
 /**
  * Settings navigation: one group per subject, one entry per section. The sidebar renders this
- * order, and the content repeats the active label. Descriptions are one sentence; the search
- * index never reads them (`settings-search.ts`).
+ * order, and the header repeats the active label.
  */
 export const SETTINGS_GROUPS = [
   { heading: "General", sections: ["appearance", "keyboard", "devices"] },
-  { heading: "Tasks", sections: ["defaults", "snooze", "naming"] },
-  { heading: "Providers", sections: ["providers"] },
-  { heading: "Code", sections: ["projects"] },
-  { heading: "Diagnostics", sections: ["diagnostics"] },
+  { heading: "Agents", sections: ["providers"] },
 ] as const;
 
 export const SETTINGS_SECTIONS = {
@@ -29,35 +25,10 @@ export const SETTINGS_SECTIONS = {
     description: "Remote browsers paired with this server.",
     icon: "devices",
   },
-  defaults: {
-    title: "Defaults",
-    description: "What a new task starts with, and the layer each value came from.",
-    icon: "defaults",
-  },
-  snooze: {
-    title: "Snooze",
-    description: "The wake times a task's row menu offers. Edit snooze.presets in settings.json.",
-    icon: "clock",
-  },
-  naming: {
-    title: "Naming",
-    description: "How a task, its branch and its worktree get named.",
-    icon: "naming",
-  },
   providers: {
     title: "Providers",
-    description: "Agents, profiles, and the models each offers.",
+    description: "",
     icon: "agent",
-  },
-  projects: {
-    title: "Projects",
-    description: "Per-project task settings, read from settings.json.",
-    icon: "project",
-  },
-  diagnostics: {
-    title: "Diagnostics",
-    description: "The file Corral reads and the entries it refused.",
-    icon: "diagnostics",
   },
 } as const satisfies Record<string, { title: string; description: string; icon: IconName }>;
 

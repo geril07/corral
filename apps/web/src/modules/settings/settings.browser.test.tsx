@@ -2,7 +2,6 @@ import type { CorralClient } from "@corral/client/corral-client";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
-import { stubClipboard } from "../../../test/clipboard.ts";
 import { writeConfig } from "../../../test/config-command.ts";
 import { prefixThen, realServerClients } from "../../../test/real-client.ts";
 import { App, renderApp } from "../../../test/render-app.tsx";
@@ -34,24 +33,6 @@ const CONFIG = {
   },
 };
 
-const TASK_SETTINGS = {
-  tasks: {
-    agent: "codex",
-    workspace: "new-worktree",
-    worktreeRoot: "/srv/corral/worktrees",
-    branchPrefix: "corral/",
-    slugMode: "generated",
-  },
-  naming: { agent: "claude", model: "claude-haiku-4-5", timeoutSeconds: 5 },
-  projects: { "/repos/app": { branchPrefix: "app/" } },
-};
-
-/** A regular expression for `parts` in this order, with whitespace between and nothing else. */
-function sequence(...parts: string[]): RegExp {
-  const escaped = parts.map((part) => part.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return new RegExp(escaped.join("\\s*(?:·\\s*)?"));
-}
-
 const settingsHeading = () => page.getByRole("heading", { name: "Settings", level: 1 });
 async function section(name: string) {
   await page
@@ -78,19 +59,6 @@ async function renderSettings(client: CorralClient, initialEntries = ["/settings
 /** This shell's tests create projects and tasks through the API; the old dialogs are gone. */
 async function connected(client: CorralClient) {
   await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
-}
-
-async function appWithProjectViaApi(client: CorralClient) {
-  await connected(client);
-  const repo = await createGitRepo("repo");
-  const project = await client.connection.api.projects.add({ path: repo });
-  const rendered = await renderApp(client);
-  await vi.waitFor(() =>
-    expect(client.projects.getSnapshot().projects.some((each) => each.id === project.id)).toBe(
-      true,
-    ),
-  );
-  return { client, repo, rendered, project };
 }
 
 /** A selected task in a real project, opened by its route, so Settings has a task to return to. */
@@ -146,7 +114,7 @@ function holdNextSave(
   return { release };
 }
 
-test("the settings surface shows effective keys, profiles with reference names, and the file's problems", async () => {
+test("the settings surface shows effective keys and profiles with reference names", async () => {
   const client = newClient();
   await writeConfig(CONFIG);
   await renderSettings(client);
@@ -211,13 +179,6 @@ test("the settings surface shows effective keys, profiles with reference names, 
   await expect
     .element(providers.getByRole("textbox", { name: "Display name" }))
     .toHaveValue("OpenCode team");
-
-  const config = await section("Diagnostics");
-  await expect.element(config).toMatchTextContent(client.config.getSnapshot().path);
-  await expect.element(config).toMatchTextContent("Edit settings.json");
-  await expect.element(config).toMatchTextContent("Problems (1)");
-  await expect.element(config).toMatchTextContent("profiles.broken");
-  await expect.element(config.getByRole("button", { name: "Copy config path" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: /save/i })).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: /create/i })).not.toBeInTheDocument();
 });
@@ -288,146 +249,7 @@ test("a conflicting binding shows its fallback chord and the server's reason on 
   }
 });
 
-test("effective task defaults and naming appear with the layer each came from", async () => {
-  const client = newClient();
-  await writeConfig(TASK_SETTINGS);
-  await renderSettings(client);
-  await vi.waitFor(() =>
-    expect(client.config.getSnapshot().config.tasks.agent.value).toBe("codex"),
-  );
-
-  await expect
-    .element(await section("Defaults"))
-    .toMatchTextContent(
-      sequence(
-        "Agent",
-        "codex",
-        "global",
-        "Launch profile",
-        "none",
-        "default",
-        "Model",
-        "agent default",
-        "default",
-        "Workspace",
-        "new-worktree",
-        "global",
-        "Worktree root",
-        "/srv/corral/worktrees",
-        "global",
-        "Branch prefix",
-        "corral/",
-        "global",
-        "Slug mode",
-        "generated",
-        "global",
-      ),
-    );
-
-  const naming = await section("Naming");
-  await expect
-    .element(naming)
-    .toMatchTextContent(
-      sequence(
-        "Launch profile",
-        "none",
-        "default",
-        "Agent",
-        "claude",
-        "global",
-        "Model",
-        "claude-haiku-4-5",
-        "global",
-        "Timeout",
-        "5 seconds",
-        "global",
-      ),
-    );
-  await expect.element(naming).not.toMatchTextContent("No naming profile or agent is set");
-});
-
-test("an empty naming section says seed titles stay, and Projects starts with a picker", async () => {
-  const client = newClient();
-  await writeConfig({ tasks: { agent: "pi" } });
-  await renderSettings(client);
-  await vi.waitFor(() => expect(client.config.getSnapshot().config.tasks.agent.value).toBe("pi"));
-
-  const naming = await section("Naming");
-  await expect.element(naming).toMatchTextContent("No naming profile or agent is set");
-  await expect.element(naming).toMatchTextContent("keeps the title derived from its prompt");
-
-  const projects = await section("Projects");
-  await expect.element(projects).toMatchTextContent("No projects yet");
-  await expect.element(projects).toMatchTextContent("Add one from the workspace sidebar");
-
-  const root = client.config.getSnapshot().config.tasks.worktreeRoot.value;
-  expect(root.endsWith("worktrees")).toBe(true);
-  const defaults = await section("Defaults");
-  await expect.element(defaults).toMatchTextContent(sequence("Agent", "pi", "global"));
-  await expect.element(defaults).toMatchTextContent(sequence("Worktree root", root, "default"));
-});
-
-test("a project table whose path is not an added project says so on its own page", async () => {
-  const client = newClient();
-  await appWithProjectViaApi(client);
-  const project = client.projects.getSnapshot().projects[0]!;
-  await writeConfig({
-    tasks: { agent: "pi" },
-    projects: {
-      [project.path]: { branchPrefix: "app/" },
-      "/repos/not-added": { branchPrefix: "nope/" },
-    },
-  });
-  await settingsButton().click();
-  await expect.element(settingsHeading()).toBeVisible();
-  await vi.waitFor(() =>
-    expect(client.config.getSnapshot().config.projects[project.path]?.branchPrefix.value).toBe(
-      "app/",
-    ),
-  );
-
-  const projects = await section("Projects");
-  const picker = projects.getByRole("button", { name: `Project settings for ${project.name}` });
-  await expect.element(picker).toBeVisible();
-  await expect
-    .element(projects.getByRole("button", { name: "Project settings for not-added" }))
-    .toBeVisible();
-  // Keyboard focus on a project row is the shell's inset outline, not the stock ring on top of it.
-  // A programmatic `.focus()` only matches `:focus-visible` after a keyboard interaction, so the
-  // Shift press switches the input modality before focusing.
-  await userEvent.keyboard("{Shift}");
-  picker.element().focus();
-  expect(picker.element().matches(":focus-visible")).toBe(true);
-  // The base button's `focus-visible:outline-hidden` already draws a 2 px transparent outline, so
-  // the colour is what separates this row's inset focus from the stock ring.
-  expect(getComputedStyle(picker.element()).outlineColor).toBe("rgb(118, 152, 253)");
-  expect(getComputedStyle(picker.element()).boxShadow).not.toContain("inset");
-  await picker.click();
-
-  const selected = projects.element().querySelector<HTMLElement>("#settings-projects-selected");
-  expect(selected?.textContent).toContain(project.name);
-  expect(selected?.textContent).toContain(project.path);
-  const branchRow = projects
-    .element()
-    .querySelector<HTMLElement>("#settings-project-branch-prefix");
-  expect(branchRow?.textContent).toContain("Branch prefix");
-  expect(branchRow?.textContent).toContain("app/");
-  expect(branchRow?.querySelector(".settings-source")?.textContent).toBe("project");
-  const agentRow = projects.element().querySelector<HTMLElement>("#settings-project-agent");
-  expect(agentRow?.textContent).toContain("pi");
-  expect(agentRow?.querySelector(".settings-source")?.textContent).toBe("inherited");
-
-  await projects.getByRole("button", { name: "Change project" }).click();
-  await projects.getByRole("button", { name: "Project settings for not-added" }).click();
-  await expect.element(projects.getByText(/no added project has this path/)).toBeVisible();
-  const unknownRow = projects
-    .element()
-    .querySelector<HTMLElement>("#settings-project-branch-prefix");
-  expect(unknownRow?.textContent).toContain("nope/");
-  expect(unknownRow?.querySelector(".settings-source")?.textContent).toBe("project");
-});
-
-test("the Providers section names each agent, its command, whether it is found and its chat support", async () => {
+test("the Providers section names each agent, its command, and its status", async () => {
   const client = newClient();
   await writeConfig({
     agents: { pi: { command: "/nonexistent/pi" }, claude: { enabled: false } },
@@ -438,27 +260,25 @@ test("the Providers section names each agent, its command, whether it is found a
   );
 
   const providers = await section("Providers");
-  // A command that is not there is reported, and Settings says so instead of claiming a launch.
+  // A command that is not there is reported as Not found.
   await providersNav().getByRole("button", { name: "Pi", exact: true }).click();
-  await expect.element(providers).toMatchTextContent("global command");
-  await expect.element(providers).toMatchTextContent("not found");
-  await expect.element(providers).toMatchTextContent("chat driver");
+  await expect.element(providers).toMatchTextContent("Not found");
   await expect
     .element(providers.getByRole("textbox", { name: "Command" }))
     .toHaveValue("/nonexistent/pi");
-  // Disabled in the file, found on the host, and shown as chat by this build's driver.
+  // Disabled in the file shows Disabled and does not show a Retry error.
   await providersNav().getByRole("button", { name: "Claude", exact: true }).click();
-  await expect.element(providers).toMatchTextContent("default command");
-  await expect.element(providers).toMatchTextContent("found");
-  await expect.element(providers).toMatchTextContent("chat driver");
+  await expect.element(providers).toMatchTextContent("Disabled");
+  await expect.element(providers).toMatchTextContent("Provider is disabled.");
+  await expect
+    .element(providers.getByRole("button", { name: "Retry", exact: true }))
+    .not.toBeInTheDocument();
   await expect
     .element(providersNav().getByRole("switch", { name: "Enable Claude", exact: true }))
     .not.toBeChecked();
-  // This build ships no chat driver for codex, so Settings reports it as terminal only.
+  // This build ships no chat driver for codex, so Settings reports it as Unavailable.
   await providersNav().getByRole("button", { name: "Codex", exact: true }).click();
-  await expect.element(providers).toMatchTextContent("default command");
-  await expect.element(providers).toMatchTextContent("found");
-  await expect.element(providers).toMatchTextContent("terminal only");
+  await expect.element(providers).toMatchTextContent("Unavailable");
 
   await writeConfig(null);
   await vi.waitFor(() =>
@@ -467,70 +287,8 @@ test("the Providers section names each agent, its command, whether it is found a
   await expect
     .element(providersNav().getByRole("switch", { name: "Enable Claude", exact: true }))
     .toBeChecked();
-});
-
-test("the task sections wait for the server's config instead of showing built-in values", async () => {
-  const client = newClient({ url: "ws://127.0.0.1:1", accessToken: "unreachable" });
-  await render(<App client={client} initialEntries={["/settings"]} />);
-  await expect.element(settingsHeading()).toBeVisible();
-
-  const waiting = "waiting for the server's config";
-  const defaults = await section("Defaults");
-  await expect.element(defaults).toMatchTextContent(waiting);
-  await expect.element(defaults).not.toMatchTextContent("Worktree root");
-  await expect.element(await section("Naming")).toMatchTextContent(waiting);
-  await expect.element(await section("Projects")).toMatchTextContent(waiting);
-
-  const config = await section("Diagnostics");
-  await expect.element(config).toMatchTextContent(waiting);
-  await expect.element(config).not.toMatchTextContent("No problems");
-  await expect.element(config).not.toMatchTextContent("has not been created");
-  await expect
-    .element(config.getByRole("button", { name: "Copy config path" }))
-    .not.toBeInTheDocument();
-});
-
-test("an absent config file says it has not been created, then a clean file says No problems", async () => {
-  const client = newClient();
-  await writeConfig(null);
-  const clipboard = stubClipboard(async () => undefined);
-  try {
-    await renderSettings(client);
-    await vi.waitFor(() => expect(client.config.getSnapshot().exists).toBe(false));
-
-    const config = await section("Diagnostics");
-    const path = client.config.getSnapshot().path;
-    await expect.element(config).toMatchTextContent(path);
-    await expect.element(config).toMatchTextContent("Edit settings.json");
-    await expect.element(config).toMatchTextContent("The config file has not been created yet");
-    await expect.element(config).toMatchTextContent("Corral applies the built-in defaults");
-    await expect.element(config).not.toMatchTextContent("No problems");
-    await expect.element(config.getByRole("button", { name: "Copy config path" })).toBeVisible();
-    await config.getByRole("button", { name: "Copy config path" }).click();
-    await expect.element(config).toMatchTextContent("Path copied");
-    expect(clipboard.writeText).toHaveBeenLastCalledWith(path);
-
-    await writeConfig({ tasks: { agent: "pi" } });
-    await vi.waitFor(() => expect(client.config.getSnapshot().exists).toBe(true));
-    await expect.element(config).toMatchTextContent("No problems");
-    await expect.element(config).not.toMatchTextContent("has not been created");
-    await config.getByRole("button", { name: "Copy config path" }).click();
-    expect(clipboard.writeText).toHaveBeenLastCalledWith(path);
-  } finally {
-    clipboard.restore();
-  }
-});
-
-test("a problem at the profiles table itself is shown, not only per-profile paths", async () => {
-  const client = newClient();
-  await writeConfig({ profiles: { "bad id": { name: "P", agent: "claude" } } });
-  await renderSettings(client);
-  await vi.waitFor(() => expect(client.config.getSnapshot().problems).toHaveLength(1));
-
-  const config = await section("Diagnostics");
-  await expect.element(config).toMatchTextContent("Problems (1)");
-  await expect.element(config.getByText("profiles", { exact: true })).toBeVisible();
-  await expect.element(config).toMatchTextContent("profile id");
+  await providersNav().getByRole("button", { name: "Claude", exact: true }).click();
+  await expect.element(providers).toMatchTextContent("Ready");
 });
 
 test("config changes update the surface while it stays open", async () => {
@@ -558,7 +316,6 @@ test("config changes update the surface while it stays open", async () => {
   expect(
     providersNav().getByRole("button", { name: "Claude gateway", exact: true }).elements(),
   ).toHaveLength(0);
-  await expect.element(await section("Diagnostics")).toMatchTextContent("No problems");
 });
 
 test("the sidebar entry opens settings; Escape and Back return to the same task with focus on the entry", async () => {
@@ -910,84 +667,16 @@ test("a select row's popup opens at the trigger's width", async () => {
   await vi.waitFor(() => expect(popup.getBoundingClientRect().width).toBeCloseTo(width, 0));
 });
 
-test("copy feedback clears and re-announces on a second copy", async () => {
-  const client = newClient();
-  await writeConfig(null);
-  const clipboard = stubClipboard(async () => undefined);
-  try {
-    await renderSettings(client);
-    await vi.waitFor(() => expect(client.config.getSnapshot().exists).toBe(false));
-    const config = await section("Diagnostics");
-    const copy = config.getByRole("button", { name: "Copy config path" });
-    const feedback = config.getByText("Path copied", { exact: true });
-
-    vi.useFakeTimers();
-    try {
-      await copy.click();
-      await vi.waitFor(() => expect(feedback.elements()).toHaveLength(1));
-
-      // The confirmation owns a 1500 ms timer; the fake clock runs it without a real sleep.
-      await vi.waitFor(() => expect(feedback.elements()).toHaveLength(0), { timeout: 2000 });
-
-      await copy.click();
-      await vi.waitFor(() => expect(feedback.elements()).toHaveLength(1));
-      const firstAnnouncement = feedback.element();
-      await copy.click();
-      // A new node carries the same sentence, so assistive technology announces it again.
-      await vi.waitFor(() => expect(feedback.element()).not.toBe(firstAnnouncement));
-      expect(feedback.elements()).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  } finally {
-    clipboard.restore();
-  }
-});
-
-test("a refused config copy keeps the message and leaves the path keyboard-selectable", async () => {
-  const client = newClient();
-  await writeConfig(null);
-  const clipboard = stubClipboard(async () => Promise.reject(new Error("denied")));
-  try {
-    await renderSettings(client);
-    await vi.waitFor(() => expect(client.config.getSnapshot().exists).toBe(false));
-    const config = await section("Diagnostics");
-    const copy = config.getByRole("button", { name: "Copy config path" });
-    const alert = config.getByRole("alert");
-    const path = config.getByText(client.config.getSnapshot().path, { exact: true });
-
-    vi.useFakeTimers();
-    try {
-      await copy.click();
-      await vi.waitFor(() => expect(alert.elements()).toHaveLength(1));
-      expect(alert.element().textContent).toContain("Copy is unavailable; select the path above");
-      expect(path.element().tabIndex).toBe(0);
-      expect(path.element().getAttribute("aria-label")).toBe("Config file path");
-      path.element().focus();
-      expect(document.activeElement).toBe(path.element());
-
-      // Only the success confirmation expires; a refusal is a fact that stays on screen.
-      await vi.advanceTimersByTimeAsync(2000);
-      expect(alert.elements()).toHaveLength(1);
-      expect(path.element().tabIndex).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  } finally {
-    clipboard.restore();
-  }
-});
-
 test("the sidebar groups every section and `/` focuses search before Escape closes", async () => {
   const client = newClient();
   await renderSettings(client);
   const nav = page.getByRole("navigation", { name: "Settings categories" });
   await Promise.all(
-    ["General", "Tasks", "Providers", "Code", "Diagnostics"].map(async (heading) => {
+    ["General", "Agents"].map(async (heading) => {
       await expect.element(nav.getByRole("heading", { name: heading, exact: true })).toBeVisible();
     }),
   );
-  await vi.waitFor(() => expect(nav.element().getBoundingClientRect().width).toBeCloseTo(240, 0));
+  await vi.waitFor(() => expect(nav.element().getBoundingClientRect().width).toBeCloseTo(228, 0));
 
   const search = page.getByRole("combobox", { name: "Search settings" });
   await userEvent.keyboard("/");
@@ -1009,15 +698,16 @@ test("the sidebar groups every section and `/` focuses search before Escape clos
 test("a search result navigates to its row, clears the query and highlights it", async () => {
   const client = newClient();
   await renderSettings(client);
+  await section("Keyboard");
   const search = page.getByRole("combobox", { name: "Search settings" });
   await search.click();
-  await userEvent.keyboard("worktree root");
+  await userEvent.keyboard("interface text scale");
   await expect.element(page.getByRole("listbox", { name: "Settings results" })).toBeVisible();
   await userEvent.keyboard("{Enter}");
 
-  await expect.element(page.getByRole("region", { name: "Defaults" })).toBeVisible();
+  await expect.element(page.getByRole("region", { name: "Appearance" })).toBeVisible();
   await expect.element(search).toHaveValue("");
-  const row = document.getElementById("settings-defaults-worktree-root");
+  const row = document.getElementById("settings-appearance-scale");
   expect(row).not.toBeNull();
   await vi.waitFor(() => expect(row?.getAttribute("data-highlight")).toBe("true"));
   expect(document.activeElement).toBe(row);
@@ -1113,13 +803,14 @@ test("the dialog never scrolls: the content column is its one inset scroller", a
       expect(wrapper.scrollHeight).toBeLessThanOrEqual(wrapper.clientHeight);
     }
 
-    // The column carries the kit's bar: an 8 px lane with the 2 px inset pill thumb, held off the
-    // dialog's rounded edge instead of sitting on it.
+    // The close button sits in the fixed header above the scrollable content column, so the
+    // scrollbar never overlaps it.
+    const closeButton = page.getByRole("button", { name: "Close settings" }).element();
+    expect(closeButton.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      content.getBoundingClientRect().top + 1,
+    );
     expect(getComputedStyle(content, "::-webkit-scrollbar").width).toBe("8px");
     expect(getComputedStyle(content, "::-webkit-scrollbar-thumb").borderWidth).toBe("2px");
-    expect(
-      dialog.getBoundingClientRect().right - content.getBoundingClientRect().right,
-    ).toBeGreaterThanOrEqual(8);
 
     // A wheel over the page moves the column and nothing else.
     const heading = page
@@ -1132,31 +823,6 @@ test("the dialog never scrolls: the content column is its one inset scroller", a
   } finally {
     await page.viewport(original.width, original.height);
   }
-});
-
-test("a project target opens Projects with that project selected", async () => {
-  const client = newClient();
-  await connected(client);
-  const repo = await createGitRepo("repo");
-  const project = await client.connection.api.projects.add({ path: repo });
-  await render(
-    <App
-      client={client}
-      initialEntries={[`/settings?settingsProject=${encodeURIComponent(project.path)}`]}
-    />,
-  );
-  await expect.element(settingsHeading()).toBeVisible();
-  const projects = page.getByRole("region", { name: "Projects" });
-  await expect.element(projects).toBeVisible();
-  const selected = projects.element().querySelector<HTMLElement>("#settings-projects-selected");
-  expect(selected?.textContent).toContain(project.name);
-  expect(selected?.textContent).toContain(project.path);
-  expect(
-    projects
-      .element()
-      .querySelector<HTMLElement>("#settings-project-branch-prefix")
-      ?.querySelector(".settings-source")?.textContent,
-  ).toBe("inherited");
 });
 
 test("prefix space opens the palette over Settings and Escape returns to the Settings control", async () => {
@@ -1176,19 +842,13 @@ test("prefix space opens the palette over Settings and Escape returns to the Set
   await expect.element(opener).toHaveFocus();
 });
 
-test("server and keymap problems appear together in Diagnostics and Keyboard", async () => {
+test("keymap problems appear in Keyboard", async () => {
   const client = newClient();
   await writeConfig({
-    snooze: { presets: ["not a wake time"] },
     keys: { bindings: { "new-terminal": "hyper+q" } },
   });
   await renderSettings(client);
-  await vi.waitFor(() => expect(client.config.getSnapshot().problems).toHaveLength(2));
-
-  const diagnostics = await section("Diagnostics");
-  await expect.element(diagnostics).toMatchTextContent("Problems (2)");
-  await expect.element(diagnostics).toMatchTextContent("snooze.presets.0");
-  await expect.element(diagnostics).toMatchTextContent("keys.bindings.new-terminal");
+  await vi.waitFor(() => expect(client.config.getSnapshot().problems).toHaveLength(1));
 
   const keys = await section("Keyboard");
   await expect.element(keys).toMatchTextContent('unknown modifier "hyper" in "hyper+q"');

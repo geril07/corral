@@ -195,10 +195,9 @@ export async function readNativeCatalog(
           });
         const fingerprint = JSON.stringify(models);
         for (const model of models) observed.set(modelKey(model), model);
-        // Two equal snapshots are not proof that asynchronous plugins have finished: nothing in
-        // the API reports plugin settlement, so the list stays partial. A model or level missing
-        // from it is therefore not evidence of removal.
-        if (models.length > 0 && fingerprint === previous) return partial();
+        // Two equal non-empty snapshots mean the startup inventory has settled.
+        if (models.length > 0 && fingerprint === previous)
+          return { models: [...observed.values()], partial: false };
         previous = fingerprint;
       } catch (error) {
         if (observed.size === 0) throw error;

@@ -84,7 +84,7 @@ export {
 export { Markdown, type MarkdownAnchorProps, type MarkdownLinks } from "./streamdown.tsx";
 export { DiffView, FileView } from "./diff-view.tsx";
 export { Kbd } from "./kbd.tsx";
-export { ContentLane, MeasuredBox } from "./layout.tsx";
+export { ContentLane, MeasuredBox, VirtualWindow } from "./layout.tsx";
 export { RowMenu } from "./row-menu.tsx";
 export { AgentIcon } from "./agent-icon.tsx";
 export {

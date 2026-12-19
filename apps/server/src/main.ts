@@ -71,6 +71,7 @@ server = await startServer({
   host: values.host,
   port: Number(values.port),
   dataDir: resolveDataDir(process.env, homedir()),
+  probeAgentVersions: true,
   ...(publicUrl === undefined ? {} : { publicUrl }),
   ...(webDir === undefined ? {} : { webDir }),
 });

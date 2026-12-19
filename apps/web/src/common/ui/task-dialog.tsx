@@ -109,7 +109,7 @@ export function TaskDialog({
       <DialogContent
         className={
           layout === "settings"
-            ? "flex h-[min(60rem,calc(100dvh-3rem))] w-[min(80rem,calc(100vw-3rem))] max-w-none flex-col gap-0 overflow-hidden sm:max-w-none lg:h-[min(60rem,calc(100dvh-5rem))] lg:w-[min(80rem,calc(100vw-5rem))]"
+            ? "flex h-[min(60rem,calc(100dvh-3rem))] w-[min(88rem,calc(100vw-3rem))] max-w-none flex-col gap-0 overflow-hidden sm:max-w-none lg:h-[min(60rem,calc(100dvh-5rem))] lg:w-[min(88rem,calc(100vw-5rem))]"
             : layout === "path-picker"
               ? "visual-dialog-anchored visual-path-dialog flex w-[32rem] max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-6rem)] flex-col gap-0 overflow-hidden sm:max-w-none"
               : layout === "picker"

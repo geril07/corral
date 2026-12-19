@@ -1,4 +1,3 @@
-import { defaultClientConfig } from "@corral/protocol/config";
 import { describe, expect, it } from "vite-plus/test";
 import { searchSettings, settingsSearchItems, type SettingsSearchItem } from "./settings-search.ts";
 
@@ -48,11 +47,8 @@ describe("settings search", () => {
 });
 
 describe("settings index", () => {
-  const config = defaultClientConfig("/data");
-
-  it("marks generated actions, profiles, agents and projects as secondary", () => {
+  it("marks generated actions, profiles and agents as secondary", () => {
     const items = settingsSearchItems({
-      config,
       profiles: [
         {
           id: "work",
@@ -67,33 +63,11 @@ describe("settings index", () => {
           revision: "1",
         },
       ],
-      projects: [
-        {
-          id: "p1",
-          name: "repo",
-          path: "/repos/repo",
-          defaultBaseBranch: "main",
-          pinnedAt: null,
-        },
-      ],
-      selectedProjectPath: "/repos/repo",
     });
     const byTitle = (title: string) => items.filter((entry) => entry.title === title);
     expect(byTitle("Work")[0]?.secondary).toBe(true);
     expect(byTitle("New terminal")[0]?.secondary).toBe(true);
     expect(byTitle("pi")[0]?.secondary).toBe(true);
-    expect(byTitle("repo")[0]).toMatchObject({ secondary: true, projectPath: "/repos/repo" });
     expect(byTitle("Interface text scale")[0]?.secondary).toBeUndefined();
-  });
-
-  it("adds a selected project's task rows and the authored project picker", () => {
-    const items = settingsSearchItems({
-      config,
-      profiles: [],
-      projects: [],
-      selectedProjectPath: "/repos/app",
-    });
-    expect(items.some((entry) => entry.id === "settings-project-branch-prefix")).toBe(true);
-    expect(items.some((entry) => entry.id === "settings-projects-picker")).toBe(true);
   });
 });

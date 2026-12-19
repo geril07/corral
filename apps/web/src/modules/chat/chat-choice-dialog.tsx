@@ -674,10 +674,7 @@ export function ChatChoiceDialog({
         name: modelDisplayName(entry ?? committedModel),
         provider: committedModel.provider ?? undefined,
         searchText: committedModel.id,
-        detail:
-          unconfirmedModel || entry === undefined
-            ? "Current · not confirmed"
-            : "Current · hidden by filter",
+        detail: unconfirmedModel || entry === undefined ? "Not confirmed" : "Hidden by filter",
         current: true,
         disabled: true,
         favorite: isFavorite(
