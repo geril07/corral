@@ -12,6 +12,7 @@ type Entry = {
   snapshot: Snapshot;
   views: Set<Store<Snapshot>>;
   pending: boolean;
+  recheck: boolean;
 };
 type ConnectionCache = {
   connection: ConnectionState;
@@ -104,6 +105,10 @@ async function read(
     );
   } finally {
     entry.pending = false;
+    if (entry.recheck) {
+      entry.recheck = false;
+      void read(client, cache, entry, input, false);
+    }
   }
 }
 
@@ -117,6 +122,7 @@ export function catalogView(client: CorralClient, connection: ConnectionState, k
     snapshot: { catalog: undefined, checking: false },
     views: new Set(),
     pending: false,
+    recheck: false,
   };
   if (!cache.entries.has(key)) {
     cache.entries.set(key, entry);
@@ -140,6 +146,15 @@ export function catalogView(client: CorralClient, connection: ConnectionState, k
     },
     refresh(input: ModelCatalogInput) {
       if (entry.views.has(view)) void read(client, cache, entry, input, true);
+    },
+    /** Re-reads remembered choices without dropping the mounted catalog snapshot. */
+    revalidate(input: ModelCatalogInput) {
+      if (!entry.views.has(view)) return;
+      if (entry.pending) {
+        entry.recheck = true;
+        return;
+      }
+      void read(client, cache, entry, input, false);
     },
   };
 }

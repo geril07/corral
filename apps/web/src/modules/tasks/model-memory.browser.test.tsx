@@ -87,6 +87,29 @@ function withUnavailableHighCatalog(client: CorralClient): CorralClient {
   return { ...client, connection: { ...client.connection, api } };
 }
 
+/** Holds catalog reads briefly so a dropped cached snapshot would be visible as a label flash. */
+function withDelayedCatalog(client: CorralClient, delayMs = 40): CorralClient {
+  const catalog = client.connection.api.models.catalog.bind(client.connection.api.models);
+  const api = new Proxy(client.connection.api, {
+    get(target, property, receiver) {
+      if (property !== "models") return Reflect.get(target, property, receiver);
+      const models = Reflect.get(target, property, receiver) as object;
+      return new Proxy(models, {
+        get(modelTarget, modelProperty, modelReceiver) {
+          if (modelProperty !== "catalog") {
+            return Reflect.get(modelTarget, modelProperty, modelReceiver);
+          }
+          return async (input: Parameters<typeof catalog>[0]) => {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            return catalog(input);
+          };
+        },
+      });
+    },
+  });
+  return { ...client, connection: { ...client.connection, api } };
+}
+
 test("the last explicitly selected model and each model's thinking survive new tasks, conversations and clients", async () => {
   const firstClient = newClient();
   await expect.poll(() => firstClient.connection.state.getSnapshot().status).toBe("connected");
@@ -315,4 +338,40 @@ test("choosing Default on a non-current model clears its remembered thinking lev
   await expectDraft("Stub Two", "Default");
   expect(composer().getByRole("button", { name: "Reasoning High" }).elements()).toHaveLength(0);
   await next.unmount();
+}, 60_000);
+
+test("choosing a model never flashes its raw id in the composer label", async () => {
+  const real = newClient();
+  await expect.poll(() => real.connection.state.getSnapshot().status).toBe("connected");
+  const client = withDelayedCatalog(real);
+  await client.connection.api.models.select({
+    target: {
+      kind: "pi",
+      profileId: null,
+      profileRevision: null,
+      model: { provider: "stub", id: "stub-1" },
+    },
+  });
+  const { project, rendered } = await appWithProject(client);
+  await expect.poll(() => client.modelMemory.getSnapshot().loaded).toBe(true);
+  await openTaskDraftForProject(project.name);
+  await expectDraft("Stub One", "Default");
+
+  const form = composer().element();
+  const seen = new Set<string>();
+  const record = () => {
+    const label = form.querySelector('button[aria-label^="Agent "]')?.getAttribute("aria-label");
+    if (label) seen.add(label);
+  };
+  record();
+  const observer = new MutationObserver(record);
+  observer.observe(form, { subtree: true, attributes: true, childList: true, characterData: true });
+
+  await pickModel("Stub Two");
+  await expect.element(agentButton()).toHaveAccessibleName("Agent Pi · Stub Two");
+  observer.disconnect();
+
+  expect(seen.has("Agent Pi · Stub Two")).toBe(true);
+  expect([...seen].filter((label) => label.includes("stub-"))).toEqual([]);
+  await rendered.unmount();
 }, 60_000);

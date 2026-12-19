@@ -251,22 +251,12 @@ export function useModelCatalogs(
         : catalogView(
             client,
             connection,
-            JSON.stringify([request, workspace, projectPath, scopeConfigKey, memoryRevision]),
+            JSON.stringify([request, workspace, projectPath, scopeConfigKey]),
           );
       return { ...target, request, view, known };
     });
     // targetsKey and configKey stand in for the targets' and configs' serialized contents.
-  }, [
-    targetsKey,
-    configKey,
-    workspace,
-    projectPath,
-    taskId,
-    projectId,
-    client,
-    connection,
-    memoryRevision,
-  ]);
+  }, [targetsKey, configKey, workspace, projectPath, taskId, projectId, client, connection]);
 
   const aggregate = useMemo(() => {
     type ViewSnapshot = { catalog: ModelCatalog | undefined; checking: boolean } | undefined;
@@ -295,6 +285,18 @@ export function useModelCatalogs(
       for (const close of closes) close();
     };
   }, [entries, connection.status]);
+
+  // A preference write changes remembered choices, not model inventory: refresh the live views in
+  // place so their mounted catalogs never drop to an empty snapshot between reads.
+  const memoryRevisionRef = useRef(memoryRevision);
+  useLayoutEffect(() => {
+    const previous = memoryRevisionRef.current;
+    memoryRevisionRef.current = memoryRevision;
+    if (previous === memoryRevision || connection.status !== "connected") return;
+    for (const entry of entries) {
+      if (entry.active && entry.view && !entry.known) entry.view.revalidate(entry.request);
+    }
+  }, [entries, connection.status, memoryRevision]);
 
   const snapshots = useSyncExternalStore(aggregate.store.subscribe, aggregate.store.getSnapshot);
 
@@ -380,7 +382,7 @@ export function useModelCatalog(
     }),
     [kind, profileId, taskId, projectId, expectedProfileRevision, acpAgentId],
   );
-  const key = JSON.stringify([request, workspace, projectPath, configKey, memoryRevision]);
+  const key = JSON.stringify([request, workspace, projectPath, configKey]);
   const currentKnown =
     known &&
     modelScopeKey(known.scope) === modelScopeKey(input.scope) &&
@@ -394,6 +396,13 @@ export function useModelCatalog(
   const view = useMemo(() => catalogView(client, connection, key), [client, connection, key]);
   const snapshot = useSyncExternalStore(view.subscribe, view.getSnapshot);
   useLayoutEffect(() => (enabled ? view.open(request) : undefined), [enabled, view, request]);
+  const memoryRevisionRef = useRef(memoryRevision);
+  useLayoutEffect(() => {
+    const previous = memoryRevisionRef.current;
+    memoryRevisionRef.current = memoryRevision;
+    if (previous === memoryRevision || !enabled) return;
+    view.revalidate(request);
+  }, [enabled, memoryRevision, request, view]);
   const reported: ModelCatalog | undefined = currentKnown
     ? {
         models: [...currentKnown.models],

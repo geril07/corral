@@ -78,3 +78,72 @@ test("cached snapshots omit rememberedThinking when the server omitted it", asyn
   expect("rememberedThinking" in view.getSnapshot().catalog!).toBe(false);
   close();
 });
+
+test("revalidate refreshes rememberedThinking without dropping the mounted catalog snapshot", async () => {
+  let rememberedThinking: NonNullable<ModelCatalog["rememberedThinking"]> = [
+    { model: { provider: "stub", id: "stub-1" }, level: "medium" },
+  ];
+  const catalog = (): ModelCatalog => ({
+    models: [{ provider: "stub", id: "stub-1", name: "Stub 1" }],
+    status: "ready",
+    fetchedAt: 123,
+    message: null,
+    rememberedThinking,
+  });
+  const { client, connection, catalogSpy } = makeClient(async () => catalog());
+  const view = catalogView(client, connection, "pi:revalidate");
+  const close = view.open(input);
+  await vi.waitFor(() => expect(view.getSnapshot().catalog?.status).toBe("ready"));
+  expect(view.getSnapshot().catalog?.rememberedThinking).toEqual(rememberedThinking);
+
+  const gate = Promise.withResolvers<ModelCatalog>();
+  catalogSpy.mockImplementationOnce(() => gate.promise);
+  rememberedThinking = [{ model: { provider: "stub", id: "stub-1" }, level: "high" }];
+  const previous = view.getSnapshot().catalog;
+  view.revalidate(input);
+  // The mounted view keeps the model list while the live read is pending.
+  expect(view.getSnapshot().catalog).toBe(previous);
+  expect(view.getSnapshot().checking).toBe(false);
+  await vi.waitFor(() => expect(catalogSpy).toHaveBeenCalledTimes(2));
+  expect(view.getSnapshot().catalog).toBe(previous);
+
+  gate.resolve(catalog());
+  await vi.waitFor(() =>
+    expect(view.getSnapshot().catalog?.rememberedThinking).toEqual(rememberedThinking),
+  );
+  expect(view.getSnapshot().catalog?.models).toEqual(previous?.models);
+  close();
+});
+
+test("revalidate requested during a pending read runs once more after it settles", async () => {
+  let rememberedThinking: NonNullable<ModelCatalog["rememberedThinking"]> = [
+    { model: { provider: "stub", id: "stub-1" }, level: "low" },
+  ];
+  const catalog = (): ModelCatalog => ({
+    models: [{ provider: "stub", id: "stub-1", name: "Stub 1" }],
+    status: "ready",
+    fetchedAt: 123,
+    message: null,
+    rememberedThinking,
+  });
+  const first = Promise.withResolvers<ModelCatalog>();
+  const second = Promise.withResolvers<ModelCatalog>();
+  const { client, connection, catalogSpy } = makeClient(() => first.promise);
+  const view = catalogView(client, connection, "pi:recheck");
+  const close = view.open(input);
+  await vi.waitFor(() => expect(catalogSpy).toHaveBeenCalledTimes(1));
+
+  catalogSpy.mockImplementationOnce(() => second.promise);
+  view.revalidate(input);
+  // The in-flight read owns the request; the revalidation waits for it instead of racing.
+  expect(catalogSpy).toHaveBeenCalledTimes(1);
+  first.resolve(catalog());
+  await vi.waitFor(() => expect(catalogSpy).toHaveBeenCalledTimes(2));
+
+  rememberedThinking = [{ model: { provider: "stub", id: "stub-1" }, level: "high" }];
+  second.resolve(catalog());
+  await vi.waitFor(() =>
+    expect(view.getSnapshot().catalog?.rememberedThinking).toEqual(rememberedThinking),
+  );
+  close();
+});
