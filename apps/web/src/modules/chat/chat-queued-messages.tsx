@@ -101,10 +101,11 @@ function queuedTargetLabel(entry: ChatQueuedMessage, state: ChatSessionState): s
   ) {
     return undefined;
   }
-  const name =
-    state.models.find((model) => model.id === target.id && model.provider === target.provider)
-      ?.name ?? target.id;
-  return [name, choice.level === null ? null : thinkingLevelLabel(choice.level)]
+  const model = state.models.find(
+    (candidate) => candidate.id === target.id && candidate.provider === target.provider,
+  );
+  if (model === undefined) return undefined;
+  return [model.name, choice.level === null ? null : thinkingLevelLabel(choice.level)]
     .filter((part): part is string => part !== null)
     .join(" · ");
 }

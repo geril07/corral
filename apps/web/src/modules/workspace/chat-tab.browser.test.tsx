@@ -765,13 +765,13 @@ test("a highlighted model previews only its fresh remembered level, and a stale 
     );
     three.resolve({ level: "low", variant: null });
     await expect
-      .element(page.getByRole("button", { name: /^Low/ }))
-      .toMatchTextContent("Remembered");
+      .element(page.getByRole("button", { name: /^Low/ }).getByRole("img", { name: "Remembered" }))
+      .toBeVisible();
     // The earlier row's read is stale now; it must not take the marker away from the new row.
     two.resolve({ level: "high", variant: null });
     await expect
-      .element(page.getByRole("button", { name: /^Low/ }))
-      .toMatchTextContent("Remembered");
+      .element(page.getByRole("button", { name: /^Low/ }).getByRole("img", { name: "Remembered" }))
+      .toBeVisible();
     expect(page.getByRole("button", { name: /^High/ }).elements()).toHaveLength(0);
 
     // A remembered level the fresh report no longer offers is not shown as a preview.
@@ -791,8 +791,8 @@ test("a highlighted model previews only its fresh remembered level, and a stale 
     // concurrent change from another client cannot make it use a level the user did not see.
     await dialog.getByRole("option", { name: /Stub Three/ }).hover();
     await expect
-      .element(page.getByRole("button", { name: /^Low/ }))
-      .toMatchTextContent("Remembered");
+      .element(page.getByRole("button", { name: /^Low/ }).getByRole("img", { name: "Remembered" }))
+      .toBeVisible();
     await dialog.getByRole("option", { name: /Stub Three/ }).click();
     await vi.waitFor(() =>
       expect(setModel).toHaveBeenCalledExactlyOnceWith({
@@ -910,8 +910,10 @@ test("an OpenCode variant is a separate choice from Default and unknown", async 
       .toBeVisible();
     await expect.element(variant.getByRole("button", { name: /^Balanced/ })).toBeVisible();
     await expect
-      .element(variant.getByRole("button", { name: /^Balanced/ }))
-      .toMatchTextContent("Remembered");
+      .element(
+        variant.getByRole("button", { name: /^Balanced/ }).getByRole("img", { name: "Remembered" }),
+      )
+      .toBeVisible();
     await variant.getByRole("button", { name: /^High/ }).click();
     await vi.waitFor(() =>
       expect(setModel).toHaveBeenCalledWith({
@@ -1246,6 +1248,8 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     await page.getByRole("button", { name: "Model Stub One" }).click();
     const dialog = page.getByRole("dialog", { name: "Chat model" });
     const thinking = page.getByRole("group", { name: "Thinking levels" });
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(thinking).toBeVisible();
     chatState.set({
       ...chatState.getSnapshot(),
       sequence: 1,
@@ -1527,6 +1531,84 @@ test("with no reported thinking levels, the composer level control is disabled",
       .not.toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     await expect.element(levelDialog).not.toBeInTheDocument();
+  } finally {
+    tasks.set({ loaded: true, tasks: [] });
+    sessions.set({ loaded: true, sessions: [] });
+    chatStore.close();
+  }
+});
+
+test("a stopped chat names its stored next-turn model and falls back to the launch model", async () => {
+  const state = workingChat({
+    model: null,
+    models: [],
+    reasoning: null,
+    reasoningLevels: [],
+    selection: { model: { provider: "stub", id: "stub-1" }, level: null },
+  });
+  const { client, real, tasks, sessions, chatStore, chatState, chatSession } = seededClient(state);
+  const { repo } = await appWithProject(client);
+  const project = await vi.waitFor(() => {
+    const found = real.projects.getSnapshot().projects.find((each) => each.path === repo);
+    if (found === undefined) throw new Error("the project is not in the list yet");
+    return found;
+  });
+  await vi.waitFor(() => expect(real.sessions.getSnapshot().loaded).toBe(true));
+
+  // The model catalog resolves a task on the server, so this stopped chat's task is real.
+  const task = await client.connection.api.tasks.create({
+    projectId: project.id,
+    title: "Stopped model",
+    workspace: { type: "main-worktree" },
+  });
+  const session: Session = {
+    id: chatSession,
+    taskId: task.id,
+    launchCwd: "/tmp/workspace",
+    kind: "pi",
+    agentSessionId: "pi-seeded",
+    terminalId: null,
+    state: "stopped",
+    status: null,
+    label: null,
+    launch: null,
+    launchError: null,
+    createdAt: 1,
+  };
+
+  try {
+    tasks.set({ loaded: true, tasks: [task] });
+    sessions.set({ loaded: true, sessions: [session] });
+
+    await openSeededTask("Stopped model");
+    const form = page.getByRole("form", { name: "Chat message" });
+    await expect.element(form.getByText("Stub One", { exact: true })).toBeVisible();
+    await expect.element(form.getByText("Default", { exact: true })).toBeVisible();
+    expect(form.element().textContent).not.toContain("stub-1");
+    expect(form.element().textContent).not.toContain("Choose model");
+
+    chatState.set({
+      ...chatState.getSnapshot(),
+      state: { ...chatState.getSnapshot().state, selection: null },
+    });
+    sessions.set({
+      loaded: true,
+      sessions: [
+        {
+          ...session,
+          launch: {
+            kind: "pi",
+            profile: null,
+            model: null,
+            provider: null,
+            expectedModel: { provider: "stub", id: "stub-2" },
+            env: [],
+          },
+        },
+      ],
+    });
+    await expect.element(form.getByText("Stub Two", { exact: true })).toBeVisible();
+    expect(form.element().textContent).not.toContain("stub-2");
   } finally {
     tasks.set({ loaded: true, tasks: [] });
     sessions.set({ loaded: true, sessions: [] });

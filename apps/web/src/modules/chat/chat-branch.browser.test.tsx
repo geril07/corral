@@ -188,6 +188,9 @@ test("Fork from this response creates a new task with the copied conversation an
   await expect.element(page.getByRole("heading", { name: "Alpha (fork)" })).toBeVisible();
   await expect.element(page.getByText("zebrafork first prompt")).toBeVisible();
   await expect.element(page.getByText("zebrafork second prompt")).not.toBeInTheDocument();
+  const composer = page.getByRole("form", { name: "Chat message" });
+  await expect.element(composer.getByText("Stub One", { exact: true })).toBeVisible();
+  await expect.element(composer.getByText("Default", { exact: true })).toBeVisible();
 });
 
 test("Edit from here confirms the conversation-only change and returns the prompt to the composer", async () => {

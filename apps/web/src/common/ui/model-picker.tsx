@@ -1,6 +1,7 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { Popover } from "@base-ui/react/popover";
 import { Toolbar } from "@base-ui/react/toolbar";
+import { safePolygon } from "@floating-ui/react";
 import { CheckIcon, ChevronRightIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { useEnterGuard } from "../hooks/use-enter-guard.ts";
 import {
@@ -12,8 +13,12 @@ import {
   useState,
   useCallback,
   useImperativeHandle,
+  useSyncExternalStore,
+  type CSSProperties,
+  type Dispatch,
   type Ref,
   type RefObject,
+  type SetStateAction,
 } from "react";
 import type { AgentKind } from "@corral/protocol/rpc";
 import { AgentIcon } from "./agent-icon.tsx";
@@ -25,6 +30,21 @@ import { focusable } from "./focus-return.ts";
 import { TaskDialog } from "./task-dialog.tsx";
 import { Dialog, DialogContent, DialogTitle } from "./dialog.tsx";
 import { useTruncatedText } from "./truncated-text.tsx";
+
+// The fit-content reasoning card is capped here; the dialog reserves this same width plus the gap,
+// viewport inset and slack on both sides, so placement never depends on a measured JS width.
+const LEVELS_PANEL_MAX_WIDTH = "13rem";
+const LEVELS_PANEL_GAP = 8;
+const LEVELS_PANEL_INSET = 8;
+const LEVELS_PANEL_SLACK = 16;
+const LEVELS_PANEL_VARS = {
+  "--model-picker-levels-width": LEVELS_PANEL_MAX_WIDTH,
+  "--model-picker-levels-gap": `${LEVELS_PANEL_GAP}px`,
+  "--model-picker-levels-inset": `${LEVELS_PANEL_INSET}px`,
+  "--model-picker-levels-slack": `${LEVELS_PANEL_SLACK}px`,
+} as CSSProperties;
+
+type SafePolygonContext = Parameters<ReturnType<typeof safePolygon>>[0];
 
 export interface PickerInstance {
   key: string;
@@ -113,6 +133,261 @@ function Name({ name, className }: { name: string; className?: string | undefine
   );
 }
 
+interface RowSelectionStore {
+  subscribe(key: string, listener: () => void): () => void;
+  isSelected(key: string): boolean;
+  setSelected(key: string | null): void;
+}
+
+/** Only the two rows whose selected state changes re-render on highlight changes. */
+function createRowSelectionStore(initial: string | null): RowSelectionStore {
+  let current = initial;
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    subscribe(key, listener) {
+      let group = listeners.get(key);
+      if (group === undefined) {
+        group = new Set();
+        listeners.set(key, group);
+      }
+      group.add(listener);
+      return () => {
+        group.delete(listener);
+        if (group.size === 0) listeners.delete(key);
+      };
+    },
+    isSelected(key) {
+      return key === current;
+    },
+    setSelected(key) {
+      if (key === current) return;
+      const previous = current;
+      current = key;
+      for (const changed of [previous, key]) {
+        if (changed === null) continue;
+        for (const listener of listeners.get(changed) ?? []) listener();
+      }
+    },
+  };
+}
+
+interface PickerRowLatest {
+  busy: boolean;
+  onModel: (key: string) => void;
+  onFavorite: ((key: string) => void) | undefined;
+  setHighlight: (key: string | null) => void;
+  openLevelsAndFocus: () => boolean;
+  rowHasLevelContent: (model: PickerModel | undefined) => boolean;
+  visible: readonly PickerModel[];
+  favorites: boolean;
+  globalSearch: boolean;
+  highlight: string | null;
+  levelPanelTrigger: "hover" | "keyboard" | null;
+  levelPanelOpen: boolean;
+}
+
+interface PickerOptionRowProps {
+  item: Extract<PickerRow, { type: "model" }>;
+  id: string;
+  combined: boolean;
+  busy: boolean;
+  favoriteControl: boolean;
+  level: string | null | undefined;
+  levelLabel: ((value: string) => string) | undefined;
+  levelsLength: number;
+  itemCount: number;
+  selection: RowSelectionStore;
+  latestRef: RefObject<PickerRowLatest>;
+  searchRef: RefObject<HTMLInputElement | null>;
+  suppressedRowMove: RefObject<MouseEvent | null>;
+  recordRowPointer: (x: number, y: number) => void;
+  clearFocusLevelOnOpen: () => void;
+  setLevelPanelTrigger: Dispatch<SetStateAction<"hover" | "keyboard" | null>>;
+  stopSafeTravel: () => void;
+  startSafeTravel: (leaveEvent: MouseEvent, rowKey: string) => void;
+  getRowRef: (key: string) => (node: HTMLDivElement | null) => void;
+}
+
+function PickerOptionRow({
+  item,
+  id,
+  combined,
+  busy,
+  favoriteControl,
+  level,
+  levelLabel,
+  levelsLength,
+  itemCount,
+  selection,
+  latestRef,
+  searchRef,
+  suppressedRowMove,
+  recordRowPointer,
+  clearFocusLevelOnOpen,
+  setLevelPanelTrigger,
+  stopSafeTravel,
+  startSafeTravel,
+  getRowRef,
+}: PickerOptionRowProps) {
+  const { model } = item;
+  const selected = useSyncExternalStore(
+    useCallback((listener) => selection.subscribe(model.key, listener), [selection, model.key]),
+    () => selection.isSelected(model.key),
+  );
+  return (
+    <div
+      ref={getRowRef(model.key)}
+      id={`${id}-model-${item.index}`}
+      role="option"
+      aria-selected={selected}
+      aria-posinset={item.index + 1}
+      aria-setsize={itemCount}
+      aria-disabled={busy || !!model.disabled}
+      aria-label={[
+        model.name,
+        model.source?.name,
+        model.providerName ?? model.provider,
+        model.detail,
+        model.default ? "Default" : null,
+        model.favorite ? "Favorite" : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+      aria-current={model.current ? "true" : undefined}
+      className="model-picker-option"
+      data-active={selected || undefined}
+      data-favorite-control={favoriteControl || undefined}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowRight" || latestRef.current.busy) return;
+        if (latestRef.current.openLevelsAndFocus()) event.preventDefault();
+      }}
+      onMouseLeave={(event) => {
+        const latest = latestRef.current;
+        if (latest.levelPanelTrigger !== "hover" || !latest.levelPanelOpen) return;
+        if (latest.highlight !== model.key) return;
+        if (!latest.rowHasLevelContent(model)) return;
+        startSafeTravel(event.nativeEvent, model.key);
+      }}
+      onMouseMove={(event) => {
+        if (suppressedRowMove.current === event.nativeEvent) return;
+        recordRowPointer(event.clientX, event.clientY);
+        if (document.activeElement !== searchRef.current) {
+          searchRef.current?.focus({ preventScroll: true });
+        }
+        const latest = latestRef.current;
+        stopSafeTravel();
+        if (
+          latest.highlight !== model.key ||
+          !latest.rowHasLevelContent(model) ||
+          latest.levelPanelTrigger !== "keyboard" ||
+          !latest.levelPanelOpen
+        ) {
+          clearFocusLevelOnOpen();
+        }
+        if (latest.highlight !== model.key) latest.setHighlight(model.key);
+        if (latest.rowHasLevelContent(model)) {
+          setLevelPanelTrigger((current) => {
+            if (current === null) {
+              clearFocusLevelOnOpen();
+              return "hover";
+            }
+            return current;
+          });
+        } else {
+          setLevelPanelTrigger((current) => (current !== null ? null : current));
+        }
+      }}
+      onClick={() => {
+        const latest = latestRef.current;
+        if (!latest.busy && !model.disabled) latest.onModel(model.key);
+      }}
+    >
+      <span className="model-picker-check">
+        {model.current && <CheckIcon aria-hidden="true" className="model-picker-check-icon" />}
+      </span>
+      {combined && model.source && (
+        <Hint content={model.source.name}>
+          <span className="inline-flex">
+            <InstanceIcon source={model.source} />
+          </span>
+        </Hint>
+      )}
+      <div className="model-picker-option-main">
+        <Name name={model.name} className="model-picker-option-name" />
+        {combined && model.provider && (
+          <span className="model-picker-option-provider">
+            {model.providerName ?? model.provider}
+          </span>
+        )}
+        {model.detail && model.disabled && (
+          <Name name={model.detail} className="model-picker-option-detail" />
+        )}
+      </div>
+      <div className="model-picker-option-tail">
+        {model.default && <span className="visual-marker">Default</span>}
+        {favoriteControl ? (
+          <Hint content={model.favorite ? "Remove from favorites" : "Add to favorites"}>
+            <Button
+              className="order-last cursor-pointer hover:bg-layer-03 dark:hover:bg-layer-03"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`Favorite ${[model.name, model.source?.name, model.providerName ?? model.provider].filter(Boolean).join(" · ")}`}
+              aria-pressed={!!model.favorite}
+              tabIndex={selected ? 0 : -1}
+              disabled={busy || model.disabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation();
+                const latest = latestRef.current;
+                if (latest.favorites && !latest.globalSearch && model.favorite) {
+                  latest.setHighlight(
+                    latest.visible[item.index + 1]?.key ??
+                      latest.visible[item.index - 1]?.key ??
+                      null,
+                  );
+                  searchRef.current?.focus();
+                } else latest.setHighlight(model.key);
+                latest.onFavorite?.(model.key);
+              }}
+            >
+              <Icon
+                name={model.favorite ? "starred" : "star"}
+                size="chrome"
+                className={model.favorite ? "text-status-blocked" : "text-faint"}
+              />
+            </Button>
+          </Hint>
+        ) : (
+          model.favorite && (
+            <span aria-hidden="true" className="model-picker-star">
+              ★
+            </span>
+          )
+        )}
+        {selected && (model.current ? levelsLength > 0 : (model.levels?.length ?? 0) > 0) && (
+          <>
+            {model.current && level && (
+              <span className="model-picker-option-level">
+                {(model.levelLabel ?? levelLabel)?.(level) ?? level}
+              </span>
+            )}
+            <ChevronRightIcon
+              aria-hidden="true"
+              className="model-picker-check-icon model-picker-arrow"
+            />
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function rootFontSizePx() {
+  if (typeof document === "undefined") return 16;
+  const parsed = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 16;
+}
+
 /** One compact control, whether the chosen model came from config or a running driver. */
 export function ModelPickerButton({
   kind,
@@ -138,7 +413,6 @@ export function ModelPickerButton({
       <Button variant="ghost" size="sm" layout="model" {...props}>
         <AgentIcon kind={kind} size="chrome" />
         <Name name={label} />
-        <Icon name="collapse" size="chrome" />
       </Button>
     );
   }
@@ -156,7 +430,6 @@ export function ModelPickerButton({
           <AgentIcon kind={staged.kind} size="chrome" />
           <span className="shrink-0 text-xs font-medium text-muted-foreground">Next turn</span>
           <Name name={staged.label} />
-          <Icon name="collapse" size="chrome" />
         </Button>
       </Hint>
       {staged.onCancel !== undefined && (
@@ -293,6 +566,7 @@ export function ModelPicker({
         ref={setDialogEl}
         className="model-picker-dialog visual-dialog-anchored"
         padding="none"
+        style={LEVELS_PANEL_VARS}
         showCloseButton={false}
         initialFocus={
           props.focus === "instance" ? instance : props.focus === "thinking" ? thinking : search
@@ -390,8 +664,9 @@ function PickerContent({
   const busyRef = useRef(!!busy);
   const selectedKeyRef = useRef<string | null>(null);
   const focusLevelOnOpen = useRef(focus === "thinking");
-  const levelCloseTimer = useRef<number | null>(null);
-  const pointerAnchor = useRef<{ x: number; y: number } | null>(null);
+  const safeTravel = useRef<{ stop: () => void } | null>(null);
+  const suppressedRowMove = useRef<MouseEvent | null>(null);
+  const rowPointer = useRef<{ x: number; y: number } | null>(null);
   const wantedLevel = useRef<string | undefined>(undefined);
   const id = useId();
   const instanceIndex = instances.findIndex((item) => item.key === instance);
@@ -435,29 +710,136 @@ function PickerContent({
     focus === "thinking" ? "keyboard" : null,
   );
   const levelMenuOpen = levelPanelTrigger !== null;
-  const clearLevelCloseTimer = useCallback(() => {
-    if (levelCloseTimer.current !== null) {
-      window.clearTimeout(levelCloseTimer.current);
-      levelCloseTimer.current = null;
-    }
+  const stopSafeTravel = useCallback(() => {
+    safeTravel.current?.stop();
+    safeTravel.current = null;
+    suppressedRowMove.current = null;
   }, []);
-  useEffect(() => clearLevelCloseTimer, [clearLevelCloseTimer]);
-  const scheduleLevelClose = useCallback(() => {
-    clearLevelCloseTimer();
-    levelCloseTimer.current = window.setTimeout(() => {
-      levelCloseTimer.current = null;
-      if (busyRef.current) return;
-      if (levelsRoot.current?.contains(document.activeElement)) return;
-      pointerAnchor.current = null;
-      setLevelPanelTrigger((current) => {
-        if (current === "hover") {
-          focusLevelOnOpen.current = false;
-          return null;
+  const closeHoverPanel = useCallback(() => {
+    if (busyRef.current) return;
+    if (levelsRoot.current?.contains(document.activeElement)) {
+      searchRef.current?.focus({ preventScroll: true });
+    }
+    focusLevelOnOpen.current = false;
+    setLevelPanelTrigger((current) => (current === "hover" ? null : current));
+  }, [searchRef]);
+  // A hover-opened card stays open while the pointer travels toward it through the floating-ui safe
+  // polygon; landing on another row hands control back to that row instead of closing the card.
+  const startSafeTravel = useCallback(
+    (leaveEvent: MouseEvent, rowKey: string) => {
+      stopSafeTravel();
+      const rowEl = rowElements.current.get(rowKey);
+      const panelEl = levelsPanel.current;
+      if (!rowEl || !panelEl) return;
+      let active = true;
+      let currentEvent: MouseEvent | null = null;
+      let handler: ((event: MouseEvent) => void) | null = null;
+      const stop = () => {
+        if (!active) return;
+        active = false;
+        if (handler) document.removeEventListener("mousemove", handler, true);
+        if (safeTravel.current?.stop === stop) safeTravel.current = null;
+      };
+      const onClose = () => {
+        if (!active) return;
+        const event = currentEvent;
+        const target = event?.target;
+        const element = target instanceof Element ? target : null;
+        if (element?.closest(".model-picker-option")) {
+          stop();
+          suppressedRowMove.current = null;
+          return;
         }
-        return current;
-      });
-    }, 140);
-  }, [clearLevelCloseTimer]);
+        if (element?.closest(".visual-search-band, .model-picker-rail")) {
+          stop();
+          closeHoverPanel();
+          return;
+        }
+        // Leaving the card diagonally through headings, list padding or the gap is transit, not a
+        // dismissal: keep the card and the listener active until a row or an exit area is reached.
+        if (element?.closest(".model-picker-dialog, .model-picker-levels-popover")) return;
+        if (event) {
+          const panelRect = panelEl.getBoundingClientRect();
+          const dialogRect = dialogEl?.getBoundingClientRect();
+          const left = Math.min(dialogRect?.left ?? panelRect.left, panelRect.left) - 8;
+          const right = Math.max(dialogRect?.right ?? panelRect.right, panelRect.right) + 8;
+          const top = Math.min(dialogRect?.top ?? panelRect.top, panelRect.top) - 8;
+          const bottom = Math.max(dialogRect?.bottom ?? panelRect.bottom, panelRect.bottom) + 8;
+          if (
+            event.clientX >= left &&
+            event.clientX <= right &&
+            event.clientY >= top &&
+            event.clientY <= bottom
+          ) {
+            return;
+          }
+        }
+        stop();
+        closeHoverPanel();
+      };
+      const rowRect = rowEl.getBoundingClientRect();
+      const panelRect = panelEl.getBoundingClientRect();
+      const placement =
+        panelRect.left >= rowRect.right - 1
+          ? "right"
+          : panelRect.top >= rowRect.bottom - 1
+            ? "bottom"
+            : panelRect.bottom <= rowRect.top + 1
+              ? "top"
+              : "left";
+      // The last pointer position over the row is the polygon origin: React's synthetic mouseleave
+      // event carries the related target's coordinates, which would place the origin on the new row.
+      const origin = rowPointer.current ?? {
+        x: leaveEvent.clientX,
+        y: leaveEvent.clientY,
+      };
+      // safePolygon only reads x, y, placement, elements and onClose at runtime; the public type
+      // describes the full floating-ui context it normally receives from useHover.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- subset accepted by safePolygon at runtime
+      const context = {
+        x: origin.x,
+        y: origin.y,
+        placement,
+        elements: { domReference: rowEl, floating: panelEl },
+        onClose,
+      } as unknown as SafePolygonContext;
+      const handleClose = safePolygon({ buffer: 4, requireIntent: false })(context);
+      handler = (event) => {
+        if (!active) return;
+        if (!rowEl.isConnected || !panelEl.isConnected) {
+          active = false;
+          if (handler) document.removeEventListener("mousemove", handler, true);
+          if (safeTravel.current?.stop === stop) safeTravel.current = null;
+          closeHoverPanel();
+          return;
+        }
+        const target = event.target;
+        const overList = target instanceof Element && target.closest(".model-picker-list") !== null;
+        // A steep down/up diagonal can leave the floating-ui triangle immediately while still
+        // heading right toward the card. Keep the active row while the pointer keeps progressing
+        // right across other rows/headings; vertical/left movement hands control back to the row.
+        if (overList && event.movementX > 0) {
+          suppressedRowMove.current = event;
+          window.setTimeout(() => {
+            if (suppressedRowMove.current === event) suppressedRowMove.current = null;
+          }, 0);
+          return;
+        }
+        currentEvent = event;
+        suppressedRowMove.current = event;
+        handleClose(event);
+        currentEvent = null;
+        window.setTimeout(() => {
+          if (suppressedRowMove.current === event) suppressedRowMove.current = null;
+        }, 0);
+      };
+      const travel = { stop };
+      safeTravel.current = travel;
+      document.addEventListener("mousemove", handler, true);
+    },
+    [closeHoverPanel, dialogEl, stopSafeTravel],
+  );
+  useEffect(() => stopSafeTravel, [stopSafeTravel]);
   const trimmedQuery = query.trim().toLowerCase();
   const terms = useMemo(() => trimmedQuery.split(/\s+/).filter(Boolean), [trimmedQuery]);
   const globalSearch = terms.length > 0 && searchModels !== undefined;
@@ -538,9 +920,10 @@ function PickerContent({
       : undefined;
   const selectedIndex = selected ? visible.indexOf(selected) : -1;
   // Scroll the committed model into view only when it is genuinely outside the visible range,
-  // so rows 0–1 never open half-sliced under the sticky provider heading.
+  // so rows 0–1 never open half-sliced under the sticky provider heading. The layout effect runs
+  // before the first paint, so opening lands at the committed model without a visible correction.
   const initialScroll = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (initialScroll.current || selectedIndex < 0 || modelList.current === null) return;
     if (!selected?.current) return;
     const row = rows.findIndex((item) => item.type === "model" && item.index === selectedIndex);
@@ -602,6 +985,10 @@ function PickerContent({
     );
   };
   const selectedKey = selected?.key ?? null;
+  const [selectionStore] = useState(() => createRowSelectionStore(selectedKey));
+  useLayoutEffect(() => {
+    selectionStore.setSelected(selectedKey);
+  }, [selectionStore, selectedKey]);
   const [rowNodeState, setRowNodeState] = useState<{ key: string; node: HTMLDivElement } | null>(
     null,
   );
@@ -682,12 +1069,12 @@ function PickerContent({
         if (el?.isConnected) {
           const row = el.getBoundingClientRect();
           return side === "bottom"
-            ? Math.max(8, dialog.bottom - row.bottom + 8)
-            : Math.max(8, row.top - dialog.top + 8);
+            ? Math.max(LEVELS_PANEL_GAP, dialog.bottom - row.bottom + LEVELS_PANEL_GAP)
+            : Math.max(LEVELS_PANEL_GAP, row.top - dialog.top + LEVELS_PANEL_GAP);
         }
-        return side === "bottom" ? dialog.height + 8 : 8;
+        return side === "bottom" ? dialog.height + LEVELS_PANEL_GAP : LEVELS_PANEL_GAP;
       }
-      return 8;
+      return LEVELS_PANEL_GAP;
     },
     [dialogEl, selectedKey, rowNode],
   );
@@ -761,7 +1148,7 @@ function PickerContent({
   });
   function openLevelsAndFocus() {
     if (!selected || !rowHasLevelContent(selected)) return false;
-    clearLevelCloseTimer();
+    stopSafeTravel();
     focusLevelOnOpen.current = true;
     const button = levelsRoot.current?.querySelector<HTMLButtonElement>("button:not(:disabled)");
     setLevelPanelTrigger("keyboard");
@@ -811,27 +1198,43 @@ function PickerContent({
       levelPanelOpen,
     };
   });
-  const selectedLevelText = level ? (activeLevelLabel?.(level) ?? level) : "";
+  // Row extras must not change on highlight: hover updates only the two rows through the
+  // selection store, so the virtual list never re-renders or re-measures the whole visible set.
+  const rowLevelText = level ? (levelLabel?.(level) ?? level) : "";
   const rowExtraData = JSON.stringify([
-    highlight ?? "",
     !!busy,
-    levelPanelTrigger ?? "",
     level ?? "",
-    selectedLevelText,
+    rowLevelText,
     levels,
-    !!levelsPending,
-    levelStatus ?? "",
-    levelError ?? "",
-    focus ?? "",
     !!onFavorite,
-    favorites,
-    globalSearch,
+    combined,
     instance,
   ]);
+  const rem = rootFontSizePx();
+  function revealModelRow(rowIndex: number, modelKey: string, direction: number) {
+    if (rowIndex < 0) return;
+    const list = modelList.current;
+    if (!list) return;
+    const scroller = list.getScrollableNode();
+    const targetRow = rowElements.current.get(modelKey);
+    const sampleRow =
+      targetRow ?? scroller?.querySelector<HTMLElement>(".model-picker-option") ?? null;
+    const rowHeight = sampleRow?.getBoundingClientRect().height ?? (onFavorite ? 38 : 30);
+    const stickyHeight =
+      scroller?.querySelector<HTMLElement>(".model-picker-provider")?.getBoundingClientRect()
+        .height ?? 0;
+    // Keep one full row beyond the selection in the direction of travel, and never let the sticky
+    // provider heading cover the selected row.
+    const reserve = rowHeight + 2;
+    const viewportMargin =
+      direction > 0
+        ? { start: stickyHeight, end: reserve }
+        : { start: stickyHeight + reserve, end: 0 };
+    void list.scrollIndexIntoView({ index: rowIndex, animated: false, viewportMargin });
+  }
   function moveModel(direction: number) {
     if (!visible.length) return;
-    pointerAnchor.current = null;
-    clearLevelCloseTimer();
+    stopSafeTravel();
     const start =
       active >= 0
         ? active
@@ -851,7 +1254,7 @@ function PickerContent({
           setLevelPanelTrigger(null);
         }
         const row = rows.findIndex((item) => item.type === "model" && item.index === index);
-        if (row >= 0) void modelList.current?.scrollToIndex({ index: row, animated: false });
+        if (row >= 0) revealModelRow(row, next.key, direction);
         break;
       }
     }
@@ -870,7 +1273,7 @@ function PickerContent({
     const next = instances[index]!;
     if (next.disabled) return;
     focusInstance.current = next.key;
-    clearLevelCloseTimer();
+    stopSafeTravel();
     focusLevelOnOpen.current = false;
     setLevelPanelTrigger(null);
     onInstance(next.key);
@@ -925,7 +1328,7 @@ function PickerContent({
                     nextVisible.find((model) => model.current) ??
                     nextVisible.find((model) => !model.disabled);
                   setHighlight(first && !first.current ? first.key : null);
-                  clearLevelCloseTimer();
+                  stopSafeTravel();
                   focusLevelOnOpen.current = false;
                   setLevelPanelTrigger(null);
                 }
@@ -947,7 +1350,7 @@ function PickerContent({
                       className={railButtonClass}
                       onClick={() => {
                         if (busy || item.disabled) return;
-                        clearLevelCloseTimer();
+                        stopSafeTravel();
                         focusLevelOnOpen.current = false;
                         setLevelPanelTrigger(null);
                         onInstance(item.key);
@@ -993,7 +1396,7 @@ function PickerContent({
                     nextVisible.find((model) => model.current) ??
                     nextVisible.find((model) => !model.disabled);
                   setHighlight(first && !first.current ? first.key : null);
-                  pointerAnchor.current = null;
+                  stopSafeTravel();
                 }}
                 onCompositionStart={guard.start}
                 onCompositionEnd={guard.end}
@@ -1073,188 +1476,47 @@ function PickerContent({
               estimatedItemSize={onFavorite ? 38 : 30}
               estimatedListSize={{ width: 356, height: 348 }}
               className="model-picker-list"
-              contentContainerClassName="model-picker-list-content"
+              contentContainerClassName={
+                rows[0]?.type === "group" ? "" : "model-picker-list-content"
+              }
               stickyHeaderIndices={stickyHeaderIndices}
               role="listbox"
               id={`${id}-model-list`}
               aria-label="Models"
+              getFixedItemSize={(item: PickerRow) =>
+                (item.type === "group" ? 1.5 : onFavorite ? 2.375 : 1.875) * rem
+              }
               renderItem={({ item }: { item: PickerRow }) =>
                 item.type === "group" ? (
                   <div role="presentation" className="model-picker-provider">
                     {item.label}
                   </div>
                 ) : (
-                  <div
-                    ref={getRowRef(item.model.key)}
-                    id={`${id}-model-${item.index}`}
-                    role="option"
-                    aria-selected={item.model.key === selected?.key}
-                    aria-posinset={item.index + 1}
-                    aria-setsize={visible.length}
-                    aria-disabled={!!busy || !!item.model.disabled}
-                    aria-label={[
-                      item.model.name,
-                      item.model.source?.name,
-                      item.model.providerName ?? item.model.provider,
-                      item.model.detail,
-                      item.model.default ? "Default" : null,
-                      item.model.favorite ? "Favorite" : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                    aria-current={item.model.current ? "true" : undefined}
-                    className="model-picker-option"
-                    data-active={item.model.key === selected?.key || undefined}
-                    onKeyDown={(event) => {
-                      if (event.key !== "ArrowRight" || latestRef.current.busy) return;
-                      if (latestRef.current.openLevelsAndFocus()) event.preventDefault();
+                  <PickerOptionRow
+                    item={item}
+                    id={id}
+                    combined={combined}
+                    busy={!!busy}
+                    favoriteControl={!!onFavorite}
+                    level={level}
+                    levelLabel={levelLabel}
+                    levelsLength={levels.length}
+                    itemCount={visible.length}
+                    selection={selectionStore}
+                    latestRef={latestRef}
+                    searchRef={searchRef}
+                    suppressedRowMove={suppressedRowMove}
+                    recordRowPointer={(x, y) => {
+                      rowPointer.current = { x, y };
                     }}
-                    onMouseEnter={() => {
-                      if (latestRef.current.rowHasLevelContent(item.model)) clearLevelCloseTimer();
+                    clearFocusLevelOnOpen={() => {
+                      focusLevelOnOpen.current = false;
                     }}
-                    onMouseLeave={() => {
-                      if (latestRef.current.levelPanelTrigger === "hover") scheduleLevelClose();
-                    }}
-                    onMouseMove={(event) => {
-                      const latest = latestRef.current;
-                      const anchor = pointerAnchor.current;
-                      const panel = levelsPanel.current?.getBoundingClientRect();
-                      if (
-                        latest.levelMenuOpen &&
-                        latest.selectedLevels.length > 0 &&
-                        latest.selected?.key !== item.model.key &&
-                        anchor &&
-                        panel &&
-                        event.movementX > 0
-                      ) {
-                        const width = panel.left - anchor.x;
-                        const fraction = width > 0 ? (event.clientX - anchor.x) / width : -1;
-                        const top = anchor.y + (panel.top - anchor.y) * fraction - 6;
-                        const bottom = anchor.y + (panel.bottom - anchor.y) * fraction + 6;
-                        if (
-                          fraction >= 0 &&
-                          fraction <= 1 &&
-                          event.clientY >= top &&
-                          event.clientY <= bottom
-                        ) {
-                          clearLevelCloseTimer();
-                          return;
-                        }
-                      }
-                      pointerAnchor.current = { x: event.clientX, y: event.clientY };
-                      clearLevelCloseTimer();
-                      if (
-                        latest.highlight !== item.model.key ||
-                        !latest.rowHasLevelContent(item.model) ||
-                        latest.levelPanelTrigger !== "keyboard" ||
-                        !latest.levelPanelOpen
-                      ) {
-                        focusLevelOnOpen.current = false;
-                      }
-                      if (latest.highlight !== item.model.key) latest.setHighlight(item.model.key);
-                      if (latest.rowHasLevelContent(item.model)) {
-                        setLevelPanelTrigger((current) => {
-                          if (current === null) {
-                            focusLevelOnOpen.current = false;
-                            return "hover";
-                          }
-                          return current;
-                        });
-                      } else {
-                        setLevelPanelTrigger((current) => (current !== null ? null : current));
-                      }
-                    }}
-                    onClick={() => {
-                      const latest = latestRef.current;
-                      if (!latest.busy && !item.model.disabled) latest.onModel(item.model.key);
-                    }}
-                  >
-                    <span className="model-picker-check">
-                      {item.model.current && (
-                        <CheckIcon aria-hidden="true" className="model-picker-check-icon" />
-                      )}
-                    </span>
-                    {combined && item.model.source && (
-                      <Hint content={item.model.source.name}>
-                        <span className="inline-flex">
-                          <InstanceIcon source={item.model.source} />
-                        </span>
-                      </Hint>
-                    )}
-                    <div className="model-picker-option-main">
-                      <Name name={item.model.name} className="model-picker-option-name" />
-                      {combined && item.model.provider && (
-                        <span className="model-picker-option-provider">
-                          {item.model.providerName ?? item.model.provider}
-                        </span>
-                      )}
-                      {item.model.detail && item.model.disabled && (
-                        <Name name={item.model.detail} className="model-picker-option-detail" />
-                      )}
-                    </div>
-                    <div className="model-picker-option-tail">
-                      {item.model.default && <span className="visual-marker">Default</span>}
-                      {onFavorite ? (
-                        <Hint
-                          content={
-                            item.model.favorite ? "Remove from favorites" : "Add to favorites"
-                          }
-                        >
-                          <Button
-                            className="order-last cursor-pointer hover:bg-layer-03 dark:hover:bg-layer-03"
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={`Favorite ${[item.model.name, item.model.source?.name, item.model.providerName ?? item.model.provider].filter(Boolean).join(" · ")}`}
-                            aria-pressed={!!item.model.favorite}
-                            tabIndex={item.model.key === selected?.key ? 0 : -1}
-                            disabled={busy || item.model.disabled}
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              const latest = latestRef.current;
-                              if (latest.favorites && !latest.globalSearch && item.model.favorite) {
-                                latest.setHighlight(
-                                  latest.visible[item.index + 1]?.key ??
-                                    latest.visible[item.index - 1]?.key ??
-                                    null,
-                                );
-                                searchRef.current?.focus();
-                              } else latest.setHighlight(item.model.key);
-                              latest.onFavorite?.(item.model.key);
-                            }}
-                          >
-                            <Icon
-                              name={item.model.favorite ? "starred" : "star"}
-                              size="chrome"
-                              className={item.model.favorite ? "text-status-blocked" : "text-faint"}
-                            />
-                          </Button>
-                        </Hint>
-                      ) : (
-                        item.model.favorite && (
-                          <span aria-hidden="true" className="model-picker-star">
-                            ★
-                          </span>
-                        )
-                      )}
-                      {item.model.key === selected?.key &&
-                        (item.model.current
-                          ? levels.length > 0
-                          : (item.model.levels?.length ?? 0) > 0) && (
-                          <>
-                            {item.model.current && level && (
-                              <span className="model-picker-option-level">
-                                {activeLevelLabel?.(level) ?? level}
-                              </span>
-                            )}
-                            <ChevronRightIcon
-                              aria-hidden="true"
-                              className="model-picker-check-icon model-picker-arrow"
-                            />
-                          </>
-                        )}
-                    </div>
-                  </div>
+                    setLevelPanelTrigger={setLevelPanelTrigger}
+                    stopSafeTravel={stopSafeTravel}
+                    startSafeTravel={startSafeTravel}
+                    getRowRef={getRowRef}
+                  />
                 )
               }
             />
@@ -1300,7 +1562,7 @@ function PickerContent({
                 side="right"
                 align="start"
                 sideOffset={levelSideOffset}
-                collisionPadding={8}
+                collisionPadding={LEVELS_PANEL_INSET}
                 collisionAvoidance={{ side: "flip", align: "shift", fallbackAxisSide: "end" }}
                 className="model-picker-levels-positioner"
               >
@@ -1310,6 +1572,7 @@ function PickerContent({
                     levelsPanel.current = node;
                   }}
                   className="model-picker-levels-popover"
+                  style={LEVELS_PANEL_VARS}
                   role="group"
                   aria-label={
                     activeLevelTitle === "Thinking"
@@ -1317,14 +1580,13 @@ function PickerContent({
                       : `${activeLevelTitle} options`
                   }
                   aria-busy={pendingLevels || pendingLevel !== undefined || undefined}
-                  onMouseEnter={clearLevelCloseTimer}
                   onMouseLeave={() => {
-                    if (levelPanelTrigger === "hover") scheduleLevelClose();
+                    if (levelPanelTrigger === "hover" && !safeTravel.current) closeHoverPanel();
                   }}
                   onKeyDown={(event) => {
                     if (event.key === "ArrowLeft") {
                       event.preventDefault();
-                      clearLevelCloseTimer();
+                      stopSafeTravel();
                       focusLevelOnOpen.current = false;
                       setLevelPanelTrigger(null);
                       searchRef.current?.focus();
@@ -1359,6 +1621,11 @@ function PickerContent({
                             disabled={
                               busy || (canChangeLevel ? !onLevel : !canChooseCandidateLevel)
                             }
+                            onMouseEnter={(event) => {
+                              if (document.activeElement !== event.currentTarget) {
+                                event.currentTarget.focus({ preventScroll: true });
+                              }
+                            }}
                             onClick={(event) => {
                               wantedLevel.current = value;
                               event.currentTarget.focus();
@@ -1370,12 +1637,23 @@ function PickerContent({
                             <span className="model-picker-level-name">
                               {activeLevelLabel?.(value) ?? value}
                             </span>
-                            {canChangeLevel && value === level && (
-                              <CheckIcon aria-hidden="true" className="model-picker-level-check" />
-                            )}
-                            {value === previewedLevel && (
-                              <span className="model-picker-level-remembered">Remembered</span>
-                            )}
+                            <span className="model-picker-level-trail">
+                              {canChangeLevel && value === level && (
+                                <CheckIcon
+                                  aria-hidden="true"
+                                  className="model-picker-level-check"
+                                />
+                              )}
+                              {value === previewedLevel && (
+                                <span
+                                  className="model-picker-level-remembered"
+                                  role="img"
+                                  aria-label="Remembered"
+                                >
+                                  <Icon name="remembered" size="chrome" />
+                                </span>
+                              )}
+                            </span>
                           </Toolbar.Button>
                         ))}
                       </Toolbar.Root>

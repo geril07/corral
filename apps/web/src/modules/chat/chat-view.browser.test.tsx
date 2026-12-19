@@ -85,6 +85,7 @@ async function renderChat(
     memory?: ChatTranscriptStore;
     stopped?: ChatViewProps["stopped"];
     hasInitialPrompt?: boolean;
+    variants?: boolean;
   } = { followUp: true },
 ) {
   const script = scriptedChat(messages);
@@ -102,6 +103,7 @@ async function renderChat(
           agent="pi"
           followUp={options.followUp}
           steer={options.steer}
+          variants={options.variants}
           stopped={options.stopped}
           {...(options.hasInitialPrompt === undefined
             ? {}
@@ -3989,6 +3991,29 @@ test("a new task with an initial prompt keeps the composer docked while the firs
   };
   script.push(...recorded([]));
   await expect.poll(middle).toBeGreaterThan(innerHeight * 0.75);
+});
+
+test("a stopped chat shows the stored next-turn variant instead of the previous turn's", async () => {
+  const chat = await renderChat(
+    recorded([], {
+      state: workingChat({
+        model: { provider: "stub", id: "stub-1", name: "Stub One" },
+        models: [{ provider: "stub", id: "stub-1", name: "Stub One" }],
+        variant: "low",
+        selection: {
+          model: { provider: "stub", id: "stub-1" },
+          level: null,
+          variant: { kind: "named", name: "balanced" },
+        },
+      }),
+    }),
+    {},
+    { followUp: true, stopped: {}, variants: true },
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+  await expect.element(page.getByText("Stub One", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Balanced", { exact: true })).toBeVisible();
+  expect(page.getByText("Low", { exact: true }).elements()).toHaveLength(0);
 });
 
 test("a stopped chat treats persisted working and blocked state as history, so a new prompt can start", async () => {

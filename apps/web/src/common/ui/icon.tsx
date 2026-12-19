@@ -31,6 +31,7 @@ import {
   Globe,
   Hammer,
   Hash,
+  History,
   ImageIcon,
   Import,
   Keyboard,
@@ -126,6 +127,7 @@ const ICONS = {
   quote: Quote,
   read: Eye,
   refresh: RefreshCw,
+  remembered: History,
   // Enter's action while a turn runs: steer the turn that is working.
   steer: CornerUpRight,
   thinking: Brain,

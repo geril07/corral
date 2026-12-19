@@ -290,3 +290,71 @@ test("scrolling to the top of a multi-page transcript loads older pages without 
   const offset = anchorOffset();
   expect(Math.abs(offset - before)).toBeLessThanOrEqual(4);
 });
+
+test("switching to an existing chat never shows a placeholder model before the snapshot arrives", async () => {
+  const connection = new Store<ConnectionState>({ status: "connected" });
+  const gate = Promise.withResolvers<void>();
+  const model = { provider: "stub", id: "stub-1", name: "Stub One" };
+  const store = createChatStore(
+    {
+      state: connection,
+      watch: async (_input, signal) => {
+        await gate.promise;
+        return (async function* (): AsyncGenerator<ChatStreamMessage> {
+          if (signal?.aborted) return;
+          yield {
+            type: "snapshot",
+            snapshot: {
+              epoch: "epoch-existing",
+              sequence: 0,
+              state: { ...IDLE_CHAT, model, models: [model] },
+              items: [],
+              hasOlder: false,
+              oldestSeq: null,
+              subagents: [],
+            },
+          };
+        })();
+      },
+    },
+    "sess-existing",
+  );
+  stores.push(store);
+
+  await render(
+    <div className="h-screen w-full">
+      <ChatView
+        store={store}
+        agent="pi"
+        followUp={true}
+        files={NO_FILES}
+        onSend={async () => {}}
+        onAbort={async () => {}}
+        onRespond={async () => ({ status: "answered" })}
+        onChangeModel={() => {}}
+        onChangeReasoning={() => {}}
+      />
+    </div>,
+  );
+
+  const form = page.getByRole("form", { name: "Chat message" }).element();
+  const seen = new Set<string>();
+  const record = () => {
+    seen.add(form.textContent ?? "");
+    for (const element of form.querySelectorAll('[aria-label^="Model"]'))
+      seen.add(element.getAttribute("aria-label") ?? "");
+  };
+  await vi.waitFor(() => expect(form.isConnected).toBe(true));
+  expect(store.getSnapshot().loaded).toBe(false);
+  record();
+  const observer = new MutationObserver(record);
+  observer.observe(form, { subtree: true, childList: true, characterData: true, attributes: true });
+
+  gate.resolve();
+  await expect.element(page.getByRole("button", { name: "Model Stub One" })).toBeVisible();
+  observer.disconnect();
+
+  expect([...seen].some((text) => text.includes("Choose model"))).toBe(false);
+  expect([...seen].some((text) => text.includes("stub-1"))).toBe(false);
+  expect([...seen]).not.toContain("Model none");
+});

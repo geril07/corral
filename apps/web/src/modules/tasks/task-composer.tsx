@@ -959,7 +959,6 @@ function TaskLevelMenu({
         disabled={options.length === 0 || model === undefined}
       >
         <span className="min-w-0 truncate">{label}</span>
-        <Icon name="collapse" size="chrome" />
       </DropdownMenuButton>
       <DropdownMenuContent side="top" align="start" sideOffset={6}>
         <DropdownMenuRadioGroup

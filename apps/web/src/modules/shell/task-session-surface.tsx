@@ -164,10 +164,11 @@ export function TaskSessionSurface({
         agent={session.kind}
         followUp={driver?.followUp}
         steer={driver?.steer}
-        variants={driver?.variants ?? false}
+        variants={driver?.variants ?? session.kind === "opencode"}
         reasoningSupported={driver?.reasoningLevels}
         slashCommandsSupported={driver?.slashCommands}
         skillsSupported={driver?.skills}
+        launch={session.launch}
         catalogProfileId={session.launch?.profile?.id ?? null}
         catalogProfileRevision={session.launch?.profile?.revision ?? null}
         catalogAcpAgentId={session.launch?.acpAgentId ?? session.acpAgentId ?? null}

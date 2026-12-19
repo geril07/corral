@@ -17,6 +17,20 @@
     box-shadow: var(--elevation-floating);
   }
 
+  /* Reserve the reasoning card's maximum width, gap, viewport inset and a little slack on both
+   sides of the centered dialog so the card stays beside the modal instead of flipping below it. */
+  .model-picker-dialog {
+    --model-picker-levels-reserve: calc(
+      var(--model-picker-levels-width, 13rem) + var(--model-picker-levels-gap, 8px) +
+        var(--model-picker-levels-inset, 8px) + var(--model-picker-levels-slack, 16px)
+    );
+    width: min(
+      37rem,
+      max(min(18rem, calc(100vw - 2rem)), calc(100vw - 2 * var(--model-picker-levels-reserve))),
+      calc(100vw - 2rem)
+    );
+  }
+
   /* The instance rail, searchable models and thinking track keep their geometry across states. */
 
   .model-picker-body {
@@ -192,9 +206,8 @@
     padding: 0 0.25rem 0.5rem;
   }
 
-  /* The top inset equals the gap before every later group heading (the previous row's half-leading
-   plus its 2px separator), so the first and later groups read the same. It sits on the content,
-   not the scroller: scroller padding would hold sticky headings down by the same amount. */
+  /* A list that opens with a row instead of a sticky provider heading has no heading padding to
+   separate it from the search band, so the content carries the inset. */
   .model-picker-list-content {
     padding-top: 0.5rem;
   }
@@ -238,24 +251,34 @@
   /* A group heading follows the list inset; only its own label below the previous row needs the
    small bottom gap. */
   .model-picker-provider {
+    box-sizing: border-box;
+    height: 1.5rem;
     padding: 0.25rem 0.5rem;
+    overflow: hidden;
     background: var(--canvas);
     color: var(--muted-foreground);
     font-size: 0.6875rem;
     font-weight: 530;
     line-height: 1rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .model-picker-option {
+    box-sizing: border-box;
     display: flex;
-    min-height: 1.75rem;
+    height: 1.75rem;
     align-items: center;
     gap: 0.5rem;
-    margin-bottom: 2px;
+    margin-bottom: 0.125rem;
     padding: 0.375rem 0.5rem;
     border-radius: var(--radius-sm);
     color: var(--foreground);
     cursor: pointer;
+  }
+
+  .model-picker-option[data-favorite-control] {
+    height: 2.25rem;
   }
 
   /* The row follows the logical highlight, not the pointer: a diagonal move toward the level
@@ -372,8 +395,8 @@
 
   .model-picker-levels-popover {
     display: flex;
-    width: 12rem;
-    max-width: min(12rem, var(--available-width, 12rem));
+    width: fit-content;
+    max-width: min(var(--model-picker-levels-width, 13rem), var(--available-width, 13rem));
     max-height: var(--available-height, calc(100dvh - 2rem));
     flex-direction: column;
     overflow: hidden;
@@ -402,7 +425,7 @@
     min-height: 1.75rem;
     align-items: center;
     gap: 0.5rem;
-    padding: 0.375rem 0.75rem;
+    padding: 0.375rem 0.5rem;
     border: 0;
     border-radius: var(--radius-sm);
     background: transparent;
@@ -432,21 +455,29 @@
     white-space: nowrap;
   }
 
+  /* Every row keeps one trailing glyph slot even when neither the check nor the remembered icon
+   is shown, so the fit-content card never changes width when either state appears. */
+  .model-picker-level-trail {
+    display: inline-flex;
+    flex: 0 0 14px;
+    width: 14px;
+    height: 14px;
+    align-items: center;
+    justify-content: center;
+  }
+
   .model-picker-level-check {
-    flex: 0 0 auto;
     width: 13px;
     height: 13px;
-    margin-left: auto;
   }
 
   /* A candidate's remembered level is a preview, not a confirmed choice: no check, no pressed
    state, and the marker is the only thing that distinguishes it. */
   .model-picker-level-remembered {
-    flex: 0 0 auto;
-    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     color: var(--muted-foreground);
-    font-size: 0.6875rem;
-    line-height: 1rem;
   }
 
   /* Loading and waiting keep the column's geometry with inert skeleton rows. */
@@ -458,6 +489,7 @@
   }
 
   .model-picker-level-skeleton {
+    width: 6rem;
     height: 1.75rem;
     border-radius: var(--radius-sm);
     background: var(--layer-03);

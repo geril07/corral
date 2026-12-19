@@ -43,9 +43,10 @@ export function variantChoiceLabel(key: string): string {
   return key === "Default" ? "Default (Custom)" : capitalizeChoiceLabel(key);
 }
 
-/** Default first, then the model's named variants in the agent's order. */
+/** Default first, then the model's named variants; empty when it reports none. */
 export function variantPickerKeys(variants: readonly string[] | undefined): string[] {
-  return [DEFAULT_VARIANT_KEY, ...(variants ?? [])];
+  if (variants === undefined || variants.length === 0) return [];
+  return [DEFAULT_VARIANT_KEY, ...variants];
 }
 
 /** Default first, then the model's reported reasoning levels; empty when it reports none. */

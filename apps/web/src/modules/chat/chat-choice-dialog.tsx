@@ -906,7 +906,9 @@ export function ChatChoiceDialog({
     if (!previewsSupportedFor(record.target)) return null;
     const offered = choiceOfFor(record.target, record.model);
     const level = supportsVariantsForTarget(record.target)
-      ? variantChoiceKey(preview.memory.variant)
+      ? preview.memory.variant === null
+        ? undefined
+        : variantChoiceKey(preview.memory.variant)
       : (preview.memory.level ?? undefined);
     return level !== undefined && offered.includes(level) ? { key: preview.key, level } : null;
   })();

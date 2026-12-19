@@ -3,6 +3,7 @@ import { pendingFiles, type PendingUpload } from "./pending-attachments.ts";
 import { ChatSendInput, type ChatDeclinePermissionsOutput } from "@corral/protocol/rpc";
 import { useRequestDock, type Respond } from "./chat-request.tsx";
 import { ConfirmedModel } from "./confirmed-model.tsx";
+import { launchModelRef, ResolvedModelName, sameModelRef } from "./model-name.tsx";
 import { recoveryQueueEntries, type ChatStoreSnapshot } from "@corral/client/chat-state";
 import { useAttempt } from "../../common/hooks/use-attempt.ts";
 import { useChatFeedback } from "./chat-feedback.tsx";
@@ -15,6 +16,7 @@ import type {
   ChatSendMode,
   ChatSendQueuedNowOutput,
   FileSearchScope,
+  LaunchSnapshot,
 } from "@corral/protocol/rpc";
 import {
   useCallback,
@@ -58,6 +60,7 @@ import {
 } from "./chat-attachments.tsx";
 import {
   DEFAULT_LEVEL_KEY,
+  DEFAULT_VARIANT_KEY,
   levelPickerKeys,
   thinkingLevelLabel,
   variantChoiceKey,
@@ -199,6 +202,8 @@ export interface ChatComposerProps {
   slashCommandsSupported?: boolean | undefined;
   /** Whether the active driver advertises `$` skills (strictly requires `true`). */
   skillsSupported?: boolean | undefined;
+  /** The session's launch snapshot; stopped chats use its model until history supplies a choice. */
+  launch?: LaunchSnapshot | null | undefined;
   /** Session launch profile id/revision and ACP id used for cold `chat.commandsCatalog` reads. */
   catalogProfileId?: string | null | undefined;
   catalogProfileRevision?: string | null | undefined;
@@ -466,7 +471,6 @@ function ReasoningDropdown({
         <span ref={observe} className="min-w-0 truncate" title={clipped ? reasoning : undefined}>
           {reasoning}
         </span>
-        <Icon name="collapse" size="chrome" />
       </DropdownMenuButton>
       <DropdownMenuContent side="top" align="start" sideOffset={6}>
         <DropdownMenuRadioGroup
@@ -637,6 +641,10 @@ export function ChatComposer({
   attachments: attachmentApi,
   skills,
   commandsCatalog,
+  launch,
+  catalogProfileId,
+  catalogProfileRevision,
+  catalogAcpAgentId,
 }: ChatComposerProps & {
   refreshRequests: (() => void) | undefined;
   sessionId: string;
@@ -742,16 +750,12 @@ export function ChatComposer({
   const nextChoice = snapshot.state.selection ?? null;
   const chosen = nextChoice?.model ?? snapshot.state.model;
   const applied = snapshot.state.model;
-  const sameModel =
-    chosen !== null &&
-    applied !== null &&
-    applied.id === chosen.id &&
-    applied.provider === chosen.provider;
+  const sameModel = sameModelRef(chosen, applied);
   const chosenName =
     chosen === null
       ? undefined
       : modelDisplayName(
-          sameModel
+          sameModel && applied !== null
             ? applied
             : (snapshot.state.models.find(
                 (model) => model.id === chosen.id && model.provider === chosen.provider,
@@ -763,9 +767,12 @@ export function ChatComposer({
   const variant = (() => {
     if (nextChoice?.variant !== undefined) return variantChoiceKey(nextChoice.variant);
     // An untouched selection leaves the native variant alone; the confirmed native value is what
-    // the next turn still runs with.
-    if (nextChoice === null || sameModel) return variantChoiceKey(snapshot.state.variant);
-    return undefined;
+    // the next turn still runs with. A model-only next choice starts at the native Default.
+    if (nextChoice === null || sameModel)
+      return snapshot.state.variant === undefined
+        ? undefined
+        : variantChoiceKey(snapshot.state.variant);
+    return DEFAULT_VARIANT_KEY;
   })();
   // The menu's value is the key the picker uses, so OpenCode's native Default stays distinct from
   // a variant whose name is literally Default.
@@ -784,16 +791,7 @@ export function ChatComposer({
       : sameModel
         ? snapshot.state.reasoning
         : null;
-  const variantText = (() => {
-    if (nextChoice?.variant !== undefined) {
-      const key = variantChoiceKey(nextChoice.variant);
-      return key === undefined ? "Unknown" : variantChoiceLabel(key);
-    }
-    if (nextChoice !== null && !sameModel) return "Unknown";
-    if (snapshot.state.variant === undefined) return "Unknown";
-    const key = variantChoiceKey(snapshot.state.variant);
-    return key === undefined ? "Unknown" : variantChoiceLabel(key);
-  })();
+  const variantText = variant === undefined ? "Unknown" : variantChoiceLabel(variant);
   const thinkingText = (() => {
     if (selectionIssue !== null) {
       if ((nextChoice === null || sameModel) && applied !== null)
@@ -841,6 +839,15 @@ export function ChatComposer({
     !levelsLoading &&
     (nextChoice?.level ?? null) === null;
   const showThinkingControl = variants || (reasoningSupported !== false && !levelsKnownEmpty);
+  const runningModelRef = chosen ?? launchModelRef(launch);
+  const runningKnownName =
+    chosen === null
+      ? undefined
+      : sameModel && applied !== null
+        ? modelDisplayName(applied)
+        : chosenModelEntry === undefined
+          ? undefined
+          : modelDisplayName(chosenModelEntry);
   const working = snapshot.state.turn === "working";
   // OpenCode's submit control: a running turn with nothing typed (and nothing attached) offers
   // Stop instead of Send. An open queued edit owns the action instead.
@@ -881,11 +888,7 @@ export function ChatComposer({
     nextChoice.variant !== undefined &&
     variantChoiceKey(nextChoice.variant) !== variantChoiceKey(snapshot.state.variant);
   const steerDiffers = modelDiffers || levelDiffers || variantDiffers;
-  const nextLevelKey = variants
-    ? nextChoice?.variant === undefined
-      ? undefined
-      : variantChoiceKey(nextChoice.variant)
-    : (nextChoice?.level ?? undefined);
+  const nextLevelKey = variants ? variant : (nextChoice?.level ?? undefined);
   const runningLevelKey = variants
     ? variantChoiceKey(snapshot.state.variant)
     : (snapshot.state.reasoning ?? undefined);
@@ -1300,67 +1303,97 @@ export function ChatComposer({
                 />
               </>
             )}
-            {stopped ? (
-              <ConfirmedModel snapshot={snapshot} agent={agent} variants={variants} />
+            {!snapshot.loaded ? null : stopped ? (
+              <ConfirmedModel
+                snapshot={snapshot}
+                agent={agent}
+                variants={variants}
+                showReasoning={showThinkingControl}
+                launch={launch}
+                context={modelContext}
+                profileId={catalogProfileId}
+                profileRevision={catalogProfileRevision}
+                acpAgentId={catalogAcpAgentId}
+              />
             ) : (
-              <>
-                <ModelPickerButton
-                  ref={modelPickerAnchor}
-                  kind={agent}
-                  label={chosenName ?? "Choose model"}
-                  aria-label={`Model ${chosenName ?? "none"}`}
-                  staged={
-                    effectiveStaged === null
-                      ? null
-                      : {
-                          kind: effectiveStaged.target.kind,
-                          label: effectiveStaged.label,
-                          tooltip: `Next turn: ${effectiveStaged.label}`,
-                          onCancel:
-                            onCancelStagedSwitch === undefined
-                              ? undefined
-                              : () => {
-                                  onCancelStagedSwitch();
-                                  focusComposer();
-                                },
+              <ResolvedModelName
+                modelRef={runningModelRef}
+                knownName={runningKnownName}
+                agent={agent}
+                context={modelContext}
+                profileId={catalogProfileId}
+                profileRevision={catalogProfileRevision}
+                acpAgentId={catalogAcpAgentId}
+              >
+                {(name) => {
+                  if (
+                    name === undefined &&
+                    effectiveStaged === null &&
+                    (runningModelRef !== null || snapshot.items.length > 0)
+                  )
+                    return null;
+                  return (
+                    <>
+                      <ModelPickerButton
+                        ref={modelPickerAnchor}
+                        kind={agent}
+                        label={name ?? "Choose model"}
+                        aria-label={`Model ${name ?? "none"}`}
+                        staged={
+                          effectiveStaged === null
+                            ? null
+                            : {
+                                kind: effectiveStaged.target.kind,
+                                label: effectiveStaged.label,
+                                tooltip: `Next turn: ${effectiveStaged.label}`,
+                                onCancel:
+                                  onCancelStagedSwitch === undefined
+                                    ? undefined
+                                    : () => {
+                                        onCancelStagedSwitch();
+                                        focusComposer();
+                                      },
+                              }
                         }
-                  }
-                  disabled={!canChooseAgent && snapshot.state.models.length === 0}
-                  onClick={onChangeModel}
-                />
-                {effectiveStaged !== null ? (
-                  <StagedLevelMenu
-                    staged={effectiveStaged}
-                    variants={effectiveStaged.target.kind === "opencode"}
-                    context={modelContext}
-                    anchor={reasoningPickerAnchor}
-                    onChangeReasoning={onChangeReasoning}
-                    onChoose={
-                      onStageSwitch === undefined
-                        ? undefined
-                        : (value) =>
-                            chooseStagedLevel(
-                              effectiveStaged,
-                              effectiveStaged.target.kind === "opencode",
-                              value,
-                            )
-                    }
-                    focusComposer={focusComposer}
-                  />
-                ) : showThinkingControl ? (
-                  <ReasoningDropdown
-                    variants={variants}
-                    levelValue={levelValue}
-                    options={levelOptions}
-                    loading={levelsLoading}
-                    anchor={reasoningPickerAnchor}
-                    onChangeReasoning={onChangeReasoning}
-                    onChoose={onChooseLevel}
-                    focusComposer={focusComposer}
-                    label={reasoning}
-                  />
-                ) : null}
-              </>
+                        disabled={!canChooseAgent && snapshot.state.models.length === 0}
+                        onClick={onChangeModel}
+                      />
+                      {effectiveStaged !== null ? (
+                        <StagedLevelMenu
+                          staged={effectiveStaged}
+                          variants={effectiveStaged.target.kind === "opencode"}
+                          context={modelContext}
+                          anchor={reasoningPickerAnchor}
+                          onChangeReasoning={onChangeReasoning}
+                          onChoose={
+                            onStageSwitch === undefined
+                              ? undefined
+                              : (value) =>
+                                  chooseStagedLevel(
+                                    effectiveStaged,
+                                    effectiveStaged.target.kind === "opencode",
+                                    value,
+                                  )
+                          }
+                          focusComposer={focusComposer}
+                        />
+                      ) : showThinkingControl ? (
+                        <ReasoningDropdown
+                          variants={variants}
+                          levelValue={levelValue}
+                          options={levelOptions}
+                          loading={levelsLoading}
+                          anchor={reasoningPickerAnchor}
+                          onChangeReasoning={onChangeReasoning}
+                          onChoose={onChooseLevel}
+                          focusComposer={focusComposer}
+                          label={reasoning}
+                        />
+                      ) : null}
+                    </>
+                  );
+                }}
+              </ResolvedModelName>
             )}
             <span className="ml-auto flex items-center gap-1">
               <ChatContextMeter usage={snapshot.state.context} />

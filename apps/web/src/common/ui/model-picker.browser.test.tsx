@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { useRef, useState, type ComponentProps } from "react";
 import { ModelPicker } from "./model-picker.tsx";
@@ -59,6 +59,132 @@ test("number shortcuts do not select models; search and Enter still do", async (
   expect(onModel).toHaveBeenCalledExactlyOnceWith("two");
 });
 
+test("keyboard navigation keeps the list still until the edge, then scrolls with a row of reserve", async () => {
+  const models = Array.from({ length: 30 }, (_, index) => ({
+    key: `m-${index}`,
+    name: `Model ${index}`,
+    provider: "Alpha",
+  }));
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={models}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const list = page.getByRole("listbox", { name: "Models" }).element();
+  for (let step = 0; step < 4; step++) await userEvent.keyboard("{ArrowDown}");
+  await expect
+    .element(page.getByRole("option", { name: "Model 4 · Alpha" }))
+    .toHaveAttribute("data-active", "true");
+  expect(list.scrollTop).toBe(0);
+
+  for (let step = 0; step < 10; step++) await userEvent.keyboard("{ArrowDown}");
+  const activeDown = page.getByRole("option", { name: "Model 14 · Alpha" }).element();
+  const nextDown = page.getByRole("option", { name: "Model 15 · Alpha" }).element();
+  await vi.waitFor(() => {
+    const heading = list.querySelector(".model-picker-provider")!.getBoundingClientRect();
+    const activeBox = activeDown.getBoundingClientRect();
+    const nextBox = nextDown.getBoundingClientRect();
+    const listBox = list.getBoundingClientRect();
+    expect(activeDown.hasAttribute("data-active")).toBe(true);
+    expect(activeBox.top).toBeGreaterThanOrEqual(heading.bottom - 1);
+    expect(activeBox.bottom).toBeLessThanOrEqual(listBox.bottom + 1);
+    expect(nextBox.bottom).toBeLessThanOrEqual(listBox.bottom + 1);
+  });
+
+  for (let step = 0; step < 11; step++) await userEvent.keyboard("{ArrowUp}");
+  const activeUp = page.getByRole("option", { name: "Model 3 · Alpha" }).element();
+  const previousUp = page.getByRole("option", { name: "Model 2 · Alpha" }).element();
+  await vi.waitFor(() => {
+    const heading = list.querySelector(".model-picker-provider")!.getBoundingClientRect();
+    const activeBox = activeUp.getBoundingClientRect();
+    const previousBox = previousUp.getBoundingClientRect();
+    expect(activeUp.hasAttribute("data-active")).toBe(true);
+    expect(previousBox.top).toBeGreaterThanOrEqual(heading.bottom - 1);
+    expect(previousBox.bottom).toBeLessThanOrEqual(activeBox.top + 1);
+    expect(activeBox.top).toBeGreaterThanOrEqual(heading.bottom - 1);
+  });
+});
+
+test("hovering a row keeps the virtual list's scroll, geometry and layout still", async () => {
+  const models = Array.from({ length: 120 }, (_, index) => ({
+    key: `m-${index}`,
+    name: `Model ${index}`,
+    provider: index < 60 ? "Alpha" : "Beta",
+    levels: ["low", "high"],
+    current: index === 60,
+  }));
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={models}
+      onFavorite={() => {}}
+      onModelLevel={() => {}}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const dialog = page.getByRole("dialog", { name: "Models" }).element();
+  await vi.waitFor(() => {
+    expect(dialog.hasAttribute("data-starting-style")).toBe(false);
+    expect(dialog.getAnimations({ subtree: true })).toHaveLength(0);
+  });
+  const list = page.getByRole("listbox", { name: "Models" }).element();
+  // Exact fixed heights: two 24px provider headings and 60 favorite rows above the current model.
+  expect(list.scrollTop).toBe(2304);
+  const currentRow = list.querySelector<HTMLElement>('[id$="-model-60"]')!;
+  const targetRow = list.querySelector<HTMLElement>('[id$="-model-62"]')!;
+  expect(currentRow.parentElement!.style.top).toBe("2328px");
+  expect(targetRow.parentElement!.style.top).toBe("2404px");
+
+  let scrolls = 0;
+  list.addEventListener("scroll", () => {
+    scrolls++;
+  });
+  const shifts: PerformanceEntry[] = [];
+  const observer = new PerformanceObserver((entries) => {
+    shifts.push(...entries.getEntries());
+  });
+  observer.observe({ type: "layout-shift", buffered: false });
+
+  const before = {
+    scrollTop: list.scrollTop,
+    currentTop: currentRow.getBoundingClientRect().top,
+    targetTop: targetRow.getBoundingClientRect().top,
+    targetRect: targetRow.getBoundingClientRect(),
+  };
+  const frame = window.frameElement?.getBoundingClientRect();
+  const session = cdp() as unknown as {
+    send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  };
+  await session.send("Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    x: before.targetRect.left + before.targetRect.width / 2 + (frame?.left ?? 0),
+    y: before.targetRect.top + before.targetRect.height / 2 + (frame?.top ?? 0),
+    button: "none",
+    buttons: 0,
+  });
+  await expect
+    .element(page.getByRole("option", { name: "Model 62 · Beta" }))
+    .toHaveAttribute("data-active", "true");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  observer.disconnect();
+
+  expect(list.scrollTop).toBe(before.scrollTop);
+  expect(scrolls).toBe(0);
+  expect(shifts).toHaveLength(0);
+  expect(Math.abs(targetRow.getBoundingClientRect().top - before.targetTop)).toBeLessThan(0.5);
+  expect(Math.abs(currentRow.getBoundingClientRect().top - before.currentTop)).toBeLessThan(0.5);
+});
+
 test("the centered modal focuses search and previews without choosing a model", async () => {
   const onModel = vi.fn<(key: string) => void>();
   const onModelLevel = vi.fn<(key: string, level: string) => void>();
@@ -116,6 +242,15 @@ test("provider headings stick to the scrolling group and follow filtered results
     />,
   );
   const list = page.getByRole("listbox", { name: "Models" }).element();
+  await vi.waitFor(() => {
+    const heading = [...list.querySelectorAll(".model-picker-provider")].find(
+      (node) => node.textContent === "Alpha",
+    );
+    expect(heading).toBeDefined();
+    expect(
+      Math.abs(heading!.getBoundingClientRect().top - list.getBoundingClientRect().top),
+    ).toBeLessThan(2);
+  });
   list.scrollTop = 350;
   list.dispatchEvent(new Event("scroll"));
   await vi.waitFor(() => {
@@ -262,6 +397,110 @@ test("leaving rows closes the hover reasoning card while keeping data-active, an
     .element(page.getByRole("group", { name: "Thinking levels" }))
     .not.toBeInTheDocument();
   expect(gamma.element().hasAttribute("data-active")).toBe(true);
+});
+
+test("a diagonal move across lower rows toward the reasoning card keeps the source row active", async () => {
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={[
+        { key: "a", name: "Alpha", provider: "stub", current: true },
+        { key: "b", name: "Beta", provider: "stub", levels: ["low", "medium", "high", "xhigh"] },
+        { key: "c", name: "Gamma", provider: "stub" },
+        { key: "d", name: "Delta", provider: "stub" },
+      ]}
+      levels={["low", "medium"]}
+      level="medium"
+      onLevel={() => {}}
+      onModelLevel={() => {}}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const beta = page.getByRole("option", { name: /Beta/ });
+  const gamma = page.getByRole("option", { name: /Gamma/ });
+  const delta = page.getByRole("option", { name: /Delta/ });
+  await beta.hover();
+  const xhigh = page.getByRole("button", { name: "xhigh", exact: true });
+  await expect.element(xhigh).toBeVisible();
+
+  const betaBox = beta.element().getBoundingClientRect();
+  const card = document.querySelector(".model-picker-levels-popover")!;
+  const target = xhigh.element().getBoundingClientRect();
+  const start = { x: betaBox.left + betaBox.width * 0.35, y: betaBox.top + betaBox.height / 2 };
+  const end = { x: target.left + target.width / 2, y: target.top + target.height / 2 };
+  const frame = window.frameElement?.getBoundingClientRect();
+  const session = cdp() as unknown as {
+    send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  };
+  // A real steep diagonal from Beta's name through Gamma/Delta toward the card's last option.
+  for (let step = 0; step <= 16; step++) {
+    const t = step / 16;
+    await session.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: start.x + (end.x - start.x) * t + (frame?.left ?? 0),
+      y: start.y + (end.y - start.y) * t + (frame?.top ?? 0),
+      button: "none",
+      buttons: 0,
+    });
+  }
+
+  await vi.waitFor(() => {
+    expect(document.querySelector(".model-picker-levels-popover")).toBe(card);
+    expect(beta.element().hasAttribute("data-active")).toBe(true);
+    expect(gamma.element().hasAttribute("data-active")).toBe(false);
+    expect(delta.element().hasAttribute("data-active")).toBe(false);
+  });
+});
+
+test("leaving the reasoning card diagonally into the gap keeps it open", async () => {
+  await render(
+    <ModelPicker
+      title="Models"
+      instances={[{ key: "pi", kind: "pi", name: "Pi" }]}
+      instance="pi"
+      onInstance={() => {}}
+      models={[
+        { key: "b", name: "Beta", provider: "One", levels: ["low", "high", "max"] },
+        { key: "c", name: "Gamma", provider: "One" },
+      ]}
+      levels={[]}
+      onLevel={() => {}}
+      onModelLevel={() => {}}
+      onModel={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const beta = page.getByRole("option", { name: /Beta/ });
+  await beta.hover();
+  const max = page.getByRole("button", { name: "max", exact: true });
+  await expect.element(max).toBeVisible();
+  const card = document.querySelector(".model-picker-levels-popover")!;
+  const panelBox = card.getBoundingClientRect();
+  const target = max.element().getBoundingClientRect();
+  const start = { x: target.left + target.width / 2, y: target.top + target.height / 2 };
+  const end = { x: panelBox.left - 4, y: panelBox.bottom + 6 };
+  const frame = window.frameElement?.getBoundingClientRect();
+  const session = cdp() as unknown as {
+    send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  };
+  for (let step = 0; step <= 8; step++) {
+    const t = step / 8;
+    await session.send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: start.x + (end.x - start.x) * t + (frame?.left ?? 0),
+      y: start.y + (end.y - start.y) * t + (frame?.top ?? 0),
+      button: "none",
+      buttons: 0,
+    });
+  }
+  await vi.waitFor(() => {
+    expect(document.querySelector(".model-picker-levels-popover")).toBe(card);
+    expect(beta.element().hasAttribute("data-active")).toBe(true);
+  });
 });
 
 test("scrolling the anchored row out of view hides the reasoning card cleanly", async () => {
