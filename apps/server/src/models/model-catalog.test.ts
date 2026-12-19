@@ -217,11 +217,46 @@ test("failed probes back off automatic reads for 30s while manual refresh bypass
   }
 });
 
-test("prewarm only probes enabled and found default agents and reuses cached entries", async () => {
+test("prewarm probes enabled and found default and profile scopes and shares cache across workspaces", async () => {
   const sdk = new FakeClaudeSdk({ models: DEFAULT_MODELS });
+  const projectDir = join(dataDir, "project-a");
+  const taskDir = join(dataDir, "task-b");
+  await mkdir(projectDir, { recursive: true });
+  await mkdir(taskDir, { recursive: true });
+  const profiles: LaunchProfile[] = [
+    {
+      id: "work",
+      name: "Work",
+      agent: "claude",
+      model: null,
+      provider: null,
+      env: [],
+      revision: "rev-work",
+    },
+    {
+      id: "disabled-profile",
+      name: "Disabled",
+      agent: "claude",
+      enabled: false,
+      model: null,
+      provider: null,
+      env: [],
+      revision: "rev-disabled",
+    },
+    {
+      id: "missing-agent-profile",
+      name: "Missing",
+      agent: "pi",
+      model: null,
+      provider: null,
+      env: [],
+      revision: "rev-missing",
+    },
+  ];
   const service = new ModelCatalogService({
     config: makeConfig(
       makeState({
+        profiles,
         enabled: {
           claude: true,
           codex: false,
@@ -239,21 +274,36 @@ test("prewarm only probes enabled and found default agents and reuses cached ent
       }),
     ),
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the catalog reads only `get`
-    projects: emptyStores as unknown as ProjectStore,
+    projects: {
+      get: (id: string) => (id === "proj-1" ? { id: "proj-1", path: projectDir } : undefined),
+    } as unknown as ProjectStore,
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the catalog reads only `get`
-    tasks: emptyStores as unknown as TaskStore,
+    tasks: {
+      get: (id: string) =>
+        id === "task-1" ? { id: "task-1", projectId: "proj-1", workspacePath: taskDir } : undefined,
+    } as unknown as TaskStore,
     dataDir,
     claudeSdk: sdk,
   });
   try {
     await service.prewarm();
-    expect(sdk.queries).toHaveLength(1);
-    const cached = await service.catalog({
+    // Default Claude + enabled "work" profile; disabled and not-found scopes are skipped.
+    expect(sdk.queries).toHaveLength(2);
+
+    const projectCached = await service.catalog({
       scope: { kind: "claude", profileId: null },
-      context: {},
+      context: { projectId: "proj-1" },
     });
-    expect(cached.status).toBe("ready");
-    expect(sdk.queries).toHaveLength(1);
+    expect(projectCached.status).toBe("ready");
+
+    const taskCached = await service.catalog({
+      scope: { kind: "claude", profileId: "work" },
+      context: { taskId: "task-1" },
+    });
+    expect(taskCached.status).toBe("ready");
+
+    // Neither project nor task workspace triggers another probe.
+    expect(sdk.queries).toHaveLength(2);
   } finally {
     await service.close();
   }

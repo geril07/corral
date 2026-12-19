@@ -165,17 +165,6 @@ export function useModelCatalogs(
     client.modelMemory ? () => client.modelMemory.getSnapshot().revision : NO_MEMORY_REVISION,
   );
   const { taskId, projectId } = context;
-  const workspace = useSyncExternalStore(client.tasks.subscribe, () => {
-    const task = taskId
-      ? client.tasks.getSnapshot().tasks.find((item) => item.id === taskId)
-      : undefined;
-    return JSON.stringify([task?.workspacePath, task?.workspaceRevision]);
-  });
-  const projectPath = useSyncExternalStore(client.projects.subscribe, () =>
-    projectId
-      ? client.projects.getSnapshot().projects.find((item) => item.id === projectId)?.path
-      : undefined,
-  );
   const configKey = useSyncExternalStore(client.config.subscribe, () => {
     const state = client.config.getSnapshot();
     return JSON.stringify(
@@ -251,12 +240,18 @@ export function useModelCatalogs(
         : catalogView(
             client,
             connection,
-            JSON.stringify([request, workspace, projectPath, scopeConfigKey]),
+            JSON.stringify([
+              target.scope.kind,
+              target.scope.profileId,
+              target.acpAgentId ?? null,
+              target.expectedProfileRevision ?? null,
+              scopeConfigKey,
+            ]),
           );
       return { ...target, request, view, known };
     });
     // targetsKey and configKey stand in for the targets' and configs' serialized contents.
-  }, [targetsKey, configKey, workspace, projectPath, taskId, projectId, client, connection]);
+  }, [targetsKey, configKey, taskId, projectId, client, connection]);
 
   const aggregate = useMemo(() => {
     type ViewSnapshot = { catalog: ModelCatalog | undefined; checking: boolean } | undefined;
@@ -344,25 +339,12 @@ export function useModelCatalog(
 ) {
   const client = useCorralClient();
   const connection = useConnection();
-  // A task can move to another worktree without changing its id. Only the server resolves
-  // the launch; these local facts invalidate a displayed result before the next RPC returns.
   const { taskId, projectId } = input.context;
   const { kind, profileId } = input.scope;
   const { expectedProfileRevision, acpAgentId } = input;
   const memoryRevision = useSyncExternalStore(
     client.modelMemory?.subscribe ?? NOOP_SUBSCRIBE,
     client.modelMemory ? () => client.modelMemory.getSnapshot().revision : NO_MEMORY_REVISION,
-  );
-  const workspace = useSyncExternalStore(client.tasks.subscribe, () => {
-    const task = taskId
-      ? client.tasks.getSnapshot().tasks.find((item) => item.id === taskId)
-      : undefined;
-    return JSON.stringify([task?.workspacePath, task?.workspaceRevision]);
-  });
-  const projectPath = useSyncExternalStore(client.projects.subscribe, () =>
-    projectId
-      ? client.projects.getSnapshot().projects.find((project) => project.id === projectId)?.path
-      : undefined,
   );
   const configKey = useSyncExternalStore(client.config.subscribe, () => {
     const state = client.config.getSnapshot();
@@ -382,7 +364,13 @@ export function useModelCatalog(
     }),
     [kind, profileId, taskId, projectId, expectedProfileRevision, acpAgentId],
   );
-  const key = JSON.stringify([request, workspace, projectPath, configKey]);
+  const key = JSON.stringify([
+    kind,
+    profileId,
+    acpAgentId ?? null,
+    expectedProfileRevision ?? null,
+    configKey,
+  ]);
   const currentKnown =
     known &&
     modelScopeKey(known.scope) === modelScopeKey(input.scope) &&

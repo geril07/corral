@@ -37,7 +37,7 @@ const EMPTY: ModelCatalog = { models: [], status: "error", fetchedAt: null, mess
 
 type CachedCatalog = { catalog: ModelCatalog; checkedAt: number };
 
-/** Lazily requested, profile/cwd/environment-scoped inventory. Preferences never trim this cache. */
+/** Profile/environment-scoped model inventory, shared across workspaces. Preferences never trim this cache. */
 export class ModelCatalogService {
   readonly #config: ConfigWatcher;
   readonly #projects: ProjectStore;
@@ -156,6 +156,8 @@ export class ModelCatalogService {
             : "The profile's environment references could not be resolved. Check the server configuration.",
       };
     }
+    // Model inventory is provider/profile-scoped rather than workspace-scoped, so startup prewarm
+    // and disk cache entries are reused across projects, tasks and worktrees.
     const key = createHash("sha256")
       .update(
         JSON.stringify([
@@ -163,7 +165,6 @@ export class ModelCatalogService {
           profile?.revision,
           command,
           args,
-          cwd,
           Object.entries(env).toSorted(([a], [b]) => a.localeCompare(b)),
         ]),
       )
@@ -214,21 +215,28 @@ export class ModelCatalogService {
     const disk = this.#readDisk(resolved.key);
     return disk && { ...disk, status: "stale" };
   }
-  /** Warms default configured launch contexts asynchronously without blocking server startup. */
+  /** Warms enabled and installed default and profile launch scopes without blocking startup. */
   prewarm(): Promise<void> {
     if (this.#closed) return Promise.resolve();
     const state = this.#config.state();
     const targets: ModelCatalogInput[] = [];
+    const readyKinds = new Set<string>();
     for (const kind of PREWARM_KINDS) {
       if (!state.config.agents[kind].enabled.value) continue;
       if (!state.agents.some((agent) => agent.kind === kind && agent.found)) continue;
+      readyKinds.add(kind);
       targets.push({ scope: { kind, profileId: null }, context: {} });
+    }
+    for (const profile of state.profiles) {
+      if (profile.enabled === false) continue;
+      if (!readyKinds.has(profile.agent)) continue;
+      targets.push({ scope: { kind: profile.agent, profileId: profile.id }, context: {} });
     }
     return Promise.allSettled(
       targets.map((input) =>
         this.catalog(input).catch((error: unknown) => {
           console.error(
-            `model-catalog prewarm failed for ${input.scope.kind}: ${error instanceof Error ? error.message : String(error)}`,
+            `model-catalog prewarm failed for ${modelScopeKey(input.scope)}: ${error instanceof Error ? error.message : String(error)}`,
           );
         }),
       ),
