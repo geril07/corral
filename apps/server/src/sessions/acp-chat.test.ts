@@ -102,7 +102,6 @@ test("a configured ACP agent runs a chat turn, streams models and keeps its sess
   expect(session).toMatchObject({
     kind: "acp",
     state: "running",
-    terminalId: null,
     acpAgentId: "my-acp",
   });
   expect(session.launch).toMatchObject({ kind: "acp", acpAgentId: "my-acp", env: [] });

@@ -118,8 +118,6 @@ test("a task always opens as chat, and an agent without a driver never becomes o
   });
   const chatSession = await primarySession(chatTask.primarySessionId);
   expect(chatSession).toMatchObject({ kind: "pi", state: "running" });
-  // A chat session has no terminal; the fake pi's RPC mode is its live frontend.
-  expect(chatSession.terminalId).toBeNull();
   const [chatLaunch] = await launchesOf(agents, "pi", 1);
   expect(chatLaunch?.argv).toContain("rpc");
 

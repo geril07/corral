@@ -112,17 +112,31 @@ export function TerminalView({
     }
     const unpublish = publishScreenText(xterm, host);
 
+    let hasControl = focusOnMount.current;
+    let hasReceivedSnapshot = false;
+    let lastProposedSize: TerminalSize | undefined;
+    const sameSize = (a: TerminalSize | undefined, b: TerminalSize) =>
+      a !== undefined && a.cols === b.cols && a.rows === b.rows;
+
     const stream = client.attach(terminalId, xterm, {
-      // The connected state arrives before the replay snapshot, which resets the canvas to the
-      // shared grid. Fit after that replay so the local grid is not overwritten by it.
-      onSnapshot: () => {
-        if (document.visibilityState === "visible") proposeSize();
+      onSnapshot: (size) => {
+        const initial = !hasReceivedSnapshot;
+        hasReceivedSnapshot = true;
+        if (initial) {
+          // The initial replay snapshot resets xterm to the server's current grid. If this view
+          // was explicitly opened/auto-focused, refit after that replay so the local grid is not
+          // overwritten; a passive viewer leaves the shared PTY size alone.
+          if (hasControl && document.visibilityState === "visible") proposeSize();
+          return;
+        }
+        // On reconnect, yield control if another client resized the PTY while we were away.
+        if (!sameSize(lastProposedSize, size)) hasControl = false;
+      },
+      onResized: (size) => {
+        if (!sameSize(lastProposedSize, size)) hasControl = false;
       },
     });
     xterm.attachCustomKeyEventHandler((event) => !clipboardChord(event, xterm.hasSelection()));
-    xterm.onData((data) => stream.input(data));
-    // Legacy mouse reports arrive as a binary string: one byte per character.
-    xterm.onBinary((data) => stream.input(Uint8Array.from(data, (char) => char.charCodeAt(0))));
 
     // The terminal fits this box locally; the server's grid stays authoritative for every
     // attachment. A window that is still being laid out (or dragged) walks through a chain of
@@ -134,6 +148,7 @@ export function TerminalView({
       if (host.clientWidth === 0 || host.clientHeight === 0 || host.closest("[inert]")) return;
       const size = fit.proposeDimensions();
       if (!size || !(size.cols > 0 && size.rows > 0)) return;
+      lastProposedSize = size;
       // The server's snapshot may have put another client's grid on this canvas. Fit this pane
       // first, then ask the shared grid to follow it; the echo updates every attachment.
       fit.fit();
@@ -151,28 +166,39 @@ export function TerminalView({
       held = size;
       frame = requestAnimationFrame(() => proposeSize());
     };
-    // A fresh attachment or reconnect starts on the server's grid, which may be another client's
-    // size. The snapshot callback above re-proposes after the replay; a hidden or background
-    // client leaves the shared grid alone until a `visibilitychange` to visible. Focus is
-    // attributed to this host, not a document-level `focus`, so a window that regains focus
-    // refits only the terminal that got the keyboard. Mount focuses xterm through this same host
-    // path, and a page that opens unfocused still fits through the observer below.
-    const unsubscribe = stream.state.subscribe(() => setStreamState(stream.state.getSnapshot()));
-    const observer = new ResizeObserver(proposeSize);
-    observer.observe(host);
-    const refitOnFocus = () => proposeSize();
-    const refitOnVisible = () => {
-      if (document.visibilityState === "visible") proposeSize();
+    const claimControl = () => {
+      hasControl = true;
+      proposeSize();
     };
-    host.addEventListener("focusin", refitOnFocus);
-    document.addEventListener("visibilitychange", refitOnVisible);
-    proposeSize();
-    if (focusOnMount.current) xterm.focus();
+    xterm.onData((data) => {
+      if (!hasControl) claimControl();
+      stream.input(data);
+    });
+    // Legacy mouse reports arrive as a binary string: one byte per character.
+    xterm.onBinary((data) => {
+      if (!hasControl) claimControl();
+      stream.input(Uint8Array.from(data, (char) => char.charCodeAt(0)));
+    });
+
+    // Only explicit user interaction (clicking, focusing, typing, or mounting with autoFocus)
+    // claims shared PTY resize control. Passive mounts, snapshots, and tab visibility changes
+    // never steal the PTY size from another device.
+    const unsubscribe = stream.state.subscribe(() => setStreamState(stream.state.getSnapshot()));
+    const observer = new ResizeObserver(() => {
+      if (hasControl) proposeSize();
+    });
+    observer.observe(host);
+    host.addEventListener("pointerdown", claimControl);
+    host.addEventListener("focusin", claimControl);
+    if (focusOnMount.current) {
+      proposeSize();
+      xterm.focus();
+    }
 
     return () => {
       cancelAnimationFrame(frame);
-      host.removeEventListener("focusin", refitOnFocus);
-      document.removeEventListener("visibilitychange", refitOnVisible);
+      host.removeEventListener("pointerdown", claimControl);
+      host.removeEventListener("focusin", claimControl);
       observer.disconnect();
       unsubscribe();
       stream.close();

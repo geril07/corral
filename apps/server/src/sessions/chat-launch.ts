@@ -78,7 +78,6 @@ export async function launchChat(
     );
   }
   const live: Live = previous ?? {
-    terminalId: null,
     chat: false,
     chatStatusToken: statusToken,
   };
@@ -111,7 +110,7 @@ export async function launchChat(
           runtime.changes.notify();
       },
       runId,
-      // The decision `launchFrontend` already made for this launch, shared with the terminal leg.
+      // The decision `launchFrontend` already made for this launch.
       how: resume ? "resume" : "start",
       strictResume,
       prompt,

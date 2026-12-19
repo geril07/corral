@@ -119,16 +119,13 @@ test("an attached worktree moves new sessions only; restart and a server restart
 
 test("chat file links keep their original session directory after an attach", async () => {
   const { api, task, worktree } = await withExternalWorktree("Files");
-  // The shell is the conversation whose link predates the attach; a separate agent session in the
-  // same task performs it, because only an agent receives the tool.
-  const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
+  const agent = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
   await attach(await tokenOf((await launchesOf(agents, "claude", 1))[0]!), worktree);
   const taskScope = { taskId: task.id, workspaceRevision: 1 };
 
   // The same relative path resolves and previews from each source's own checkout; the image bytes
   // prove the two copies are different files, not one path read twice.
-  const fromSession = await api.files.read({ scope: { sessionId: shell.id }, path: "shot.png" });
+  const fromSession = await api.files.read({ scope: { sessionId: agent.id }, path: "shot.png" });
   expect(fromSession.bytes).toBe(PNG_ORIGINAL.toString("base64"));
   const fromTask = await api.files.read({ scope: taskScope, path: "shot.png" });
   expect(fromTask.bytes).toBe(PNG_ATTACHED.toString("base64"));
@@ -136,7 +133,7 @@ test("chat file links keep their original session directory after an attach", as
   // A file only in the attached worktree is missing from the original conversation, not found
   // through the task binding.
   const { results } = await api.files.resolve({
-    scope: { sessionId: shell.id },
+    scope: { sessionId: agent.id },
     paths: ["only-in-attached.ts", "src/login.ts"],
   });
   expect(results[0]).toMatchObject({ status: "missing", requested: "only-in-attached.ts" });
@@ -149,7 +146,7 @@ test("preview and Open in editor use the reference's own directory", async () =>
   const { api, repo, task, worktree } = await withExternalWorktree("Editor");
   const editorPath = join(server.scratchDir, "editor");
   const log = join(server.scratchDir, "editor.log");
-  writeFileSync(editorPath, `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\n`);
+  writeFileSync(editorPath, `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\nexec sleep 60\n`);
   chmodSync(editorPath, 0o755);
   await configure(api, { editor: { command: `${editorPath} {file}` } });
   const agent = await api.sessions.start({ taskId: task.id, kind: "claude", size: SIZE });
@@ -162,6 +159,7 @@ test("preview and Open in editor use the reference's own directory", async () =>
   });
   const editorTerminal = (await api.terminals.list()).find((each) => each.id === opened.terminalId);
   expect(editorTerminal?.cwd).toBe(repo);
+  expect(editorTerminal?.taskId).toBe(task.id);
   await vi.waitFor(async () =>
     expect((await readFile(log, "utf8")).trim()).toBe(join(repo, "src/login.ts")),
   );
@@ -173,6 +171,7 @@ test("preview and Open in editor use the reference's own directory", async () =>
   });
   const taskTerminal = (await api.terminals.list()).find((each) => each.id === fromTask.terminalId);
   expect(taskTerminal?.cwd).toBe(await realpath(worktree));
+  expect(taskTerminal?.taskId).toBe(task.id);
   await vi.waitFor(async () =>
     expect((await readFile(log, "utf8")).trim()).toBe(
       join(await realpath(worktree), "src/login.ts"),

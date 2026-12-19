@@ -17,8 +17,8 @@ afterEach(() => rm(dataDir, { recursive: true, force: true }));
 
 test("a new database initializes the baseline schema and survives being opened again with its data", () => {
   const first = openDatabase(join(dataDir, "nested", "data"));
-  expect(MIGRATIONS).toHaveLength(14);
-  expect(schemaVersion(first)).toBe(14);
+  expect(MIGRATIONS).toHaveLength(15);
+  expect(schemaVersion(first)).toBe(15);
   expect(
     first
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -83,7 +83,7 @@ test("a new database initializes the baseline schema and survives being opened a
 
   const second = openDatabase(join(dataDir, "nested", "data"));
   expect(second.prepare("SELECT id FROM projects").all()).toEqual([{ id: "p" }]);
-  expect(schemaVersion(second)).toBe(14);
+  expect(schemaVersion(second)).toBe(15);
   second.close();
 });
 
@@ -267,11 +267,14 @@ test("the chat-only migration drops terminal agent sessions, keeps their tasks a
       .prepare("SELECT id FROM sessions ORDER BY id")
       .all()
       .map((row) => row["id"]),
-  ).toEqual(["s-chat", "s-shell"]);
+  ).toEqual(["s-chat"]);
   // The task survives its session; the reference clears through the foreign key, so it opens
   // without a session instead of pointing at a row that is gone.
   expect(
     db.prepare("SELECT primary_session_id AS id FROM tasks WHERE id = 't-agent'").get(),
+  ).toEqual({ id: null });
+  expect(
+    db.prepare("SELECT primary_session_id AS id FROM tasks WHERE id = 't-shell'").get(),
   ).toEqual({ id: null });
   expect(
     db.prepare("SELECT primary_session_id AS id FROM tasks WHERE id = 't-chat'").get(),
@@ -282,6 +285,34 @@ test("the chat-only migration drops terminal agent sessions, keeps their tasks a
       .all()
       .some((row) => row["name"] === "view"),
   ).toBe(false);
+  db.close();
+});
+
+test("the terminal-unification migration deletes legacy shell sessions and keeps chat sessions and tasks", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  migrate(db, MIGRATIONS.slice(0, -1));
+  db.exec(`
+    INSERT INTO tasks (id, title, workspace_path, owns_worktree, state, created_at)
+      VALUES ('t1', 'task with shell and chat', '/work/t1', 0, 'active', 1);
+    INSERT INTO sessions (id, task_id, launch_cwd, kind, agent_session_id, state, created_at)
+      VALUES ('s-chat', 't1', '/work/t1', 'claude', 'conv-1', 'running', 2),
+             ('s-shell', 't1', '/work/t1', 'shell', NULL, 'running', 3);
+    UPDATE tasks SET primary_session_id = 's-chat' WHERE id = 't1';
+  `);
+
+  migrate(db, MIGRATIONS);
+
+  expect(
+    db
+      .prepare("SELECT id, kind FROM sessions ORDER BY id")
+      .all()
+      .map((row) => [row["id"], row["kind"]]),
+  ).toEqual([["s-chat", "claude"]]);
+  expect(db.prepare("SELECT id, primary_session_id FROM tasks WHERE id = 't1'").get()).toEqual({
+    id: "t1",
+    primary_session_id: "s-chat",
+  });
   db.close();
 });
 

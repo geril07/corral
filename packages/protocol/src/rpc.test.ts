@@ -89,9 +89,8 @@ test("a session requires label, launch and launchError on the wire", () => {
     id: "s1",
     taskId: "t1",
     launchCwd: "/work/t1",
-    kind: "shell",
+    kind: "claude",
     agentSessionId: null,
-    terminalId: null,
     state: "stopped",
     status: null,
     createdAt: 1,
@@ -103,5 +102,6 @@ test("a session requires label, launch and launchError on the wire", () => {
   expect(Session.safeParse({ ...complete, label: undefined }).success).toBe(false);
   expect(Session.safeParse({ ...complete, launch: undefined }).success).toBe(false);
   expect(Session.safeParse({ ...complete, launchError: undefined }).success).toBe(false);
-  expect(Session.parse(complete).kind).toBe("shell");
+  expect(Session.parse(complete).kind).toBe("claude");
+  expect(Session.safeParse({ ...complete, kind: "shell" }).success).toBe(false);
 });

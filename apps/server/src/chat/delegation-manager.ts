@@ -296,7 +296,7 @@ export class DelegationManager {
    */
   async delegate(sessionId: string, input: DelegateInput): Promise<DelegateResult> {
     const parent = this.#sessions.get(sessionId);
-    if (parent === undefined || parent.kind === "shell") {
+    if (parent === undefined) {
       throw new DelegationError("Delegation is only available for live structured chat sessions.");
     }
     const task = this.#tasks.get(parent.taskId);

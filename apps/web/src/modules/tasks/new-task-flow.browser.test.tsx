@@ -66,7 +66,7 @@ test("a prompt typed into the composer creates the task and its agent works on i
   const session = client.sessions
     .getSnapshot()
     .sessions.find((candidate) => candidate.id === task.primarySessionId);
-  expect(session).toMatchObject({ kind: "pi", terminalId: null });
+  expect(session).toMatchObject({ kind: "pi" });
   await expect
     .element(page.getByRole("log", { name: "Chat transcript" }))
     .toMatchTextContent("Explain the build");

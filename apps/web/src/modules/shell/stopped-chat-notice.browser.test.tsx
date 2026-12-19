@@ -10,7 +10,6 @@ const session = (launchError: string | null): Session => ({
   launchCwd: "/tmp/workspace",
   kind: "pi",
   agentSessionId: null,
-  terminalId: null,
   state: "stopped",
   status: null,
   label: null,

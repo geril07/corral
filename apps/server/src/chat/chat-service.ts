@@ -276,7 +276,7 @@ export class ChatService {
 
   /** Whether this build can run the agent as chat at all. */
   hasDriver(kind: ChatSubject["kind"]): boolean {
-    return kind !== "shell" && this.#registry[kind] !== undefined;
+    return this.#registry[kind] !== undefined;
   }
 
   /** A new session's explicit choice is stored before its frontend can dispatch the first prompt. */
@@ -770,9 +770,8 @@ export class ChatService {
    * (`running`, `stopped`, or `exited`) without starting a provider process.
    */
   history(subject: ChatSubject, query?: ChatHistoryQuery): ChatHistoryOutput {
-    if (subject.kind === "shell" || this.#registry[subject.kind] === undefined) {
-      const agent = subject.kind === "shell" ? "a shell" : `the ${subject.kind} agent`;
-      throw new ChatUnavailableError(`${agent} has no chat driver`, "no-driver");
+    if (this.#registry[subject.kind] === undefined) {
+      throw new ChatUnavailableError(`the ${subject.kind} agent has no chat driver`, "no-driver");
     }
     // Flush any throttled streaming deltas from a live frontend before reading SQLite.
     const live = this.#drivers.get(subject.sessionId);
@@ -813,9 +812,8 @@ export class ChatService {
 
   /** `chat.subagents`: persisted child descriptors, with or without a live frontend. */
   subagents(subject: ChatSubject): { subagents: ChatSubagentDescriptor[] } {
-    if (subject.kind === "shell" || this.#registry[subject.kind] === undefined) {
-      const agent = subject.kind === "shell" ? "a shell" : `the ${subject.kind} agent`;
-      throw new ChatUnavailableError(`${agent} has no chat driver`, "no-driver");
+    if (this.#registry[subject.kind] === undefined) {
+      throw new ChatUnavailableError(`the ${subject.kind} agent has no chat driver`, "no-driver");
     }
     const live = this.#drivers.get(subject.sessionId);
     if (live !== undefined && !live.closed) live.timeline.flush();
@@ -979,7 +977,7 @@ export class ChatService {
 
   sendQueuedNow(subject: ChatSubject, id: string): Promise<ChatSendQueuedNowOutput> {
     return this.#mutate(subject, async (driver) => {
-      const registration = subject.kind === "shell" ? undefined : this.#registry[subject.kind];
+      const registration = this.#registry[subject.kind];
       const capabilities = registration?.capabilities ?? { steer: false };
       return this.#turns.sendQueuedNow(subject.sessionId, driver, id, capabilities);
     });
@@ -1076,7 +1074,7 @@ export class ChatService {
     expectedMemory?: ChatRememberedChoice,
   ): Promise<void> {
     await this.#mutate(subject, async (driver) => {
-      const registration = subject.kind === "shell" ? undefined : this.#registry[subject.kind];
+      const registration = this.#registry[subject.kind];
       const context = this.#turns.selectionContext(subject.sessionId, driver);
       await this.#selections.setModel(
         context,
@@ -1150,7 +1148,7 @@ export class ChatService {
 
   async setReasoning(subject: ChatSubject, level: string): Promise<void> {
     await this.#mutate(subject, async (driver) => {
-      const registration = subject.kind === "shell" ? undefined : this.#registry[subject.kind];
+      const registration = this.#registry[subject.kind];
       const context = this.#turns.selectionContext(subject.sessionId, driver);
       await this.#selections.setReasoning(context, registration, subject.kind, level);
     });
@@ -1191,9 +1189,8 @@ export class ChatService {
    * server started, can be started (`not-started`).
    */
   #frontend(subject: ChatSubject): ChatDriver {
-    if (subject.kind === "shell" || this.#registry[subject.kind] === undefined) {
-      const agent = subject.kind === "shell" ? "a shell" : `the ${subject.kind} agent`;
-      throw new ChatUnavailableError(`${agent} has no chat driver`, "no-driver");
+    if (this.#registry[subject.kind] === undefined) {
+      throw new ChatUnavailableError(`the ${subject.kind} agent has no chat driver`, "no-driver");
     }
     // A live frontend answers for its session before its stored state is consulted.
     const driver = this.#drivers.get(subject.sessionId);

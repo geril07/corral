@@ -26,7 +26,7 @@ import {
 } from "./chat-switch-coordinator.ts";
 import { newStatusToken } from "../status/status-token.ts";
 import type { SnoozeBlocker } from "../tasks/errors.ts";
-import { AgentDisabledError, SessionNotFoundError } from "./errors.ts";
+import { AgentDisabledError, TerminalCloseFailedError } from "./errors.ts";
 import {
   relaunchSession,
   reloadChat,
@@ -36,6 +36,7 @@ import {
   startSession,
 } from "./session-launch.ts";
 import {
+  UNATTACHED_SIZE,
   openCodeOwner,
   SessionRuntime,
   type SessionRuntimeOptions,
@@ -65,7 +66,7 @@ export class SessionService {
   start(
     taskId: string,
     kind: SessionKind,
-    size: TerminalSize,
+    size: TerminalSize = UNATTACHED_SIZE,
     choice: SessionStartChoice = {},
   ): Promise<Session> {
     return this.#runtime.queue.run(() =>
@@ -90,10 +91,10 @@ export class SessionService {
     );
   }
 
-  /** Starts a stopped session again, an agent resumed. */
+  /** Starts a stopped session again, resuming its agent conversation. */
   restart(
     id: string,
-    size: TerminalSize,
+    size: TerminalSize = UNATTACHED_SIZE,
     choice: { prompt?: string | undefined } = {},
   ): Promise<Session> {
     return this.#runtime.queue.run(() => restartSession(this.#runtime, id, size, choice));
@@ -139,11 +140,7 @@ export class SessionService {
   importChat(id: string): Promise<void> {
     return this.#runtime.queue.run(async () => {
       const stored = this.#runtime.stored(id);
-      if (stored.kind === "shell")
-        throw new ChatUnavailableError("this session does not run as chat", "no-driver");
       const spec = this.#runtime.launchSpec(stored);
-      if (spec === null)
-        throw new ChatUnavailableError("this session has no chat launch", "no-driver");
       const { env, sensitiveValues } = this.#runtime.launchEnv(stored);
       const run = this.#runtime.chat.runs.active(id);
       try {
@@ -191,7 +188,7 @@ export class SessionService {
    * validation and resume. It never injects a profile's default model over the conversation.
    */
   resolveImportLaunch(input: {
-    kind: Exclude<SessionKind, "shell">;
+    kind: SessionKind;
     profileId?: string | undefined;
     acpAgentId?: string | undefined;
     model?: { id: string; provider: string | null } | null | undefined;
@@ -284,7 +281,7 @@ export class SessionService {
   /** A session's effective native launch facts, for revalidating an imported binding. */
   importSourceFacts(sessionId: string):
     | {
-        kind: Exclude<SessionKind, "shell">;
+        kind: SessionKind;
         acpAgentId: string | null;
         command: string;
         args: string[];
@@ -293,9 +290,8 @@ export class SessionService {
       }
     | undefined {
     const stored = this.#runtime.store.get(sessionId);
-    if (stored === undefined || stored.kind === "shell") return undefined;
+    if (stored === undefined) return undefined;
     const spec = this.#runtime.launchSpec(stored);
-    if (spec === null) return undefined;
     const { env } = this.#runtime.launchEnv(stored);
     return {
       kind: stored.kind,
@@ -372,7 +368,7 @@ export class SessionService {
   /** Updates the persisted session snapshot when `chat.setModel` changes the model in place. */
   recordChatModelChange(sessionId: string, model: ChatModelRef): void {
     const stored = this.#runtime.store.get(sessionId);
-    if (stored === undefined || stored.kind === "shell") return;
+    if (stored === undefined) return;
     this.#runtime.store.updateLaunchModel(sessionId, model.id, model.provider);
     this.#runtime.changes.notify();
   }
@@ -422,24 +418,18 @@ export class SessionService {
     return this.#runtime.queue.run(() => rewindChat(this.#runtime, input));
   }
 
-  /** Closing a session's terminal stops the session; any other terminal is just closed. */
-  async closeTerminal(terminalId: string): Promise<boolean> {
-    const sessionId = this.#runtime.terminals.get(terminalId)?.info.sessionId;
-    if (sessionId) {
-      try {
-        await this.stop(sessionId);
-        return true;
-      } catch (error) {
-        if (!(error instanceof SessionNotFoundError)) throw error;
-      }
-    }
-    return this.#runtime.terminals.close(terminalId);
-  }
-
   hasRunningIn(taskIds: ReadonlySet<string>): boolean {
-    return this.#runtime.store
-      .list()
-      .some((stored) => taskIds.has(stored.taskId) && stored.state === "running");
+    return (
+      this.#runtime.store
+        .list()
+        .some((stored) => taskIds.has(stored.taskId) && stored.state === "running") ||
+      this.#runtime.terminals
+        .list()
+        .some(
+          (terminal) =>
+            terminal.taskId !== null && taskIds.has(terminal.taskId) && terminal.exit === null,
+        )
+    );
   }
 
   /** Republishes session statuses when a Corral-managed subagent starts, finishes, or blocks. */
@@ -472,6 +462,15 @@ export class SessionService {
         this.#runtime.launchErrors.delete(stored.id);
       }
       if (doomed.length > 0) this.#runtime.changes.notify();
+      for (const terminal of this.#runtime.terminals.list()) {
+        if (terminal.taskId === null || !taskIds.has(terminal.taskId)) continue;
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- processes are closed one after the other
+          await this.#runtime.terminals.close(terminal.id);
+        } catch (error) {
+          throw new TerminalCloseFailedError(terminal, error);
+        }
+      }
     });
   }
 

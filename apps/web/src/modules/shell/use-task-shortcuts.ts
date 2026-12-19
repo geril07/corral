@@ -1,6 +1,6 @@
 import type { ActionId, ResolvedKeymap } from "@corral/client/resolve-keymap";
 import type { ChatTurnState } from "@corral/protocol/chat";
-import type { Session } from "@corral/protocol/rpc";
+import type { Session, TerminalInfo } from "@corral/protocol/rpc";
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { ChatSessionHandle } from "../chat/index.ts";
 import {
@@ -75,6 +75,7 @@ export function useTaskShortcuts({
   layout,
   focusGroup,
   focusedSession,
+  focusedTerminal,
   focusedChat,
   focusedTurn,
   focusedTab,
@@ -85,6 +86,7 @@ export function useTaskShortcuts({
   layout: TaskTabLayout | undefined;
   focusGroup: TaskTabGroup;
   focusedSession: Session | undefined;
+  focusedTerminal: TerminalInfo | undefined;
   focusedChat: ChatSessionHandle | undefined;
   focusedTurn: ChatTurnState;
   focusedTab: TaskTab | undefined;
@@ -161,12 +163,13 @@ export function useTaskShortcuts({
     "reload-session":
       focusedSession === undefined
         ? availabilityOf(false, "Select a chat session to reload.")
-        : focusedSession.kind === "shell"
-          ? availabilityOf(false, "Only a chat session has an agent to reload.")
-          : focusedSession.pendingFirstTurn != null
-            ? availabilityOf(false, "Retry the failed first message first.")
-            : availabilityOf(focusedTurn !== "working", "The turn is still working."),
-    "rename-session": availabilityOf(focusedSession !== undefined, "Select a session to rename."),
+        : focusedSession.pendingFirstTurn != null
+          ? availabilityOf(false, "Retry the failed first message first.")
+          : availabilityOf(focusedTurn !== "working", "The turn is still working."),
+    "rename-session": availabilityOf(
+      focusedSession !== undefined || focusedTerminal !== undefined,
+      "Select a session to rename.",
+    ),
     "next-session": availabilityOf(
       layout !== undefined && stepTab(layout, focusGroup, 1) !== undefined,
       "This task has fewer than two sessions.",

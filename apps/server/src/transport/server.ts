@@ -307,14 +307,12 @@ export function startServer(options: {
         return taskService.createWorktree(...args);
       },
     },
-    // Only a chat session with persisted rows advertises the history tool; a shell or a brand-new
-    // chat has nothing to read back.
+    // Only a chat session with persisted rows advertises the history tool; a brand-new chat has
+    // nothing to read back.
     history: {
       available: (sessionId) => {
         const stored = sessionStore.get(sessionId);
-        return (
-          stored !== undefined && stored.kind !== "shell" && chat.hasPersistedTimeline(sessionId)
-        );
+        return stored !== undefined && chat.hasPersistedTimeline(sessionId);
       },
       read: (sessionId, query) => chat.readHistoryItems(sessionId, query),
     },
@@ -322,7 +320,7 @@ export function startServer(options: {
     delegation: {
       available: (sessionId) => {
         const stored = sessionStore.get(sessionId);
-        return stored !== undefined && stored.kind !== "shell" && chat.hasLiveFrontend(sessionId);
+        return stored !== undefined && chat.hasLiveFrontend(sessionId);
       },
       listAgents: (sessionId) => {
         if (delegationManager === undefined) throw new Error("delegation is not ready");

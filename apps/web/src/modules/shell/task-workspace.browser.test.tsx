@@ -3,7 +3,7 @@ import { Store } from "@corral/client/store";
 import type { ChatStoreSnapshot } from "@corral/client/chat-state";
 import type { ChatItem, ChatSubagentDescriptor } from "@corral/protocol/chat";
 import type { CorralClient } from "@corral/client/corral-client";
-import type { Session, Task } from "@corral/protocol/rpc";
+import type { Session, Task, TerminalInfo } from "@corral/protocol/rpc";
 import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { IDLE_CHAT } from "../../../test/recorded-chat.ts";
@@ -40,7 +40,7 @@ interface Seeded {
   projectId: string;
   task: Task;
   primary: Session;
-  shell: Session;
+  shell: TerminalInfo;
   href: string;
 }
 
@@ -72,12 +72,11 @@ async function seedPrimary(): Promise<Omit<Seeded, "shell">> {
   };
 }
 
-/** A task with its primary chat agent and one shell, made through the server's own calls. */
+/** A task with its primary chat agent and one shell terminal, made through the server's own calls. */
 async function seed(): Promise<Seeded> {
   const seeded = await seedPrimary();
-  const shell = await seeded.client.connection.api.sessions.start({
+  const shell = await seeded.client.connection.api.terminals.create({
     taskId: seeded.task.id,
-    kind: "shell",
     size: SIZE,
   });
   return { ...seeded, shell };
@@ -148,21 +147,25 @@ test("the plus opens a shell next to the primary and a native agent can run in i
       .getSnapshot()
       .sessions.filter((session) => session.taskId === seeded.task.id)
       .map((session) => session.kind);
-  await expect.poll(sessionKinds).toEqual(["pi", "shell"]);
+  const taskTerminalCount = () =>
+    seeded.client.terminals
+      .getSnapshot()
+      .terminals.filter((terminal) => terminal.taskId === seeded.task.id).length;
+  await expect.poll(sessionKinds).toEqual(["pi"]);
+  await expect.poll(taskTerminalCount).toBe(1);
 
   await vi.waitFor(() => expect(focusedIsTerminal()).toBe(true));
   await userEvent.keyboard("claude; printf '%s%s\\n' back-in- shell{Enter}");
   await expect.poll(screenText).toContain("fake claude ready");
   await expect.element(shells()).toHaveAttribute("aria-selected", "true");
-  expect(sessionKinds()).toEqual(["pi", "shell"]);
+  expect(sessionKinds()).toEqual(["pi"]);
   await userEvent.keyboard("exit{Enter}");
   await expect.poll(screenText).toContain("back-in-shell");
   await expect
     .poll(
       async () =>
         (await seeded.client.connection.api.terminals.list()).find(
-          (terminal) =>
-            terminal.taskId === seeded.task.id && terminal.sessionId !== seeded.primary.id,
+          (terminal) => terminal.taskId === seeded.task.id,
         )?.cwd,
     )
     .toBe(seeded.task.workspacePath);
@@ -224,7 +227,7 @@ test("no Changes button, tab, panel, finish bar or pull-request badge is reachab
     "README.md": "changed\n",
     "src/new.ts": "export {};\n",
   });
-  const session = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
+  const terminal = await api.terminals.create({ taskId: task.id, size: SIZE });
 
   await renderApp(newClient(), [`/?project=${project.id}&task=${task.id}`]);
   await expect.element(sessionTabs().getByRole("tab", { name: /^shell/ })).toBeVisible();
@@ -244,14 +247,14 @@ test("no Changes button, tab, panel, finish bar or pull-request badge is reachab
   await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
   await expect.element(sessionTab(/^shell/)).toHaveAttribute("aria-selected", "true");
   expect(
-    setup.sessions
+    setup.terminals
       .getSnapshot()
-      .sessions.filter((each) => each.taskId === task.id)
+      .terminals.filter((each) => each.taskId === task.id)
       .map((each) => each.id),
-  ).toEqual([session.id]);
+  ).toEqual([terminal.id]);
 });
 
-test("closing a running shell tab stops its session, removes the view and keeps no history", async () => {
+test("closing a running shell tab closes its terminal, removes the view and keeps no history", async () => {
   const seeded = await seed();
   await open(seeded);
   await userEvent.click(sessionTab(/^shell/));
@@ -262,17 +265,12 @@ test("closing a running shell tab stops its session, removes the view and keeps 
 
   await expect.element(sessionTab(/^shell/)).not.toBeInTheDocument();
   await expect
-    .poll(
-      () =>
-        seeded.client.sessions
-          .getSnapshot()
-          .sessions.find((session) => session.id === seeded.shell.id)?.state,
+    .poll(() =>
+      seeded.client.terminals
+        .getSnapshot()
+        .terminals.find((terminal) => terminal.id === seeded.shell.id),
     )
-    .toBe("stopped");
-  expect(
-    seeded.client.sessions.getSnapshot().sessions.find((session) => session.id === seeded.shell.id)
-      ?.terminalId,
-  ).toBeNull();
+    .toBeUndefined();
   // The chat pane takes the keyboard; when the agent has a pending request its option owns it
   // instead of the composer, which the request deliberately blurs.
   await expect
@@ -284,6 +282,7 @@ test("closing a running shell tab stops its session, removes the view and keeps 
     window.localStorage.getItem(`corral.task-tabs.${seeded.task.id}`) ?? "{}",
   );
   expect(stored).not.toHaveProperty("closed");
+  expect(stored).not.toHaveProperty("seenSessions");
   await prefixShifted("q");
   await expect.element(sessionTab(/^shell/)).not.toBeInTheDocument();
 });
@@ -310,7 +309,7 @@ test("a non-primary tab menu keeps only session actions, while its close control
   await expect.element(sessionTab(/^shell/)).toBeVisible();
   const shellTab = sessionTab(/^shell/).element();
   await userEvent.click(sessionTab(/^shell/), { button: "right" });
-  const menu = page.getByRole("menu", { name: "Session actions for shell" });
+  const menu = page.getByRole("menu", { name: "Terminal actions for shell" });
   await expect.element(menu).toBeVisible();
   const items = menu
     .getByRole("menuitem")
@@ -327,13 +326,12 @@ test("a non-primary tab menu keeps only session actions, while its close control
   close.click();
   await expect.element(sessionTab(/^shell/)).not.toBeInTheDocument();
   await expect
-    .poll(
-      () =>
-        seeded.client.sessions
-          .getSnapshot()
-          .sessions.find((session) => session.id === seeded.shell.id)?.state,
+    .poll(() =>
+      seeded.client.terminals
+        .getSnapshot()
+        .terminals.find((terminal) => terminal.id === seeded.shell.id),
     )
-    .toBe("stopped");
+    .toBeUndefined();
 });
 
 test("closing a running chat tab stops its driver and leaves the task state alone", async () => {
@@ -361,17 +359,13 @@ test("closing a running chat tab stops its driver and leaves the task state alon
           ?.state,
     )
     .toBe("stopped");
-  expect(
-    seeded.client.sessions.getSnapshot().sessions.find((session) => session.id === other.id)
-      ?.terminalId,
-  ).toBeNull();
   const task = seeded.client.tasks
     .getSnapshot()
     .tasks.find((entry) => entry.id === chatOnlyTask.id);
   expect(task?.state).toBe("active");
 });
 
-test("closing a tab still applies to its task after switching tasks during the stop", async () => {
+test("closing a tab still applies to its task after switching tasks during the close", async () => {
   const seeded = await seed();
   const beta = await seeded.client.connection.api.tasks.create({
     projectId: seeded.projectId,
@@ -385,8 +379,8 @@ test("closing a tab still applies to its task after switching tasks during the s
   await expect.element(sessionTab(/^shell/)).toHaveAttribute("aria-selected", "true");
   await userEvent.hover(sessionTab(/^shell/));
 
-  // Both clicks run in one task: the close hands off to `sessions.stop`, and the switch happens
-  // before that promise can resolve, so the post-stop layout write sees another task on screen.
+  // Both clicks run in one task: the close hands off to `terminals.close`, and the switch happens
+  // before that promise can resolve, so the post-close layout write sees another task on screen.
   const close = sessionTab(/^shell/)
     .element()
     .closest(".visual-tab")
@@ -399,13 +393,12 @@ test("closing a tab still applies to its task after switching tasks during the s
 
   await expect.element(page.getByRole("heading", { name: "Beta" })).toBeVisible();
   await expect
-    .poll(
-      () =>
-        seeded.client.sessions
-          .getSnapshot()
-          .sessions.find((session) => session.id === seeded.shell.id)?.state,
+    .poll(() =>
+      seeded.client.terminals
+        .getSnapshot()
+        .terminals.find((terminal) => terminal.id === seeded.shell.id),
     )
-    .toBe("stopped");
+    .toBeUndefined();
   // The close landed on the task that owned the tab, not on the one now on screen.
   await page.getByRole("button", { name: /Alpha/ }).click();
   await expect.element(page.getByRole("heading", { name: "Alpha" })).toBeVisible();
@@ -514,9 +507,10 @@ test("group changes and reload preserve the draft, split and a running shell", a
   await userEvent.keyboard("printf 'after_%s\\n' \"$CORRAL_KEEP\"{Enter}");
   await expect.poll(() => screenText()).toContain("after_alive");
   expect(
-    seeded.client.sessions.getSnapshot().sessions.find((session) => session.id === seeded.shell.id)
-      ?.state,
-  ).toBe("running");
+    seeded.client.terminals
+      .getSnapshot()
+      .terminals.find((terminal) => terminal.id === seeded.shell.id)?.exit,
+  ).toBeNull();
 });
 
 test("a chat draft stays editable and warns once through the toast stack", async () => {
@@ -545,19 +539,19 @@ test("a chat draft stays editable and warns once through the toast stack", async
   await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
 });
 
-test("a session created in a group stays there when its watch update arrives after the reply", async () => {
+test("a terminal created in a group stays there when its watch update arrives after the reply", async () => {
   const seeded = await seed();
   const client = newClient();
-  await expect.poll(() => client.sessions.getSnapshot().loaded).toBe(true);
-  const held = client.sessions.getSnapshot();
-  const getSnapshot = client.sessions.getSnapshot;
-  const subscribe = client.sessions.subscribe;
+  await expect.poll(() => client.terminals.getSnapshot().loaded).toBe(true);
+  const held = client.terminals.getSnapshot();
+  const getSnapshot = client.terminals.getSnapshot;
+  const subscribe = client.terminals.subscribe;
   const notifications = new Set<() => void>();
   let hold = true;
   const snapshotSpy = vi
-    .spyOn(client.sessions, "getSnapshot")
+    .spyOn(client.terminals, "getSnapshot")
     .mockImplementation(() => (hold ? held : getSnapshot()));
-  const subscriptionSpy = vi.spyOn(client.sessions, "subscribe").mockImplementation((listener) =>
+  const subscriptionSpy = vi.spyOn(client.terminals, "subscribe").mockImplementation((listener) =>
     subscribe(() => {
       if (hold) notifications.add(listener);
       else listener();
@@ -572,11 +566,11 @@ test("a session created in a group stays there when its watch update arrives aft
     await expect
       .poll(
         () =>
-          seeded.client.sessions
+          seeded.client.terminals
             .getSnapshot()
-            .sessions.filter((item) => item.taskId === seeded.task.id).length,
+            .terminals.filter((item) => item.taskId === seeded.task.id).length,
       )
-      .toBe(3);
+      .toBe(2);
     sessionTab(/^pi/).element().focus();
     hold = false;
     for (const notify of notifications) notify();
@@ -598,17 +592,15 @@ test("the layout stored for this task and device is restored on open", async () 
       version: 2,
       tabs: [
         { kind: "session", sessionId: seeded.primary.id, group: "main", order: 0 },
-        { kind: "session", sessionId: seeded.shell.id, group: "companion", order: 0 },
+        { kind: "terminal", terminalId: seeded.shell.id, group: "companion", order: 0 },
       ],
       active: {
         main: `session:${seeded.primary.id}`,
-        companion: `session:${seeded.shell.id}`,
+        companion: `terminal:${seeded.shell.id}`,
       },
       focused: "main",
       expanded: null,
       companionWidth: 600,
-      closed: [],
-      seenSessions: [seeded.primary.id, seeded.shell.id],
     }),
   );
 
@@ -623,7 +615,7 @@ test("the layout stored for this task and device is restored on open", async () 
     .getByRole("tab", { name: /^shell/ })
     .click({ button: "right" });
   await page
-    .getByRole("menu", { name: "Session actions for shell" })
+    .getByRole("menu", { name: "Terminal actions for shell" })
     .getByRole("menuitem", { name: "Rename…" })
     .click();
   await expect.element(page.getByRole("dialog", { name: /Rename/ })).toBeVisible();
@@ -631,32 +623,36 @@ test("the layout stored for this task and device is restored on open", async () 
   await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   await expect
     .poll(() => document.activeElement?.getAttribute("data-tab-id"))
-    .toBe(`session:${seeded.shell.id}`);
+    .toBe(`terminal:${seeded.shell.id}`);
   // A different task on this device still starts from its default layout.
   expect(window.localStorage.getItem("corral.task-tabs.other")).toBeNull();
 });
 
-test("a stored layout that still carries closed-tab history opens without it", async () => {
+test("a stored layout that still carries closed-tab history and seenSessions opens cleanly", async () => {
   const seeded = await seed();
   window.localStorage.setItem(
     `corral.task-tabs.${seeded.task.id}`,
     JSON.stringify({
       version: 2,
-      tabs: [{ kind: "session", sessionId: seeded.primary.id, group: "main", order: 0 }],
+      tabs: [
+        { kind: "session", sessionId: seeded.primary.id, group: "main", order: 0 },
+        { kind: "session", sessionId: "removed-shell-session", group: "main", order: 1 },
+      ],
       active: { main: `session:${seeded.primary.id}` },
       focused: "main",
       expanded: null,
       companionWidth: 600,
-      closed: [{ kind: "session", sessionId: seeded.shell.id, group: "main", order: 1 }],
-      seenSessions: [seeded.primary.id, seeded.shell.id],
+      closed: [{ kind: "session", sessionId: "removed-shell-session", group: "main", order: 1 }],
+      seenSessions: [seeded.primary.id, "removed-shell-session", seeded.shell.id],
     }),
   );
 
   await open(seeded);
   await expect.element(sessionTab(/^pi/)).toBeVisible();
-  // The old history is not read back into the strip, and no action can reopen it.
-  await expect.element(sessionTab(/^shell/)).not.toBeInTheDocument();
-  expect(sessionTabs().getByRole("tab").elements()).toHaveLength(1);
+  // Legacy closed history and removed shell session tabs are dropped, while live task terminals
+  // are still discovered on open without seenSessions.
+  await expect.element(sessionTab(/^shell/)).toBeVisible();
+  expect(sessionTabs().getByRole("tab").elements()).toHaveLength(2);
 });
 
 test("a stored layout that still carries a changes tab opens without it", async () => {
@@ -683,7 +679,7 @@ test("a stored layout that still carries a changes tab opens without it", async 
   // The removed view is not read back, and the empty half it occupied stays shut.
   await expect.element(page.getByRole("tab", { name: "Changes" })).not.toBeInTheDocument();
   await expect.element(companionTabs()).not.toBeInTheDocument();
-  expect(sessionTabs().getByRole("tab").elements()).toHaveLength(1);
+  expect(sessionTabs().getByRole("tab").elements()).toHaveLength(2);
 });
 
 test("number, step, focus and move keys reach both groups", async () => {
@@ -726,7 +722,7 @@ test("the splitter stores the width the frame can show in both directions", asyn
     agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
-  await seeded.client.connection.api.sessions.start({ taskId: beta.id, kind: "shell", size: SIZE });
+  await seeded.client.connection.api.terminals.create({ taskId: beta.id, size: SIZE });
   await open(seeded);
   await userEvent.click(sessionTab(/^shell/));
   await prefixShifted("o");

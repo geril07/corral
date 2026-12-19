@@ -64,7 +64,6 @@ function session(id: string, overrides: Partial<Session> = {}): Session {
     launchCwd: "/worktrees/orbit/task-1",
     kind: "pi",
     agentSessionId: "agent-1",
-    terminalId: null,
     state: "running",
     status: null,
     label: null,
@@ -142,21 +141,10 @@ describe("primary session status", () => {
         env: [],
       },
     });
-    const shell = session("shell", {
-      kind: "shell",
-      launch: {
-        kind: "pi",
-        profile: null,
-        model: "claude-sonnet-4-5",
-        provider: "anthropic",
-        env: [],
-      },
-    });
-
     const [row] = buildTaskRows(
       [PROJECT],
       [task("task-1", { primarySessionId: primary.id })],
-      [primary, shell],
+      [primary],
       NOW,
     );
     expect(row?.metadata.agent).toEqual({
@@ -175,8 +163,8 @@ describe("primary session status", () => {
 
     const [withoutPrimary] = buildTaskRows(
       [PROJECT],
-      [task("task-1", { primarySessionId: shell.id })],
-      [shell],
+      [task("task-1", { primarySessionId: null })],
+      [],
       NOW,
     );
     expect(withoutPrimary?.metadata.agent).toBeUndefined();

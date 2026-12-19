@@ -49,7 +49,7 @@ test("an agent session runs as chat in the task's workspace and takes no termina
 
   const session = await openAgent(client, task, "claude");
 
-  expect(session).toMatchObject({ taskId: task.id, state: "running", terminalId: null });
+  expect(session).toMatchObject({ taskId: task.id, state: "running" });
   await vi.waitFor(async () => {
     const [launch] = await launchesOf(session.id);
     expect(launch?.cwd).toBe(task.workspacePath);
@@ -63,7 +63,7 @@ test("a stopped chat session restarts from prefix r and resumes its conversation
 
   await client.connection.api.sessions.stop({ id });
   await expect.element(sessionButton("claude", "stopped")).toBeVisible();
-  expect(sessionOf(client, "claude")).toMatchObject({ state: "stopped", terminalId: null });
+  expect(sessionOf(client, "claude")).toMatchObject({ state: "stopped" });
 
   await prefixThen("r");
   await expect.element(sessionButton("claude")).toHaveAttribute("aria-selected", "true");
@@ -109,19 +109,18 @@ test("a shell that exits closes its tab instead of showing a notice or a stopped
     .not.toBeInTheDocument();
 });
 
-test("a shell whose process is already gone loses its tab when the task opens", async () => {
+test("a task terminal that was closed before the task opens leaves no tab behind", async () => {
   const { client, project } = await appWithProject(newClient());
   const task = await client.connection.api.tasks.create({
     projectId: project.id,
     title: "Gone shell",
     workspace: { type: "main-worktree" },
   });
-  const shell = await client.connection.api.sessions.start({
+  const terminal = await client.connection.api.terminals.create({
     taskId: task.id,
-    kind: "shell",
     size: { cols: 80, rows: 24 },
   });
-  await client.connection.api.sessions.stop({ id: shell.id });
+  await client.connection.api.terminals.close({ id: terminal.id });
 
   await page.getByRole("button", { name: /Gone shell/ }).click();
 
@@ -142,6 +141,9 @@ test("prefix n and p cycle through the task's shells and agent", async () => {
   await expect.element(sessionButton("claude")).toHaveAttribute("aria-selected", "true");
   await prefixThen("c");
   await expect.element(shellTabs()).toHaveLength(2);
+  await expect.element(shellTabs().nth(1)).toHaveAttribute("aria-selected", "true");
+  await prefixThen("p");
+  await expect.element(shellTabs().first()).toHaveAttribute("aria-selected", "true");
   await prefixThen("p");
   await expect.element(sessionButton("claude")).toHaveAttribute("aria-selected", "true");
   await expect.element(transcript()).toBeVisible();
@@ -159,7 +161,10 @@ test("retired chords do nothing; closing a saved agent stops it without deleting
   await prefixThen("x");
   await prefixShifted("x");
   await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
-  expect(client.sessions.getSnapshot().sessions).toHaveLength(2);
+  expect(client.sessions.getSnapshot().sessions).toHaveLength(1);
+  expect(
+    client.terminals.getSnapshot().terminals.filter((terminal) => terminal.taskId === task.id),
+  ).toHaveLength(1);
 
   await prefixThen("q");
   await expect.element(sessionButton("claude")).not.toBeInTheDocument();

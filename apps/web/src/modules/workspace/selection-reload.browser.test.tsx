@@ -1,4 +1,4 @@
-import type { Session, Task } from "@corral/protocol/rpc";
+import type { Task } from "@corral/protocol/rpc";
 import { expect, test } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { createGitRepo } from "../../../test/git-repo.ts";
@@ -11,12 +11,12 @@ const tab = (name: string | RegExp) =>
   page.getByRole("tablist", { name: "Sessions" }).getByRole("tab", { name });
 
 async function seed(
-  secondKind: "shell" | "claude",
+  secondKind: "terminal" | "claude",
   label?: string,
   title = "Two sessions",
 ): Promise<{
   task: Task;
-  second: Session;
+  secondId: string;
   href: string;
 }> {
   const setup = newClient();
@@ -28,10 +28,18 @@ async function seed(
     title,
     workspace: { type: "new-branch" },
   });
-  await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  const second = await api.sessions.start({ taskId: task.id, kind: secondKind, size: SIZE });
-  if (label !== undefined) await api.sessions.setLabel({ id: second.id, label });
-  return { task, second, href: `/?task=${task.id}` };
+  await api.terminals.create({ taskId: task.id, size: SIZE });
+  let secondId: string;
+  if (secondKind === "terminal") {
+    const second = await api.terminals.create({ taskId: task.id, size: SIZE });
+    if (label !== undefined) await api.terminals.setLabel({ id: second.id, label });
+    secondId = second.id;
+  } else {
+    const second = await api.sessions.start({ taskId: task.id, kind: secondKind, size: SIZE });
+    if (label !== undefined) await api.sessions.setLabel({ id: second.id, label });
+    secondId = second.id;
+  }
+  return { task, secondId, href: `/?task=${task.id}` };
 }
 
 test("a fresh client restores a selected non-first agent session", async () => {
@@ -49,8 +57,8 @@ test("a fresh client restores a selected non-first agent session", async () => {
   await expect.element(transcript()).toBeVisible();
 });
 
-test("a fresh client restores a selected renamed non-first session", async () => {
-  const { href } = await seed("shell", "deploy shell");
+test("a fresh client restores a selected renamed non-first terminal", async () => {
+  const { href } = await seed("terminal", "deploy shell");
   const first = await renderApp(newClient(), [href]);
   await tab(/^deploy shell/).click();
   await expect.element(tab(/^deploy shell/)).toHaveAttribute("aria-selected", "true");
@@ -62,8 +70,8 @@ test("a fresh client restores a selected renamed non-first session", async () =>
 });
 
 test("task route changes and Back/Forward follow the task URL", async () => {
-  const first = await seed("shell");
-  const second = await seed("shell", undefined, "Another task");
+  const first = await seed("terminal");
+  const second = await seed("terminal", undefined, "Another task");
   const screen = await renderApp(newClient(), [first.href]);
   await expect.element(page.getByRole("heading", { name: first.task.title })).toBeVisible();
   screen.history.push(second.href);
@@ -74,8 +82,8 @@ test("task route changes and Back/Forward follow the task URL", async () => {
   await expect.element(page.getByRole("heading", { name: second.task.title })).toBeVisible();
 });
 
-test("a removed selected session falls back to the remaining session on reopen", async () => {
-  const { href, second } = await seed("shell");
+test("a closed selected terminal falls back to the remaining terminal on reopen", async () => {
+  const { href, secondId } = await seed("terminal");
   const screen = await renderApp(newClient(), [href]);
   await tab(/^shell$/)
     .nth(1)
@@ -84,7 +92,7 @@ test("a removed selected session falls back to the remaining session on reopen",
   await screen.unmount();
   const setup = newClient();
   await expect.poll(() => setup.connection.state.getSnapshot().status).toBe("connected");
-  await setup.connection.api.sessions.remove({ id: second.id });
+  await setup.connection.api.terminals.close({ id: secondId });
 
   await renderApp(newClient(), [href]);
   await expect.element(tab(/^shell$/)).toHaveLength(1);

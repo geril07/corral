@@ -104,11 +104,11 @@ export function projectInitial(name: string): string {
 }
 
 /**
- * The primary agent's known launch identity. A shell is not an agent, and an unknown model or
- * provider stays absent instead of being inferred from another profile or a default.
+ * The primary agent's known launch identity. An unknown model or provider stays absent instead of
+ * being inferred from another profile or a default.
  */
 function visualAgent(session: Session | undefined): VisualTaskAgent | undefined {
-  if (session === undefined || session.kind === "shell") return undefined;
+  if (session === undefined) return undefined;
   const model = session.launch?.model ?? undefined;
   const provider = session.launch?.provider ?? undefined;
   return {

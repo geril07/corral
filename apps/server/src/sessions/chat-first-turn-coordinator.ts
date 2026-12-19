@@ -20,9 +20,6 @@ export async function retryFirstTurnChat(
 ): Promise<void> {
   const stored = runtime.store.get(sessionId);
   if (stored === undefined) throw new SessionNotFoundError(sessionId);
-  if (stored.kind === "shell") {
-    throw new ChatUnavailableError("this session does not run as chat", "no-driver");
-  }
   const pending = runtime.pendingFirstTurns.get(sessionId);
   if (pending === null) {
     throw new ChatUnavailableError(

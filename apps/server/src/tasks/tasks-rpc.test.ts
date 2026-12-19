@@ -572,7 +572,7 @@ test("renaming a task changes its trimmed title and its source, and leaves branc
   });
   const session = await api.sessions.start({
     taskId: task.id,
-    kind: "shell",
+    kind: "pi",
     size: { cols: 80, rows: 24 },
   });
   // Subscribed before the rename, so only a real change notification can produce the second value.
@@ -762,7 +762,6 @@ test("a project removal requested during the primary launch waits for the record
   expect(session).toMatchObject({
     id: task.primarySessionId,
     state: "running",
-    terminalId: null,
     launchCwd: task.workspacePath,
   });
   expect(existsSync(task.workspacePath)).toBe(true);
@@ -1183,7 +1182,6 @@ test("a prompt with an agent seeds the title and starts its primary chat by defa
     taskId: task.id,
     kind: "pi",
     state: "running",
-    terminalId: null,
   });
   const [launch] = await launchesOf(agents, "pi", 1);
   expect(launch!.argv.slice(0, 2)).toEqual(["--mode", "rpc"]);
@@ -1308,7 +1306,6 @@ test("a primary session that cannot launch keeps the task and stays stopped with
     taskId: task.id,
     kind: "claude",
     state: "stopped",
-    terminalId: null,
   });
   expect(failed.launchError).toBe("no usable launch profile: gone");
 

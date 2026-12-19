@@ -1,5 +1,5 @@
 import { AgentKind } from "@corral/protocol/config";
-import type { Session, Task } from "@corral/protocol/rpc";
+import type { Session, Task, TerminalInfo } from "@corral/protocol/rpc";
 import { recordOf } from "./json-record.ts";
 
 /** A device-local layout; the server owns the sessions, not their presentation. */
@@ -17,7 +17,7 @@ export interface TaskTab {
   sessionId?: string;
   /** `file` only. */
   path?: string;
-  /** `terminal` only: a terminal outside any session, such as the one `files.openEditor` starts. */
+  /** `terminal` only: an in-memory terminal owned by this task. */
   terminalId?: string;
   /** `subagent` only: the child conversation of `sessionId` this tab shows. */
   subagentId?: string;
@@ -35,11 +35,6 @@ export interface TaskTabLayout {
   focused: TaskTabGroup;
   expanded: TaskTabGroup | null;
   companionWidth: number;
-  /**
-   * Every session this layout has ever shown. A session missing from `tabs` was closed; a session
-   * missing here arrived from the server (a restore, or another view) and joins the main group.
-   */
-  seenSessions: readonly string[];
 }
 
 export function tabId(tab: TaskTab): string {
@@ -83,16 +78,32 @@ export function orderedTaskSessions(
     : [primary, ...ofTask.filter((session) => session.id !== primary.id)];
 }
 
+/** Live terminals belonging to this task. */
+export function taskTerminals(
+  task: Pick<Task, "id">,
+  terminals: readonly TerminalInfo[],
+): TerminalInfo[] {
+  return terminals.filter((terminal) => terminal.taskId === task.id && terminal.exit === null);
+}
+
 export function defaultLayout(
   task: Pick<Task, "id" | "primarySessionId">,
   sessions: readonly Session[],
+  terminals: readonly TerminalInfo[] = [],
 ): TaskTabLayout {
   const ordered = orderedTaskSessions(task, sessions);
-  const tabs = ordered.map<TaskTab>((session) => ({
-    kind: "session",
-    sessionId: session.id,
-    group: "main",
-  }));
+  const tabs: TaskTab[] = [
+    ...ordered.map<TaskTab>((session) => ({
+      kind: "session",
+      sessionId: session.id,
+      group: "main",
+    })),
+    ...taskTerminals(task, terminals).map<TaskTab>((terminal) => ({
+      kind: "terminal",
+      terminalId: terminal.id,
+      group: "main",
+    })),
+  ];
   const first = tabs[0];
   return {
     tabs,
@@ -100,7 +111,6 @@ export function defaultLayout(
     focused: "main",
     expanded: null,
     companionWidth: COMPANION_DEFAULT_WIDTH,
-    seenSessions: ordered.map((session) => session.id),
   };
 }
 
@@ -122,9 +132,21 @@ function uniqueTabs(tabs: readonly TaskTab[]): TaskTab[] {
   });
 }
 
-function hasSession(sessions: ReadonlySet<string>, tab: TaskTab): boolean {
+function hasBackingEntity(
+  sessions: ReadonlySet<string>,
+  terminals: ReadonlySet<string>,
+  terminalsLoaded: boolean,
+  pendingTerminals: ReadonlySet<string> | undefined,
+  tab: TaskTab,
+): boolean {
   if (tab.kind === "subagent") return tab.sessionId !== undefined && sessions.has(tab.sessionId);
-  return tab.kind !== "session" || (tab.sessionId !== undefined && sessions.has(tab.sessionId));
+  if (tab.kind === "session") return tab.sessionId !== undefined && sessions.has(tab.sessionId);
+  if (tab.kind === "terminal") {
+    if (tab.terminalId === undefined) return false;
+    if (!terminalsLoaded) return true;
+    return terminals.has(tab.terminalId) || (pendingTerminals?.has(tab.terminalId) ?? false);
+  }
+  return true;
 }
 
 /** The active id a group falls back to after its current tab leaves. */
@@ -151,35 +173,63 @@ function sameLayout(a: TaskTabLayout, b: TaskTabLayout): boolean {
     a.active.main === b.active.main &&
     a.active.companion === b.active.companion &&
     a.tabs.length === b.tabs.length &&
-    a.seenSessions.length === b.seenSessions.length &&
     a.tabs.every(
       (tab, index) => tabId(tab) === tabId(b.tabs[index]!) && tab.group === b.tabs[index]!.group,
-    ) &&
-    a.seenSessions.every((id, index) => id === b.seenSessions[index])
+    )
   );
 }
 
+export interface ReconcileLayoutOptions {
+  /** False until `terminals.watch` has answered once, so stored terminal tabs are not dropped early. */
+  terminalsLoaded?: boolean;
+  /** Terminals just created on this device that may not have arrived on `terminals.watch` yet. */
+  pendingTerminals?: ReadonlySet<string>;
+}
+
 /**
- * Fits a stored layout to the sessions the server has now: a removed session loses its tab, and a
- * session this layout has never shown joins the main group at the end. A session the layout showed
- * and that was closed stays out, even though the server still lists it as stopped.
+ * Fits a stored device-local layout to the server's current session and live task terminals:
+ * removed sessions and closed/exited terminals lose their tabs, and any session or live task
+ * terminal not yet in the layout joins the main group at the end.
  */
 export function reconcileLayout(
   stored: TaskTabLayout | undefined,
   task: Pick<Task, "id" | "primarySessionId">,
   sessions: readonly Session[],
+  terminals: readonly TerminalInfo[] = [],
+  options: ReconcileLayoutOptions = {},
 ): TaskTabLayout {
-  if (stored === undefined) return defaultLayout(task, sessions);
-  const available = new Set(taskSessions(task, sessions).map((session) => session.id));
-  const known = new Set(stored.seenSessions.filter((id) => available.has(id)));
-  const tabs = uniqueTabs(stored.tabs.filter((tab) => hasSession(available, tab))).map((tab) => {
-    if (tab.kind === "session" && tab.sessionId !== undefined) known.add(tab.sessionId);
-    return tab;
-  });
+  if (stored === undefined) return defaultLayout(task, sessions, terminals);
+  const terminalsLoaded = options.terminalsLoaded ?? true;
+  const availableSessions = new Set(taskSessions(task, sessions).map((session) => session.id));
+  const liveTaskTerminals = taskTerminals(task, terminals);
+  const availableTerminals = new Set(liveTaskTerminals.map((terminal) => terminal.id));
+  const tabs = uniqueTabs(
+    stored.tabs.filter((tab) =>
+      hasBackingEntity(
+        availableSessions,
+        availableTerminals,
+        terminalsLoaded,
+        options.pendingTerminals,
+        tab,
+      ),
+    ),
+  );
+  const presentSessions = new Set(
+    tabs.flatMap((tab) => (tab.kind === "session" && tab.sessionId ? [tab.sessionId] : [])),
+  );
   for (const session of orderedTaskSessions(task, sessions)) {
-    if (known.has(session.id)) continue;
-    known.add(session.id);
+    if (presentSessions.has(session.id)) continue;
+    if (session.id !== task.primarySessionId && session.state === "stopped") continue;
+    presentSessions.add(session.id);
     tabs.push({ kind: "session", sessionId: session.id, group: "main" });
+  }
+  const presentTerminals = new Set(
+    tabs.flatMap((tab) => (tab.kind === "terminal" && tab.terminalId ? [tab.terminalId] : [])),
+  );
+  for (const terminal of liveTaskTerminals) {
+    if (presentTerminals.has(terminal.id)) continue;
+    presentTerminals.add(terminal.id);
+    tabs.push({ kind: "terminal", terminalId: terminal.id, group: "main" });
   }
   const main = fallbackActive(stored.tabs, tabs, "main", stored.active.main);
   const companion = fallbackActive(stored.tabs, tabs, "companion", stored.active.companion);
@@ -190,7 +240,6 @@ export function reconcileLayout(
       ...(main === undefined ? {} : { main }),
       ...(companion === undefined ? {} : { companion }),
     },
-    seenSessions: [...known],
   };
   const normalized = normalizeGroups(next);
   return sameLayout(stored, normalized) ? stored : normalized;
@@ -232,12 +281,6 @@ export function addTab(layout: TaskTabLayout, tab: TaskTab): TaskTabLayout {
     return existing.group === tab.group ? selectTab(layout, id) : moveTab(layout, id, tab.group);
   }
   const tabs = [...layout.tabs, tab];
-  const seenSessions =
-    tab.kind === "session" && tab.sessionId !== undefined
-      ? layout.seenSessions.includes(tab.sessionId)
-        ? layout.seenSessions
-        : [...layout.seenSessions, tab.sessionId]
-      : layout.seenSessions;
   const active = { ...layout.active, [tab.group]: id };
   return {
     ...layout,
@@ -245,7 +288,6 @@ export function addTab(layout: TaskTabLayout, tab: TaskTab): TaskTabLayout {
     active,
     focused: tab.group,
     expanded: layout.expanded === null ? null : tab.group,
-    seenSessions,
   };
 }
 
@@ -415,7 +457,6 @@ interface StoredLayout {
   focused: TaskTabGroup;
   expanded: TaskTabGroup | null;
   companionWidth: number;
-  seenSessions: string[];
 }
 
 function storedTab(tab: TaskTab, order: number): StoredTab {
@@ -448,7 +489,6 @@ export function serializeLayout(layout: TaskTabLayout): string {
     focused: layout.focused,
     expanded: layout.expanded,
     companionWidth: layout.companionWidth,
-    seenSessions: [...layout.seenSessions],
   };
   return JSON.stringify(stored);
 }
@@ -515,9 +555,9 @@ function readStoredTab(value: unknown): ReadTab | undefined {
 }
 
 /**
- * A stored record, or `undefined` when it is absent, another version or malformed. A record from
- * before the closed-tab history was removed still carries `closed`, and one from before the
- * Changes tab was removed still carries a `changes` tab; both are read without them.
+ * A stored record, or `undefined` when it is absent, another version or malformed. Older v2
+ * records may still carry `closed`, `seenSessions`, or removed tab kinds; they are read cleanly
+ * without them.
  */
 export function parseLayout(raw: string | null): TaskTabLayout | undefined {
   if (raw === null) return undefined;
@@ -541,9 +581,6 @@ export function parseLayout(raw: string | null): TaskTabLayout | undefined {
   const active = recordOf(record["active"]);
   const activeMain = active?.["main"];
   const activeCompanion = active?.["companion"];
-  const seenSessions = Array.isArray(record["seenSessions"])
-    ? record["seenSessions"].filter((id): id is string => typeof id === "string")
-    : [];
   const ordered = tabs.map((entry) => entry.tab);
   const namesTab = (group: TaskTabGroup, id: string) =>
     ordered.some((tab) => tab.group === group && tabId(tab) === id);
@@ -568,6 +605,5 @@ export function parseLayout(raw: string | null): TaskTabLayout | undefined {
       typeof width === "number" && Number.isFinite(width)
         ? Math.round(Math.max(COMPANION_MIN_WIDTH, Math.min(COMPANION_MAX_WIDTH, width)))
         : COMPANION_DEFAULT_WIDTH,
-    seenSessions,
   });
 }

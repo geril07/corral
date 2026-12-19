@@ -38,7 +38,9 @@ export interface TerminalStreamOptions {
   /** Called when the caller closes this stream; the client uses it to drop it from recovery. */
   onClosed?: (() => void) | undefined;
   /** Called after a snapshot has reset and replayed the surface. */
-  onSnapshot?: (() => void) | undefined;
+  onSnapshot?: ((size: TerminalSize) => void) | undefined;
+  /** Called when the server announces a new shared PTY size. */
+  onResized?: ((size: TerminalSize) => void) | undefined;
 }
 
 /**
@@ -207,7 +209,7 @@ export class TerminalStream {
         });
         this.#surface.write(data, () => {
           if (this.#closed) return;
-          this.#options.onSnapshot?.();
+          this.#options.onSnapshot?.(size);
         });
         if (this.#attached !== socket) {
           this.#attached = socket;
@@ -218,10 +220,12 @@ export class TerminalStream {
       case "resized":
         this.#serverSize = message.size;
         this.#lastSentSize = undefined;
+        this.#desiredSize = undefined;
         this.#surface.write("", () => {
           if (this.#closed) return;
           this.#surface.resize(message.size.cols, message.size.rows);
         });
+        this.#options.onResized?.(message.size);
         break;
       case "exit":
         this.#state.set({ status: "exited", exit: message.exit });
@@ -241,6 +245,7 @@ export class TerminalStream {
     const socket = this.#attached;
     const size = this.#desiredSize;
     if (!socket || !size || socket.readyState !== WebSocket.OPEN) return;
+    this.#desiredSize = undefined;
     const known = this.#lastSentSize ?? this.#serverSize;
     if (known && known.cols === size.cols && known.rows === size.rows) return;
     this.#lastSentSize = size;

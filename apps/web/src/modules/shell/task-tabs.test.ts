@@ -1,4 +1,4 @@
-import type { Session, Task } from "@corral/protocol/rpc";
+import type { Session, Task, TerminalInfo } from "@corral/protocol/rpc";
 import { describe, expect, test } from "vite-plus/test";
 import {
   addTab,
@@ -26,13 +26,29 @@ function session(id: string, kind: Session["kind"], createdAt: number): Session 
     launchCwd: "/tmp/workspace",
     kind,
     agentSessionId: null,
-    terminalId: null,
     state: "running",
     status: null,
     label: null,
     launch: null,
     launchError: null,
     createdAt,
+  };
+}
+
+function terminal(
+  id: string,
+  taskId: string | null = "task-1",
+  exit: TerminalInfo["exit"] = null,
+): TerminalInfo {
+  return {
+    id,
+    taskId,
+    command: "/bin/sh",
+    args: [],
+    cwd: "/tmp/workspace",
+    size: { cols: 80, rows: 24 },
+    exit,
+    label: null,
   };
 }
 
@@ -56,7 +72,11 @@ function task(primarySessionId: string | null = "s1"): Task {
   };
 }
 
-const SESSIONS = [session("s2", "shell", 20), session("s1", "pi", 10), session("s3", "claude", 30)];
+const SESSIONS = [
+  session("s2", "claude", 20),
+  session("s1", "pi", 10),
+  session("s3", "opencode", 30),
+];
 
 function layout(primarySessionId: string | null = "s1"): TaskTabLayout {
   return defaultLayout(task(primarySessionId), SESSIONS);
@@ -82,13 +102,11 @@ describe("the default working area", () => {
 });
 
 describe("closing views", () => {
-  test("closing an auxiliary session removes its view and keeps it out of the strip", () => {
+  test("closing an auxiliary tab removes its view from the strip", () => {
     const l = selectTab(layout(), "session:s2");
     const closed = closeTab(l, "session:s2", "s1");
     expect(ids(closed)).toEqual(["session:s1", "session:s3"]);
     expect(closed.active.main).toBe("session:s3");
-    // The session was shown, so a reload does not treat it as a new session and re-add it.
-    expect(closed.seenSessions).toContain("s2");
   });
 
   test("the primary session is not a closable view", () => {
@@ -104,21 +122,20 @@ describe("closing views", () => {
     expect(l.active.main).toBe("session:s1");
   });
 
-  test("closing a session does not leave a history entry behind", () => {
+  test("closing a terminal tab does not leave a history entry behind", () => {
     let l = layout();
     for (let index = 0; index < 25; index += 1) {
-      l = addTab(l, { kind: "session", sessionId: `extra-${index}`, group: "main" });
-      l = closeTab(l, `session:extra-${index}`, "s1");
+      l = addTab(l, { kind: "terminal", terminalId: `extra-${index}`, group: "main" });
+      l = closeTab(l, `terminal:extra-${index}`, "s1");
     }
     expect(ids(l)).toEqual(["session:s1", "session:s2", "session:s3"]);
-    expect(l.seenSessions).toContain("extra-24");
   });
 });
 
 const FILE_TAB = { kind: "file", path: "src/a.ts", group: "companion" } as const;
 const TERMINAL_TAB = { kind: "terminal", terminalId: "t1", group: "companion" } as const;
 
-describe("a loose terminal's view", () => {
+describe("a task terminal's view", () => {
   test("opens as its own tab and closes without touching the task's sessions", () => {
     const l = addTab(layout(), TERMINAL_TAB);
     expect(l.active.companion).toBe("terminal:t1");
@@ -129,9 +146,10 @@ describe("a loose terminal's view", () => {
     expect(closed.active.companion).toBeUndefined();
   });
 
-  test("survives reconciliation while the server's sessions change", () => {
+  test("survives reconciliation while live and disappears when closed or exited", () => {
     const l = addTab(layout(), TERMINAL_TAB);
-    const next = reconcileLayout(l, task("s1"), [...SESSIONS, session("s4", "shell", 40)]);
+    const live = [terminal("t1")];
+    const next = reconcileLayout(l, task("s1"), [...SESSIONS, session("s4", "claude", 40)], live);
     expect(ids(next)).toEqual([
       "session:s1",
       "session:s2",
@@ -140,6 +158,45 @@ describe("a loose terminal's view", () => {
       "session:s4",
     ]);
     expect(next.active.companion).toBe("terminal:t1");
+
+    // When the terminal exits or is removed on the server, its tab disappears cleanly.
+    const exited = reconcileLayout(next, task("s1"), SESSIONS, [
+      terminal("t1", "task-1", { exitCode: 0 }),
+    ]);
+    expect(ids(exited)).toEqual(["session:s1", "session:s2", "session:s3"]);
+    expect(exited.active.companion).toBeUndefined();
+  });
+
+  test("another device discovers live task terminals in main while keeping its own layout", () => {
+    const deviceB = defaultLayout(task("s1"), [SESSIONS[1]!]);
+    const reconciled = reconcileLayout(
+      deviceB,
+      task("s1"),
+      [SESSIONS[1]!],
+      [
+        terminal("t1", "task-1"),
+        terminal("t2", "task-1"),
+        terminal("other-task", "task-2"),
+        terminal("standalone", null),
+      ],
+    );
+    expect(tabsInGroup(reconciled, "main").map(tabId)).toEqual([
+      "session:s1",
+      "terminal:t1",
+      "terminal:t2",
+    ]);
+  });
+
+  test("keeps stored or newly created terminal tabs before terminals.watch catches up", () => {
+    const l = addTab(layout(), TERMINAL_TAB);
+    const unloaded = reconcileLayout(l, task("s1"), SESSIONS, [], { terminalsLoaded: false });
+    expect(ids(unloaded)).toContain("terminal:t1");
+
+    const pending = reconcileLayout(l, task("s1"), SESSIONS, [], {
+      terminalsLoaded: true,
+      pendingTerminals: new Set(["t1"]),
+    });
+    expect(ids(pending)).toContain("terminal:t1");
   });
 });
 
@@ -216,24 +273,19 @@ describe("moving tabs between groups", () => {
 describe("reconciling with the server", () => {
   test("a new session joins the main group, and a removed one loses its tab", () => {
     const l = layout();
-    const withNew = [...SESSIONS, session("s4", "shell", 40)];
+    const withNew = [...SESSIONS, session("s4", "claude", 40)];
     const next = reconcileLayout(l, task("s1"), withNew);
     expect(ids(next)).toEqual(["session:s1", "session:s2", "session:s3", "session:s4"]);
 
     const withoutS2 = withNew.filter((each) => each.id !== "s2");
     const dropped = reconcileLayout(next, task("s1"), withoutS2);
     expect(ids(dropped)).toEqual(["session:s1", "session:s3", "session:s4"]);
-    expect(dropped.seenSessions).not.toContain("s2");
   });
 
-  test("a closed view stays closed after a reload even though its session is still listed", () => {
-    const l = closeTab(layout(), "session:s2", "s1");
-    const reloaded = reconcileLayout(parseLayout(serializeLayout(l)), task("s1"), SESSIONS);
-    expect(ids(reloaded)).toEqual(["session:s1", "session:s3"]);
-  });
-
-  test("a task never opened on this device gets the default layout", () => {
-    expect(reconcileLayout(undefined, task("s1"), SESSIONS)).toEqual(layout());
+  test("a task never opened on this device gets the default layout including live task terminals", () => {
+    expect(reconcileLayout(undefined, task("s1"), SESSIONS, [terminal("t1")])).toEqual(
+      defaultLayout(task("s1"), SESSIONS, [terminal("t1")]),
+    );
   });
 
   test("a stored primary keeps its group and position after reconciliation", () => {
@@ -246,7 +298,6 @@ describe("reconciling with the server", () => {
       focused: "companion",
       expanded: null,
       companionWidth: 420,
-      seenSessions: ["s1", "s2"],
     };
     const next = reconcileLayout(stored, task("s1"), SESSIONS);
     expect(tabsInGroup(next, "main").map(tabId)).toEqual(["session:s2", "session:s3"]);
@@ -285,27 +336,38 @@ describe("the device-local record", () => {
     expect(parseLayout(stored)).toMatchObject({ tabs: [], active: {} });
   });
 
-  test("reads a record that still carries the removed closed-tab history without it", () => {
+  test("reads an older v2 record carrying closed history, seenSessions, and dead shell session tabs", () => {
     const stored = JSON.stringify({
       version: 2,
-      tabs: [{ kind: "session", sessionId: "s1", group: "main", order: 0 }],
-      active: { main: "session:s1" },
+      tabs: [
+        { kind: "session", sessionId: "s1", group: "main", order: 0 },
+        { kind: "session", sessionId: "old-shell", group: "main", order: 1 },
+      ],
+      active: { main: "session:old-shell" },
       focused: "main",
       expanded: null,
       companionWidth: 600,
       closed: [{ kind: "session", sessionId: "s2", group: "main", order: 1 }],
-      seenSessions: ["s1", "s2"],
+      seenSessions: ["s1", "s2", "old-shell"],
     });
     expect(parseLayout(stored)).toEqual({
-      tabs: [{ kind: "session", sessionId: "s1", group: "main" }],
-      active: { main: "session:s1" },
+      tabs: [
+        { kind: "session", sessionId: "s1", group: "main" },
+        { kind: "session", sessionId: "old-shell", group: "main" },
+      ],
+      active: { main: "session:old-shell" },
       focused: "main",
       expanded: null,
       companionWidth: 600,
-      seenSessions: ["s1", "s2"],
     });
-    const reloaded = reconcileLayout(parseLayout(stored), task("s1"), SESSIONS);
-    expect(ids(reloaded)).toEqual(["session:s1", "session:s3"]);
+    const reloaded = reconcileLayout(
+      parseLayout(stored),
+      task("s1"),
+      [SESSIONS[1]!],
+      [terminal("t1")],
+    );
+    expect(ids(reloaded)).toEqual(["session:s1", "terminal:t1"]);
+    expect(reloaded.active.main).toBe("session:s1");
   });
 
   test("reads a record that still carries a changes tab without it", () => {
@@ -327,7 +389,6 @@ describe("the device-local record", () => {
       focused: "main",
       expanded: null,
       companionWidth: 600,
-      seenSessions: ["s1"],
     });
     const reloaded = reconcileLayout(parseLayout(stored), task("s1"), SESSIONS);
     expect(tabsInGroup(reloaded, "companion")).toEqual([]);
@@ -360,7 +421,6 @@ describe("the device-local record", () => {
       focused: "main",
       expanded: null,
       companionWidth: 600,
-      seenSessions: [],
     });
     expect(
       parseLayout(JSON.stringify({ version: 2, tabs: [{ kind: "unknown", group: "main" }] })),
@@ -370,7 +430,6 @@ describe("the device-local record", () => {
       focused: "main",
       expanded: null,
       companionWidth: 600,
-      seenSessions: [],
     });
   });
 });

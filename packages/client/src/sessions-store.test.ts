@@ -34,43 +34,40 @@ test("the list starts unloaded, then follows start, stop, restart and remove", a
   await eventually(() => expect(client.sessions.getSnapshot().loaded).toBe(true));
   const { api, task } = await clientWithTask();
 
-  const started = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
+  const started = await api.sessions.start({ taskId: task.id, kind: "pi" });
   await eventually(() => expect(client.sessions.getSnapshot().sessions).toEqual([started]));
-  expect(started).toMatchObject({ kind: "shell", state: "running" });
-  expect(started.terminalId).not.toBeNull();
+  expect(started).toMatchObject({ kind: "pi", state: "running" });
 
   const stopped = await api.sessions.stop({ id: started.id });
   await eventually(() => expect(client.sessions.getSnapshot().sessions).toEqual([stopped]));
-  expect(stopped).toMatchObject({ state: "stopped", terminalId: null });
+  expect(stopped).toMatchObject({ state: "stopped" });
 
-  const restarted = await api.sessions.restart({ id: started.id, size: SIZE });
+  const restarted = await api.sessions.restart({ id: started.id });
   await eventually(() => expect(client.sessions.getSnapshot().sessions).toEqual([restarted]));
-  expect(restarted).toMatchObject({ state: "running", agentSessionId: null });
-  expect(restarted.terminalId).not.toBe(started.terminalId);
+  expect(restarted).toMatchObject({ state: "running" });
 
   await api.sessions.remove({ id: started.id });
   await eventually(() => expect(client.sessions.getSnapshot().sessions).toEqual([]));
 });
 
-test("the tree puts a session under its task with its terminal, and a stopped one without", async () => {
+test("the tree puts a session under its task, and task removal cleans up sessions and terminals", async () => {
   const { client, api, task } = await clientWithTask();
-  const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  const agent = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
+  const terminal = await api.terminals.create({ taskId: task.id, size: SIZE });
+  const agent = await api.sessions.start({ taskId: task.id, kind: "pi" });
   await api.sessions.stop({ id: agent.id });
 
   await eventually(() => {
     const entries = treeOf(client).projects[0]?.active[0]?.sessions ?? [];
     expect(entries.map((entry) => [entry.session.kind, entry.session.state])).toEqual([
-      ["shell", "running"],
       ["pi", "stopped"],
     ]);
-    expect(entries.map((entry) => entry.terminal?.id)).toEqual([shell.terminalId, undefined]);
+    expect(client.terminals.getSnapshot().terminals.map((t) => t.id)).toContain(terminal.id);
   });
   const tree = treeOf(client);
   expect(resolveSelection(tree, { taskId: task.id, entryId: agent.id })).toMatchObject({
     entryId: agent.id,
   });
-  expect(currentEntry(tree, resolveSelection(tree, {}))).toMatchObject({ id: shell.id });
+  expect(currentEntry(tree, resolveSelection(tree, {}))).toMatchObject({ id: agent.id });
   expect(tree.loose).toEqual([]);
 
   await api.tasks.remove({ id: task.id, workspaceRevision: task.workspaceRevision });
@@ -80,27 +77,17 @@ test("the tree puts a session under its task with its terminal, and a stopped on
   });
 });
 
-test("closing a session's terminal stops the session, and a process that ends by itself leaves it stopped", async () => {
+test("a task terminal closes automatically when its process exits", async () => {
   const { client, api, task } = await clientWithTask();
-  const first = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  await api.terminals.close({ id: first.terminalId! });
+  const terminal = await api.terminals.create({ taskId: task.id, size: SIZE });
   await eventually(() =>
-    expect(client.sessions.getSnapshot().sessions).toMatchObject([
-      { id: first.id, state: "stopped", terminalId: null },
-    ]),
+    expect(client.terminals.getSnapshot().terminals.map((t) => t.id)).toContain(terminal.id),
   );
-
-  const second = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  const { stream } = await server.attachConnected(client, second.terminalId!);
+  const { stream } = await server.attachConnected(client, terminal.id);
   stream.input("exit 0\n");
   await eventually(() =>
-    expect(
-      client.sessions.getSnapshot().sessions.find((session) => session.id === second.id)?.state,
-    ).toBe("stopped"),
+    expect(client.terminals.getSnapshot().terminals.map((t) => t.id)).not.toContain(terminal.id),
   );
-  // The exited terminal stays listed, so the tree can still show the session's last screen.
-  const entry = treeOf(client).projects[0]?.active[0]?.sessions.find((e) => e.id === second.id);
-  expect(entry?.terminal?.exit).toEqual({ exitCode: 0 });
 });
 
 test("a missing agent and a stale session are explained", async () => {
@@ -130,14 +117,11 @@ test("what an agent reports reaches the session, the task's status and the board
     workspace: { type: "main-worktree" },
   });
   const agentId = agentTask.primarySessionId!;
-  const shell = await api.sessions.start({ taskId: agentTask.id, kind: "shell", size: SIZE });
   const statusOf = (id: string) =>
     client.sessions.getSnapshot().sessions.find((session) => session.id === id)?.status;
-  expect(shell.status).toBeNull();
 
   // The fake pi settles the task's first turn and reports it as done over its driver's protocol.
   await eventually(() => expect(statusOf(agentId)).toMatchObject({ state: "done" }));
-  expect(statusOf(shell.id)).toBeNull();
   const node = treeOf(client)
     .projects.flatMap((project) => project.active)
     .find((candidate) => candidate.task.id === agentTask.id)!;

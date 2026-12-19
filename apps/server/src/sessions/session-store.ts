@@ -4,11 +4,10 @@ import { z } from "zod";
 import { PrivateLaunchSpec } from "./private-launch.ts";
 
 /**
- * What is persisted of a session; the terminal and its transient status are not.
+ * What is persisted of a session; its transient status is not.
  * `launchError` is not persisted: a restore failure is reported by the server run that saw it.
  */
 export const StoredSession = Session.omit({
-  terminalId: true,
   status: true,
   launchError: true,
   pendingFirstTurn: true,
@@ -45,10 +44,10 @@ export class SessionStore {
     return row && fromRow(row);
   }
 
-  /** Returns the task's existing non-shell agent session, if any. */
+  /** Returns the task's existing agent session, if any. */
   agentSessionForTask(taskId: string): StoredSession | undefined {
     const row = this.#db
-      .prepare(`SELECT ${COLUMNS} FROM sessions WHERE task_id = ? AND kind != 'shell' LIMIT 1`)
+      .prepare(`SELECT ${COLUMNS} FROM sessions WHERE task_id = ? LIMIT 1`)
       .get(taskId);
     return row && fromRow(row);
   }
@@ -180,7 +179,7 @@ export class SessionStore {
   /** Persists an in-place `chat.setModel` choice on the session's launch snapshot for status cards and restarts. */
   updateLaunchModel(id: string, model: string | null, provider: string | null): void {
     const existing = this.get(id);
-    if (existing === undefined || existing.kind === "shell") return;
+    if (existing === undefined) return;
     const base: LaunchSnapshot = existing.launch ?? {
       kind: existing.kind,
       profile: null,

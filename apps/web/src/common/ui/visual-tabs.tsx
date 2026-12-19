@@ -273,7 +273,11 @@ function TabGlyph({ item }: { item: VisualTabItem }) {
   const state = item.status?.state;
   if (state === "working" || state === "blocked" || state === "error" || state === "done")
     return <StatusGlyph state={state} size="default" />;
-  return <AgentIcon kind={item.agentKind ?? "shell"} />;
+  return item.agentKind === undefined ? (
+    <Icon name="terminal" />
+  ) : (
+    <AgentIcon kind={item.agentKind} />
+  );
 }
 
 function TabButton({

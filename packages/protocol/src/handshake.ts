@@ -32,8 +32,11 @@ import { z } from "zod";
  * 46 adds subagent results and waiting status, unknown to older timeline readers.
  * 47 adds shared model target order and provider display names on models.
  * 48 adds the stored next-turn selection to cold chat history.
+ * 49 unifies task terminals into `Terminal` (`TerminalInfo` drops `sessionId`, `CreateTerminalInput`
+ * adds `taskId`, `terminals.setLabel` drops `NOT_A_LOOSE_TERMINAL`), and makes `Session` chat-only
+ * (`SessionKind` drops `"shell"`, `Session` drops `terminalId`).
  */
-export const PROTOCOL_VERSION = 48;
+export const PROTOCOL_VERSION = 49;
 
 /**
  * Every WebSocket URL carries the client's version as `?protocol=N`. The handshake lives in

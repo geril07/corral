@@ -137,11 +137,10 @@ test("an external worktree is bound while the agent keeps its launch directory",
   const launched = (await agents.launches()).find((entry) => entry.agent === "claude")!;
   expect(launched.argv).toContain("--mcp-config");
   expect((await sessionsOf(api)).find((each) => each.id === session.id)?.launchCwd).toBe(repo);
-  expect(session.terminalId).toBeNull();
 
-  // The next session starts at the binding; no Git write followed from the attach.
-  const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  const next = (await api.terminals.list()).find((each) => each.id === shell.terminalId);
+  // The next terminal starts at the binding; no Git write followed from the attach.
+  const shell = await api.terminals.create({ taskId: task.id, size: SIZE });
+  const next = (await api.terminals.list()).find((each) => each.id === shell.id);
   expect(next?.cwd).toBe(await realpath(worktree));
   expect(runGit(repo, "worktree", "list")).toContain(await realpath(worktree));
   expect(runGit(worktree, "branch", "--show-current").trim()).toBe("fix-login");
@@ -173,8 +172,8 @@ test("an agent can create a Corral-owned worktree and removing the task cleans i
   expect(runGit(repo, "branch", "--list", "create").trim()).not.toBe("");
   // The running agent keeps its launch directory; a new terminal starts in the owned worktree.
   expect((await sessionsOf(api)).find((each) => each.id === session.id)?.launchCwd).toBe(repo);
-  const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  expect((await api.terminals.list()).find((each) => each.id === shell.terminalId)?.cwd).toBe(path);
+  const shell = await api.terminals.create({ taskId: task.id, size: SIZE });
+  expect((await api.terminals.list()).find((each) => each.id === shell.id)?.cwd).toBe(path);
 
   await api.tasks.remove({ id: task.id, workspaceRevision: 1 });
   expect(existsSync(path)).toBe(false);

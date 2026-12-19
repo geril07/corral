@@ -9,7 +9,7 @@ import type {
 import type { AgentKind } from "@corral/protocol/config";
 import { AGENTS } from "../agents/agents.ts";
 import { buildChatHandoff } from "../chat/chat-handoff.ts";
-import { ChatTurnActiveError, ChatUnavailableError } from "../chat/chat-errors.ts";
+import { ChatTurnActiveError } from "../chat/chat-errors.ts";
 import { newId } from "../storage/ids.ts";
 import { SessionNotFoundError } from "./errors.ts";
 import { preflightSwitchTarget, type PreflightSwitchResult } from "./chat-switch-coordinator.ts";
@@ -26,9 +26,6 @@ function forkTarget(
   source: StoredSession,
   requested: ChatSwitchTarget | undefined,
 ): { target: ChatSwitchTarget; selection: ChatModelSelection | null } {
-  if (source.kind === "shell") {
-    throw new ChatUnavailableError("this session does not run as chat", "no-driver");
-  }
   if (requested !== undefined) {
     return {
       target: requested,
@@ -66,7 +63,6 @@ function forkTarget(
 }
 
 function requireAgentKind(kind: StoredSession["kind"]): AgentKind {
-  if (kind === "shell") throw new ChatUnavailableError("a shell has no chat driver", "no-driver");
   return kind;
 }
 
@@ -82,9 +78,6 @@ export async function forkChat(
 ): Promise<ChatForkOutput> {
   const source = runtime.store.get(input.sessionId);
   if (source === undefined) throw new SessionNotFoundError(input.sessionId);
-  if (source.kind === "shell") {
-    throw new ChatUnavailableError("this session does not run as chat", "no-driver");
-  }
   const sourceTask = runtime.task(source.taskId);
   const { target, selection: requestedSelection } = forkTarget(runtime, source, input.target);
   const preflight: PreflightSwitchResult | undefined =
@@ -92,9 +85,6 @@ export async function forkChat(
   const { items, upToSeq } = runtime.chat.forkItems(input);
   const launch = preflight?.launch ?? source.launch;
   const privateLaunch = preflight?.privateLaunch ?? runtime.launchSpec(source);
-  if (privateLaunch === null) {
-    throw new ChatUnavailableError("this session does not run as chat", "no-driver");
-  }
   const kind = requireAgentKind(target.kind);
   const acpAgentId = kind === "acp" ? (target.acpAgentId ?? source.acpAgentId ?? null) : null;
   const toModel =
@@ -223,9 +213,6 @@ export async function rewindChat(
 ): Promise<ChatRewindOutput> {
   const stored = runtime.store.get(input.sessionId);
   if (stored === undefined) throw new SessionNotFoundError(input.sessionId);
-  if (stored.kind === "shell") {
-    throw new ChatUnavailableError("this session does not run as chat", "no-driver");
-  }
   if (
     runtime.chat.liveTurn(stored.id) === "working" ||
     runtime.delegation?.hasRunningForSession(stored.id) === true
@@ -233,9 +220,6 @@ export async function rewindChat(
     throw new ChatTurnActiveError("The agent is still working; rewind it after the turn ends.");
   }
   const privateLaunch = runtime.launchSpec(stored);
-  if (privateLaunch === null) {
-    throw new ChatUnavailableError("this session does not run as chat", "no-driver");
-  }
   const result = runtime.chat.rewindTimeline(input);
   await runtime.chat.stop(stored.id);
   // The stopped frontend's credential dies with it; the next run gets its own lease at launch.

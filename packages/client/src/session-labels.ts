@@ -3,7 +3,7 @@ import type { Session } from "@corral/protocol/rpc";
 
 /**
  * What the sidebar and the tab strip call each session of one task: the name the user gave it,
- * or its natural one — a configured ACP agent's label, else its kind (`shell`, `claude`). Copies
+ * or its natural one — a configured ACP agent's label, else its kind (`claude`, `pi`). Copies
  * of one kind share that natural label; the strip's numbered badge and their position tell them
  * apart, so the label never carries an index. `acpLabels` maps `acpAgents` ids to their labels;
  * a missing entry falls back to the kind rather than inventing a name.

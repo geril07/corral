@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import type { Session } from "@corral/protocol/rpc";
 import { AGENT_LOGOS } from "./agent-logos.ts";
-import { Icon, type IconSize } from "./icon.tsx";
+import type { IconSize } from "./icon.tsx";
 
 const SIZES = {
   default: "size-4",
@@ -16,7 +16,6 @@ function shadeProperties(prefix: "--logo" | "--glyph", shade: { light: string; d
 }
 
 export function AgentIcon({ kind, size = "default" }: { kind: Session["kind"]; size?: IconSize }) {
-  if (kind === "shell") return <Icon name="terminal" size={size} />;
   const logo = AGENT_LOGOS[kind];
   return (
     <svg

@@ -15,7 +15,7 @@ export class AlreadyRunningError extends Error {
   }
 }
 
-/** A task owns at most one main agent session alongside any number of plain shells. */
+/** A task owns at most one main agent session alongside any number of task terminals. */
 export class TaskAgentExistsError extends Error {
   readonly taskId: string;
   readonly sessionId: string;
@@ -150,15 +150,8 @@ export class LaunchModelInvalidError extends Error {
   }
 }
 
-/** A shell runs no agent, so there is nothing to put a prompt into. */
-export class ShellPromptError extends Error {
-  constructor() {
-    super("a shell session takes no prompt");
-  }
-}
-
 /**
- * A failure outside the launch contract (node-pty could not spawn, a resource limit). The
+ * A failure outside the launch contract (a spawn error or resource limit). The
  * diagnostic is already redacted against the launch's referenced values; the message shown to
  * clients is its first line.
  */

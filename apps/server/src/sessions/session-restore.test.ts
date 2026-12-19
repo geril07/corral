@@ -16,12 +16,12 @@ const RESTART_TIMEOUT_MS = 20_000;
 afterEach(() => vi.restoreAllMocks());
 
 test(
-  "after a server restart, a running chat session resumes by id, a shell starts fresh, and a stopped session stays stopped",
+  "after a server restart, a running chat session resumes by id, a task terminal is not restarted, and a stopped session stays stopped",
   async () => {
     const { api, project, task } = await addTask(server, "Survivors");
     const newTask = (title: string) =>
       api.tasks.create({ projectId: project.id, title, workspace: { type: "main-worktree" } });
-    const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
+    await api.terminals.create({ taskId: task.id, size: SIZE });
     const piTask = await newTask("Survivor pi");
     const pi = await api.sessions.start({ taskId: piTask.id, kind: "pi", size: SIZE });
     const stoppedTask = await newTask("Survivor stopped");
@@ -43,7 +43,7 @@ test(
             .length,
         { timeout: RESTART_TIMEOUT_MS, message: "every restored session" },
       )
-      .toBe(2);
+      .toBe(1);
     const restored = await sessionsOf(await server.rpc());
 
     expect(restored.map((session) => [session.id, session.state, session.agentSessionId])).toEqual(
@@ -53,18 +53,10 @@ test(
         session.agentSessionId,
       ]),
     );
-    // A chat frontend has no terminal; only the shell comes back with one, and it is a new one.
-    const restoredShell = restored.find((session) => session.id === shell.id)!;
-    expect(restoredShell.terminalId).not.toBeNull();
-    expect(restoredShell.terminalId).not.toBe(shell.terminalId);
-    expect(restored.find((session) => session.id === pi.id)?.terminalId).toBeNull();
-    expect(restored.find((session) => session.id === stopped.id)?.terminalId).toBeNull();
 
+    // Terminals are in-memory only and never reopen automatically after a server restart.
     const terminals = await (await server.rpc()).terminals.list();
-    expect(terminals.map((terminal) => [terminal.sessionId, terminal.cwd])).toEqual([
-      [shell.id, shell.launchCwd],
-    ]);
-    expect(terminals[0]!.command).toBe("/bin/sh");
+    expect(terminals).toEqual([]);
 
     // pi resumes the recorded conversation under the same id, in RPC mode.
     expect((await launchesOf(agents, "pi", 2, RESTART_TIMEOUT_MS))[1]!.argv).toEqual([

@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   addProject,
@@ -27,10 +27,14 @@ test("a file link opens the editor at its line and a web link goes to the OS bro
   const repo = createRepo(stateDir);
   mkdirSync(path.join(repo, "src"));
   writeFileSync(path.join(repo, "src", "app.ts"), "const answer = 42;\n");
-  // The server reads this at startup: the editor is the echo builtin, whose output is its argv.
+  // The server reads this at startup: the fake editor prints its argv and stays open like a real
+  // terminal editor until the user closes it.
+  const editorScript = path.join(stateDir, "fake-editor.sh");
+  writeFileSync(editorScript, '#!/bin/sh\nprintf "%s\\n" "$1"\nread _\n');
+  chmodSync(editorScript, 0o755);
   writeConfig(stateDir, {
     tasks: { agent: "pi" },
-    editor: { command: "/bin/echo {file}:{line}" },
+    editor: { command: `${editorScript} {file}:{line}` },
   });
 
   const app = await launchApp({ FAKE_PI_RPC: "links" });

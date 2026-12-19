@@ -12,10 +12,11 @@ Browser and Electron attach using the same web client; closing a client must not
 work. A future mobile or remote client is another client, not an owner of the server's workspace or
 credentials. The local trust boundary below is not remote authentication.
 
-A session persists across a server restart, but its PTY does not: a previously running shell starts
-fresh and an agent resumes its native conversation. A stopped or exited session stays stopped.
-Settling a task only changes its shelf state; it must not stop sessions or discard work. Returning
-it to the active list starts nothing.
+A chat session persists across a server restart: a previously running agent resumes its native
+conversation, while a stopped or exited session stays stopped. Terminals are in-memory PTYs only:
+they do not survive a server restart and are never reopened automatically on boot. Settling a task
+only changes its shelf state; it must not stop sessions or close terminals. Returning it to the
+active list starts nothing.
 
 Snooze is an overlay on the active state, not a third state: the server stores the wake instant,
 and every client derives whether it still applies from that instant, its own clock and the task's
@@ -68,13 +69,19 @@ removed and the data consequence.
 The server ingests terminal output even with no client attached. Control uses typed RPC; terminal
 output uses a separate binary stream with credit-based backpressure. Browsers cannot apply receive
 backpressure to WebSockets, and terminal output must not block control traffic. On attach, the
-server sends a terminal snapshot before live output. The
+server sends a terminal snapshot before live output. A client claims and resizes the shared PTY
+only on explicit user interaction (opening/auto-focusing a terminal, clicking or focusing into it,
+or typing input); passively mounting a terminal, replaying a snapshot, or regaining tab visibility
+never steals the PTY size from another device. The
 [snapshot decision](decisions/0001-terminal-snapshots.md) records the tradeoff.
 
-A session is a shell or an agent: a shell owns a PTY, and an agent session projects the native
-protocol into Corral's chat contract. Each task owns at most one main agent session
-(`tasks.primary_session_id`) alongside arbitrary plain shell sessions; attempting to start a second
-independent agent session on the same task is refused (`TASK_AGENT_EXISTS`). An agent this build has
+A session is always a structured chat agent (`Session`), persisted in SQLite and projecting the
+native protocol into Corral's chat contract. Each task owns at most one main agent session
+(`tasks.primary_session_id`); attempting to start a second independent agent session on the same
+task is refused (`TASK_AGENT_EXISTS`). Plain shells and editor launches are separate in-memory
+`Terminal` entities owned by the task (never `sessions` rows): they open immediately with no
+restart across server reboots, clean up automatically when their process exits, and are discovered
+by every client watching `terminals.watch`. An agent this build has
 no chat driver for is refused when a task names it (`AGENT_CHAT_UNSUPPORTED`), never opened in a
 terminal. For structured chat, the server owns a persistent projected timeline in
 `corral.db` (`chat_scopes`, `chat_items`, `chat_attachments`, and `chat_runs`), with per-scope

@@ -84,15 +84,19 @@ export class FilesService {
     this.#search = new WorkspaceFileSearch(options.fileSearch);
   }
 
-  #root(scope: FileScope): string {
+  #scopeTarget(scope: FileScope): { cwd: string; taskId: string } {
     if ("taskId" in scope) {
       const task = this.#tasks.get(scope.taskId);
       if (task.workspaceRevision !== scope.workspaceRevision) throw new WorkspaceChangedError();
-      return task.workspacePath;
+      return { cwd: task.workspacePath, taskId: task.id };
     }
     const session = this.#sessions.get(scope.sessionId);
     if (session === undefined) throw new SessionNotFoundError(scope.sessionId);
-    return session.launchCwd;
+    return { cwd: session.launchCwd, taskId: session.taskId };
+  }
+
+  #root(scope: FileScope): string {
+    return this.#scopeTarget(scope).cwd;
   }
 
   #searchRoot(scope: FileSearchScope): string {
@@ -159,16 +163,15 @@ export class FilesService {
   }
 
   /**
-   * Runs the user's editor on a workspace file in the source directory: a terminal
-   * editor needs a PTY, and a GUI editor detaches from it. The terminal is loose (it belongs to no
-   * session), so it cannot be mistaken for a session's terminal.
+   * Runs the user's editor on a workspace file in the source directory: a terminal editor needs a
+   * PTY, and a GUI editor exits quickly and cleans up its tab automatically.
    */
   async openEditor(
     scope: FileScope,
     path: string,
     position: { line?: number | undefined; column?: number | undefined; size: TerminalSize },
   ): Promise<{ terminalId: string }> {
-    const cwd = this.#root(scope);
+    const { cwd, taskId } = this.#scopeTarget(scope);
     const entry = await resolveWorkspaceEntry(cwd, path);
     if (entry.kind !== "file") throw new FileIsDirectoryError(path);
     const sources = editorSources(this.#config.editorCommand(), this.#env);
@@ -182,7 +185,7 @@ export class FilesService {
     }
     const { command, args } = resolved;
     if (!isExecutable(command, this.#env["PATH"])) throw new EditorNotFoundError(command);
-    const info = this.#terminals.create({ command, args, cwd, size: position.size }, null);
+    const info = this.#terminals.create({ taskId, command, args, cwd, size: position.size });
     return { terminalId: info.id };
   }
 }

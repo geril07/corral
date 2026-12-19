@@ -20,8 +20,8 @@ const sessionLaunches = (stateDir: string, agent = "pi") =>
     (launch) => launch.agent === agent && launch.env["CORRAL_SESSION_ID"] !== undefined,
   );
 
-// MVP step 3: shells and agents in a task are sessions; the server brings back those that were running.
-test("a chat agent session runs beside a shell, and a running one comes back after the server was killed", async ({
+// MVP step 3: chat agent sessions survive a server restart; task terminals do not.
+test("a chat agent session runs beside a shell, and only the chat agent comes back after the server was killed", async ({
   launchApp,
   stateDir,
 }) => {
@@ -51,7 +51,7 @@ test("a chat agent session runs beside a shell, and a running one comes back aft
   const secondWindow = await openedWindow(await launchApp());
   await taskCard(secondWindow, "Agents").click();
   await expect(sessionTab(secondWindow, /^pi/)).toBeVisible();
-  await expect(sessionTab(secondWindow, "shell")).toBeVisible();
+  await expect(sessionTab(secondWindow, "shell")).not.toBeVisible();
   expect(readEndpoint(stateDir)?.pid).not.toBe(serverPid);
 
   // The agent resumes the recorded conversation as chat; a restored agent session has no terminal.

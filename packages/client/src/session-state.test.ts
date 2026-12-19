@@ -15,14 +15,7 @@ test("a running session has nothing to say", () => {
   });
 });
 
-test("a stopped shell restarts fresh, a stopped agent resumes", () => {
-  expect(
-    describeSessionState({ kind: "shell", state: "stopped", status: null, launchError: null }),
-  ).toEqual({
-    badge: "stopped",
-    action: "Restart",
-    note: "Starting it again opens a fresh shell in the task's workspace.",
-  });
+test("a stopped agent resumes", () => {
   expect(
     describeSessionState({ kind: "claude", state: "stopped", status: null, launchError: null }),
   ).toEqual({

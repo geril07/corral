@@ -130,7 +130,7 @@ function LiveChat({ client, session }: { client: CorralClient; session: Session 
           memory={memory}
           draft={draft}
           onDraftChange={setDraft}
-          agent={session.kind === "shell" ? "pi" : session.kind}
+          agent={session.kind}
           followUp={undefined}
           canChooseAgent
           modelPickerAnchor={anchor}
@@ -151,7 +151,7 @@ function LiveChat({ client, session }: { client: CorralClient; session: Session 
         <ChatChoiceDialog
           store={chat}
           kind={kind}
-          agent={session.kind === "shell" ? "pi" : session.kind}
+          agent={session.kind}
           launch={session.launch}
           profiles={config.profiles}
           agents={config.config.agents}

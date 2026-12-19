@@ -56,6 +56,8 @@ import {
   ConfigInvalidError,
   ConfigValidationError,
 } from "../config/config-update.ts";
+import { workspaceMissingMessage } from "@corral/protocol/workspace";
+import { workspaceExists } from "../files/file-access.ts";
 import {
   EditorNotFoundError,
   EditorUnsetError,
@@ -1567,13 +1569,38 @@ export function createRpcRouter({
     },
     terminals: {
       list: os.terminals.list.handler(() => terminals.list()),
-      create: os.terminals.create.handler(({ input }) => terminals.create(input)),
+      create: os.terminals.create.handler(({ input, errors }) =>
+        translating(
+          async () => {
+            if (input.taskId !== undefined) {
+              const task = tasks.get(input.taskId);
+              const cwd = input.cwd ?? task.workspacePath;
+              if (!(await workspaceExists(cwd))) {
+                throw errors.BAD_REQUEST({ data: { message: workspaceMissingMessage(cwd) } });
+              }
+              if (task.state === "settled" || task.snoozedUntil !== null) {
+                tasks.taskActivated(task.id);
+              }
+              return terminals.create({
+                ...input,
+                taskId: task.id,
+                cwd,
+                env: { ...input.env, CORRAL_TASK_ID: task.id },
+              });
+            }
+            return terminals.create(input);
+          },
+          (error) => {
+            if (error instanceof TaskNotFoundError)
+              return errors.TASK_NOT_FOUND({ data: { id: error.id } });
+            return undefined;
+          },
+        ),
+      ),
       close: os.terminals.close.handler(async ({ input, errors }) => {
-        if (!(await sessions.closeTerminal(input.id)))
-          throw errors.NOT_FOUND({ data: { id: input.id } });
+        if (!(await terminals.close(input.id))) throw errors.NOT_FOUND({ data: { id: input.id } });
       }),
       setLabel: os.terminals.setLabel.handler(({ input, errors }) => {
-        if (terminals.get(input.id)?.info.sessionId) throw errors.NOT_A_LOOSE_TERMINAL();
         const renamed = terminals.setLabel(input.id, input.label);
         if (!renamed) throw errors.NOT_FOUND({ data: { id: input.id } });
         return renamed;

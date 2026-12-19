@@ -165,7 +165,16 @@ export function useTaskWorkspace({
     () => (task === undefined ? [] : sessions.filter((session) => session.taskId === task.id)),
     [sessions, task],
   );
-  const { layout, change, changeFor } = useTaskTabLayout(task, sessions);
+  // A terminal id whose tab was just added: the watch may not list it for a frame, and
+  // reconciliation must not treat that gap as closed elsewhere.
+  const pendingTerminals = useRef(new Set<string>());
+  const { layout, change, changeFor } = useTaskTabLayout(
+    task,
+    sessions,
+    terminals,
+    terminalsLoaded,
+    pendingTerminals,
+  );
   const taskId = task?.id;
   // Dialogs and async actions belong to their original task, even after the route changes.
   const taskIdRef = useRef(taskId);
@@ -263,6 +272,7 @@ export function useTaskWorkspace({
   const companionChat = useChatSession(client, companionSession);
   const actionGroup = focusGroup;
   const focusedSession = actionGroup === "main" ? mainSession : companionSession;
+  const focusedTerminal = actionGroup === "main" ? mainTerminal : companionTerminal;
   const focusedChat = actionGroup === "main" ? mainChat : companionChat;
   const focusedTab = layout === undefined ? undefined : activeTab(layout, focusGroup);
   const focusedTurn = useChatTurn(focusedChat?.store);
@@ -342,10 +352,9 @@ export function useTaskWorkspace({
   const tabActions = useTaskTabActions({
     client,
     task,
-    sessions,
-    ofTask,
     terminals,
     terminalsLoaded,
+    pendingTerminals,
     layout,
     change,
     changeFor,
@@ -673,6 +682,22 @@ export function useTaskWorkspace({
     [labels, setDialog],
   );
 
+  const renameTerminal = useCallback(
+    (terminal: TerminalInfo, origin: DialogOrigin) => {
+      setDialog({
+        kind: "rename",
+        target: {
+          type: "terminal",
+          id: terminal.id,
+          name: terminalLabel(terminal),
+          value: terminal.label ?? "",
+        },
+        origin,
+      });
+    },
+    [setDialog],
+  );
+
   const hasTask = task !== undefined;
   const { prefix, actionAvailability } = useTaskShortcuts({
     keymap,
@@ -680,6 +705,7 @@ export function useTaskWorkspace({
     layout,
     focusGroup,
     focusedSession,
+    focusedTerminal,
     focusedChat,
     focusedTurn,
     focusedTab,
@@ -701,6 +727,7 @@ export function useTaskWorkspace({
       changeReasoning: () => openReasoningPicker(focusedSession),
       renameSession: () => {
         if (focusedSession !== undefined) renameSession(focusedSession, "key");
+        else if (focusedTerminal !== undefined) renameTerminal(focusedTerminal, "key");
       },
       selectSessionNumber: tabActions.selectNumber,
     },
@@ -756,7 +783,7 @@ export function useTaskWorkspace({
             paneId,
             menu: (
               <>
-                {session.kind !== "shell" && session.pendingFirstTurn == null && (
+                {session.pendingFirstTurn == null && (
                   <DropdownMenuItem
                     availability={availabilityOf(
                       chatTurnOf(session) !== "working",
@@ -806,11 +833,17 @@ export function useTaskWorkspace({
             id,
             kind: "terminal" as const,
             label,
+            menuLabel: `Terminal actions for ${label}`,
             number: tabNumber(layout, id),
             selected: layout.active[group] === id,
             canClose: true,
             title: terminal.exit === null ? label : `${label} · exited`,
             paneId,
+            menu: (
+              <DropdownMenuItem onClick={() => renameTerminal(terminal, "menu")}>
+                Rename…
+              </DropdownMenuItem>
+            ),
           },
         ];
       }
@@ -860,7 +893,6 @@ export function useTaskWorkspace({
 
   const sessionSurface = (session: Session, group: TaskTabGroup) => {
     const chat = chatFor(session);
-    const terminal = session.terminalId === null ? undefined : terminalById.get(session.terminalId);
     return (
       <TaskSessionSurface
         key={session.id}
@@ -892,10 +924,7 @@ export function useTaskWorkspace({
             .catch(report);
         }}
         onChangeFirstTurnTarget={() => changeFirstTurnTarget(session)}
-        terminal={terminal}
-        keymap={keymap}
         onRestart={() => void restartSession(session)}
-        onFit={rememberFitSize}
         modelAnchor={group === "main" ? mainModelAnchor : companionModelAnchor}
         reasoningAnchor={group === "main" ? mainReasoningAnchor : companionReasoningAnchor}
         onChangeModel={() => openModelPicker(session)}

@@ -127,12 +127,7 @@ export function TaskDialogs({
         (() => {
           const liveSession = sessionById.get(dialog.session.id);
           const chat = chatFor(liveSession);
-          if (
-            liveSession === undefined ||
-            liveSession.state !== "running" ||
-            chat === undefined ||
-            liveSession.kind === "shell"
-          )
+          if (liveSession === undefined || liveSession.state !== "running" || chat === undefined)
             return null;
           const driver = drivers.find((candidate) => candidate.kind === liveSession.kind);
           return (
@@ -236,9 +231,11 @@ export function TaskDialogs({
           onSave={(name) => {
             setDialog(undefined);
             setFailure(undefined);
-            void client.connection.api.sessions
-              .setLabel({ id: dialog.target.id, label: name })
-              .catch(report);
+            void (
+              dialog.target.type === "terminal"
+                ? client.connection.api.terminals.setLabel({ id: dialog.target.id, label: name })
+                : client.connection.api.sessions.setLabel({ id: dialog.target.id, label: name })
+            ).catch(report);
           }}
           onClose={() => setDialog(undefined)}
         />

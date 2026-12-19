@@ -56,19 +56,17 @@ export type SessionId = z.infer<typeof SessionId>;
 
 export const TerminalInfo = z.object({
   id: TerminalId,
-  /** The task the terminal works in; `null` for a terminal outside any task. */
+  /** The task the terminal works in; `null` for a standalone terminal outside any task. */
   taskId: TaskId.nullable(),
-  /** The session this terminal runs; `null` for a loose terminal. Every terminal in a task belongs to a session. */
-  sessionId: SessionId.nullable(),
   /** Executable and arguments the PTY runs. */
   command: z.string(),
   args: z.array(z.string()),
   cwd: z.string(),
   size: TerminalSize,
-  /** Set once the process exits. An exited terminal stays listed until it is closed. */
+  /** Set once the process exits. Task terminals are cleaned up automatically on exit. */
   exit: TerminalExit.nullable(),
   /**
-   * The user's name for a loose terminal, shown instead of the one derived from the command;
+   * The user's name for the terminal, shown instead of the one derived from the command;
    * `null` means none. Kept for as long as the terminal lives: terminals do not survive a
    * server restart.
    */
@@ -76,12 +74,14 @@ export const TerminalInfo = z.object({
 });
 export type TerminalInfo = z.infer<typeof TerminalInfo>;
 
-/** A loose terminal outside any task; terminals in a task are started as sessions. */
+/** Creates an in-memory PTY, either owned by a task or standalone outside any task. */
 export const CreateTerminalInput = z.object({
+  /** When set, associates the terminal with this task and defaults `cwd` to its workspace. */
+  taskId: TaskId.optional(),
   /** Defaults to the user's login shell (`$SHELL`). */
   command: z.string().optional(),
   args: z.array(z.string()).optional(),
-  /** Defaults to the user's home directory. */
+  /** Defaults to the task's workspace when `taskId` is set, else the user's home directory. */
   cwd: z.string().optional(),
   env: z.record(z.string(), z.string()).optional(),
   size: TerminalSize,
@@ -592,7 +592,7 @@ export const ImportSessionInput = z.object({
 export type ImportSessionInput = z.infer<typeof ImportSessionInput>;
 
 export { AgentKind } from "./config.ts";
-export const SessionKind = z.enum(["shell", ...AgentKind.options]);
+export const SessionKind = AgentKind;
 export type SessionKind = z.infer<typeof SessionKind>;
 
 export const AgentState = z.enum(["working", "blocked", "done", "error", "idle"]);
@@ -633,9 +633,9 @@ export const LaunchSnapshot = z.object({
 export type LaunchSnapshot = z.infer<typeof LaunchSnapshot>;
 
 /**
- * Something running in a task: a shell or an agent. Persisted, unlike terminals: after a
- * server restart every session that was running is started again, a shell fresh and an agent
- * resumed by `agentSessionId`.
+ * A task's structured chat agent session. Persisted across server restarts: every session that
+ * was running is resumed by `agentSessionId`. Plain terminals are separate in-memory `Terminal`
+ * entities, not sessions.
  */
 export const Session = z.object({
   activeSubagentCount: z.number().int().nonnegative().optional(),
@@ -644,23 +644,17 @@ export const Session = z.object({
   /** Absolute working directory this session started in and resumes in. */
   launchCwd: z.string(),
   kind: SessionKind,
-  /**
-   * The agent's own session id, used to resume it. Set at start for every chat driver; always
-   * `null` for a shell.
-   */
+  /** The agent's own session id, used to resume it. */
   agentSessionId: z.string().nullable(),
-  /** The live or exited terminal running it; `null` when stopped. */
-  terminalId: TerminalId.nullable(),
   /**
-   * `running`: its terminal's process is alive. `stopped`: not running and can be started
-   * again (an agent then resumes). `unresumable`: an agent whose id was never learned, so
-   * starting it again would open a new conversation.
+   * `running`: its chat driver is active. `stopped`: not running and can be started again
+   * (resuming the conversation). `unresumable`: an agent whose id was never learned, so starting
+   * it again would open a new conversation.
    */
   state: z.enum(["running", "stopped", "unresumable"]),
   /**
-   * The agent's last reported status; `null` for shells and for agents that reported nothing
-   * yet. Cleared when the process exits, except `done` and `error`, which outlive it. Not
-   * persisted across a server restart.
+   * The agent's last reported status; `null` until reported. Cleared when the process exits,
+   * except `done` and `error`, which outlive it. Not persisted across a server restart.
    */
   status: AgentStatus.nullable(),
   /**
@@ -677,7 +671,7 @@ export const Session = z.object({
   launch: LaunchSnapshot.nullable(),
   /**
    * The configured `acpAgents.<id>` this session runs, so a label, a resume and a switch target
-   * name the same executable; `null` for a shell and every built-in agent kind.
+   * name the same executable; `null` for every built-in agent kind.
    */
   acpAgentId: AcpAgentId.nullable().optional(),
   /**
@@ -1577,7 +1571,7 @@ export const contract = {
         z.object({
           taskId: TaskId,
           kind: SessionKind,
-          size: TerminalSize,
+          size: TerminalSize.optional(),
           profileId: z.string().min(1).optional(),
           /** Which configured `acpAgents.<id>` to launch; required for `kind: "acp"`. */
           acpAgentId: AcpAgentId.optional(),
@@ -1601,7 +1595,7 @@ export const contract = {
         AGENT_NOT_FOUND: { data: z.object({ command: z.string() }) },
         ...launchRefused,
       })
-      .input(z.object({ id: SessionId, size: TerminalSize }))
+      .input(z.object({ id: SessionId, size: TerminalSize.optional() }))
       .output(Session),
     /** Kills its process and closes its terminal; the session stays, `stopped`. */
     stop: authenticated
@@ -2173,18 +2167,21 @@ export const contract = {
   },
   terminals: {
     list: authenticated.output(z.array(TerminalInfo)),
-    create: authenticated.errors(badRequest).input(CreateTerminalInput).output(TerminalInfo),
-    /** Kills the process if it still runs and forgets the terminal. On a session's terminal this is `sessions.stop`. */
+    create: authenticated
+      .errors({ ...badRequest, ...taskNotFound })
+      .input(CreateTerminalInput)
+      .output(TerminalInfo),
+    /** Kills the process if it still runs and forgets the terminal. */
     close: authenticated
       .errors(terminalNotFound)
       .input(z.object({ id: TerminalId }))
       .output(z.void()),
     /**
-     * Names a loose terminal for the user, or with a blank label takes the name away again; the
-     * process keeps running. A terminal in a task is named through `sessions.setLabel`.
+     * Names a terminal for the user, or with a blank label takes the name away again; the process
+     * keeps running.
      */
     setLabel: authenticated
-      .errors({ ...terminalNotFound, NOT_A_LOOSE_TERMINAL: {} })
+      .errors(terminalNotFound)
       .input(z.object({ id: TerminalId, label: Label.nullable() }))
       .output(TerminalInfo),
     /** Yields the full list now and again after every change (create, exit, resize, close). */

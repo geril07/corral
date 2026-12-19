@@ -65,7 +65,6 @@ test("an antigravity chat task launches agy acp, persists its session id and str
   expect(session).toMatchObject({
     kind: "antigravity",
     state: "running",
-    terminalId: null,
   });
 
   const [launch] = await launchesOf(agents, "antigravity", 1);

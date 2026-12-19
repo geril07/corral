@@ -89,7 +89,6 @@ const PENDING_FIRST_TURN_SESSION: Session = {
   launchCwd: "/home/dev/orbit",
   kind: "claude",
   agentSessionId: null,
-  terminalId: null,
   state: "stopped",
   status: null,
   label: null,

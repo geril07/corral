@@ -68,9 +68,6 @@ export async function switchChatProvider(
 ): Promise<string> {
   const stored = runtime.store.get(sessionId);
   if (stored === undefined) throw new SessionNotFoundError(sessionId);
-  if (stored.kind === "shell") {
-    throw new ChatUnavailableError("this session does not run as chat", "no-driver");
-  }
   if (runtime.pendingFirstTurns.get(sessionId) !== null) {
     throw new ChatUnavailableError(
       "Retry the failed first message before continuing this session.",
@@ -106,7 +103,7 @@ export async function executeQueuedProviderSwitch(
   entry: ChatQueuedMessage,
 ): Promise<ProviderSwitchResult> {
   const stored = runtime.store.get(sessionId);
-  if (stored === undefined || stored.kind === "shell")
+  if (stored === undefined)
     return { outcome: "refused", reason: "This session no longer runs as chat." };
   if (entry.switchTarget === undefined) return { outcome: "transferred" };
   let preflight: PreflightSwitchResult;
@@ -151,9 +148,6 @@ export async function retryChatProviderSwitch(
 ): Promise<string> {
   const stored = runtime.store.get(sessionId);
   if (stored === undefined) throw new SessionNotFoundError(sessionId);
-  if (stored.kind === "shell") {
-    throw new ChatUnavailableError("this session does not run as chat", "no-driver");
-  }
   const latestRun = runtime.chat.runs.latest(sessionId);
   const pendingText = latestRun?.handoffMeta?.pendingText;
   const pendingAttachmentIds = latestRun?.handoffMeta?.pendingAttachmentIds;
@@ -336,13 +330,9 @@ async function performProviderCutover(
   acceptedAt?: number,
 ): Promise<string> {
   const sessionId = stored.id;
-  if (stored.kind === "shell") {
-    throw new ChatUnavailableError("a shell session cannot switch providers", "no-driver");
-  }
   const fromKind = stored.kind;
   const fromAcpAgentId = stored.acpAgentId ?? null;
-  const oldSpec =
-    runtime.launchSpec(stored) ?? runtime.fallbackLaunchSpec(fromKind, fromAcpAgentId);
+  const oldSpec = runtime.launchSpec(stored);
   const oldRun = runtime.chat.runs.ensureInitialRun({
     sessionId,
     kind: fromKind,

@@ -556,9 +556,8 @@ test("settling the selected task keeps its working area, its tabs and the truth 
     agent: { kind: "pi" },
     workspace: { type: "main-worktree" },
   });
-  await client.connection.api.sessions.start({
+  await client.connection.api.terminals.create({
     taskId: task.id,
-    kind: "shell",
     size: { cols: 80, rows: 24 },
   });
   await client.connection.api.tasks.create({

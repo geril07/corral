@@ -1,5 +1,13 @@
-import type { Session, Task } from "@corral/protocol/rpc";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Session, Task, TerminalInfo } from "@corral/protocol/rpc";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { taskTabsKey } from "../../common/storage-keys.ts";
 import {
   COMPANION_DEFAULT_WIDTH,
@@ -35,7 +43,13 @@ function storeLayout(taskId: string, layout: TaskTabLayout): void {
  * One task's device-local working-area layout. A task never opened here starts from the default
  * (primary first); every later change is written for that task only. The server owns no layout.
  */
-export function useTaskTabLayout(task: Task | undefined, sessions: readonly Session[]) {
+export function useTaskTabLayout(
+  task: Task | undefined,
+  sessions: readonly Session[],
+  terminals: readonly TerminalInfo[],
+  terminalsLoaded: boolean,
+  pendingTerminalsRef: RefObject<ReadonlySet<string>>,
+) {
   const [layouts, setLayouts] = useState<ReadonlyMap<string, TaskTabLayout>>(() => new Map());
   const layoutsRef = useRef(layouts);
   const taskKey = useMemo(
@@ -44,33 +58,57 @@ export function useTaskTabLayout(task: Task | undefined, sessions: readonly Sess
     [task?.id, task?.primarySessionId],
   );
   const sessionsRef = useRef(sessions);
+  const terminalsRef = useRef(terminals);
+  const terminalsLoadedRef = useRef(terminalsLoaded);
   const taskRef = useRef(taskKey);
   useLayoutEffect(() => {
     sessionsRef.current = sessions;
+    terminalsRef.current = terminals;
+    terminalsLoadedRef.current = terminalsLoaded;
     taskRef.current = taskKey;
-  }, [sessions, taskKey]);
+  }, [sessions, terminals, terminalsLoaded, taskKey]);
 
-  // A session's status updates on every streamed delta; only a change in the set of ids can
-  // change the layout, so keep the reconciled object and the window listener identity stable.
+  // A session's status or terminal's size/label updates frequently; only a change in the set of
+  // live ids can change the layout, so keep the reconciled object identity stable.
   const sessionKey = useMemo(() => {
     if (taskKey === undefined) return "";
     return sessions
       .filter((session) => session.taskId === taskKey.id)
-      .map((session) => session.id)
+      .map((session) => `${session.id}:${session.state === "stopped" ? "s" : "a"}`)
       .join("|");
   }, [sessions, taskKey?.id]);
+  const terminalKey = useMemo(() => {
+    if (taskKey === undefined) return "";
+    return terminals
+      .filter((terminal) => terminal.taskId === taskKey.id && terminal.exit === null)
+      .map((terminal) => terminal.id)
+      .join("|");
+  }, [terminals, taskKey?.id]);
   const layoutSessions = useMemo(
     () =>
       taskKey === undefined ? [] : sessions.filter((session) => session.taskId === taskKey.id),
     [sessionKey],
+  );
+  const layoutTerminals = useMemo(
+    () =>
+      taskKey === undefined
+        ? []
+        : terminals.filter((terminal) => terminal.taskId === taskKey.id && terminal.exit === null),
+    [terminalKey],
   );
   const base = useMemo(
     () => (taskKey === undefined ? undefined : (layouts.get(taskKey.id) ?? readLayout(taskKey.id))),
     [layouts, taskKey?.id],
   );
   const layout = useMemo(
-    () => (taskKey === undefined ? undefined : reconcileLayout(base, taskKey, layoutSessions)),
-    [base, taskKey, layoutSessions],
+    () =>
+      taskKey === undefined
+        ? undefined
+        : reconcileLayout(base, taskKey, layoutSessions, layoutTerminals, {
+            terminalsLoaded,
+            pendingTerminals: pendingTerminalsRef.current,
+          }),
+    [base, taskKey, layoutSessions, layoutTerminals, terminalsLoaded, pendingTerminalsRef],
   );
 
   useEffect(() => {
@@ -104,9 +142,17 @@ export function useTaskTabLayout(task: Task | undefined, sessions: readonly Sess
       // made a second run read the value the first run had just written.
       const previous = layoutsRef.current;
       const targetSessions = sessionsRef.current.filter((session) => session.taskId === target.id);
+      const targetTerminals = terminalsRef.current.filter(
+        (terminal) => terminal.taskId === target.id && terminal.exit === null,
+      );
       const storedBase =
-        readLayout(target.id) ?? previous.get(target.id) ?? defaultLayout(target, targetSessions);
-      const current = reconcileLayout(storedBase, target, targetSessions);
+        readLayout(target.id) ??
+        previous.get(target.id) ??
+        defaultLayout(target, targetSessions, targetTerminals);
+      const current = reconcileLayout(storedBase, target, targetSessions, targetTerminals, {
+        terminalsLoaded: terminalsLoadedRef.current,
+        pendingTerminals: pendingTerminalsRef.current,
+      });
       const next = update(current);
       if (next === current) return;
       storeLayout(target.id, next);

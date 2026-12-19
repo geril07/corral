@@ -17,7 +17,7 @@ const reported = (
   state: NonNullable<Session["status"]>["state"],
   updatedAt: number,
 ): Session => ({
-  ...session(id, taskId, `term-${id}`),
+  ...session(id, taskId),
   status: { state, updatedAt },
 });
 
@@ -48,16 +48,14 @@ const task = (id: string, projectId: string, state: Task["state"] = "active"): T
 const session = (
   id: string,
   taskId: string,
-  terminalId: string | null,
   createdAt = 0,
-  state: Session["state"] = terminalId === null ? "stopped" : "running",
+  state: Session["state"] = "running",
 ): Session => ({
   id,
   taskId,
   launchCwd: `/work/${taskId}`,
-  kind: "shell",
+  kind: "claude",
   agentSessionId: null,
-  terminalId,
   state,
   status: null,
   label: null,
@@ -66,10 +64,9 @@ const session = (
   launchError: null,
   createdAt,
 });
-const terminal = (id: string, taskId: string | null, sessionId: string | null): TerminalInfo => ({
+const terminal = (id: string, taskId: string | null): TerminalInfo => ({
   id,
   taskId,
-  sessionId,
   command: "/bin/sh",
   args: [],
   cwd: "/",
@@ -81,18 +78,18 @@ const terminal = (id: string, taskId: string | null, sessionId: string | null): 
 const projects = [project("p1"), project("p2")];
 const tasks = [task("t1", "p1"), task("t2", "p1", "settled"), task("t3", "p1"), task("t4", "p2")];
 const sessions = [
-  session("sa", "t1", "a", 2),
-  session("sb", "t3", "b"),
-  session("sd", "t1", "d", 1),
-  session("sx", "t1", null, 3),
-  session("orphan", "gone", "o"),
+  session("sa", "t1", 2),
+  session("sb", "t3"),
+  session("sd", "t1", 1),
+  session("sx", "t1", 3, "stopped"),
+  session("orphan", "gone"),
 ];
 const terminals = [
-  terminal("a", "t1", "sa"),
-  terminal("b", "t3", "sb"),
-  terminal("c", null, null),
-  terminal("d", "t1", "sd"),
-  terminal("o", "gone", "orphan"),
+  terminal("a", "t1"),
+  terminal("b", "t3"),
+  terminal("c", null),
+  terminal("d", "t1"),
+  terminal("o", "gone"),
 ];
 const tree = buildWorkspaceTree(projects, tasks, sessions, terminals);
 
@@ -106,18 +103,9 @@ test("the tree groups sessions under tasks and tasks under projects, active befo
   expect(tasksInOrder(tree).map((t) => t.id)).toEqual(["t1", "t3", "t4", "t2"]);
 });
 
-test("a task lists its sessions in creation order, each with its terminal if it has one", () => {
+test("a task lists its sessions in creation order", () => {
   const entries = tree.projects[0]?.active[0]?.sessions ?? [];
-  expect(entries.map((entry) => [entry.id, entry.terminal?.id])).toEqual([
-    ["sd", "d"],
-    ["sa", "a"],
-    ["sx", undefined],
-  ]);
-});
-
-test("a session whose terminal has not arrived yet has no terminal", () => {
-  const late = buildWorkspaceTree(projects, tasks, [session("s", "t1", "later")], []);
-  expect(late.projects[0]?.active[0]?.sessions.map((entry) => entry.terminal)).toEqual([undefined]);
+  expect(entries.map((entry) => entry.id)).toEqual(["sd", "sa", "sx"]);
 });
 
 test("a session whose task has not arrived yet is not listed anywhere", () => {
@@ -220,12 +208,7 @@ test("a task that no longer exists falls back, while the no-task group can be ch
 });
 
 test("without projects the loose terminals are all there is", () => {
-  const plain = buildWorkspaceTree(
-    [],
-    [],
-    [],
-    [terminal("x", null, null), terminal("y", null, null)],
-  );
+  const plain = buildWorkspaceTree([], [], [], [terminal("x", null), terminal("y", null)]);
   expect(resolveSelection(plain, {})).toEqual({
     projectId: undefined,
     taskId: null,
@@ -236,7 +219,7 @@ test("without projects the loose terminals are all there is", () => {
 
 test("the current entry is the selected session or loose terminal, even a stopped one", () => {
   const stopped = currentEntry(tree, resolveSelection(tree, { taskId: "t1", entryId: "sx" }));
-  expect(stopped).toMatchObject({ type: "session", id: "sx", terminal: undefined });
+  expect(stopped).toMatchObject({ type: "session", id: "sx" });
   expect(currentEntry(tree, resolveSelection(tree, { taskId: null }))).toMatchObject({
     type: "terminal",
     id: "c",

@@ -41,7 +41,6 @@ import {
   LaunchProfileUnknownError,
   LaunchSpawnError,
   SessionNotFoundError,
-  ShellPromptError,
 } from "./errors.ts";
 import { launchSnapshotFor } from "./launch-snapshot.ts";
 import { instanceLaunchArgsProblem, type PrivateLaunchSpec } from "./private-launch.ts";
@@ -86,14 +85,9 @@ export interface SessionStartChoice {
   attachments?: { ownerId: string; ids: readonly string[] } | undefined;
 }
 
-/**
- * What a session runs in: a shell's terminal, or for a chat session the RPC child and its chat
- * timeline; and the token this launch is identified by.
- */
+/** What a chat session runs in: its driver frontend and the token this launch is identified by. */
 export interface Live {
-  /** The shell's terminal; `null` while a chat session is the live frontend. */
-  terminalId: string | null;
-  /** Whether the live frontend is a chat child rather than a terminal. */
+  /** Whether the live frontend is active. */
   chat: boolean;
   /**
    * This launch's token: a chat frontend's callbacks carry it, so a launch being replaced cannot
@@ -219,10 +213,8 @@ export class SessionRuntime {
   }
 
   withTerminal(stored: StoredSession): Session {
-    const live = this.live.get(stored.id);
     return {
       ...stored,
-      terminalId: live?.terminalId ?? null,
       status: this.effectiveStatus(stored.id),
       activeSubagentCount: this.chat.subagentHost(stored.id)?.activeCount() ?? 0,
       launchError: this.launchErrors.get(stored.id) ?? null,
@@ -243,13 +235,9 @@ export class SessionRuntime {
     return task?.primarySessionId === stored.id ? (task.prompt ?? undefined) : undefined;
   }
 
-  /**
-   * The prompt a caller asked for, or `null`. A shell runs no agent, so it takes none: dropping
-   * one silently would lose the user's words without a trace.
-   */
-  promptFor(kind: SessionKind, prompt: string | undefined): string | null {
+  /** The prompt a caller asked for, or `null` when absent or blank. */
+  promptFor(_kind: SessionKind, prompt: string | undefined): string | null {
     if (prompt === undefined || prompt.trim() === "") return null;
-    if (kind === "shell") throw new ShellPromptError();
     return prompt;
   }
 
@@ -341,8 +329,7 @@ export class SessionRuntime {
    * a disabled or deleted instance keep its session restartable. A row from before this table
    * falls back to the effective agent command, without re-enabling a disabled agent.
    */
-  launchSpec(stored: StoredSession, provided?: PrivateLaunchSpec | null): PrivateLaunchSpec | null {
-    if (stored.kind === "shell") return null;
+  launchSpec(stored: StoredSession, provided?: PrivateLaunchSpec | null): PrivateLaunchSpec {
     const spec =
       provided ??
       this.store.privateLaunch(stored.id) ??
@@ -437,48 +424,28 @@ export class SessionRuntime {
     this.setStatus(id, statusAfterExit(this.statuses.get(id) ?? null));
     const stored = this.store.get(id);
     if (!stored) return;
-    const lost = stored.kind !== "shell" && stored.agentSessionId === null;
+    const lost = stored.agentSessionId === null;
     this.store.setState(id, lost ? "unresumable" : "stopped");
   }
 
-  /** Whether this session's shell terminal is still running (an exited one is listed but dead). */
-  terminalAlive(sessionId: string): boolean {
-    const live = this.live.get(sessionId);
-    if (live?.terminalId === null || live?.terminalId === undefined) return false;
-    return this.terminals.get(live.terminalId)?.info.exit === null;
-  }
-
   /**
-   * The session's process ended on its own: no status change from the server, only what the agent
-   * reported. A chat session's frontend is gone with it; a terminal stays listed until it is closed.
+   * The session's chat frontend ended on its own: no status change from the server, only what the
+   * agent reported.
    */
-  exitedByItself(
-    sessionId: string,
-    live: Live,
-    leg: { chatStatusToken: string } | { terminalId: string },
-  ): Promise<void> {
+  exitedByItself(sessionId: string, live: Live, leg: { chatStatusToken: string }): Promise<void> {
     return this.queue.run(async () => {
       if (this.shuttingDown || this.live.get(sessionId) !== live) return;
-      if (
-        "terminalId" in leg
-          ? leg.terminalId !== live.terminalId
-          : leg.chatStatusToken !== live.chatStatusToken
-      )
-        return;
-      if (!("terminalId" in leg)) {
-        live.chat = false;
-        await this.openCodeServers.release(openCodeOwner(sessionId));
-      }
-      if (!live.chat && !this.terminalAlive(sessionId)) {
-        await this.delegation?.stopAllForSession(sessionId);
-        if (live.terminalId === null) this.live.delete(sessionId);
-        this.settle(sessionId);
-      }
+      if (leg.chatStatusToken !== live.chatStatusToken) return;
+      live.chat = false;
+      await this.openCodeServers.release(openCodeOwner(sessionId));
+      await this.delegation?.stopAllForSession(sessionId);
+      this.live.delete(sessionId);
+      this.settle(sessionId);
       this.changes.notify();
     });
   }
 
-  /** Kills the session's frontend, closes its terminal and ends the search for its id. */
+  /** Kills the session's chat frontend and revokes its scoped tool lease. */
   async halt(id: string): Promise<void> {
     // The process is about to be gone; its credential must not outlive it, even when no live
     // record is left (a failed launch can have registered one).
@@ -492,7 +459,6 @@ export class SessionRuntime {
       // waits for the stop in flight, so an immediate restart cannot join a dying server.
       await this.openCodeServers.release(openCodeOwner(id));
     }
-    if (live.terminalId !== null) await this.terminals.close(live.terminalId);
     this.live.delete(id);
   }
 }

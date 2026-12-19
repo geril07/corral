@@ -97,7 +97,7 @@ test("a Claude profile puts its model and referenced token into the launch, and 
 
   // The Claude Agent SDK spawns the CLI, so its argv is the SDK's; the profile's model reaches
   // it through the session, and the referenced token through the launch environment.
-  expect(session.terminalId).toBeNull();
+  expect(session.state).toBe("running");
   expect(launch!.envSentinels).toEqual({ ANTHROPIC_AUTH_TOKEN: SENTINEL_TOKEN });
   expect(session.launch).toMatchObject({
     kind: "claude",
@@ -202,7 +202,7 @@ test("an OpenCode profile is env-only, and its chat runs against the run's serve
   const launch = (await agents.launches()).find((entry) => entry.agent === "opencode")!;
   expect(launch.argv[0]).toBe("serve");
   expect(launch.envSentinels).toEqual({ OPENCODE_TEST_TOKEN: SENTINEL_TOKEN });
-  expect(session.terminalId).toBeNull();
+  expect(session.state).toBe("running");
 
   await expect(
     api.sessions.start({
@@ -240,8 +240,8 @@ test("a model can be chosen without a profile; a shell or opencode refuses it", 
   });
 
   await expect(
-    api.sessions.start({ taskId: second.id, kind: "shell", size: SIZE, model: "any" }),
-  ).rejects.toMatchObject({ code: "LAUNCH_MODEL_UNSUPPORTED", data: { kind: "shell" } });
+    api.sessions.start({ taskId: second.id, kind: "opencode", size: SIZE, model: "any" }),
+  ).rejects.toMatchObject({ code: "LAUNCH_MODEL_UNSUPPORTED", data: { kind: "opencode" } });
   await expect(
     api.sessions.start({ taskId: second.id, kind: "claude", size: SIZE, model: "bad model" }),
   ).rejects.toMatchObject({ code: "LAUNCH_MODEL_INVALID", data: { kind: "claude" } });
@@ -328,7 +328,7 @@ test("a restore that loses a reference becomes stopped with a visible, valueless
     await server.restart();
 
     const restored = (await sessionsOf(await server.rpc()))[0]!;
-    expect(restored).toMatchObject({ id: session.id, state: "stopped", terminalId: null });
+    expect(restored).toMatchObject({ id: session.id, state: "stopped" });
     expect(restored.launchError).toContain(variable);
     expect(restored.launchError).not.toContain(SENTINEL_TOKEN);
     expect(await launchesOf(agents, "claude", 1)).toHaveLength(1);
@@ -404,7 +404,7 @@ test("a failed manual restart returns the typed error and leaves a visible reaso
       data: { profileId: "claude-gateway", name: variable },
     });
     const stopped = (await sessionsOf(api))[0]!;
-    expect(stopped).toMatchObject({ id: session.id, state: "stopped", terminalId: null });
+    expect(stopped).toMatchObject({ id: session.id, state: "stopped" });
     expect(stopped.launchError).toContain(variable);
     expect(stopped.launchError).not.toContain(SENTINEL_TOKEN);
     expect(await launchesOf(agents, "claude", 1)).toHaveLength(1);
@@ -499,7 +499,7 @@ test("a reserved target in a saved snapshot is refused at spawn, not trusted", a
     await server.restart();
 
     const restored = (await sessionsOf(await server.rpc()))[0]!;
-    expect(restored).toMatchObject({ id: session.id, state: "stopped", terminalId: null });
+    expect(restored).toMatchObject({ id: session.id, state: "stopped" });
     expect(restored.launchError).toBe("the saved launch sets a reserved environment variable");
     expect(await launchesOf(agents, "claude", 1)).toHaveLength(1);
 

@@ -112,7 +112,6 @@ test("Claude import creates one stopped chat task with its history and never lau
     state: "stopped",
     launchCwd: repo,
     agentSessionId: id,
-    terminalId: null,
   });
   const queriesAfterImport = sdk.queries.length;
   expect(queriesAfterImport).toBe(1);

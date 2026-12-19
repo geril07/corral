@@ -54,7 +54,7 @@ export interface CorralClient {
   attach(
     terminalId: string,
     surface: TerminalSurface,
-    options?: Pick<TerminalStreamOptions, "onSnapshot">,
+    options?: Pick<TerminalStreamOptions, "onSnapshot" | "onResized">,
   ): TerminalStream;
   /**
    * Retry the RPC connection and every attached terminal now, with the target the next attempt

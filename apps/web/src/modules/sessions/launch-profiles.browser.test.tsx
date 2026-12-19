@@ -222,7 +222,7 @@ test("the live picker follows model-specific thinking and refuses another agent"
     size: { cols: 80, rows: 24 },
   });
   await expect.element(page.getByRole("button", { name: "Model Stub One" })).toBeVisible();
-  expect(sessionOf(client, "pi")).toMatchObject({ terminalId: null });
+  expect(sessionOf(client, "pi")).toMatchObject({ state: "running" });
   const message = page.getByRole("textbox", { name: "Message" });
   await message.fill("Keep the original chat draft");
   await page.getByRole("button", { name: "Model Stub One" }).click();

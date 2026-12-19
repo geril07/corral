@@ -1,13 +1,11 @@
 import type { CorralClient } from "@corral/client/corral-client";
-import { describeSessionState } from "@corral/client/session-state";
-import type { ResolvedKeymap } from "@corral/client/resolve-keymap";
 import type {
   ChatAssistantMessage,
   ChatSubagentDescriptor,
   ChatUserMessage,
 } from "@corral/protocol/chat";
 import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
-import type { AgentKind, Session, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
+import type { AgentKind, Session } from "@corral/protocol/rpc";
 import { useSyncExternalStore } from "react";
 import type { Dispatch, Ref, SetStateAction } from "react";
 import {
@@ -18,9 +16,7 @@ import {
   type ChatTranscriptStore,
   type StagedProviderSwitch,
 } from "../chat/index.ts";
-import { bindingOf, formatBinding } from "../keymap/index.ts";
 import { StoppedSession } from "../sessions/index.ts";
-import { TerminalView } from "../terminal/index.ts";
 
 /** The capabilities the composer and the choice dialogs read for the focused agent. */
 export interface ChatDriverInfo {
@@ -60,10 +56,7 @@ export interface TaskSessionSurfaceProps {
   onRetryFirstTurn?: (() => void) | undefined;
   /** Opens the launch picker for a kept first turn so the retry can run on another target. */
   onChangeFirstTurnTarget?: (() => void) | undefined;
-  terminal: TerminalInfo | undefined;
-  keymap: ResolvedKeymap;
   onRestart: () => void;
-  onFit: (size: TerminalSize) => void;
   modelAnchor?: Ref<HTMLButtonElement> | undefined;
   reasoningAnchor?: Ref<HTMLButtonElement> | undefined;
   onChangeModel: () => void;
@@ -86,8 +79,8 @@ export interface TaskSessionSurfaceProps {
 }
 
 /**
- * One session tab's surface: its chat composer, its terminal-backed chat overlay, its terminal,
- * or the stopped pane that names why it is not running. The tabs decide which one is mounted.
+ * One session tab's surface: its structured chat composer or the stopped pane that names why it
+ * is not running. Plain terminals render directly through `TerminalView`.
  */
 export function TaskSessionSurface({
   hasInitialPrompt = false,
@@ -110,10 +103,7 @@ export function TaskSessionSurface({
   onCancelStagedSwitch,
   onRetryFirstTurn,
   onChangeFirstTurnTarget,
-  terminal,
-  keymap,
   onRestart,
-  onFit,
   modelAnchor,
   reasoningAnchor,
   onChangeModel,
@@ -128,14 +118,7 @@ export function TaskSessionSurface({
     client.connection.state.subscribe,
     client.connection.state.getSnapshot,
   );
-  // The exit effect closes a shell tab; render nothing for the frame before it does. A failed
-  // launch keeps its stopped pane, which is where the reason is shown.
-  const shellOver =
-    session.kind === "shell" &&
-    session.launchError == null &&
-    (session.state !== "running" || terminal?.exit != null);
-  if (shellOver) return null;
-  if (session.kind !== "shell" && chat !== undefined) {
+  if (chat !== undefined) {
     if (files === undefined) return null;
     const running = session.state === "running";
     const stoppedNotice = running ? undefined : (
@@ -206,23 +189,6 @@ export function TaskSessionSurface({
         onForkMessage={onForkMessage}
         onRewindMessage={onRewindMessage}
         attachments={chat.attachments}
-      />
-    );
-  }
-  if (terminal !== undefined) {
-    const restartHint = bindingOf(keymap, "restart-session");
-    return (
-      <TerminalView
-        key={terminal.id}
-        client={client}
-        terminal={terminal}
-        onFit={onFit}
-        autoFocus={autoFocus}
-        exitHint={
-          `${describeSessionState(session).note ?? ""} ${
-            restartHint === null ? "" : `Press ${formatBinding(keymap, "restart-session")}.`
-          }`.trim() || undefined
-        }
       />
     );
   }

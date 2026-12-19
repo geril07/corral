@@ -175,7 +175,6 @@ test("two instances of one agent launch their own executable, argv and environme
   expect(secondLaunch.cwd).toBe(secondTask.workspacePath);
   expect((await api.terminals.list()).find((terminal) => terminal.id === loose.id)).toMatchObject({
     cwd: task.workspacePath,
-    sessionId: null,
     taskId: null,
   });
 

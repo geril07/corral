@@ -46,7 +46,7 @@ test("an unknown error keeps a safe name and OS code without quoting its message
 
 test("a workspace gone from disk is its named sentence, not a generic launch failure", () => {
   const path = "/data/worktrees/app/fix-login";
-  const error = new WorkspaceMissingError(path, "shell");
+  const error = new WorkspaceMissingError(path, "claude");
 
   expect(launchFailureReason(error)).toBe(workspaceMissingMessage(path));
   expect(launchFailureReason(error)).not.toContain("could not be launched");

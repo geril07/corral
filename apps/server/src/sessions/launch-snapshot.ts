@@ -47,8 +47,6 @@ export function launchSnapshotFor(options: {
   if (profile !== undefined && profile.agent !== kind) {
     throw new LaunchProfileKindMismatchError(profile.id, kind);
   }
-  // A shell has no launch flags; reaching here means a model was asked for it.
-  if (kind === "shell") throw new LaunchModelUnsupportedError(kind);
   if (modelOverride !== undefined) {
     if (!supportsModel(kind)) throw new LaunchModelUnsupportedError(kind);
     if (!NATIVE_MODEL_ID.test(modelOverride)) throw new LaunchModelInvalidError(kind);

@@ -1,6 +1,6 @@
 import type { CorralClient } from "@corral/client/corral-client";
-import type { Session, Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import type { Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 import type { VisualTabDrop } from "../../common/ui/index.ts";
 import {
   activeTab,
@@ -21,10 +21,9 @@ import {
 export interface TaskTabActionsOptions {
   client: CorralClient;
   task: Task | undefined;
-  sessions: readonly Session[];
-  ofTask: readonly Session[];
   terminals: readonly TerminalInfo[];
   terminalsLoaded: boolean;
+  pendingTerminals: RefObject<Set<string>>;
   layout: TaskTabLayout | undefined;
   change: (update: (current: TaskTabLayout) => TaskTabLayout) => void;
   changeFor: (
@@ -59,24 +58,17 @@ export interface TaskTabActions {
   markPendingTerminal: (terminalId: string) => void;
 }
 
-interface PendingSessionTab {
-  sessionId: string;
-  owner: Pick<Task, "id" | "primarySessionId">;
-  group: TaskTabGroup;
-}
-
 /**
- * The task working area's tab actions and the effects that reconcile its device-local layout with
- * the server's session and terminal lists. The pane components only render what this keeps.
+ * The task working area's tab actions and focus handoff when a terminal closes or exits.
+ * The pane components only render what this keeps.
  */
 export function useTaskTabActions(options: TaskTabActionsOptions): TaskTabActions {
   const {
     client,
     task,
-    sessions,
-    ofTask,
     terminals,
     terminalsLoaded,
+    pendingTerminals,
     layout,
     change,
     changeFor,
@@ -91,24 +83,12 @@ export function useTaskTabActions(options: TaskTabActionsOptions): TaskTabAction
     fitSize,
   } = options;
 
-  const [pendingTabs, setPendingTabs] = useState<readonly PendingSessionTab[]>([]);
-  // A terminal id whose tab was just added: the watch may not list it for a frame, and cleanup
-  // must not treat that gap as "closed elsewhere".
-  const pendingTerminals = useRef(new Set<string>());
-
-  // The RPC reply and sessions.watch are independent: reconcile only after the watch knows the
-  // new session, or it can discard the requested group before that session is visible.
-  useEffect(() => {
-    const ready = pendingTabs.filter(({ sessionId }) =>
-      sessions.some((session) => session.id === sessionId),
-    );
-    if (ready.length === 0) return;
-    setPendingTabs((previous) => previous.filter((entry) => !ready.includes(entry)));
-    for (const { sessionId, owner, group } of ready) {
-      changeFor(owner, (current) => addTab(current, { kind: "session", sessionId, group }));
-      if (taskIdRef.current === owner.id) focusPane(group, `session:${sessionId}`);
-    }
-  }, [changeFor, focusPane, pendingTabs, sessions]);
+  const markPendingTerminal = useCallback(
+    (terminalId: string) => {
+      pendingTerminals.current.add(terminalId);
+    },
+    [pendingTerminals],
+  );
 
   const startShell = useCallback(
     async (group: TaskTabGroup = focusGroup) => {
@@ -116,17 +96,31 @@ export function useTaskTabActions(options: TaskTabActionsOptions): TaskTabAction
       const owner = { id: task.id, primarySessionId: task.primarySessionId };
       setFailure(undefined);
       try {
-        const { id: sessionId } = await client.connection.api.sessions.start({
+        const terminal = await client.connection.api.terminals.create({
           taskId: owner.id,
-          kind: "shell",
           size: fitSize.current,
         });
-        setPendingTabs((previous) => [...previous, { sessionId, owner, group }]);
+        markPendingTerminal(terminal.id);
+        changeFor(owner, (current) =>
+          addTab(current, { kind: "terminal", terminalId: terminal.id, group }),
+        );
+        if (taskIdRef.current === owner.id) focusPane(group, `terminal:${terminal.id}`);
       } catch (error) {
         if (taskIdRef.current === owner.id) report(error);
       }
     },
-    [client, fitSize, focusGroup, report, setFailure, task, taskIdRef],
+    [
+      changeFor,
+      client,
+      fitSize,
+      focusGroup,
+      focusPane,
+      markPendingTerminal,
+      report,
+      setFailure,
+      task,
+      taskIdRef,
+    ],
   );
 
   /**
@@ -209,50 +203,42 @@ export function useTaskTabActions(options: TaskTabActionsOptions): TaskTabAction
     void close(tabId(tab));
   }, [close, focusGroup, layout, setFailure, task]);
 
-  // A shell whose process is gone is over: close its tab instead of leaving a stopped pane and a
-  // restart notice. A failed launch keeps its tab, because that pane carries the reason the shell
-  // never started. Agents keep their tab — it is the conversation and the way back into it.
-  const closingExited = useRef(new Set<string>());
+  // Once `terminals.watch` lists a newly created terminal, drop it from the pending grace set.
   useEffect(() => {
-    if (task === undefined) return;
-    for (const session of ofTask) {
-      if (session.kind !== "shell" || session.id === task.primarySessionId) continue;
-      if (closingExited.current.has(session.id)) continue;
-      const terminal = terminals.find((candidate) => candidate.id === session.terminalId);
-      const over =
-        session.launchError == null && (session.state !== "running" || terminal?.exit != null);
-      if (!over) continue;
-      const tab = layout?.tabs.find(
-        (candidate) => candidate.kind === "session" && candidate.sessionId === session.id,
-      );
-      if (tab === undefined) continue;
-      closingExited.current.add(session.id);
-      void close(tabId(tab));
-    }
-  }, [close, layout, ofTask, task, terminals]);
-
-  // A loose terminal lives in the server's memory, not in the layout: once the watch no longer
-  // lists one, its tab has nothing to show. A terminal this view just created is exempt for the
-  // frame between `files.openEditor`'s reply and the watch that lists it.
-  useEffect(() => {
-    if (task === undefined || layout === undefined || !terminalsLoaded) return;
+    if (!terminalsLoaded) return;
     const present = new Set(terminals.map((terminal) => terminal.id));
     for (const terminalId of pendingTerminals.current) {
       if (present.has(terminalId)) pendingTerminals.current.delete(terminalId);
     }
-    const stale = layout.tabs.filter(
-      (tab) =>
-        tab.kind === "terminal" &&
-        tab.terminalId !== undefined &&
-        !present.has(tab.terminalId) &&
-        !pendingTerminals.current.has(tab.terminalId),
-    );
-    if (stale.length === 0) return;
-    const owner = { id: task.id, primarySessionId: task.primarySessionId };
-    changeFor(owner, (current) =>
-      stale.reduce((next, tab) => closeTab(next, tabId(tab), owner.primarySessionId), current),
-    );
-  }, [changeFor, layout, task, terminals, terminalsLoaded]);
+  }, [pendingTerminals, terminals, terminalsLoaded]);
+
+  // When a focused terminal exits on its own (e.g. `exit` or `Ctrl+D`), the server removes it and
+  // `reconcileLayout` selects the fallback tab; hand focus to that fallback pane so the keyboard
+  // never lands on `document.body`.
+  const previousActiveRef = useRef<{ taskId: string; id: string; group: TaskTabGroup } | undefined>(
+    undefined,
+  );
+  useEffect(() => {
+    const current = layout === undefined ? undefined : activeTab(layout, focusGroup);
+    const previous = previousActiveRef.current;
+    previousActiveRef.current =
+      task === undefined || current === undefined
+        ? undefined
+        : { taskId: task.id, id: tabId(current), group: focusGroup };
+    if (
+      task === undefined ||
+      layout === undefined ||
+      previous === undefined ||
+      previous.taskId !== task.id ||
+      !previous.id.startsWith("terminal:")
+    )
+      return;
+    const stillExists = layout.tabs.some((tab) => tabId(tab) === previous.id);
+    if (stillExists) return;
+    const fallback = activeTab(layout, layout.focused);
+    if (fallback !== undefined) focusPane(layout.focused, tabId(fallback));
+    else focusAddSession(layout.focused);
+  }, [focusAddSession, focusGroup, focusPane, layout, task]);
 
   const select = useCallback(
     (id: string) => {
@@ -336,10 +322,6 @@ export function useTaskTabActions(options: TaskTabActionsOptions): TaskTabAction
     change((current) => focusLayoutGroup(current, other));
     focusPane(other, tabId(tab));
   }, [change, focusGroup, focusPane, layout]);
-
-  const markPendingTerminal = useCallback((terminalId: string) => {
-    pendingTerminals.current.add(terminalId);
-  }, []);
 
   return {
     startShell,

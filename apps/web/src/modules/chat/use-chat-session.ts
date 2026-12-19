@@ -83,7 +83,7 @@ export function useChatSession(
   client: CorralClient,
   session: Session | undefined,
 ): ChatSessionHandle | undefined {
-  const sessionId = session !== undefined && session.kind !== "shell" ? session.id : undefined;
+  const sessionId = session?.id;
   const running = session?.state === "running";
   const initialRunning = useRef(running);
   initialRunning.current = running;

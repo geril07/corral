@@ -15,9 +15,8 @@ const DEFAULT_BACKLOG_LIMITS: BacklogLimits = { pauseBytes: 1024 * 1024, resumeB
 const KILL_GRACE_MS = 2000;
 
 export interface TerminalSpec {
-  /** The task and session the terminal belongs to; reported in `info`, not used to spawn. */
+  /** The task the terminal belongs to; reported in `info`, not used to spawn. */
   taskId: string | null;
-  sessionId: string | null;
   command: string;
   args: string[];
   cwd: string;
@@ -115,7 +114,6 @@ export class TerminalSession {
     return {
       id: this.id,
       taskId: this.#spec.taskId,
-      sessionId: this.#spec.sessionId,
       command: this.#spec.command,
       args: this.#spec.args,
       cwd: this.#spec.cwd,
@@ -155,7 +153,9 @@ export class TerminalSession {
   close(): Promise<void> {
     if (this.#closed) return this.#exited;
     this.#closed = true;
-    for (const attachment of this.#attachments) attachment.sink.terminalClosed();
+    if (this.#exit === null) {
+      for (const attachment of this.#attachments) attachment.sink.terminalClosed();
+    }
     this.#attachments.clear();
     this.#headless.dispose();
     if (!this.#processExited) {

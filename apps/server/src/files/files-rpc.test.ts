@@ -43,10 +43,13 @@ async function configure(api: Api, text: string): Promise<ConfigState> {
 }
 
 /** An editor that records the argv it was run with, so a launch is observable from disk. */
-function fakeEditor(name = "fake-editor"): { path: string; log: string } {
+function fakeEditor(name = "fake-editor", hold = false): { path: string; log: string } {
   const path = join(server.scratchDir, name);
   const log = join(server.scratchDir, `${name}.log`);
-  writeFileSync(path, `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\n`);
+  writeFileSync(
+    path,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\n${hold ? "exec sleep 60\n" : ""}`,
+  );
   chmodSync(path, 0o755);
   return { path, log };
 }
@@ -156,9 +159,9 @@ test("read refuses a directory, a non-previewable type and an oversized file", a
   expect(resolved[0]).toMatchObject({ status: "ok", target: { previewable: false } });
 });
 
-test("openEditor runs a resolved file through editor.command and reports its terminal", async () => {
+test("openEditor runs a resolved file through editor.command as a task-owned terminal", async () => {
   const { api, repo, task } = await localTask();
-  const editor = fakeEditor();
+  const editor = fakeEditor("fake-editor-hold", true);
   await configure(api, JSON.stringify({ editor: { command: `${editor.path} {file}:{line}` } }));
 
   const opened = await api.files.openEditor({
@@ -173,9 +176,7 @@ test("openEditor runs a resolved file through editor.command and reports its ter
     command: editor.path,
     args: [`${join(repo, "src", "app.ts")}:12`],
     cwd: repo,
-    // Loose: the editor belongs to no session, so a task's terminals keep one owner.
-    taskId: null,
-    sessionId: null,
+    taskId: task.id,
   });
   // The process really ran with that argv, not just a record of it.
   await vi.waitFor(() =>
@@ -183,9 +184,30 @@ test("openEditor runs a resolved file through editor.command and reports its ter
   );
 });
 
+test("openEditor cleans up its task terminal automatically when a quick-exiting editor finishes", async () => {
+  const { api, repo, task } = await localTask();
+  const editor = fakeEditor("fake-editor-quick", false);
+  await configure(api, JSON.stringify({ editor: { command: `${editor.path} {file}` } }));
+
+  const opened = await api.files.openEditor({
+    scope: { taskId: task.id, workspaceRevision: 0 },
+    path: "src/app.ts",
+    size: SIZE,
+  });
+
+  await vi.waitFor(() =>
+    expect(readFileSync(editor.log, "utf8").trim()).toBe(join(repo, "src", "app.ts")),
+  );
+  await vi.waitFor(async () => {
+    expect(
+      (await api.terminals.list()).find((each) => each.id === opened.terminalId),
+    ).toBeUndefined();
+  });
+});
+
 test("openEditor falls back to $EDITOR, and a path outside the workspace is refused", async () => {
   const { api, repo, task } = await localTask();
-  const editor = fakeEditor();
+  const editor = fakeEditor("fake-editor-env", true);
   vi.stubEnv("EDITOR", editor.path);
 
   const opened = await api.files.openEditor({
@@ -194,7 +216,7 @@ test("openEditor falls back to $EDITOR, and a path outside the workspace is refu
     size: SIZE,
   });
   const terminal = (await api.terminals.list()).find((each) => each.id === opened.terminalId);
-  expect(terminal).toMatchObject({ command: editor.path, cwd: repo });
+  expect(terminal).toMatchObject({ command: editor.path, cwd: repo, taskId: task.id });
 
   await expect(
     api.files.openEditor({
@@ -279,7 +301,7 @@ test("search resolves project, session and task scopes and enforces the workspac
   const { api, project, repo, task } = await addTask(server, "Search scopes", "new-branch");
   writeFileSync(join(repo, "project-only.txt"), "main checkout\n");
   writeFileSync(join(task.workspacePath, "task-only.txt"), "worktree\n");
-  const session = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
+  const session = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
 
   const byProject = await api.files.search({
     scope: { projectId: project.id },

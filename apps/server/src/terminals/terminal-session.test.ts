@@ -22,7 +22,6 @@ test(
       "flood",
       {
         taskId: null,
-        sessionId: null,
         command: "/bin/sh",
         args: ["-c", `yes '${LINE}' | head -n ${LINES}`],
         cwd: tmpdir(),

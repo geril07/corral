@@ -24,19 +24,16 @@ export class TerminalRegistry {
   }
 
   /**
-   * `owner` is the task and session the terminal runs for; a loose terminal has none.
-   * `onStatus` hears what the program reports about itself over OSC 7501.
+   * Spawns an in-memory PTY. When `input.taskId` is set, the terminal belongs to that task and is
+   * automatically cleaned up as soon as its process exits.
    */
-  create(
-    input: CreateTerminalInput,
-    owner: { taskId: string; sessionId: string } | null = null,
-  ): TerminalInfo {
+  create(input: CreateTerminalInput): TerminalInfo {
     const id = randomUUID();
+    const taskId = input.taskId ?? null;
     const session = new TerminalSession(
       id,
       {
-        taskId: owner?.taskId ?? null,
-        sessionId: owner?.sessionId ?? null,
+        taskId,
         command: input.command ?? process.env["SHELL"] ?? "/bin/sh",
         args: input.args ?? [],
         cwd: input.cwd ?? homedir(),
@@ -46,13 +43,16 @@ export class TerminalRegistry {
       { onChange: () => this.#changes.notify() },
     );
     this.#sessions.set(id, session);
+    if (taskId !== null) {
+      void session.whenExitRecorded().then(() => void this.close(id));
+    }
     this.#changes.notify();
     return session.info;
   }
 
   /**
    * Names the terminal for the user; a blank label takes the name away again. The process is
-   * untouched. Undefined when the id is unknown; a terminal in a task is named through its session.
+   * untouched. Undefined when the id is unknown.
    */
   setLabel(id: string, label: string | null): TerminalInfo | undefined {
     const session = this.#sessions.get(id);

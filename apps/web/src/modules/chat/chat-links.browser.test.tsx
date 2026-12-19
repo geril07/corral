@@ -57,7 +57,6 @@ function seededSession(taskId: string, sessionId: string, launchCwd: string): Se
     launchCwd,
     kind: "pi",
     agentSessionId: "pi-links",
-    terminalId: null,
     state: "running",
     status: null,
     label: null,
@@ -156,18 +155,18 @@ async function laneWith(text: string, prepare?: (repo: string) => Promise<void>)
   await prepare?.(repo);
   // Chat file links resolve against a real session row, which is what carries the launch
   // directory; the seeded session in the store reuses that id for the chat view.
-  const shell = await real.connection.api.sessions.start({
+  const session = await real.connection.api.sessions.start({
     taskId: created.id,
-    kind: "shell",
+    kind: "pi",
     size: { cols: 80, rows: 24 },
   });
   tasks.set({
     loaded: true,
-    tasks: [{ ...seededTask(project.id, created.workspacePath, shell.id), id: created.id }],
+    tasks: [{ ...seededTask(project.id, created.workspacePath, session.id), id: created.id }],
   });
   sessions.set({
     loaded: true,
-    sessions: [seededSession(created.id, shell.id, created.workspacePath)],
+    sessions: [seededSession(created.id, session.id, created.workspacePath)],
   });
   const rendered = await renderApp(client, [`/?task=${created.id}`]);
   rendered.container.style.height = "100vh";
@@ -176,7 +175,7 @@ async function laneWith(text: string, prepare?: (repo: string) => Promise<void>)
 }
 
 test("a resolved path is a link that opens the editor; an unresolved one stays text", async () => {
-  await writeConfig({ editor: { command: "/bin/cat {file}" } });
+  await writeConfig({ editor: { command: "/bin/sh -c 'sleep 60' _ {file}" } });
   const { real, repo, task } = await laneWith(
     "Look at src/app.ts:3 and src/missing.ts, then done.",
     (root) => writeRepoFile(root, "src/app.ts", { text: "const answer = 42;\n" }),
@@ -190,25 +189,23 @@ test("a resolved path is a link that opens the editor; an unresolved one stays t
 
   await link.click();
 
-  // The editor runs as a loose terminal in the task's workspace, with the resolved absolute path.
+  // The editor runs as a task-owned terminal in the task's workspace, with the resolved absolute path.
   const opened = await vi.waitFor(async () => {
     const listed = await real.connection.api.terminals.list();
-    const terminal = listed.find((each) => each.command === "/bin/cat");
+    const terminal = listed.find((each) => each.command === "/bin/sh");
     if (terminal === undefined) throw new Error("the editor terminal is not open yet");
     return terminal;
   });
-  expect(opened.args).toEqual([`${repo}/src/app.ts`]);
+  expect(opened.args).toEqual(["-c", "sleep 60", "_", `${repo}/src/app.ts`]);
   expect(opened.cwd).toBe(task.workspacePath);
-  expect(opened.taskId).toBeNull();
-  expect(opened.sessionId).toBeNull();
+  expect(opened.taskId).toBe(task.id);
   // Clicking also shows it: the lane gives way to the terminal that was opened.
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).not.toBeInTheDocument();
-  await expect.element(page.getByRole("tab", { name: /^cat · / })).toBeVisible();
+  await expect.element(page.getByRole("tab", { name: /^sh · / })).toBeVisible();
   await expect.element(page.getByRole("region", { name: "active terminal" })).toBeVisible();
 
-  // Closing that tab closes the process and the chat is the view left behind. The close control
-  // lives on the tab itself; a terminal tab has no context menu of its own.
-  const editorTab = page.getByRole("tab", { name: /^cat · / });
+  // Closing that tab closes the process and the chat is the view left behind.
+  const editorTab = page.getByRole("tab", { name: /^sh · / });
   await userEvent.hover(editorTab);
   const close = editorTab
     .element()
@@ -218,13 +215,13 @@ test("a resolved path is a link that opens the editor; an unresolved one stays t
   await userEvent.click(close);
   await vi.waitFor(async () => {
     const listed = await real.connection.api.terminals.list();
-    expect(listed.find((each) => each.command === "/bin/cat")).toBeUndefined();
+    expect(listed.find((each) => each.command === "/bin/sh")).toBeUndefined();
   });
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
 });
 
 test("an explicit Markdown link to a workspace path opens the editor", async () => {
-  await writeConfig({ editor: { command: "/bin/cat {file}" } });
+  await writeConfig({ editor: { command: "/bin/sh -c 'sleep 60' _ {file}" } });
   const { real, repo } = await laneWith("See [the file](src/app.ts:3) for it.", (root) =>
     writeRepoFile(root, "src/app.ts", { text: "const answer = 42;\n" }),
   );
@@ -236,11 +233,11 @@ test("an explicit Markdown link to a workspace path opens the editor", async () 
 
   const opened = await vi.waitFor(async () => {
     const listed = await real.connection.api.terminals.list();
-    const terminal = listed.find((each) => each.command === "/bin/cat");
+    const terminal = listed.find((each) => each.command === "/bin/sh");
     if (terminal === undefined) throw new Error("the editor terminal is not open yet");
     return terminal;
   });
-  expect(opened.args).toEqual([`${repo}/src/app.ts`]);
+  expect(opened.args).toEqual(["-c", "sleep 60", "_", `${repo}/src/app.ts`]);
 });
 
 test("a destination outside the workspace is refused in place, whichever way it arrives", async () => {

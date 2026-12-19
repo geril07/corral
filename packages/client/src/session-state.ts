@@ -33,9 +33,6 @@ export function describeSessionState(
         ? "failed"
         : "stopped",
     action: "Restart",
-    note:
-      session.kind === "shell"
-        ? "Starting it again opens a fresh shell in the task's workspace."
-        : "Starting it again resumes the agent's conversation.",
+    note: "Starting it again resumes the agent's conversation.",
   };
 }

@@ -539,7 +539,7 @@ async function upload(
   }
   if (sessionId !== null) {
     const session = options.sessions.get(sessionId);
-    if (session === undefined || session.kind === "shell") {
+    if (session === undefined) {
       sendJson(response, 404, { error: "session_not_found" });
       return;
     }

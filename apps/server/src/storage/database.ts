@@ -395,6 +395,11 @@ export const MIGRATIONS: readonly Migration[] = [
     addColumn(db, "model_selection_memory", "sequence", "INTEGER NOT NULL DEFAULT 0");
     addColumn(db, "model_selection_memory", "reserved_sequence", "INTEGER NOT NULL DEFAULT 0");
   },
+  /**
+   * Plain terminals are in-memory `Terminal` entities rather than persisted `sessions` rows.
+   * Delete any leftover `shell` rows from earlier builds so `sessions` holds only chat agents.
+   */
+  `DELETE FROM sessions WHERE kind = 'shell';`,
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */

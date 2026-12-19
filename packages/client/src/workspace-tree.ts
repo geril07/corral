@@ -10,8 +10,6 @@ export interface SessionEntry {
   /** The session's id. */
   id: string;
   session: Session;
-  /** Absent while the session is stopped, and while the terminal list has not caught up yet. */
-  terminal: TerminalInfo | undefined;
 }
 
 export interface TerminalEntry {
@@ -58,11 +56,6 @@ export function buildWorkspaceTree(
         type: "session",
         id: session.id,
         session,
-        // Only a shell has a terminal; an agent session is chat and never renders one.
-        terminal:
-          session.terminalId === null
-            ? undefined
-            : terminals.find((terminal) => terminal.id === session.terminalId),
       })),
   });
   return {

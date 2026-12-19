@@ -340,7 +340,7 @@ test("a task created in chat view starts pi in RPC mode with its prompt, and the
   vi.stubEnv("FAKE_PI_RPC_DELAY_MS", "300");
   const { api, task, session } = await chatTask();
 
-  expect(session).toMatchObject({ kind: "pi", state: "running", terminalId: null });
+  expect(session).toMatchObject({ kind: "pi", state: "running" });
   expect(await api.terminals.list()).toEqual([]);
   expect(await api.chat.capabilities()).toEqual({
     drivers: [
@@ -494,7 +494,6 @@ test("a restart resumes the same pi session: the chat is rebuilt from history an
   expect(restored).toMatchObject({
     id: session.id,
     state: "running",
-    terminalId: null,
     agentSessionId: session.agentSessionId,
   });
   const launches = await agents.launches();
@@ -595,7 +594,7 @@ test("a crash retains the accepted initial prompt with an unknown boundary on re
 
   vi.stubEnv("FAKE_PI_RPC", "normal");
   const restarted = await api.sessions.restart({ id: session.id, size: SIZE });
-  expect(restarted).toMatchObject({ state: "running", terminalId: null });
+  expect(restarted).toMatchObject({ state: "running" });
   const again = follow(api, session.id);
   try {
     await again.until(
@@ -948,12 +947,6 @@ test("chat refuses a shell, a stopped session and an unknown id, and an agent wi
     data: { kind: "codex" },
   });
 
-  const terminal = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  expect(terminal.kind).toBe("shell");
-  await expect(firstMessage(api.chat.watch({ sessionId: terminal.id }))).rejects.toMatchObject({
-    code: "CHAT_UNAVAILABLE",
-    data: { reason: "no-driver" },
-  });
   await expect(firstMessage(api.chat.watch({ sessionId: "nope" }))).rejects.toMatchObject({
     code: "SESSION_NOT_FOUND",
   });
@@ -3003,7 +2996,7 @@ test("a stop during a turn aborts it and keeps what the agent wrote in its histo
 
   const stopped = await api.sessions.stop({ id: session.id });
 
-  expect(stopped).toMatchObject({ id: session.id, state: "stopped", terminalId: null });
+  expect(stopped).toMatchObject({ id: session.id, state: "stopped" });
   await expect
     .poll(() => processExists(launch!.pid), { timeout: 10_000, message: "the child" })
     .toBe(false);
@@ -3272,15 +3265,6 @@ test("chat.reload with no external change refreshes the driver and reports uncha
   await piLaunches(2);
   expect((await sessionsOf(api)).find((entry) => entry.id === session.id)).toMatchObject({
     state: "running",
-  });
-});
-
-test("chat.reload refuses a shell", async () => {
-  const { api, task } = await chatTask("Reload boundary");
-  const shell = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  await expect(api.chat.reload({ sessionId: shell.id })).rejects.toMatchObject({
-    code: "CHAT_UNAVAILABLE",
-    data: { reason: "no-driver" },
   });
 });
 

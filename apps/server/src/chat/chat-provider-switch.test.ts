@@ -299,10 +299,10 @@ test("single main agent invariant refuses a second agent on the same task while 
     data: { taskId: task.id, sessionId: primary.id },
   });
 
-  // Plain shells remain unrestricted alongside the single main agent.
-  const shell1 = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  const shell2 = await api.sessions.start({ taskId: task.id, kind: "shell", size: SIZE });
-  expect([shell1.kind, shell2.kind]).toEqual(["shell", "shell"]);
+  // Task terminals remain unrestricted alongside the single main agent.
+  const term1 = await api.terminals.create({ taskId: task.id, size: SIZE });
+  const term2 = await api.terminals.create({ taskId: task.id, size: SIZE });
+  expect([term1.taskId, term2.taskId]).toEqual([task.id, task.id]);
 });
 
 test("chat.switchProvider cuts over under the same sessionId, hands off history, and scopes chat.reload to active run", async () => {

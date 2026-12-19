@@ -12,7 +12,6 @@ import {
   ChatUnavailableError,
   type ChatSubject,
 } from "../chat/chat-errors.ts";
-import { TaskAttachmentsUnsupportedError } from "../tasks/errors.ts";
 import { workspaceExists } from "../files/file-access.ts";
 import { ImportSourceReadError } from "../imports/errors.ts";
 import { WorkspaceMissingError } from "../files/errors.ts";
@@ -37,7 +36,6 @@ import {
   type SessionRuntime,
   type SessionStartChoice,
 } from "./session-runtime.ts";
-import { launchTerminal } from "./terminal-session.ts";
 import type { StoredSession } from "./session-store.ts";
 
 export function startSession(
@@ -89,7 +87,7 @@ export function startPrimarySession(
  * what the agent has definitely not received.
  */
 function pendingFirstTurn(
-  kind: Exclude<SessionKind, "shell">,
+  kind: SessionKind,
   stored: StoredSession,
   choice: SessionStartChoice,
   error: string,
@@ -142,11 +140,9 @@ async function start(
   keepFailedLaunch: boolean,
 ): Promise<Session> {
   const task = runtime.task(taskId);
-  if (kind !== "shell") {
-    const existingAgent = runtime.store.agentSessionForTask(taskId);
-    if (existingAgent !== undefined) {
-      throw new TaskAgentExistsError(taskId, existingAgent.id);
-    }
+  const existingAgent = runtime.store.agentSessionForTask(taskId);
+  if (existingAgent !== undefined) {
+    throw new TaskAgentExistsError(taskId, existingAgent.id);
   }
   runtime.activate(taskId);
   const stored: StoredSession = {
@@ -154,7 +150,7 @@ async function start(
     taskId,
     launchCwd: task.workspacePath,
     kind,
-    agentSessionId: kind === "shell" ? null : AGENTS[kind].newSessionId(),
+    agentSessionId: AGENTS[kind].newSessionId(),
     state: "running",
     label: null,
     createdAt: Date.now(),
@@ -166,18 +162,14 @@ async function start(
   let claimedAttachments = false;
   try {
     // A task's agent always opens as chat; an agent this build cannot show as chat never starts.
-    if (kind !== "shell" && !runtime.chat.hasDriver(kind))
-      throw new AgentChatUnsupportedError(kind);
-    if (choice.attachments !== undefined && kind === "shell")
-      throw new TaskAttachmentsUnsupportedError();
+    if (!runtime.chat.hasDriver(kind)) throw new AgentChatUnsupportedError(kind);
     if (kind !== "acp" && choice.acpAgentId !== undefined)
       throw new AcpAgentKindMismatchError(kind);
     // A disabled agent is not offered anywhere; a new launch of it is refused rather than run
     // behind the pickers' back. An existing session can still be stopped and resumed. Inside
     // the try, so a task created with one keeps its stopped session like any failed launch.
     // A configured ACP agent carries its own enabled flag; `newLaunchSpec` reads it precisely.
-    if (kind !== "shell" && kind !== "acp" && !runtime.agentEnabled(kind))
-      throw new AgentDisabledError(kind);
+    if (kind !== "acp" && !runtime.agentEnabled(kind)) throw new AgentDisabledError(kind);
     const profile = choice.profileId === undefined ? undefined : runtime.profile(choice.profileId);
     stored.launch = runtime.launchSnapshot(kind, profile, choice);
     const thinking = choice.thinking;
@@ -216,8 +208,7 @@ async function start(
         expectedModel: expected,
       };
     }
-    privateLaunch =
-      kind === "shell" ? null : runtime.newLaunchSpec(kind, profile, choice.acpAgentId);
+    privateLaunch = runtime.newLaunchSpec(kind, profile, choice.acpAgentId);
     const attachmentOnly =
       choice.attachments !== undefined &&
       choice.attachments.ids.length > 0 &&
@@ -266,19 +257,13 @@ async function start(
     // selected is what the first prompt must run. OpenCode's variant is the remembered value;
     // whether the live agent still offers it is decided by its fresh report before dispatch,
     // not assumed from the memory.
-    const choiceScope =
-      kind === "shell"
-        ? undefined
-        : {
-            kind,
-            profileId: profile?.id ?? null,
-            ...(stored.acpAgentId == null ? {} : { acpAgentId: stored.acpAgentId }),
-          };
+    const choiceScope = {
+      kind,
+      profileId: profile?.id ?? null,
+      ...(stored.acpAgentId == null ? {} : { acpAgentId: stored.acpAgentId }),
+    };
     const remembered =
-      thinking === undefined &&
-      expected !== undefined &&
-      kind === "opencode" &&
-      choiceScope !== undefined
+      thinking === undefined && expected !== undefined && kind === "opencode"
         ? runtime.chat.rememberedChoice(choiceScope, expected)
         : undefined;
     const selectionThinking =
@@ -298,12 +283,11 @@ async function start(
     runtime.store.insert(
       stored,
       privateLaunch,
-      kind !== "shell" &&
-        (selectionThinking !== undefined || (kind === "opencode" && expected !== undefined))
+      selectionThinking !== undefined || (kind === "opencode" && expected !== undefined)
         ? () =>
             runtime.chat.initializeSelection(
               stored.id,
-              choiceScope!,
+              choiceScope,
               selectionThinking ?? { model: expected!, level: null },
               thinking !== undefined && thinking.remembered !== true,
             )
@@ -360,7 +344,7 @@ async function start(
     runtime.launchErrors.set(failed.id, reason);
     // This throw happened before `launchFrontend` handed the first turn to a live driver, so the
     // prompt is definitely unsent. An ambiguous post-start failure never reaches this branch.
-    if (keepFailedLaunch && kind !== "shell") {
+    if (keepFailedLaunch) {
       const pending =
         choice.attachments !== undefined && !claimedAttachments
           ? null
@@ -398,12 +382,7 @@ export async function restartSession(
   // so no client keeps the session it is watching marked as shelved.
   runtime.activate(stored.taskId);
   const prompt = runtime.promptFor(stored.kind, choice.prompt ?? runtime.taskPrompt(stored));
-  // The exited terminal of a session that stopped by itself stays listed until now; a chat
-  // session is stopped before anything new spawns, so one session never has two writers.
   const previous = runtime.live.get(id);
-  // Read before the launch: the live record is one object per session, and the launch replaces
-  // its terminal id in place.
-  const exitedTerminal = previous?.terminalId ?? null;
   if (previous?.chat) {
     await runtime.chat.stop(id);
     await runtime.openCodeServers.release(openCodeOwner(id));
@@ -422,7 +401,6 @@ export async function restartSession(
     );
     throw error;
   }
-  if (exitedTerminal !== null) await runtime.terminals.close(exitedTerminal);
   runtime.store.setState(id, "running");
   runtime.changes.notify();
   return runtime.withTerminal({ ...stored, state: "running" });
@@ -441,16 +419,8 @@ export async function resumeChatForSend(
   if (stored === undefined) return undefined;
   refusePendingBypass(runtime, id);
   runtime.activate(stored.taskId);
-  if (stored.kind === "shell") {
-    return {
-      sessionId: stored.id,
-      kind: stored.kind,
-      state: stored.state,
-    };
-  }
   if (stored.state !== "running" || !runtime.chat.hasLiveFrontend(id)) {
     const previous = runtime.live.get(id);
-    const exitedTerminal = previous?.terminalId ?? null;
     if (previous?.chat) {
       await runtime.chat.stop(id);
       await runtime.openCodeServers.release(openCodeOwner(id));
@@ -467,7 +437,6 @@ export async function resumeChatForSend(
         throw error;
       throw new ChatUnavailableError(reason, "exited");
     }
-    if (exitedTerminal !== null) await runtime.terminals.close(exitedTerminal);
     runtime.store.setState(id, "running");
     runtime.changes.notify();
     try {
@@ -499,8 +468,6 @@ export async function resumeChatForSend(
 export async function reloadChat(runtime: SessionRuntime, id: string): Promise<ChatReloadOutput> {
   const stored = runtime.store.get(id);
   if (stored === undefined) throw new SessionNotFoundError(id);
-  if (stored.kind === "shell")
-    throw new ChatUnavailableError("this session does not run as chat", "no-driver");
   if (!runtime.chat.hasDriver(stored.kind))
     throw new ChatUnavailableError(`the ${stored.kind} agent has no chat driver`, "no-driver");
   refusePendingBypass(runtime, id);
@@ -540,7 +507,7 @@ export async function relaunchSession(
 ): Promise<void> {
   try {
     // Starting it again would open a new conversation, which the user did not ask for.
-    if (stored.kind !== "shell" && stored.agentSessionId === null) {
+    if (stored.agentSessionId === null) {
       runtime.tools?.revoke(stored.id);
       runtime.store.setState(stored.id, "unresumable");
       return;
@@ -580,16 +547,14 @@ export async function relaunchSession(
 export async function launchFrontend(
   runtime: SessionRuntime,
   stored: StoredSession,
-  size: TerminalSize,
+  _size: TerminalSize,
   how: "start" | "resume",
   prompt: string | null = null,
   privateLaunch?: PrivateLaunchSpec | null,
   runId?: string | null,
   attachmentIds?: readonly string[],
 ): Promise<void> {
-  const adapter = stored.kind === "shell" ? undefined : AGENTS[stored.kind];
-  // node-pty does not throw for a missing cwd: the child prints `chdir(2) failed` and exits 1.
-  // So the workspace is checked before a terminal, an agent server or a chat child is acquired.
+  const adapter = AGENTS[stored.kind];
   if (!(await workspaceExists(stored.launchCwd))) {
     throw new WorkspaceMissingError(stored.launchCwd, stored.kind);
   }
@@ -598,7 +563,7 @@ export async function launchFrontend(
   const { env, sensitiveValues } = runtime.launchEnv(stored);
   // Registered before the process exists, so its first tool call finds an identity. Only the
   // agents wired to receive a scoped credential get one; a lease left on a kind with no
-  // integration would be an unused secret. A shell runs no agent and gets none.
+  // integration would be an unused secret.
   const toolAccess =
     stored.kind === "claude" || stored.kind === "antigravity" || stored.kind === "acp"
       ? runtime.tools?.begin(stored.id, stored.taskId, stored.launchCwd, {
@@ -610,7 +575,6 @@ export async function launchFrontend(
   // (`AgentAdapter.hasConversation`); a revert to the raw `how` is caught by the service test.
   const recordedConversationId = stored.agentSessionId;
   const resumable =
-    adapter !== undefined &&
     how === "resume" &&
     recordedConversationId !== null &&
     (adapter.hasConversation?.(recordedConversationId, env) ?? true);
@@ -618,22 +582,18 @@ export async function launchFrontend(
   // silently create a second conversation under the same task, so it is a refusal instead.
   const importedRun = runtime.chat.runs.active(stored.id)?.imported === true;
   if (importedRun && !resumable) {
-    throw new NativeSessionNotFoundError(stored.kind as Exclude<SessionKind, "shell">);
+    throw new NativeSessionNotFoundError(stored.kind);
   }
-  if (stored.kind !== "shell") {
-    await launchChat(runtime, {
-      stored,
-      kind: stored.kind,
-      spec: spec!,
-      env,
-      statusToken,
-      resume: resumable,
-      prompt,
-      sensitiveValues,
-      ...(runId === undefined ? {} : { explicitRunId: runId }),
-      ...(attachmentIds === undefined ? {} : { attachmentIds }),
-    });
-    return;
-  }
-  await launchTerminal(runtime, { stored, size, env, sensitiveValues });
+  await launchChat(runtime, {
+    stored,
+    kind: stored.kind,
+    spec,
+    env,
+    statusToken,
+    resume: resumable,
+    prompt,
+    sensitiveValues,
+    ...(runId === undefined ? {} : { explicitRunId: runId }),
+    ...(attachmentIds === undefined ? {} : { attachmentIds }),
+  });
 }

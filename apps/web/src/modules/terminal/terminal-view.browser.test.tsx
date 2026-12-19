@@ -178,10 +178,11 @@ test("a client that regains focus refits to its own pane, and the other keeps it
       throw new Error(`the PTY has neither mounted grid: ${size.cols}x${size.rows}`);
   });
 
-  // The larger client fits last: the PTY takes its grid, so the small client shows it clipped.
-  // That is the defect the refit has to undo.
+  // The larger client claims control and fits last: the PTY takes its grid, so the small client
+  // shows it clipped. That is the defect the refit has to undo.
   const beforeLargeFit = fitCount(reports, "large");
   resizePane("large", 800, 460);
+  terminalHost("large").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   const largeFit = await fitted(reports, "large", beforeLargeFit);
   expect(largeFit.cols).toBeGreaterThan(smallFit.cols);
   await vi.waitFor(async () =>
@@ -216,33 +217,60 @@ test("a client that regains focus refits to its own pane, and the other keeps it
   expect(widthOf(largeCanvas)).toBeLessThanOrEqual(widthOf(terminalHost("large")));
 });
 
-test("a client whose page becomes visible again refits to its own pane", async () => {
+test("passive attach, visibilitychange, and passive resize do not steal the shared PTY size until explicit user interaction", async () => {
   const client = newClient();
   const other = newClient();
+  const passiveClient = newClient();
   await connected(client);
   await connected(other);
+  await connected(passiveClient);
   const terminal = await client.connection.api.terminals.create({
     command: "/bin/cat",
     size: SIZE,
   });
   const reports = new Map<string, TerminalSize[]>();
   await render(
-    <SizedPane name="only" width={500} height={340}>
-      <TerminalView
-        client={client}
-        terminal={terminal}
-        onFit={(size) => {
-          reports.set("only", [...(reports.get("only") ?? []), size]);
-        }}
-      />
-    </SizedPane>,
+    <>
+      <SizedPane name="only" width={500} height={340}>
+        <TerminalView
+          client={client}
+          terminal={terminal}
+          onFit={(size) => {
+            reports.set("only", [...(reports.get("only") ?? []), size]);
+          }}
+        />
+      </SizedPane>
+      <SizedPane name="passive" width={360} height={240}>
+        <TerminalView
+          client={passiveClient}
+          terminal={terminal}
+          autoFocus={false}
+          onFit={(size) => {
+            reports.set("passive", [...(reports.get("passive") ?? []), size]);
+          }}
+        />
+      </SizedPane>
+    </>,
   );
 
   const ownFit = await fitted(reports, "only", 0);
   await vi.waitFor(async () => expect(await serverSize(client, terminal.id)).toEqual(ownFit));
-  const ownCanvas = widthOf(canvas("only"));
+  // The passive mount received its snapshot without proposing a resize.
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+  expect(fitCount(reports, "passive")).toBe(0);
+  expect(await serverSize(client, terminal.id)).toEqual(ownFit);
 
-  // A second client fits the shared grid while this page is in the background.
+  // Resizing the passive pane while it does not hold control must not resize the shared PTY.
+  resizePane("passive", 320, 220);
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+  expect(fitCount(reports, "passive")).toBe(0);
+  expect(await serverSize(client, terminal.id)).toEqual(ownFit);
+
+  // A third client fits the shared grid while the first page is in the background.
   const background = other.attach(terminal.id, {
     write: (_data, callback) => callback?.(),
     reset: () => {},
@@ -255,31 +283,25 @@ test("a client whose page becomes visible again refits to its own pane", async (
     expect(widthOf(canvas("only"))).toBeGreaterThan(widthOf(terminalHost("only"))),
   );
 
-  // A `visibilitychange` while the page is still hidden must not refit: its box is the stale one.
-  // The host size has not changed, so a handler without the guard refits synchronously, and the
-  // report is visible before the dispatch returns.
-  const reportsWhileHidden = fitCount(reports, "only");
-  const canvasWhileHidden = widthOf(canvas("only"));
-  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-  try {
-    document.dispatchEvent(new Event("visibilitychange"));
-    expect(fitCount(reports, "only")).toBe(reportsWhileHidden);
-    expect(widthOf(canvas("only"))).toBe(canvasWhileHidden);
-  } finally {
-    Reflect.deleteProperty(document, "visibilityState");
-  }
-
-  // The page becomes visible again, as activating its tab does; the terminal re-proposes its own
-  // box and gets its canvas back.
+  // Switching tab visibility back to visible must NOT steal the shared PTY size.
+  const reportsBeforeVisible = fitCount(reports, "only");
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
   try {
     document.dispatchEvent(new Event("visibilitychange"));
-    await vi.waitFor(async () => expect(await serverSize(client, terminal.id)).toEqual(ownFit));
-    await vi.waitFor(() => expect(widthOf(canvas("only"))).toBeCloseTo(ownCanvas, 0));
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+    expect(fitCount(reports, "only")).toBe(reportsBeforeVisible);
+    expect(await serverSize(client, terminal.id)).toEqual(awayFit);
   } finally {
     background.close();
     Reflect.deleteProperty(document, "visibilityState");
   }
+
+  // Explicit user interaction (clicking/focusing the passive terminal) claims control and resizes.
+  terminalHost("passive").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  const passiveFit = await fitted(reports, "passive", 0);
+  await vi.waitFor(async () => expect(await serverSize(client, terminal.id)).toEqual(passiveFit));
 });
 
 const idleSurface: TerminalSurface = {
@@ -452,7 +474,7 @@ test("a settled host fits locally on grow and shrink, before the resize echo", a
   expect(shrunk.size.cols).toBeLessThan(grown.size.cols);
 });
 
-test("a reconnect re-fits at the same host size", async () => {
+test("a reconnect after another client resized does not steal the shared PTY size until user interaction", async () => {
   const { sockets, createSocket } = trackTerminalSockets();
   const client = newClient(serverTarget(), createSocket);
   const other = newClient();
@@ -483,31 +505,19 @@ test("a reconnect re-fits at the same host size", async () => {
   });
   await vi.waitFor(async () => expect(await serverSize(client, terminal.id)).toEqual(own.size));
 
-  // The disconnected notice otherwise shrinks the host and makes the ResizeObserver refit. Pin
-  // the host so only the attach path can produce a new report, and record any size it still sees.
   const host = terminalHost("reconnect");
-  const preDrop = { width: widthOf(host), height: host.getBoundingClientRect().height };
-  host.style.flex = "0 0 auto";
-  host.style.height = `${preDrop.height}px`;
-  const heights: number[] = [];
-  const watcher = new ResizeObserver(() => heights.push(host.getBoundingClientRect().height));
-  watcher.observe(host);
-
-  // Another client fits the shared PTY while this pane stays attached, focused and visible.
   const shared = other.attach(terminal.id, idleSurface);
   const awayFit = { cols: own.size.cols + 20, rows: own.size.rows + 5 };
   shared.resize(awayFit);
   await vi.waitFor(async () => expect(await serverSize(client, terminal.id)).toEqual(awayFit));
   await vi.waitFor(() => expect(widthOf(canvas("reconnect"))).toBeGreaterThan(widthOf(host)));
 
-  // Two frames flush any fit scheduled by the pin or the shared resize before the baseline.
   await new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   });
 
   try {
-    // Drop only this terminal's socket. No test action focuses the pane, changes its visibility or
-    // resizes it; the reattachment's snapshot must produce a report at the pre-drop host size.
+    // Drop only this terminal's socket; reattachment must NOT steal `awayFit` back.
     const before = reports.length;
     const socketsBefore = sockets.length;
     const socket = sockets.at(-1);
@@ -516,24 +526,14 @@ test("a reconnect re-fits at the same host size", async () => {
     await vi.waitFor(() => {
       if (sockets.length === socketsBefore) throw new Error("the terminal has not reattached");
     });
-    const refit = await vi.waitFor(() => {
-      const report = reports
-        .slice(before)
-        .find(
-          (each) =>
-            Math.abs(each.width - preDrop.width) < 0.5 &&
-            Math.abs(each.height - preDrop.height) < 0.5,
-        );
-      if (report === undefined) throw new Error("no report at the pre-drop host size");
-      if (report.size.cols !== own.size.cols || report.size.rows !== own.size.rows) {
-        throw new Error(`the terminal refitted ${report.size.cols}x${report.size.rows}`);
-      }
-      return report;
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
     });
-    expect(refit.size).toEqual(own.size);
-    expect(heights.every((height) => Math.abs(height - preDrop.height) < 0.5)).toBe(true);
-    expect(widthOf(host)).toBeCloseTo(preDrop.width, 0);
-    expect(host.getBoundingClientRect().height).toBeCloseTo(preDrop.height, 0);
+    expect(reports.length).toBe(before);
+    expect(await serverSize(client, terminal.id)).toEqual(awayFit);
+
+    // Explicitly clicking into the terminal reclaims control and refits to this pane.
+    host.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     await vi.waitFor(async () => expect(await serverSize(client, terminal.id)).toEqual(own.size));
     await vi.waitFor(() => {
       const rect = { host: widthOf(host), canvas: widthOf(canvas("reconnect")) };
@@ -541,17 +541,7 @@ test("a reconnect re-fits at the same host size", async () => {
         throw new Error(`the canvas is ${rect.canvas}px in a ${rect.host}px host`);
       }
     });
-
-    // The shared grid stays authoritative: the other client can still set it, and this pane shows
-    // the clipped grid until its next attach re-asserts its own.
-    const sharedAgain = { cols: awayFit.cols + 10, rows: awayFit.rows + 2 };
-    shared.resize(sharedAgain);
-    await vi.waitFor(async () =>
-      expect(await serverSize(client, terminal.id)).toEqual(sharedAgain),
-    );
-    await vi.waitFor(() => expect(widthOf(canvas("reconnect"))).toBeGreaterThan(widthOf(host)));
   } finally {
-    watcher.disconnect();
     shared.close();
   }
 });

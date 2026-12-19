@@ -11,7 +11,6 @@ const session = (state: Session["state"], kind: Session["kind"] = "claude"): Ses
   launchCwd: "/tmp/workspace",
   kind,
   agentSessionId: null,
-  terminalId: null,
   state,
   status: null,
   label: null,
@@ -143,7 +142,7 @@ test("a workspace deleted outside Corral names the sentence and the path, never 
   const path = "/data/worktrees/repo/fix-login";
   await render(
     <StoppedSession
-      session={{ ...session("stopped", "shell"), launchError: workspaceMissingMessage(path) }}
+      session={{ ...session("stopped", "claude"), launchError: workspaceMissingMessage(path) }}
       onRestart={() => undefined}
     />,
   );
