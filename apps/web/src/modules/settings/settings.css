@@ -45,7 +45,8 @@
     display: grid;
     grid-template-columns: minmax(13rem, 26%) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
-    height: 100%;
+    flex: 1;
+    min-height: 0;
     overflow: hidden;
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
@@ -58,7 +59,7 @@
 
   .agent-settings-detail {
     min-height: 0;
-    overflow: hidden;
+    overflow-y: auto;
   }
 
   @container (max-width: 580px) {

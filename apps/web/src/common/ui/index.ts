@@ -87,6 +87,7 @@ export { Kbd } from "./kbd.tsx";
 export { ContentLane, MeasuredBox, VirtualWindow } from "./layout.tsx";
 export { RowMenu } from "./row-menu.tsx";
 export { AgentIcon } from "./agent-icon.tsx";
+export { AccentColorPicker } from "./accent-color-picker.tsx";
 export {
   ModelPicker,
   ModelPickerButton,

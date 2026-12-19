@@ -2,6 +2,7 @@ import type { AgentKind } from "@corral/protocol/rpc";
 import type { ModelPolicy } from "@corral/protocol/models";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AccentColorPicker,
   AgentIcon,
   Badge,
   Button,
@@ -12,6 +13,7 @@ import {
   ComboboxItem,
   ComboboxList,
   DialogActions,
+  DisclosureIcon,
   FormError,
   Icon,
   IconButton,
@@ -26,17 +28,36 @@ import {
   useTaskDialogClose,
 } from "../../common/ui/index.ts";
 
+export type VariableSource = "Value" | "Server variable" | "Stored secret";
+
 export interface VariableDraft {
   key: string;
   target: string;
-  source: "Server variable" | "Stored secret";
+  source: VariableSource;
   reference: string;
+  value?: string | undefined;
+  hasStoredValue?: boolean | undefined;
 }
 
 export interface ProfileDraft {
   displayName: string;
+  accentColor: string | null;
   command: string;
+  args: string;
   variables?: readonly VariableDraft[] | undefined;
+}
+
+export interface FieldErrorMap {
+  displayName?: string | undefined;
+  command?: string | undefined;
+  args?: string | undefined;
+  variables?: string | undefined;
+  general?: string | undefined;
+}
+
+export interface AgentProblem {
+  path: string;
+  message: string;
 }
 
 export interface AgentTarget {
@@ -44,8 +65,10 @@ export interface AgentTarget {
   kind: AgentKind;
   name: string;
   displayName: string;
+  accentColor?: string | null | undefined;
   command: string;
   commandSource?: "default" | "global" | undefined;
+  args?: string | undefined;
   enabled: boolean;
   isProfile?: boolean | undefined;
   variables?: readonly VariableDraft[] | undefined;
@@ -56,7 +79,7 @@ export interface AgentTarget {
         version?: string | undefined;
       }
     | undefined;
-  problems?: readonly string[] | undefined;
+  problems?: readonly AgentProblem[] | undefined;
 }
 
 export interface ModelRow {
@@ -138,10 +161,28 @@ export function AddProfileDialog({
   );
 }
 
+function variableRowComplete(row: VariableDraft): boolean {
+  const target = row.target.trim();
+  if (target === "") return false;
+  if (row.source === "Value") {
+    return row.hasStoredValue === true || (row.value !== undefined && row.value !== "");
+  }
+  return row.reference.trim() !== "";
+}
+
+function variableRowBlank(row: VariableDraft): boolean {
+  return (
+    row.target.trim() === "" &&
+    row.reference.trim() === "" &&
+    (row.value === undefined || row.value === "") &&
+    row.hasStoredValue !== true
+  );
+}
+
 function draftValid(draft: ProfileDraft, requireName = true): boolean {
   return (
     (!requireName || draft.displayName.trim() !== "") &&
-    (draft.variables ?? []).every((row) => row.target.trim() && row.reference.trim())
+    (draft.variables ?? []).every((row) => variableRowBlank(row) || variableRowComplete(row))
   );
 }
 
@@ -153,7 +194,9 @@ function ProfileForm({ agents, initialKind, onAdd }: AddProfileProps) {
   const [error, setError] = useState<string>();
   const [draft, setDraft] = useState<ProfileDraft>({
     displayName: "",
+    accentColor: null,
     command: "",
+    args: "",
     variables: [],
   });
   const valid = draftValid(draft);
@@ -201,13 +244,18 @@ function ProfileForm({ agents, initialKind, onAdd }: AddProfileProps) {
       }}
     >
       <div className="flex items-center gap-2 font-label">
-        <AgentIcon kind={kind} />
+        <AgentIcon
+          kind={kind}
+          accentColor={draft.accentColor}
+          badgeLabel={draft.displayName.trim() || agents.find((agent) => agent.kind === kind)?.name}
+          showBadge={draft.displayName.trim() !== "" || draft.accentColor !== null}
+        />
         {agents.find((agent) => agent.kind === kind)?.name}
       </div>
       <ProfileFields
         value={draft}
         kind={kind}
-        showDisplayName
+        defaultName={agents.find((agent) => agent.kind === kind)?.name ?? kind}
         autoFocusName
         onChange={(patch) => setDraft({ ...draft, ...patch })}
       />
@@ -224,151 +272,256 @@ function ProfileForm({ agents, initialKind, onAdd }: AddProfileProps) {
   );
 }
 
-function ProfileFields({
-  value,
-  kind,
-  showDisplayName,
-  autoFocusName,
+const VARIABLE_SOURCES: readonly VariableSource[] = ["Value", "Server variable", "Stored secret"];
+
+function EnvironmentEditor({
+  label = "Environment",
+  variables,
+  error,
   onChange,
   onCommit,
   onBlur,
 }: {
-  value: ProfileDraft;
-  kind: AgentKind;
-  showDisplayName: boolean;
-  autoFocusName?: boolean;
-  onChange: (patch: Partial<ProfileDraft>) => void;
-  onCommit?: (value: ProfileDraft) => void;
-  onBlur?: (value: ProfileDraft) => void;
+  label?: string;
+  variables: readonly VariableDraft[];
+  error?: string | undefined;
+  onChange: (next: readonly VariableDraft[]) => void;
+  onCommit?: (next: readonly VariableDraft[]) => void;
+  onBlur?: (next: readonly VariableDraft[]) => void;
 }) {
-  const variables = value.variables;
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set());
   const updateVariable = (key: string, patch: Partial<VariableDraft>, commit = false) => {
-    const next: ProfileDraft = {
-      ...value,
-      variables: variables?.map((row) => (row.key === key ? { ...row, ...patch } : row)) ?? [],
-    };
+    const next = variables.map((row) => (row.key === key ? { ...row, ...patch } : row));
     if (commit) onCommit?.(next);
     else onChange(next);
   };
   return (
-    <div className="shrink-0 divide-y divide-border border-b border-border">
-      {showDisplayName && (
-        <div className="flex items-center justify-between gap-3 py-2 text-body">
-          Display name
-          <span className="w-3/5">
-            <Input
-              autoFocus={autoFocusName}
-              aria-label="Display name"
-              placeholder="e.g. Work"
-              value={value.displayName}
-              onChange={(e) => onChange({ ...value, displayName: e.target.value })}
-              onBlur={(e) => onBlur?.({ ...value, displayName: e.target.value })}
-            />
-          </span>
-        </div>
-      )}
-      <div className="flex items-center justify-between gap-3 py-2 text-body">
-        <span className="shrink-0">Command</span>
-        <span className="w-3/5">
-          <Input
-            aria-label="Command"
-            placeholder={kind}
-            value={value.command}
-            spellCheck={false}
-            onChange={(e) => onChange({ ...value, command: e.target.value })}
-            onBlur={(e) => onBlur?.({ ...value, command: e.target.value })}
-          />
-        </span>
+    <div className="flex flex-col gap-2 py-2">
+      <div className="flex items-center justify-between gap-3 text-body">
+        <span>{label}</span>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() =>
+            onChange([
+              ...variables,
+              {
+                key: crypto.randomUUID(),
+                target: "",
+                source: "Value",
+                reference: "",
+                value: "",
+              },
+            ])
+          }
+        >
+          <Icon name="add" size="row" /> Add variable
+        </Button>
       </div>
-      {variables !== undefined && (
-        <div className="flex flex-col gap-2 py-2">
-          <div className="flex items-center justify-between gap-3 text-body">
-            Environment
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={() =>
-                onChange({
-                  ...value,
-                  variables: [
-                    ...variables,
+      {variables.map((row, index) => {
+        const isRevealed = revealed.has(row.key);
+        return (
+          <div key={row.key} className="flex flex-wrap items-center gap-1.5">
+            <div className="min-w-36 flex-1">
+              <Input
+                aria-label={`Variable name ${index + 1}`}
+                placeholder="VARIABLE_NAME"
+                spellCheck={false}
+                value={row.target}
+                onChange={(e) => updateVariable(row.key, { target: e.target.value })}
+                onBlur={() => onBlur?.(variables)}
+              />
+            </div>
+            <Combobox
+              items={VARIABLE_SOURCES}
+              value={row.source}
+              onValueChange={(source) => {
+                if (
+                  source === "Value" ||
+                  source === "Server variable" ||
+                  source === "Stored secret"
+                ) {
+                  updateVariable(
+                    row.key,
                     {
-                      key: crypto.randomUUID(),
-                      target: "",
-                      source: "Server variable",
-                      reference: "",
+                      source,
+                      reference: source === "Value" ? row.reference : "",
+                      value: source === "Value" ? "" : undefined,
                     },
-                  ],
-                })
-              }
+                    false,
+                  );
+                }
+              }}
             >
-              <Icon name="add" size="row" /> Add variable
-            </Button>
-          </div>
-          {variables.map((row, index) => (
-            <div
-              key={row.key}
-              className="flex flex-col gap-2 rounded-md border border-border bg-layer-01 p-2"
-            >
-              <div className="flex items-center gap-2">
+              <ComboboxButton aria-label={`Variable source ${index + 1}`}>
+                {row.source}
+              </ComboboxButton>
+              <ComboboxContent>
+                <ComboboxList>
+                  {(item: VariableSource) => (
+                    <ComboboxItem key={item} value={item}>
+                      {item}
+                    </ComboboxItem>
+                  )}
+                </ComboboxList>
+              </ComboboxContent>
+            </Combobox>
+            {row.source === "Value" ? (
+              <div className="flex min-w-44 flex-1 items-center gap-1">
                 <Input
-                  aria-label={`Variable name ${index + 1}`}
-                  placeholder="Variable name"
+                  type={isRevealed ? "text" : "password"}
+                  aria-label={`Variable value ${index + 1}`}
+                  placeholder={row.hasStoredValue ? "Saved (enter to replace)" : "Value"}
                   spellCheck={false}
-                  value={row.target}
-                  onChange={(e) => updateVariable(row.key, { target: e.target.value })}
-                  onBlur={() => onBlur?.(value)}
+                  autoComplete="off"
+                  value={row.value ?? ""}
+                  onChange={(e) => updateVariable(row.key, { value: e.target.value })}
+                  onBlur={() => onBlur?.(variables)}
                 />
-                <IconButton
+                <Button
                   type="button"
-                  icon="close"
-                  size="icon-xs"
-                  label={`Remove variable ${row.target || index + 1}`}
-                  onClick={() => {
-                    const next = {
-                      ...value,
-                      variables: variables.filter((item) => item.key !== row.key),
-                    };
-                    onCommit?.(next);
-                  }}
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <Combobox
-                  items={["Server variable", "Stored secret"]}
-                  value={row.source}
-                  onValueChange={(source) => {
-                    if (source === "Server variable" || source === "Stored secret")
-                      updateVariable(row.key, { source }, true);
-                  }}
+                  size="xs"
+                  variant="ghost"
+                  onClick={() =>
+                    setRevealed((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(row.key)) next.delete(row.key);
+                      else next.add(row.key);
+                      return next;
+                    })
+                  }
                 >
-                  <ComboboxButton aria-label={`Variable source ${index + 1}`}>
-                    {row.source}
-                  </ComboboxButton>
-                  <ComboboxContent>
-                    <ComboboxList>
-                      {(item: string) => (
-                        <ComboboxItem key={item} value={item}>
-                          {item}
-                        </ComboboxItem>
-                      )}
-                    </ComboboxList>
-                  </ComboboxContent>
-                </Combobox>
+                  {isRevealed ? "Hide" : "Show"}
+                </Button>
+              </div>
+            ) : (
+              <div className="min-w-44 flex-1">
                 <Input
                   aria-label={`${row.source} name ${index + 1}`}
                   placeholder={`${row.source} name`}
                   spellCheck={false}
                   value={row.reference}
                   onChange={(e) => updateVariable(row.key, { reference: e.target.value })}
-                  onBlur={() => onBlur?.(value)}
+                  onBlur={() => onBlur?.(variables)}
                 />
               </div>
-            </div>
-          ))}
+            )}
+            <IconButton
+              type="button"
+              icon="close"
+              size="icon-xs"
+              label={`Remove variable ${row.target || index + 1}`}
+              onClick={() => {
+                const next = variables.filter((item) => item.key !== row.key);
+                onCommit?.(next);
+              }}
+            />
+          </div>
+        );
+      })}
+      {error !== undefined && <FormError>{error}</FormError>}
+    </div>
+  );
+}
+
+function ProfileFields({
+  value,
+  kind,
+  defaultName,
+  autoFocusName,
+  errors,
+  onChange,
+  onCommitField,
+}: {
+  value: ProfileDraft;
+  kind: AgentKind;
+  defaultName: string;
+  autoFocusName?: boolean;
+  errors?: FieldErrorMap | undefined;
+  onChange: (patch: Partial<ProfileDraft>) => void;
+  onCommitField?: <K extends keyof ProfileDraft>(field: K, fieldValue: ProfileDraft[K]) => void;
+}) {
+  const variables = value.variables ?? [];
+  return (
+    <div className="shrink-0 divide-y divide-border border-b border-border">
+      <div className="flex flex-col gap-1 py-2 text-body">
+        <div className="flex items-center justify-between gap-3">
+          <span className="shrink-0">Display name</span>
+          <div className="flex w-3/5 items-center gap-2">
+            <Input
+              autoFocus={autoFocusName}
+              aria-label="Display name"
+              placeholder={defaultName}
+              value={value.displayName}
+              onChange={(e) => onChange({ displayName: e.target.value })}
+              onBlur={(e) => onCommitField?.("displayName", e.target.value)}
+            />
+            <AccentColorPicker
+              value={value.accentColor}
+              onChange={(accentColor) => {
+                onChange({ accentColor });
+                onCommitField?.("accentColor", accentColor);
+              }}
+            />
+          </div>
         </div>
-      )}
+        {errors?.displayName !== undefined && (
+          <div className="ms-auto w-3/5">
+            <FormError>{errors.displayName}</FormError>
+          </div>
+        )}
+      </div>
+      <div className="flex flex-col gap-1 py-2 text-body">
+        <div className="flex items-center justify-between gap-3">
+          <span className="shrink-0">Command</span>
+          <span className="w-3/5">
+            <Input
+              aria-label="Command"
+              placeholder={`/path/to/${kind}`}
+              value={value.command}
+              spellCheck={false}
+              onChange={(e) => onChange({ command: e.target.value })}
+              onBlur={(e) => onCommitField?.("command", e.target.value)}
+            />
+          </span>
+        </div>
+        {errors?.command !== undefined && (
+          <div className="ms-auto w-3/5">
+            <FormError>{errors.command}</FormError>
+          </div>
+        )}
+      </div>
+      <div className="flex flex-col gap-1 py-2 text-body">
+        <div className="flex items-center justify-between gap-3">
+          <span className="shrink-0">Launch arguments</span>
+          <span className="w-3/5">
+            <Input
+              aria-label="Launch arguments"
+              placeholder="Optional CLI flags"
+              value={value.args}
+              spellCheck={false}
+              onChange={(e) => onChange({ args: e.target.value })}
+              onBlur={(e) => onCommitField?.("args", e.target.value)}
+            />
+          </span>
+        </div>
+        {errors?.args !== undefined && (
+          <div className="ms-auto w-3/5">
+            <FormError>{errors.args}</FormError>
+          </div>
+        )}
+      </div>
+      <EnvironmentEditor
+        variables={variables}
+        error={errors?.variables}
+        onChange={(nextVariables) => onChange({ variables: nextVariables })}
+        onCommit={(nextVariables) => {
+          onChange({ variables: nextVariables });
+          onCommitField?.("variables", nextVariables);
+        }}
+        onBlur={(nextVariables) => onCommitField?.("variables", nextVariables)}
+      />
     </div>
   );
 }
@@ -376,47 +529,168 @@ function ProfileFields({
 function draftOf(target: AgentTarget): ProfileDraft {
   return {
     displayName: target.displayName,
+    accentColor: target.accentColor ?? null,
     command: target.command,
-    variables: target.variables,
+    args: target.args ?? "",
+    variables: target.variables ?? [],
   };
+}
+
+function SharedEnvironmentPanel({
+  variables,
+  problems,
+  onSave,
+}: {
+  variables: readonly VariableDraft[];
+  problems?: readonly string[] | undefined;
+  onSave: (variables: readonly VariableDraft[]) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const signature = JSON.stringify(variables);
+  const [draft, setDraft] = useState<readonly VariableDraft[]>(variables);
+  const [error, setError] = useState<string>();
+  const queue = useRef(Promise.resolve());
+  useEffect(() => {
+    setDraft(variables);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- signature captures the saved variable contents.
+  }, [signature]);
+
+  const commit = (next: readonly VariableDraft[]) => {
+    setDraft(next);
+    const nonBlank = next.filter((row) => !variableRowBlank(row));
+    if (!nonBlank.every(variableRowComplete)) return;
+    if (JSON.stringify(next) === signature) return;
+    setError(undefined);
+    queue.current = queue.current
+      .then(() => onSave(nonBlank))
+      .catch((reason: unknown) => {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      });
+  };
+
+  const count = variables.length;
+  return (
+    <div className="shrink-0 rounded-lg border border-border bg-layer-01">
+      <Button
+        type="button"
+        variant="ghost"
+        layout="navigation"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span className="flex flex-1 items-center justify-between gap-2 text-body">
+          <span className="flex items-center gap-2 font-label">
+            <DisclosureIcon open={open} />
+            Shared environment
+          </span>
+          {count > 0 && <span className="text-caption text-muted-foreground">{count}</span>}
+        </span>
+      </Button>
+      {open && (
+        <div className="border-t border-border px-3 pb-2">
+          <EnvironmentEditor
+            label="Variables"
+            variables={draft}
+            error={error}
+            onChange={(next) => {
+              setDraft(next);
+              setError(undefined);
+            }}
+            onCommit={commit}
+            onBlur={commit}
+          />
+          {problems !== undefined && problems.length > 0 && (
+            <div className="flex flex-col gap-1" role="alert">
+              {problems.map((problem) => (
+                <FormError key={problem}>{problem}</FormError>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function problemField(path: string): keyof FieldErrorMap {
+  if (path.endsWith(".command")) return "command";
+  if (path.endsWith(".args") || path.includes(".args.")) return "args";
+  if (path.endsWith(".env") || path.includes(".env.")) return "variables";
+  if (path.endsWith(".displayName") || path.endsWith(".accentColor") || path.endsWith(".name")) {
+    return "displayName";
+  }
+  return "general";
 }
 
 function AgentDetail({
   target,
+  hasSiblings,
   onSave,
   children,
 }: {
   target: AgentTarget;
-  onSave: (target: AgentTarget, draft: ProfileDraft) => Promise<void>;
+  hasSiblings: boolean;
+  onSave: (target: AgentTarget, patch: Partial<ProfileDraft>) => Promise<void>;
   children: React.ReactNode;
 }) {
   const snapshot = draftOf(target);
   const signature = JSON.stringify(snapshot);
   const [draft, setDraft] = useState<ProfileDraft>(snapshot);
-  const [error, setError] = useState<string>();
+  const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>({});
   const queue = useRef(Promise.resolve());
   useEffect(() => {
     setDraft(draftOf(target));
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- target.key and signature capture the target's editable content.
-  }, [target.key, signature]);
-  const commit = (value: ProfileDraft) => {
-    if (JSON.stringify(value) === signature) return;
-    setDraft(value);
-    setError(undefined);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- signature captures the target's saved editable content.
+  }, [signature]);
+
+  const commitField = <K extends keyof ProfileDraft>(field: K, fieldValue: ProfileDraft[K]) => {
+    const errorKey: keyof FieldErrorMap = field === "accentColor" ? "displayName" : field;
+    let patch: Partial<ProfileDraft>;
+    let comparable: unknown = fieldValue;
+    if (field === "displayName" && target.isProfile === true) {
+      if (typeof fieldValue === "string" && fieldValue.trim() === "") return;
+    }
+    if (field === "variables") {
+      const list = (fieldValue as readonly VariableDraft[] | undefined) ?? [];
+      const nonBlank = list.filter((row) => !variableRowBlank(row));
+      if (!nonBlank.every(variableRowComplete)) return;
+      comparable = nonBlank;
+      patch = { variables: nonBlank };
+    } else {
+      patch = { [field]: fieldValue };
+    }
+    if (JSON.stringify(comparable) === JSON.stringify(snapshot[field])) {
+      setFieldErrors((prev) => ({ ...prev, [errorKey]: undefined }));
+      return;
+    }
+    setFieldErrors((prev) => ({ ...prev, [errorKey]: undefined }));
     queue.current = queue.current
-      .then(() => onSave(target, value))
+      .then(() => onSave(target, patch))
       .catch((reason: unknown) => {
-        setError(reason instanceof Error ? reason.message : String(reason));
+        const message = reason instanceof Error ? reason.message : String(reason);
+        setFieldErrors((prev) => ({ ...prev, [errorKey]: message }));
       });
   };
-  const title = target.displayName.trim() || target.name;
+
+  const mergedErrors: FieldErrorMap = { ...fieldErrors };
+  for (const problem of target.problems ?? []) {
+    const field = problemField(problem.path);
+    mergedErrors[field] ??= problem.message;
+  }
+
+  const title = draft.displayName.trim() || target.name;
   const status = providerStatus(target);
   const version = target.availability?.version;
   return (
-    <div key={target.key} className="agent-settings-detail flex min-w-0 flex-col gap-3 p-4">
+    <div className="agent-settings-detail flex min-w-0 flex-col gap-3 p-4">
       <div className="flex shrink-0 flex-col gap-1">
         <div className="flex min-w-0 items-center gap-2">
-          <AgentIcon kind={target.kind} />
+          <AgentIcon
+            kind={target.kind}
+            accentColor={draft.accentColor}
+            badgeLabel={title}
+            showBadge={hasSiblings || Boolean(draft.accentColor)}
+          />
           <h3 className="m-0 min-w-0 truncate text-title font-title" title={title}>
             {title}
           </h3>
@@ -429,19 +703,22 @@ function AgentDetail({
       <ProfileFields
         value={draft}
         kind={target.kind}
-        showDisplayName={target.isProfile === true}
-        onChange={(patch) => setDraft({ ...draft, ...patch })}
-        onCommit={commit}
-        onBlur={commit}
+        defaultName={target.name}
+        errors={mergedErrors}
+        onChange={(patch) => {
+          setDraft((prev) => ({ ...prev, ...patch }));
+          setFieldErrors((prev) => {
+            const next = { ...prev };
+            if ("displayName" in patch || "accentColor" in patch) next.displayName = undefined;
+            if ("command" in patch) next.command = undefined;
+            if ("args" in patch) next.args = undefined;
+            if ("variables" in patch) next.variables = undefined;
+            return next;
+          });
+        }}
+        onCommitField={commitField}
       />
-      {error !== undefined && <FormError>{error}</FormError>}
-      {target.problems !== undefined && target.problems.length > 0 && (
-        <div className="flex shrink-0 flex-col gap-1" role="alert">
-          {target.problems.map((problem) => (
-            <FormError key={problem}>{problem}</FormError>
-          ))}
-        </div>
-      )}
+      {mergedErrors.general !== undefined && <FormError>{mergedErrors.general}</FormError>}
       {children}
     </div>
   );
@@ -450,6 +727,9 @@ function AgentDetail({
 export function AgentSettingsView({
   targets,
   target,
+  sharedVariables,
+  sharedEnvProblems,
+  onSaveSharedEnv,
   onSelect,
   onReorder,
   onToggleEnabled,
@@ -458,14 +738,29 @@ export function AgentSettingsView({
 }: {
   targets: readonly AgentTarget[];
   target: AgentTarget;
+  sharedVariables?: readonly VariableDraft[] | undefined;
+  sharedEnvProblems?: readonly string[] | undefined;
+  onSaveSharedEnv?: (variables: readonly VariableDraft[]) => Promise<void>;
   onSelect: (key: string) => void;
   onReorder: (from: number, to: number) => void;
   onToggleEnabled: (target: AgentTarget, enabled: boolean) => Promise<void>;
-  onSave: (target: AgentTarget, draft: ProfileDraft) => Promise<void>;
+  onSave: (target: AgentTarget, patch: Partial<ProfileDraft>) => Promise<void>;
   children: React.ReactNode;
 }) {
+  const kindCounts = useMemo(() => {
+    const counts = new Map<AgentKind, number>();
+    for (const entry of targets) counts.set(entry.kind, (counts.get(entry.kind) ?? 0) + 1);
+    return counts;
+  }, [targets]);
   return (
-    <div className="agent-settings-layout">
+    <div className="agent-settings-layout flex flex-col gap-3">
+      {sharedVariables !== undefined && onSaveSharedEnv !== undefined && (
+        <SharedEnvironmentPanel
+          variables={sharedVariables}
+          problems={sharedEnvProblems}
+          onSave={onSaveSharedEnv}
+        />
+      )}
       <div className="agent-settings-grid">
         <nav aria-label="Providers" className="agent-settings-targets min-w-0">
           <SortableRows ids={targets.map((entry) => entry.key)} onReorder={onReorder}>
@@ -474,6 +769,7 @@ export function AgentSettingsView({
               const selected = target.key === entry.key;
               const status = providerStatus(entry);
               const version = entry.availability?.version;
+              const hasSiblings = (kindCounts.get(entry.kind) ?? 0) > 1;
               return (
                 <SortableRow key={entry.key} id={entry.key} label={name} selected={selected}>
                   <Button
@@ -484,7 +780,12 @@ export function AgentSettingsView({
                     aria-current={selected || undefined}
                     onClick={() => onSelect(entry.key)}
                   >
-                    <AgentIcon kind={entry.kind} />
+                    <AgentIcon
+                      kind={entry.kind}
+                      accentColor={entry.accentColor}
+                      badgeLabel={name}
+                      showBadge={hasSiblings || Boolean(entry.accentColor)}
+                    />
                     <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-start">
                       <span className="flex max-w-full items-baseline gap-1.5">
                         <span
@@ -516,7 +817,12 @@ export function AgentSettingsView({
             })}
           </SortableRows>
         </nav>
-        <AgentDetail target={target} onSave={onSave}>
+        <AgentDetail
+          key={target.key}
+          target={target}
+          hasSiblings={(kindCounts.get(target.kind) ?? 0) > 1}
+          onSave={onSave}
+        >
           {children}
         </AgentDetail>
       </div>

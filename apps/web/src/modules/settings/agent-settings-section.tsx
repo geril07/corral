@@ -5,6 +5,7 @@ import {
   taskSettingsFor,
   type AgentAvailability,
   type ConfigPatch,
+  type EnvEntry,
   type LaunchProfile,
   type ProfileInput,
 } from "@corral/protocol/config";
@@ -29,9 +30,11 @@ import { useConfig } from "../keymap/index.ts";
 import { configuredDefaultRow } from "../sessions/launch-choice.ts";
 import {
   useModelCatalog,
+  useModelCatalogs,
   useModelPreferences,
   useModelTargetOrder,
   orderByTargetOrder,
+  type ModelCatalogTarget,
 } from "./model-catalog.ts";
 import { SettingsSection } from "./settings-primitives.tsx";
 import type { SettingsSectionId } from "./settings-sections.ts";
@@ -88,12 +91,122 @@ function updateConfig(client: CorralClient, patch: ConfigPatch): Promise<void> {
   return run;
 }
 
-function envInput(variables: readonly VariableDraft[]): ProfileInput["env"] {
-  return variables.map((variable) =>
-    variable.source === "Server variable"
-      ? { targetName: variable.target.trim(), fromEnv: variable.reference.trim() }
-      : { targetName: variable.target.trim(), secretRef: variable.reference.trim() },
-  );
+function parseArgsString(raw: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let inToken = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else if (ch === "\\" && quote === '"' && i + 1 < raw.length) {
+        i += 1;
+        current += raw[i]!;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        args.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  if (inToken) args.push(current);
+  return args;
+}
+
+function formatArgsString(args: readonly string[]): string {
+  return args
+    .map((arg) =>
+      arg === "" || /[\s"'\\]/.test(arg) ? `"${arg.replace(/([\\"])/g, "\\$1")}"` : arg,
+    )
+    .join(" ");
+}
+
+function sanitizeSecretPart(value: string): string {
+  return value.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[^A-Za-z0-9]+/, "") || "v";
+}
+
+function autoSecretName(scopeSlug: string, targetName: string): string {
+  const base = `env.${sanitizeSecretPart(scopeSlug)}.${sanitizeSecretPart(targetName)}`;
+  if (base.length <= 64) return base;
+  // Keep a deterministic 64-char secret name when scope + target is very long.
+  let hash = 2166136261;
+  for (let i = 0; i < base.length; i += 1) {
+    hash ^= base.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const suffix = (hash >>> 0).toString(36);
+  return `${base.slice(0, 63 - suffix.length)}.${suffix}`;
+}
+
+async function resolveAndSaveEnv(
+  client: CorralClient,
+  scopeSlug: string,
+  variables: readonly VariableDraft[],
+): Promise<NonNullable<ProfileInput["env"]>> {
+  const entries: NonNullable<ProfileInput["env"]> = [];
+  for (const variable of variables) {
+    const targetName = variable.target.trim();
+    if (targetName === "") continue;
+    if (variable.source === "Server variable") {
+      entries.push({ targetName, fromEnv: variable.reference.trim() });
+      continue;
+    }
+    if (variable.source === "Stored secret") {
+      entries.push({ targetName, secretRef: variable.reference.trim() });
+      continue;
+    }
+    const secretRef = variable.reference.trim() || autoSecretName(scopeSlug, targetName);
+    if (variable.value !== undefined && variable.value !== "") {
+      await client.connection.api.secrets.set({ name: secretRef, value: variable.value });
+    }
+    entries.push({ targetName, secretRef });
+  }
+  return entries;
+}
+
+function envToVariables(prefix: string, entries: readonly EnvEntry[]): VariableDraft[] {
+  return entries.map((entry, index) => {
+    if ("fromEnv" in entry) {
+      return {
+        key: `${prefix}:${index}:${entry.targetName}`,
+        target: entry.targetName,
+        source: "Server variable",
+        reference: entry.fromEnv,
+      };
+    }
+    if (entry.secretRef.startsWith("env.")) {
+      return {
+        key: `${prefix}:${index}:${entry.targetName}`,
+        target: entry.targetName,
+        source: "Value",
+        reference: entry.secretRef,
+        value: "",
+        hasStoredValue: true,
+      };
+    }
+    return {
+      key: `${prefix}:${index}:${entry.targetName}`,
+      target: entry.targetName,
+      source: "Stored secret",
+      reference: entry.secretRef,
+    };
+  });
 }
 
 function profileInput(profile: LaunchProfile, patch: Partial<ProfileInput> = {}): ProfileInput {
@@ -110,17 +223,9 @@ function profileInput(profile: LaunchProfile, patch: Partial<ProfileInput> = {})
     command: profile.command ?? null,
     args: profile.args ?? [],
     enabled: profile.enabled !== false,
+    accentColor: profile.accentColor ?? null,
     ...patch,
   };
-}
-
-function profileVariables(profile: LaunchProfile): VariableDraft[] {
-  return profile.env.map((entry, index) => ({
-    key: `${profile.id}:${index}:${entry.targetName}`,
-    target: entry.targetName,
-    source: "fromEnv" in entry ? "Server variable" : "Stored secret",
-    reference: "fromEnv" in entry ? entry.fromEnv : entry.secretRef,
-  }));
 }
 
 function availabilityFor(
@@ -143,11 +248,9 @@ function problemsFor(
   problems: readonly { path: string; message: string }[],
   paths: readonly string[],
 ) {
-  return problems
-    .filter((problem) =>
-      paths.some((path) => problem.path === path || problem.path.startsWith(`${path}.`)),
-    )
-    .map((problem) => problem.message);
+  return problems.filter((problem) =>
+    paths.some((path) => problem.path === path || problem.path.startsWith(`${path}.`)),
+  );
 }
 
 function uniqueProfileId(name: string, kind: AgentKind, existing: ReadonlySet<string>): string {
@@ -216,11 +319,14 @@ export function AgentSettingsSection({
         key: `native:${kind}`,
         kind,
         name: AGENT_NAMES[kind],
-        displayName: "",
+        displayName: setting.displayName.value ?? "",
+        accentColor: setting.accentColor.value,
         command: setting.command.source === "global" ? setting.command.value : "",
         commandSource: setting.command.source === "global" ? "global" : "default",
+        args: formatArgsString(setting.args.value),
         enabled: setting.enabled.value,
         isProfile: false,
+        variables: envToVariables(`agent:${kind}`, setting.env.value),
         availability: availabilityFor(configState.agents, kind),
         problems: problemsFor(configState.problems, [`agents`, `agents.${kind}`]),
       };
@@ -230,10 +336,12 @@ export function AgentSettingsSection({
       kind: profile.agent,
       name: profile.name,
       displayName: profile.name,
+      accentColor: profile.accentColor ?? null,
       command: profile.command ?? "",
+      args: formatArgsString(profile.args ?? []),
       enabled: profile.enabled !== false,
       isProfile: true,
-      variables: profileVariables(profile),
+      variables: envToVariables(`profile:${profile.id}`, profile.env),
       availability: availabilityFor(configState.agents, profile.agent),
       problems: problemsFor(configState.problems, [`profiles`, `profiles.${profile.id}`]),
     }));
@@ -242,6 +350,15 @@ export function AgentSettingsSection({
       profileId: target.key.startsWith("profile:") ? target.key.slice("profile:".length) : null,
     }));
   }, [configState, targetOrder.order]);
+
+  const sharedVariables = useMemo(
+    () => envToVariables("shared", configState.config.agentEnv),
+    [configState.config.agentEnv],
+  );
+  const sharedEnvProblems = useMemo(
+    () => problemsFor(configState.problems, ["agentEnv"]).map((problem) => problem.message),
+    [configState.problems],
+  );
 
   const target = targets.find((entry) => entry.key === selectedKey) ?? targets[0]!;
   const profileId = target.key.startsWith("profile:") ? target.key.slice("profile:".length) : null;
@@ -258,6 +375,34 @@ export function AgentSettingsSection({
     },
     active && target.enabled,
   );
+  // Warm other enabled & installed providers while Settings is open so switching providers never
+  // flashes "Loading models…" after the server's startup prewarm has finished.
+  const preloadTargets: ModelCatalogTarget[] = useMemo(() => {
+    if (!active) return [];
+    const list: ModelCatalogTarget[] = [];
+    for (const entry of targets) {
+      if (entry.key === target.key || !entry.enabled || entry.availability?.found !== true) {
+        continue;
+      }
+      const entryProfileId = entry.key.startsWith("profile:")
+        ? entry.key.slice("profile:".length)
+        : null;
+      const entryProfile =
+        entryProfileId === null
+          ? undefined
+          : configState.profiles.find((p) => p.id === entryProfileId);
+      list.push({
+        key: entry.key,
+        scope: { kind: entry.kind, profileId: entryProfileId },
+        ...(entryProfile?.revision === undefined
+          ? {}
+          : { expectedProfileRevision: entryProfile.revision }),
+        active: true,
+      });
+    }
+    return list;
+  }, [active, targets, target.key, configState.profiles]);
+  useModelCatalogs(preloadTargets, context);
 
   const projects = useSyncExternalStore(
     client.projects.subscribe,
@@ -391,29 +536,56 @@ export function AgentSettingsSection({
     });
   };
 
-  const saveTarget = async (edited: AgentTarget, draft: ProfileDraft) => {
+  const saveTarget = async (edited: AgentTarget, patch: Partial<ProfileDraft>) => {
     if (edited.isProfile) {
       const currentProfile = edited.key.startsWith("profile:")
         ? configState.profiles.find((entry) => entry.id === edited.key.slice("profile:".length))
         : undefined;
       if (currentProfile === undefined) throw new Error("This profile is no longer available.");
+      const profilePatch: Partial<ProfileInput> = {};
+      if (patch.displayName !== undefined) profilePatch.name = patch.displayName.trim();
+      if (patch.accentColor !== undefined) profilePatch.accentColor = patch.accentColor;
+      if (patch.command !== undefined) {
+        profilePatch.command = patch.command.trim() === "" ? null : patch.command.trim();
+      }
+      if (patch.args !== undefined) profilePatch.args = parseArgsString(patch.args);
+      if (patch.variables !== undefined) {
+        profilePatch.env = await resolveAndSaveEnv(
+          client,
+          `p.${currentProfile.id}`,
+          patch.variables,
+        );
+      }
       await updateConfig(client, {
         profiles: {
-          [currentProfile.id]: profileInput(currentProfile, {
-            name: draft.displayName.trim(),
-            command: draft.command.trim() === "" ? null : draft.command.trim(),
-            env: envInput(draft.variables ?? []),
-          }),
+          [currentProfile.id]: profileInput(currentProfile, profilePatch),
         },
       });
       return;
     }
+    const agentPatch: NonNullable<ConfigPatch["agents"]>[AgentKind] = {};
+    if (patch.displayName !== undefined) {
+      agentPatch.displayName = patch.displayName.trim() === "" ? null : patch.displayName.trim();
+    }
+    if (patch.accentColor !== undefined) agentPatch.accentColor = patch.accentColor;
+    if (patch.command !== undefined) {
+      agentPatch.command = patch.command.trim() === "" ? null : patch.command.trim();
+    }
+    if (patch.args !== undefined) {
+      const args = parseArgsString(patch.args);
+      agentPatch.args = args.length === 0 ? null : args;
+    }
+    if (patch.variables !== undefined) {
+      const env = await resolveAndSaveEnv(client, edited.kind, patch.variables);
+      agentPatch.env = env.length === 0 ? null : env;
+    }
+    await updateConfig(client, { agents: { [edited.kind]: agentPatch } });
+  };
+
+  const saveSharedEnv = async (variables: readonly VariableDraft[]) => {
+    const env = await resolveAndSaveEnv(client, "shared", variables);
     await updateConfig(client, {
-      agents: {
-        [edited.kind]: {
-          command: draft.command.trim() === "" ? null : draft.command.trim(),
-        },
-      },
+      agentEnv: env.length === 0 ? null : env,
     });
   };
 
@@ -438,13 +610,16 @@ export function AgentSettingsSection({
   const addProfile = async (kind: AgentKind, draft: ProfileDraft) => {
     const existing = new Set(configState.profiles.map((entry) => entry.id));
     const id = uniqueProfileId(draft.displayName, kind, existing);
+    const env = await resolveAndSaveEnv(client, `p.${id}`, draft.variables ?? []);
     await updateConfig(client, {
       profiles: {
         [id]: {
           name: draft.displayName.trim(),
           agent: kind,
-          env: envInput(draft.variables ?? []),
+          accentColor: draft.accentColor,
+          env,
           command: draft.command.trim() === "" ? null : draft.command.trim(),
+          args: parseArgsString(draft.args),
           enabled: true,
         },
       },
@@ -493,6 +668,15 @@ export function AgentSettingsSection({
       <AgentSettingsView
         targets={targets}
         target={target}
+        sharedVariables={sharedVariables}
+        sharedEnvProblems={sharedEnvProblems}
+        onSaveSharedEnv={async (variables) => {
+          try {
+            await saveSharedEnv(variables);
+          } catch (error) {
+            throw new Error(describeError(error), { cause: error });
+          }
+        }}
         onSelect={setSelectedKey}
         onReorder={(from, to) => {
           const reordered = targets.slice();
@@ -524,6 +708,7 @@ export function AgentSettingsSection({
         }}
       >
         <AgentModels
+          key={target.key}
           targetDisabled={!target.enabled}
           disconnected={catalogHook.disconnected}
           rows={rows}

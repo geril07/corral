@@ -1,3 +1,4 @@
+import type { CorralClient } from "@corral/client/corral-client";
 import type { ChatModel } from "@corral/protocol/chat";
 import {
   defaultModelPolicy,
@@ -154,6 +155,44 @@ export interface ModelCatalogState {
  * Several target catalogs at once for the Favorites and cross-agent search views. Only targets
  * marked active open a read; a target reported by a running chat reuses that live list.
  */
+/**
+ * Only launch-affecting fields invalidate the model catalog cache. Cosmetic fields
+ * (`displayName`, `accentColor`, profile `name`) must never drop or re-probe models.
+ */
+function scopeLaunchSignature(
+  state: ReturnType<CorralClient["config"]["getSnapshot"]>,
+  scope: ModelScope,
+  expectedProfileRevision?: string,
+) {
+  const agent = state.config.agents[scope.kind];
+  const profile =
+    scope.profileId === null
+      ? undefined
+      : state.profiles.find((item) => item.id === scope.profileId);
+  const staleRevision =
+    expectedProfileRevision !== undefined && expectedProfileRevision !== profile?.revision
+      ? expectedProfileRevision
+      : null;
+  return [
+    agent.enabled.value,
+    agent.command.value,
+    agent.args.value,
+    agent.env.value,
+    state.config.agentEnv,
+    profile
+      ? [
+          profile.enabled,
+          profile.command,
+          profile.args,
+          profile.env,
+          profile.model,
+          profile.provider,
+        ]
+      : null,
+    staleRevision,
+  ];
+}
+
 export function useModelCatalogs(
   targets: readonly ModelCatalogTarget[],
   context: ModelCatalogInput["context"],
@@ -168,15 +207,10 @@ export function useModelCatalogs(
   const configKey = useSyncExternalStore(client.config.subscribe, () => {
     const state = client.config.getSnapshot();
     return JSON.stringify(
-      targets.map((target) => {
-        const profile = state.profiles.find((item) => item.id === target.scope.profileId);
-        return [
-          target.key,
-          state.config.agents[target.scope.kind],
-          profile?.revision,
-          profile?.enabled,
-        ];
-      }),
+      targets.map((target) => [
+        target.key,
+        scopeLaunchSignature(state, target.scope, target.expectedProfileRevision),
+      ]),
     );
   });
   const targetsRef = useRef(targets);
@@ -229,12 +263,9 @@ export function useModelCatalogs(
           : { expectedProfileRevision: target.expectedProfileRevision }),
       };
       const state = client.config.getSnapshot();
-      const profile = state.profiles.find((item) => item.id === target.scope.profileId);
-      const scopeConfigKey = JSON.stringify([
-        state.config.agents[target.scope.kind],
-        profile?.revision,
-        profile?.enabled,
-      ]);
+      const scopeConfigKey = JSON.stringify(
+        scopeLaunchSignature(state, target.scope, target.expectedProfileRevision),
+      );
       const view = known
         ? undefined
         : catalogView(
@@ -244,7 +275,6 @@ export function useModelCatalogs(
               target.scope.kind,
               target.scope.profileId,
               target.acpAgentId ?? null,
-              target.expectedProfileRevision ?? null,
               scopeConfigKey,
             ]),
           );
@@ -346,15 +376,11 @@ export function useModelCatalog(
     client.modelMemory?.subscribe ?? NOOP_SUBSCRIBE,
     client.modelMemory ? () => client.modelMemory.getSnapshot().revision : NO_MEMORY_REVISION,
   );
-  const configKey = useSyncExternalStore(client.config.subscribe, () => {
-    const state = client.config.getSnapshot();
-    const profile = state.profiles.find((item) => item.id === input.scope.profileId);
-    return JSON.stringify([
-      state.config.agents[input.scope.kind],
-      profile?.revision,
-      profile?.enabled,
-    ]);
-  });
+  const configKey = useSyncExternalStore(client.config.subscribe, () =>
+    JSON.stringify(
+      scopeLaunchSignature(client.config.getSnapshot(), input.scope, expectedProfileRevision),
+    ),
+  );
   const request = useMemo(
     () => ({
       scope: { kind, profileId },
@@ -364,13 +390,7 @@ export function useModelCatalog(
     }),
     [kind, profileId, taskId, projectId, expectedProfileRevision, acpAgentId],
   );
-  const key = JSON.stringify([
-    kind,
-    profileId,
-    acpAgentId ?? null,
-    expectedProfileRevision ?? null,
-    configKey,
-  ]);
+  const key = JSON.stringify([kind, profileId, acpAgentId ?? null, configKey]);
   const currentKnown =
     known &&
     modelScopeKey(known.scope) === modelScopeKey(input.scope) &&
