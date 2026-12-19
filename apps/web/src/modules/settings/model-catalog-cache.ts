@@ -115,27 +115,8 @@ async function read(
 /** ReconnectingSocket emits a new connected snapshot for each socket, even across unmounts. */
 export function catalogView(client: CorralClient, connection: ConnectionState, key: string) {
   const existing = caches.get(client);
-  let cache: ConnectionCache;
-  if (existing?.connection === connection) {
-    cache = existing;
-  } else {
-    // Preserve last known catalogs across socket reconnects so the UI revalidates in place
-    // instead of flashing "Loading models…" on every server restart.
-    const carried = new Map<string, Entry>();
-    if (existing !== undefined) {
-      for (const [entryKey, prev] of existing.entries) {
-        if (prev.snapshot.catalog !== undefined) {
-          carried.set(entryKey, {
-            snapshot: { catalog: prev.snapshot.catalog, checking: false },
-            views: new Set(),
-            pending: false,
-            recheck: false,
-          });
-        }
-      }
-    }
-    cache = { connection, entries: carried };
-  }
+  const cache: ConnectionCache =
+    existing?.connection === connection ? existing : { connection, entries: new Map() };
   caches.set(client, cache);
   const entry: Entry = cache.entries.get(key) ?? {
     snapshot: { catalog: undefined, checking: false },

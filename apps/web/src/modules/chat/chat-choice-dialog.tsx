@@ -413,7 +413,7 @@ export function ChatChoiceDialog({
         ...(target.option.acpAgent ? { acpAgentId: target.option.acpAgent.id } : {}),
         expectedProfileRevision: target.option.profile?.revision,
         active: activeScopeKeys.has(target.scopeKey),
-        ...(target.key === currentKey
+        ...(target.key === currentKey && (state.models.length > 0 || state.modelsStatus !== "ready")
           ? {
               known: {
                 scope: target.scope,
@@ -427,7 +427,15 @@ export function ChatChoiceDialog({
       });
     }
     return list;
-  }, [targets, activeScopeKeys, currentKey, context, current.profile?.revision, state.models]);
+  }, [
+    targets,
+    activeScopeKeys,
+    currentKey,
+    context,
+    current.profile?.revision,
+    state.models,
+    state.modelsStatus,
+  ]);
   const catalogs = useModelCatalogs(catalogTargets, context);
   const disconnected = useMemo(
     () => catalogTargets.some((target) => catalogs.get(target.key)?.disconnected),

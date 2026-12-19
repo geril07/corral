@@ -174,11 +174,11 @@ function scopeLaunchSignature(
       ? expectedProfileRevision
       : null;
   return [
-    agent.enabled.value,
-    agent.command.value,
-    agent.args.value,
-    agent.env.value,
-    state.config.agentEnv,
+    agent?.enabled?.value ?? null,
+    agent?.command?.value ?? null,
+    agent?.args?.value ?? null,
+    agent?.env?.value ?? null,
+    state.config.agentEnv ?? null,
     profile
       ? [
           profile.enabled,

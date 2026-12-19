@@ -102,7 +102,10 @@ const HISTORY_PAGE_LIMIT = 200;
  * absent from the third. That is why neither a short list nor a later omission is a removal.
  */
 const LIVE_REFRESH_TIMEOUT_MS = 1_500;
+const LIVE_REFRESH_EMPTY_TIMEOUT_MS = 4_000;
 const LIVE_REFRESH_DELAY_MS = 150;
+const MODELS_SETTLE_DELAY_MS = 250;
+const MODELS_SETTLE_MAX_MS = 12_000;
 /**
  * Background settle window for commands/skills after hydrate. OpenCode's initial `/api/command`
  * and `/api/skill` calls can return empty or built-ins only while plugins activate, and `/api/event`
@@ -186,6 +189,7 @@ export class OpenCodeDriver implements ChatDriver {
   #commandsLoaded = false;
   #skillsLoaded = false;
   #commandsSettleAbort: AbortController | undefined;
+  #modelsSettleAbort: AbortController | undefined;
   #lastDurableSequence = -1;
   readonly #turnBoundaries = new Map<
     string,
@@ -565,7 +569,11 @@ export class OpenCodeDriver implements ChatDriver {
   ): Promise<ChatModel> {
     if (model.provider === null)
       throw new ChatModelUnsupportedError(model, "opencode models need a provider");
-    const deadline = Date.now() + LIVE_REFRESH_TIMEOUT_MS;
+    const timeoutMs =
+      this.timeline.state.models.length === 0
+        ? LIVE_REFRESH_EMPTY_TIMEOUT_MS
+        : LIVE_REFRESH_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
     let models: ChatModel[];
     try {
       models = (await this.#catalog(deadline)).models;
@@ -695,10 +703,14 @@ export class OpenCodeDriver implements ChatDriver {
   /** The enabled chat models and their context windows, from one `GET /api/model`. */
   async #catalog(
     deadline?: number,
+    signal?: AbortSignal,
   ): Promise<{ models: ChatModel[]; windows: Map<string, number> }> {
+    const query = this.#locationQuery();
     const [models, providers] = await Promise.all([
-      this.#json("GET", "/api/model", undefined, undefined, deadline),
-      this.#json("GET", "/api/provider", undefined, undefined, deadline).catch(() => undefined),
+      this.#json("GET", `/api/model?${query}`, undefined, undefined, deadline, signal),
+      this.#json("GET", `/api/provider?${query}`, undefined, undefined, deadline, signal).catch(
+        () => undefined,
+      ),
     ]);
     return catalogOf(models, openCodeProviderNames(providers));
   }
@@ -921,6 +933,7 @@ export class OpenCodeDriver implements ChatDriver {
       else this.#report({ state: "done" });
       this.#sendPromptIfNeeded();
       this.#scheduleCommandsSettle();
+      if (catalog.models.length === 0) this.#scheduleModelsSettle();
       return undefined;
     } catch (error) {
       return `the opencode session could not be read: ${messageOf(error)}`;
@@ -954,6 +967,42 @@ export class OpenCodeDriver implements ChatDriver {
 
   #locationQuery(): string {
     return `location[directory]=${encodeURIComponent(this.#request.cwd)}`;
+  }
+
+  #scheduleModelsSettle(): void {
+    this.#modelsSettleAbort?.abort();
+    const controller = new AbortController();
+    this.#modelsSettleAbort = controller;
+    const { signal } = controller;
+    const startedAt = Date.now();
+    let previous: string | undefined;
+
+    void (async () => {
+      try {
+        while (!this.#closed && !this.#stopping && !signal.aborted) {
+          // oxlint-disable-next-line no-await-in-loop -- bounded background settle poll
+          await delay(MODELS_SETTLE_DELAY_MS, signal);
+          if (this.#closed || this.#stopping || signal.aborted) return;
+          try {
+            // oxlint-disable-next-line no-await-in-loop -- wait for each poll before the next
+            const catalog = await this.#catalog(undefined, signal);
+            if (this.#closed || this.#stopping || signal.aborted) return;
+            if (catalog.models.length > 0) {
+              this.#projection.setModelWindows(catalog.windows);
+              this.#publishModels(catalog.models, "ready");
+              const fingerprint = JSON.stringify(catalog.models);
+              if (fingerprint === previous) return;
+              previous = fingerprint;
+            }
+          } catch {
+            // Transient startup errors must not fail the session.
+          }
+          if (Date.now() - startedAt >= MODELS_SETTLE_MAX_MS) return;
+        }
+      } finally {
+        if (this.#modelsSettleAbort === controller) this.#modelsSettleAbort = undefined;
+      }
+    })();
   }
 
   #scheduleCommandsSettle(): void {
@@ -1302,6 +1351,8 @@ export class OpenCodeDriver implements ChatDriver {
     this.#reconnectTimer = undefined;
     this.#commandsSettleAbort?.abort();
     this.#commandsSettleAbort = undefined;
+    this.#modelsSettleAbort?.abort();
+    this.#modelsSettleAbort = undefined;
   }
 
   #clearRequestTimer(itemId: string): void {
