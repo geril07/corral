@@ -27,9 +27,10 @@ export function launchSnapshotFor(options: {
   kind: SessionKind;
   profile: LaunchProfile | undefined;
   modelOverride: string | undefined;
+  env?: readonly EnvEntry[] | undefined;
   acpAgent?: AcpLaunchAgent | undefined;
 }): LaunchSnapshot | null {
-  const { kind, profile, modelOverride, acpAgent } = options;
+  const { kind, profile, modelOverride, env, acpAgent } = options;
   if (acpAgent !== undefined) {
     if (kind !== "acp") throw new AcpAgentKindMismatchError(kind);
     if (profile !== undefined) throw new LaunchProfileKindMismatchError(profile.id, kind);
@@ -40,10 +41,13 @@ export function launchSnapshotFor(options: {
       acpAgentId: acpAgent.id,
       model: null,
       provider: null,
-      env: [...acpAgent.env],
+      env: [...(env ?? acpAgent.env)],
     };
   }
-  if (profile === undefined && modelOverride === undefined) return null;
+  const effectiveEnv = env ?? profile?.env ?? [];
+  if (profile === undefined && modelOverride === undefined && effectiveEnv.length === 0) {
+    return null;
+  }
   if (profile !== undefined && profile.agent !== kind) {
     throw new LaunchProfileKindMismatchError(profile.id, kind);
   }
@@ -59,6 +63,6 @@ export function launchSnapshotFor(options: {
         : { id: profile.id, name: profile.name, revision: profile.revision },
     model: modelOverride ?? profile?.model ?? null,
     provider: profile?.provider ?? null,
-    env: profile?.env ?? [],
+    env: [...effectiveEnv],
   };
 }

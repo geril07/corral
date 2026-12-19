@@ -266,8 +266,19 @@ function applyPatch(
           // must still see that pre-existing entry error and be refused.
           touched.push({ path: base, subtree: false });
           mergeFields(entry, value, base, touched);
+          if (Array.isArray(value.args)) touched.push({ path: `${base}.args`, subtree: true });
+          if (Array.isArray(value.env)) touched.push({ path: `${base}.env`, subtree: true });
         }
       }
+    }
+  }
+  if (patch.agentEnv !== undefined) {
+    touched.push({ path: "agentEnv", subtree: true });
+    if (patch.agentEnv === null) {
+      delete doc["agentEnv"];
+    } else {
+      targets.sections.add("agentEnv");
+      doc["agentEnv"] = patch.agentEnv;
     }
   }
   if (patch.projects !== undefined) {
@@ -392,6 +403,7 @@ function normalizeProfile(input: {
   command?: string | null | undefined;
   args?: string[] | undefined;
   enabled?: boolean | undefined;
+  accentColor?: string | null | undefined;
 }): Record<string, unknown> {
   // Keep the env entry objects verbatim: a stray `value` must reach the validator and become a
   // problem, not be silently stripped here.
@@ -402,6 +414,8 @@ function normalizeProfile(input: {
   if (input.env !== undefined) profile["env"] = input.env;
   if (input.args !== undefined) profile["args"] = [...input.args];
   if (input.enabled !== undefined) profile["enabled"] = input.enabled;
+  if (input.accentColor !== undefined && input.accentColor !== null)
+    profile["accentColor"] = input.accentColor;
   return profile;
 }
 
@@ -479,6 +493,8 @@ function stripDefaults(doc: Record<string, unknown>, dataDir: string, targets: S
   if (sections.has("editor")) pruneEmpty(doc, "editor");
   if (sections.has("snooze")) stripSnooze(doc);
   if (sections.has("agents")) stripAgents(doc, targets.agents);
+  if (sections.has("agentEnv") && Array.isArray(doc["agentEnv"]) && doc["agentEnv"].length === 0)
+    delete doc["agentEnv"];
   // Projects layer over `tasks`: an explicit value equal to a built-in default may be exactly the
   // intent (e.g. `workspace: "main-worktree"` over a global `new-worktree`), so only empty
   // entries are pruned, never a field.
@@ -546,6 +562,10 @@ function stripAgents(doc: Record<string, unknown>, kinds: ReadonlySet<string>): 
     if (fallback === undefined) continue;
     if (entry["enabled"] === fallback.enabled.value) delete entry["enabled"];
     if (entry["command"] === fallback.command.value) delete entry["command"];
+    if (entry["displayName"] === null || entry["displayName"] === "") delete entry["displayName"];
+    if (entry["accentColor"] === null || entry["accentColor"] === "") delete entry["accentColor"];
+    if (Array.isArray(entry["args"]) && entry["args"].length === 0) delete entry["args"];
+    if (Array.isArray(entry["env"]) && entry["env"].length === 0) delete entry["env"];
     if (Object.keys(entry).length === 0) delete value[kind];
   }
   if (Object.keys(value).length === 0) delete doc["agents"];

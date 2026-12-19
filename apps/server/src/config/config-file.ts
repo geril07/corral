@@ -1,4 +1,5 @@
 import {
+  ACCENT_COLOR,
   ACP_AGENT_ID,
   AgentKind,
   BUILTIN_AGENT_KINDS,
@@ -37,6 +38,7 @@ const TASKS_PATH = "tasks";
 const NAMING_PATH = "naming";
 const SNOOZE_PATH = "snooze";
 const AGENTS_PATH = "agents";
+const AGENT_ENV_PATH = "agentEnv";
 const ACP_AGENTS_PATH = "acpAgents";
 const EDITOR_PATH = "editor";
 const PROJECTS_PATH = "projects";
@@ -47,6 +49,7 @@ const SECTIONS = new Set([
   NAMING_PATH,
   SNOOZE_PATH,
   AGENTS_PATH,
+  AGENT_ENV_PATH,
   ACP_AGENTS_PATH,
   EDITOR_PATH,
   PROJECTS_PATH,
@@ -60,9 +63,10 @@ const PROFILE_KEYS = new Set([
   "command",
   "args",
   "enabled",
+  "accentColor",
 ]);
 const ENV_KEYS = new Set(["targetName", "fromEnv", "secretRef"]);
-const AGENT_KEYS = new Set(["enabled", "command"]);
+const AGENT_KEYS = new Set(["enabled", "command", "displayName", "accentColor", "args", "env"]);
 const ACP_AGENT_KEYS = new Set(["label", "command", "args", "env", "enabled"]);
 const EDITOR_KEYS = new Set(["command"]);
 const KEYS_KEYS = new Set(["prefix", "bindings", "direct"]);
@@ -110,6 +114,10 @@ type NamingLayer = { [K in keyof NamingValues]?: NamingValues[K] };
 interface AgentLayer {
   enabled?: boolean;
   command?: string;
+  displayName?: string;
+  accentColor?: string;
+  args?: string[];
+  env?: EnvEntry[];
 }
 
 /** The entries `editor` sets; a missing key falls through to the default (nothing configured). */
@@ -193,7 +201,16 @@ export function parseConfigFile(
       config.agents[kind].enabled = { value: layer.enabled, source: "global" };
     if (layer.command !== undefined)
       config.agents[kind].command = { value: layer.command, source: "global" };
+    if (layer.displayName !== undefined)
+      config.agents[kind].displayName = { value: layer.displayName, source: "global" };
+    if (layer.accentColor !== undefined)
+      config.agents[kind].accentColor = { value: layer.accentColor, source: "global" };
+    if (layer.args !== undefined)
+      config.agents[kind].args = { value: layer.args, source: "global" };
+    if (layer.env !== undefined) config.agents[kind].env = { value: layer.env, source: "global" };
   }
+  const sharedEnv = profileEnv(document[AGENT_ENV_PATH], AGENT_ENV_PATH, problems);
+  if (sharedEnv !== undefined) config.agentEnv = sharedEnv;
   const disabled: DisabledAgents = new Set(
     AgentKind.options.filter((kind) => !config.agents[kind].enabled.value),
   );
@@ -339,6 +356,36 @@ function agentLayer(value: unknown, problems: ConfigProblem[]): Map<AgentKind, A
       const problem = agentCommandProblem(command);
       if (problem !== undefined) problems.push(errorAt(`${path}.command`, problem));
       else if (typeof command === "string") layer.command = command;
+    }
+    const displayName = entry["displayName"];
+    if (displayName !== undefined) {
+      const problem = displayNameProblem(displayName);
+      if (problem !== undefined) problems.push(errorAt(`${path}.displayName`, problem));
+      else if (typeof displayName === "string") layer.displayName = displayName.trim();
+    }
+    const accentColor = entry["accentColor"];
+    if (accentColor !== undefined) {
+      const normalized = parseAccentColor(accentColor);
+      if (normalized === undefined)
+        problems.push(errorAt(`${path}.accentColor`, "accentColor must be a #rrggbb hex color"));
+      else layer.accentColor = normalized;
+    }
+    const rawArgs = entry["args"];
+    if (rawArgs !== undefined) {
+      if (!Array.isArray(rawArgs) || rawArgs.length > 64 || !rawArgs.every(validArg)) {
+        problems.push(
+          errorAt(
+            `${path}.args`,
+            "args must be an array of at most 64 strings without control characters, each at most 4096 characters",
+          ),
+        );
+      } else {
+        layer.args = rawArgs;
+      }
+    }
+    if (entry["env"] !== undefined) {
+      const parsedEnv = profileEnv(entry["env"], `${path}.env`, problems);
+      if (parsedEnv !== undefined) layer.env = parsedEnv;
     }
     layers.set(kind.data, layer);
   }
@@ -625,6 +672,13 @@ function validProfiles(
     } else args = rawArgs;
     const rawEnabled = entry["enabled"] ?? true;
     if (typeof rawEnabled !== "boolean") issues.push("enabled must be true or false");
+    const rawAccentColor = entry["accentColor"];
+    let accentColor: string | null = null;
+    if (rawAccentColor !== undefined && rawAccentColor !== null) {
+      const normalized = parseAccentColor(rawAccentColor);
+      if (normalized === undefined) issues.push("accentColor must be a #rrggbb hex color");
+      else accentColor = normalized;
+    }
     if (agent !== null) {
       for (const problem of launchChoiceProblems({ kind: agent, model, provider })) {
         issues.push(problem.message);
@@ -653,6 +707,7 @@ function validProfiles(
       command: privateProfile.command,
       args,
       enabled: privateProfile.enabled,
+      ...(accentColor === null ? {} : { accentColor }),
     };
     profiles.push({
       ...definition,
@@ -664,6 +719,21 @@ function validProfiles(
 
 function validArg(arg: unknown): arg is string {
   return typeof arg === "string" && arg.length <= 4096 && !hasControlCharacters(arg);
+}
+
+function displayNameProblem(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.trim() === "")
+    return "displayName must be a non-empty string";
+  if (value.length > MAX_PROFILE_NAME)
+    return `displayName may be at most ${MAX_PROFILE_NAME} characters`;
+  if (hasControlCharacters(value)) return "displayName may not hold control characters";
+  return undefined;
+}
+
+function parseAccentColor(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return ACCENT_COLOR.test(trimmed) ? trimmed.toLowerCase() : undefined;
 }
 
 function hasControlCharacters(value: string): boolean {
@@ -1291,6 +1361,7 @@ function profileRevision(
         profile.agent,
         profile.model,
         profile.provider,
+        profile.accentColor ?? null,
         privateProfile,
         secretRevision(privateProfile.env, secrets),
       ]),

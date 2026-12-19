@@ -1,5 +1,6 @@
 import {
   agentCommand,
+  mergeEnvEntries,
   type AcpAgentDefinition,
   type AgentKind,
   type LaunchProfile,
@@ -269,18 +270,24 @@ export class SessionRuntime {
       if (profile.revision !== choice.expectedProfileRevision)
         throw new LaunchProfileChangedError(profile.id);
     }
+    const config = this.config.state().config;
     const acpAgent =
       kind === "acp"
         ? (() => {
             const { id, definition } = this.acpAgent(choice.acpAgentId);
             if (!definition.enabled) throw new AcpAgentDisabledError(id);
-            return { id, env: definition.env };
+            return { id, env: mergeEnvEntries(config.agentEnv, definition.env) };
           })()
         : undefined;
+    const mergedEnv =
+      kind === "acp"
+        ? undefined
+        : mergeEnvEntries(config.agentEnv, config.agents[kind].env.value, profile?.env ?? []);
     return launchSnapshotFor({
       kind,
       profile,
       modelOverride: choice.model,
+      ...(mergedEnv === undefined ? {} : { env: mergedEnv }),
       ...(acpAgent === undefined ? {} : { acpAgent }),
     });
   }
@@ -316,7 +323,9 @@ export class SessionRuntime {
       command = instance.command;
       args = [...instance.args];
     } else {
+      const setting = this.config.state().config.agents[kind];
       command = agentCommand(this.config.state().config, kind);
+      args = [...setting.args.value];
     }
     const problem = instanceLaunchArgsProblem(kind, args);
     if (problem !== undefined) throw new LaunchArgsUnsupportedError(kind, problem);
@@ -347,7 +356,7 @@ export class SessionRuntime {
     return {
       instanceId: null,
       command: agentCommand(this.config.state().config, kind),
-      args: [],
+      args: [...this.config.state().config.agents[kind].args.value],
     };
   }
 

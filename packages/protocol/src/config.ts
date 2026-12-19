@@ -105,9 +105,24 @@ export const SecretEnvRef = z.object({
 });
 export type SecretEnvRef = z.infer<typeof SecretEnvRef>;
 
+/** A hex accent color (`#rrggbb`) for a provider or profile badge/icon. */
+export const ACCENT_COLOR = /^#[0-9a-fA-F]{6}$/;
+
 /** One environment entry: a server variable or a stored secret, by name only. */
 export const EnvEntry = z.union([EnvRef, SecretEnvRef]);
 export type EnvEntry = z.infer<typeof EnvEntry>;
+
+/**
+ * Merges environment entry layers in precedence order (later layers override earlier ones on
+ * matching `targetName`, preserving order of first appearance).
+ */
+export function mergeEnvEntries(...layers: readonly (readonly EnvEntry[])[]): EnvEntry[] {
+  const byTarget = new Map<string, EnvEntry>();
+  for (const layer of layers) {
+    for (const entry of layer) byTarget.set(entry.targetName, entry);
+  }
+  return [...byTarget.values()];
+}
 
 /**
  * A named launch profile: an agent and, where the agent supports it, a native model/provider.
@@ -123,6 +138,7 @@ export const LaunchProfile = z.object({
   command: z.string().nullable().optional(),
   args: z.array(z.string()).optional(),
   enabled: z.boolean().optional(),
+  accentColor: z.string().nullable().optional(),
   /** Content revision of this definition, so a session can say which one it was launched with. */
   revision: z.string(),
 });
@@ -174,6 +190,14 @@ export const AgentSetting = z.object({
    * `PATH`; the file may name an absolute path instead. Naming runs use it too.
    */
   command: sourced(z.string()),
+  /** Optional custom label shown in Settings, pickers and tabs instead of the built-in name. */
+  displayName: sourced(z.string().nullable()),
+  /** Optional `#rrggbb` accent color tinting the provider icon/badge. */
+  accentColor: sourced(z.string().nullable()),
+  /** Extra CLI arguments passed to the executable on session start and catalog discovery. */
+  args: sourced(z.array(z.string())),
+  /** Server variable and stored secret references layered over `agentEnv` for this agent. */
+  env: sourced(z.array(EnvEntry)),
 });
 export type AgentSetting = z.infer<typeof AgentSetting>;
 
@@ -365,17 +389,28 @@ function builtin<T>(value: T): { value: T; source: SettingSource } {
   return { value, source: "default" };
 }
 
+function builtinAgent(command: string): AgentSetting {
+  return {
+    enabled: builtin(true),
+    command: builtin<string>(command),
+    displayName: builtin<string | null>(null),
+    accentColor: builtin<string | null>(null),
+    args: builtin<string[]>([]),
+    env: builtin<EnvEntry[]>([]),
+  };
+}
+
 /** The agents before the file: every one offered, each launched by its own name on `PATH`. */
 export function defaultAgentSettings(): Record<AgentKind, AgentSetting> {
   return {
-    claude: { enabled: builtin(true), command: builtin<string>("claude") },
-    codex: { enabled: builtin(true), command: builtin<string>("codex") },
-    pi: { enabled: builtin(true), command: builtin<string>("pi") },
-    opencode: { enabled: builtin(true), command: builtin<string>("opencode") },
-    antigravity: { enabled: builtin(true), command: builtin<string>("agy") },
+    claude: builtinAgent("claude"),
+    codex: builtinAgent("codex"),
+    pi: builtinAgent("pi"),
+    opencode: builtinAgent("opencode"),
+    antigravity: builtinAgent("agy"),
     // `acp` is not one CLI: each configured `acpAgents` entry carries its own command and enabled
     // flag, and this row exists only so the settings table stays keyed by every kind.
-    acp: { enabled: builtin(true), command: builtin<string>("") },
+    acp: builtinAgent(""),
   };
 }
 
@@ -434,6 +469,7 @@ export function defaultClientConfig(dataDir: string): ClientConfig {
     naming: defaultNamingSettings(),
     snooze: defaultSnoozeSettings(),
     agents: defaultAgentSettings(),
+    agentEnv: [],
     acpAgents: {},
     projects: {},
   };
@@ -448,8 +484,10 @@ export const ClientConfig = z.object({
   naming: NamingSettings,
   /** `snooze`: the wake times the row menu offers, resolved once for every client. */
   snooze: SnoozeSettings,
-  /** `agents.<kind>`: every agent's `enabled` and `command`, with the layer each came from. */
+  /** `agents.<kind>`: every agent's settings, with the layer each came from. */
   agents: z.record(AgentKind, AgentSetting),
+  /** Shared server variable and stored secret references handed to every launched agent. */
+  agentEnv: z.array(EnvEntry),
   /**
    * `acpAgents.<id>`: local ACP agents a task or a chat switch may launch. Each carries its own
    * label, executable, argv, environment references and enabled flag; `agents.acp` is not used.
@@ -507,6 +545,10 @@ export type ConfigState = z.infer<typeof ConfigState>;
 export const AgentConfigPatch = z.object({
   enabled: z.boolean().nullable().optional(),
   command: z.string().nullable().optional(),
+  displayName: z.string().nullable().optional(),
+  accentColor: z.string().nullable().optional(),
+  args: z.array(z.string()).nullable().optional(),
+  env: z.array(z.record(z.string(), z.unknown())).nullable().optional(),
 });
 
 /**
@@ -524,6 +566,7 @@ export const ProfileInput = z.object({
   command: z.string().nullable().optional(),
   args: z.array(z.string()).optional(),
   enabled: z.boolean().optional(),
+  accentColor: z.string().nullable().optional(),
 });
 export type ProfileInput = z.infer<typeof ProfileInput>;
 
@@ -567,6 +610,7 @@ export const RawKeysPatch = z.object({
 
 export const ConfigPatch = z.object({
   agents: z.record(z.string(), AgentConfigPatch.nullable()).nullable().optional(),
+  agentEnv: z.array(ProfileEnvInput).nullable().optional(),
   profiles: z.record(z.string(), ProfileInput.nullable()).nullable().optional(),
   tasks: TaskSettingsPatch.nullable().optional(),
   projects: z.record(z.string(), TaskSettingsPatch.nullable()).nullable().optional(),

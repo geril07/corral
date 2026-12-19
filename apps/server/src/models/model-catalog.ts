@@ -136,13 +136,17 @@ export class ModelCatalogService {
         (instance === undefined || instance.agent !== profile.agent || !instance.enabled)
       )
         return { ...EMPTY, message: "This instance is no longer available. Choose it again." };
-      args = instance?.args ?? [];
+      const resolvedAgent =
+        profile === undefined ? this.#config.resolveAgent?.(input.scope.kind) : undefined;
+      args = instance?.args ??
+        resolvedAgent?.args ?? [...state.config.agents[input.scope.kind].args.value];
       const problem = instanceArgsProblem(input.scope.kind, args);
       if (problem !== undefined) return { ...EMPTY, message: problem };
-      command = instance?.command ?? agentCommand(state.config, input.scope.kind);
-      sensitiveValues = instance?.sensitiveValues ?? [];
+      command =
+        instance?.command ?? resolvedAgent?.command ?? agentCommand(state.config, input.scope.kind);
+      sensitiveValues = instance?.sensitiveValues ?? resolvedAgent?.sensitiveValues ?? [];
       env = Object.fromEntries(
-        Object.entries(instance?.env ?? process.env).filter(
+        Object.entries(instance?.env ?? resolvedAgent?.env ?? process.env).filter(
           (pair): pair is [string, string] =>
             pair[1] !== undefined && !pair[0].startsWith("CORRAL_"),
         ),

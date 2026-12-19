@@ -108,11 +108,66 @@ test("instance identity survives renames and revisions cover each new field", ()
     { command: "/opt/pi" },
     { args: ["--verbose"] },
     { enabled: false },
+    { accentColor: "#3b82f6" },
     { env: [{ targetName: "TOKEN", fromEnv: "SOURCE" }] },
   ])
     expect(descriptor({ profiles: { stable: { ...base, ...extra } } }).revision).not.toBe(
       original.revision,
     );
+});
+
+test("shared agentEnv and per-agent settings merge in precedence order", () => {
+  const dir = mkdtempSync(join(tmpdir(), "corral-shared-env-"));
+  const file = join(dir, "settings.json");
+  const secrets = store({ shared: "s-val", agent: "a-val", profile: "p-val" });
+  writeFileSync(
+    file,
+    JSON.stringify({
+      agentEnv: [
+        { targetName: "SHARED_ONLY", secretRef: "shared" },
+        { targetName: "OVERRIDE_ME", secretRef: "shared" },
+      ],
+      agents: {
+        claude: {
+          displayName: "Work Claude",
+          accentColor: "#3B82F6",
+          args: ["--chrome"],
+          env: [{ targetName: "OVERRIDE_ME", secretRef: "agent" }],
+        },
+      },
+      profiles: {
+        custom: {
+          name: "Custom",
+          agent: "claude",
+          accentColor: "#10b981",
+          env: [{ targetName: "OVERRIDE_ME", secretRef: "profile" }],
+        },
+      },
+    }),
+  );
+  const watcher = watchConfigFile(file, { dataDir: dir, secrets });
+  try {
+    const state = watcher.state();
+    expect(state.problems).toEqual([]);
+    expect(state.config.agents.claude.displayName.value).toBe("Work Claude");
+    expect(state.config.agents.claude.accentColor.value).toBe("#3b82f6");
+    expect(state.config.agents.claude.args.value).toEqual(["--chrome"]);
+    expect(state.profiles[0]?.accentColor).toBe("#10b981");
+
+    const resolvedAgent = watcher.resolveAgent?.("claude", {}, "/server-home");
+    expect(resolvedAgent).toMatchObject({
+      args: ["--chrome"],
+      env: { SHARED_ONLY: "s-val", OVERRIDE_ME: "a-val" },
+    });
+
+    const resolvedProfile = watcher.resolveInstance("custom", {}, "/server-home");
+    expect(resolvedProfile).toMatchObject({
+      env: { SHARED_ONLY: "s-val", OVERRIDE_ME: "p-val" },
+    });
+  } finally {
+    watcher.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("invalid literal sources and malformed JSON never enter public diagnostics", () => {

@@ -6,6 +6,7 @@ import {
   AgentKind,
   EMPTY_CONFIG_REVISION,
   defaultClientConfig,
+  mergeEnvEntries,
   type AgentAvailability,
   type ClientConfig,
   type ConfigPatch,
@@ -26,7 +27,7 @@ const DEBOUNCE_MS = 50;
 const REARM_MS = 1000;
 /** Version probes run asynchronously in the background and never block config reads. */
 const VERSION_PROBE_TIMEOUT_MS = 2500;
-const SEMVER_RE = /\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/;
+const SEMVER_RE = /\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/;
 
 function parseCliVersion(output: string): string | undefined {
   const match = SEMVER_RE.exec(output);
@@ -47,6 +48,8 @@ export interface ConfigWatcher {
     source?: NodeJS.ProcessEnv,
     home?: string,
   ): ResolvedInstance | undefined;
+  /** Private, current launch settings for a built-in agent (merging shared `agentEnv` + agent `env`). */
+  resolveAgent?(kind: AgentKind, source?: NodeJS.ProcessEnv, home?: string): ResolvedAgent;
   /** The state now and after every change on disk; unchanged reads push nothing. */
   watch(signal: AbortSignal | undefined): AsyncGenerator<ConfigState>;
   /** Applies one patch against `expectedRevision`, serialized with every other write. */
@@ -60,6 +63,14 @@ export interface ResolvedInstance extends Omit<PrivateProfile, "env" | "command"
   command: string;
   env: NodeJS.ProcessEnv;
   /** Values explicitly supplied by this instance, for redacting native metadata. */
+  sensitiveValues: string[];
+}
+
+export interface ResolvedAgent {
+  kind: AgentKind;
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
   sensitiveValues: string[];
 }
 
@@ -223,11 +234,28 @@ export function watchConfigFile(
     resolveInstance(id, source = process.env, home = homedir()) {
       const profile = current.privateProfiles.find((item) => item.id === id);
       if (profile === undefined) return undefined;
-      const resolved = resolveLaunchEnv(profile.env, source, secrets, id, home);
+      const mergedEnv = mergeEnvEntries(
+        state.config.agentEnv,
+        state.config.agents[profile.agent].env.value,
+        profile.env,
+      );
+      const resolved = resolveLaunchEnv(mergedEnv, source, secrets, id, home);
       return {
         ...profile,
         args: [...profile.args],
         command: profile.command ?? state.config.agents[profile.agent].command.value,
+        env: applyLaunchEnv(source, resolved).env,
+        sensitiveValues: resolved.sensitiveValues,
+      };
+    },
+    resolveAgent(kind, source = process.env, home = homedir()) {
+      const setting = state.config.agents[kind];
+      const mergedEnv = mergeEnvEntries(state.config.agentEnv, setting.env.value);
+      const resolved = resolveLaunchEnv(mergedEnv, source, secrets, null, home);
+      return {
+        kind,
+        command: setting.command.value,
+        args: [...setting.args.value],
         env: applyLaunchEnv(source, resolved).env,
         sensitiveValues: resolved.sensitiveValues,
       };
