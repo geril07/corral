@@ -45,6 +45,17 @@ export {
   visibleTargetModels,
   type PickerTarget,
 } from "./picker-favorites.ts";
+export {
+  buildPickerModelRow,
+  catalogReady,
+  catalogRowsDisabled,
+  catalogUsable,
+  combinedCatalogViewState,
+  menuStateFor,
+  nativeDefaultsRow,
+  syntheticCurrentRowDetail,
+  type TargetMenuState,
+} from "./picker-catalog.ts";
 export { describeLaunchError } from "./launch-error.ts";
 export {
   launchModelRef,

@@ -428,18 +428,23 @@ test("the focused group does not leak into another task", async () => {
     .toMatchTextContent("The primary session is not a closable view.");
 });
 
-test("the primary tab refuses close but can move to the other group", async () => {
+test("the primary tab refuses close but can move to the other group without reopening its chat store", async () => {
   const seeded = await seed();
-  await open(seeded);
+  const appClient = newClient();
+  const openChatSpy = vi.spyOn(appClient, "openChat");
+  await renderApp(appClient, [seeded.href]);
   await userEvent.click(sessionTab(/^pi/));
 
   await prefixThen("q");
   await expect
     .element(page.getByRole("alert"))
     .toMatchTextContent("The primary session is not a closable view.");
+
+  openChatSpy.mockClear();
   await prefixShifted("o");
   await expect.element(companionTabs().getByRole("tab", { name: /^pi/ })).toBeVisible();
   await expect.element(sessionTab(/^shell/)).toBeVisible();
+  expect(openChatSpy).not.toHaveBeenCalled();
 
   await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
 });

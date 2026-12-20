@@ -105,6 +105,8 @@ export function useChatPane(
     rootRef,
     transcriptRef,
     focusAllowed,
+    loaded: snapshot.loaded,
+    failed: snapshot.failure !== null,
     texts,
     extraPaths,
     quoteSelection,
@@ -150,12 +152,17 @@ export function ChatPane({
     rootRef,
     transcriptRef,
     focusAllowed,
+    loaded,
+    failed,
     texts,
     extraPaths,
     quoteSelection,
     away,
     timeline,
   } = pane;
+  // Hold the composer invisible until the initial snapshot settles so an empty chat never flashes
+  // bottom-docked before centering (and a non-empty chat never flashes centered).
+  const awaitingInitialSnapshot = !loaded && !failed && pane.timelineProps.items.length === 0;
   return (
     <LocalLinks files={files} texts={texts} extraPaths={extraPaths}>
       {/* The transcript sits above the composer's dock, as in OpenCode's session screen: nothing
@@ -170,7 +177,9 @@ export function ChatPane({
           className={
             empty
               ? "pointer-events-none absolute inset-0 flex items-center justify-center px-4"
-              : "chat-composer-dock flex justify-center pt-2 pb-3"
+              : awaitingInitialSnapshot
+                ? "chat-composer-dock flex justify-center pt-2 pb-3 opacity-0"
+                : "chat-composer-dock flex justify-center pt-2 pb-3"
           }
         >
           <ContentLane className="pointer-events-auto relative gap-2">

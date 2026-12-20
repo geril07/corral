@@ -74,31 +74,105 @@ export interface ChatSessionHandle {
   reloadTranscript: () => Promise<void>;
 }
 
+interface RetainedStoresState {
+  readonly client: CorralClient;
+  readonly stores: ReadonlyMap<string, ChatStore>;
+}
+
+/**
+ * Retains open `ChatStore` instances keyed by `sessionId` across the active workspace slots
+ * (main and companion panes) so moving a chat tab between groups keeps the exact same store
+ * and live stream without closing or reloading.
+ */
+export function useChatSessionStores(
+  client: CorralClient,
+  mainSession: Session | undefined,
+  companionSession: Session | undefined,
+): ReadonlyMap<string, ChatStore> {
+  const [state, setState] = useState<RetainedStoresState>(() => {
+    const stores = new Map<string, ChatStore>();
+    for (const session of [mainSession, companionSession]) {
+      if (session !== undefined && !stores.has(session.id)) {
+        stores.set(session.id, client.openChat(session.id, { watch: session.state === "running" }));
+      }
+    }
+    return { client, stores };
+  });
+
+  const activeSessions = new Map<string, Session>();
+  if (mainSession !== undefined) activeSessions.set(mainSession.id, mainSession);
+  if (companionSession !== undefined) activeSessions.set(companionSession.id, companionSession);
+  const clientChanged = state.client !== client;
+  const needsAdd = [...activeSessions.keys()].some((id) => clientChanged || !state.stores.has(id));
+  const needsRemove =
+    clientChanged || [...state.stores.keys()].some((id) => !activeSessions.has(id));
+
+  let current = state;
+  if (needsAdd || needsRemove) {
+    const next = new Map<string, ChatStore>();
+    for (const [id, session] of activeSessions) {
+      const existing = clientChanged ? undefined : state.stores.get(id);
+      next.set(id, existing ?? client.openChat(id, { watch: session.state === "running" }));
+    }
+    current = { client, stores: next };
+    setState(current);
+  }
+
+  const liveRef = useRef<Set<ChatStore>>(new Set());
+  useEffect(() => {
+    const currentSet = new Set(current.stores.values());
+    for (const store of liveRef.current) {
+      if (!currentSet.has(store)) {
+        store.close();
+        liveRef.current.delete(store);
+      }
+    }
+    for (const [id, store] of current.stores) {
+      liveRef.current.add(store);
+      const session = activeSessions.get(id);
+      if (session !== undefined) store.setWatching(session.state === "running");
+    }
+  });
+
+  useEffect(() => {
+    const live = liveRef.current;
+    return () => {
+      for (const store of live) store.close();
+      live.clear();
+    };
+  }, []);
+
+  return current.stores;
+}
+
 /**
  * Opens the chat store of the selected chat session regardless of whether it is running or
  * stopped, and closes it when the selection changes. While running it streams via `chat.watch`;
  * while stopped or exited it loads persisted history via `chat.history` with zero provider
  * launches, and switches seamlessly to live streaming if the session resumes.
+ * When `retainedStore` is supplied (from `useChatSessionStores`), the caller owns its lifecycle.
  */
 export function useChatSession(
   client: CorralClient,
   session: Session | undefined,
+  retainedStore?: ChatStore,
 ): ChatSessionHandle | undefined {
   const sessionId = session?.id;
   const running = session?.state === "running";
   const initialRunning = useRef(running);
   initialRunning.current = running;
-  const store = useMemo(
+  const ownedStore = useMemo(
     () =>
-      sessionId === undefined
+      retainedStore !== undefined || sessionId === undefined
         ? undefined
         : client.openChat(sessionId, { watch: initialRunning.current }),
-    [client, sessionId],
+    [client, retainedStore, sessionId],
   );
+  const store = retainedStore ?? ownedStore;
   useEffect(() => {
-    store?.setWatching(running);
-  }, [store, running]);
-  useEffect(() => () => store?.close(), [store]);
+    ownedStore?.setWatching(running);
+  }, [ownedStore, running]);
+  useEffect(() => () => ownedStore?.close(), [ownedStore]);
   const [pendingAborts, setPendingAborts] = useState<ReadonlySet<string>>(() => new Set());
   const abortPending = useRef(new Set<string>());
   const aborting = sessionId !== undefined && pendingAborts.has(sessionId);

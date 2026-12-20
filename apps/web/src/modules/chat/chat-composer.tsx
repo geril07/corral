@@ -78,7 +78,7 @@ import { useOptionalCorralClient } from "../connection/index.ts";
 import { modelDisplayName } from "../sessions/index.ts";
 import { useModelCatalog } from "../settings/index.ts";
 import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
-import { stagedSwitchOf } from "./chat-choice-dialog.tsx";
+import { stagedSwitchLabel, stagedSwitchOf } from "./chat-choice-dialog.tsx";
 import { ChatContextMeter } from "./chat-context.tsx";
 import { LocalLinksUnavailable } from "./local-links.tsx";
 import { ChatPrompt } from "./chat-prompt.tsx";
@@ -177,7 +177,7 @@ export interface ChatComposerProps {
   /** Opens the reasoning-level chooser; the fallback when the host cannot apply a level directly. */
   onChangeReasoning: () => void;
   /** Applies one level or variant from the composer's own dropdown. */
-  onChooseLevel?: ((level: string) => void) | undefined;
+  onChooseLevel?: ((level: string) => Promise<void> | void) | undefined;
   /** Provider switch staged for the next message in this composer, if any. */
   stagedSwitch?: StagedProviderSwitch | null | undefined;
   /** Configured names for a server-restored staged target. */
@@ -441,6 +441,7 @@ function ReasoningDropdown({
   levelValue,
   options,
   loading = false,
+  busy = false,
   anchor,
   onChangeReasoning,
   onChoose,
@@ -451,6 +452,7 @@ function ReasoningDropdown({
   levelValue: string | null | undefined;
   options: readonly LevelOption[];
   loading?: boolean | undefined;
+  busy?: boolean | undefined;
   anchor?: Ref<HTMLButtonElement> | undefined;
   onChangeReasoning: () => void;
   onChoose?: ((value: string) => void) | undefined;
@@ -470,8 +472,8 @@ function ReasoningDropdown({
               ? reasoning
               : `Reasoning ${reasoning}`
         }
-        aria-busy={loading || undefined}
-        disabled={options.length === 0}
+        aria-busy={loading || busy || undefined}
+        disabled={options.length === 0 || busy}
       >
         <span ref={observe} className="min-w-0 truncate" title={clipped ? reasoning : undefined}>
           {reasoning}
@@ -513,12 +515,14 @@ function StagedLevelMenu(props: {
   staged: StagedProviderSwitch;
   variants: boolean;
   context: ModelContext;
+  pendingValue?: string | undefined;
+  busy?: boolean | undefined;
   anchor?: Ref<HTMLButtonElement> | undefined;
   onChangeReasoning: () => void;
   onChoose?: ((value: string) => void) | undefined;
   focusComposer: () => void;
 }) {
-  const levelValue = stagedLevelValue(props.staged, props.variants);
+  const levelValue = props.pendingValue ?? stagedLevelValue(props.staged, props.variants);
   const client = useOptionalCorralClient();
   if (client === undefined) {
     return (
@@ -526,6 +530,7 @@ function StagedLevelMenu(props: {
         variants={props.variants}
         levelValue={levelValue}
         options={[]}
+        busy={props.busy}
         anchor={props.anchor}
         onChangeReasoning={props.onChangeReasoning}
         onChoose={props.onChoose}
@@ -541,6 +546,7 @@ function StagedCatalogLevelMenu({
   variants,
   context,
   levelValue,
+  busy,
   anchor,
   onChangeReasoning,
   onChoose,
@@ -550,6 +556,7 @@ function StagedCatalogLevelMenu({
   variants: boolean;
   context: ModelContext;
   levelValue: string | undefined;
+  busy?: boolean | undefined;
   anchor?: Ref<HTMLButtonElement> | undefined;
   onChangeReasoning: () => void;
   onChoose?: ((value: string) => void) | undefined;
@@ -594,6 +601,7 @@ function StagedCatalogLevelMenu({
       levelValue={levelValue ?? (!variants && options.length > 0 ? DEFAULT_LEVEL_KEY : undefined)}
       options={options}
       loading={model !== null && catalog.loading && !catalog.disconnected}
+      busy={busy}
       anchor={anchor}
       onChangeReasoning={onChangeReasoning}
       onChoose={onChoose}
@@ -675,6 +683,26 @@ export function ChatComposer({
     appendPendingAttachments,
   } = state;
   const [dragging, setDragging] = useState(false);
+  const [pendingLevelState, setPendingLevelState] = useState<{
+    sessionId: string;
+    value: string;
+  } | null>(null);
+  const levelRequestId = useRef(0);
+  const [pendingStagedLevelState, setPendingStagedLevelState] = useState<{
+    sessionId: string;
+    value: string;
+  } | null>(null);
+  const stagedLevelRequestId = useRef(0);
+  const pendingLevel =
+    pendingLevelState !== null && pendingLevelState.sessionId === sessionId
+      ? pendingLevelState.value
+      : undefined;
+  const pendingStagedLevel =
+    pendingStagedLevelState !== null && pendingStagedLevelState.sessionId === sessionId
+      ? pendingStagedLevelState.value
+      : undefined;
+  const modelSelectionPending = snapshot.state.modelSelectionPending === true;
+  const levelApplying = pendingLevel !== undefined || modelSelectionPending;
   const client = useOptionalCorralClient();
   const serverFeatures = useServerFeatures(client);
   const inlineAttachmentsEnabled = serverFeatures?.includes(COMPOSER_INLINE_ATTACHMENTS) === true;
@@ -951,15 +979,40 @@ export function ChatComposer({
     }
   };
 
+  const chooseLevel =
+    onChooseLevel === undefined
+      ? undefined
+      : (value: string) => {
+          const requestId = ++levelRequestId.current;
+          setPendingLevelState({ sessionId, value });
+          void Promise.resolve(onChooseLevel(value)).finally(() => {
+            if (levelRequestId.current === requestId) {
+              setPendingLevelState((current) =>
+                current?.sessionId === sessionId ? null : current,
+              );
+            }
+          });
+        };
+
   const chooseStagedLevel = (staged: StagedProviderSwitch, variantMode: boolean, value: string) => {
     if (onStageSwitch === undefined) return;
     const { variant: _previousVariant, ...base } = staged.target;
     const target: ChatSwitchTarget = variantMode
       ? { ...base, level: null, variant: variantChoiceOf(value) }
       : { ...base, level: value === DEFAULT_LEVEL_KEY ? null : value };
-    void Promise.resolve(onStageSwitch({ ...staged, target })).catch((error) => {
-      report("change staged reasoning", error);
-    });
+    const requestId = ++stagedLevelRequestId.current;
+    setPendingStagedLevelState({ sessionId, value });
+    void Promise.resolve(onStageSwitch({ ...staged, target }))
+      .catch((error) => {
+        report("change staged reasoning", error);
+      })
+      .finally(() => {
+        if (stagedLevelRequestId.current === requestId) {
+          setPendingStagedLevelState((current) =>
+            current?.sessionId === sessionId ? null : current,
+          );
+        }
+      });
   };
 
   const send = async (mode: ChatSendMode, options: { bypassSteerCheck?: boolean } = {}) => {
@@ -1322,35 +1375,67 @@ export function ChatComposer({
                     return null;
                   return (
                     <>
-                      <ModelPickerButton
-                        ref={modelPickerAnchor}
-                        kind={agent}
-                        label={name ?? "Choose model"}
-                        aria-label={`Model ${name ?? "none"}`}
-                        staged={
-                          effectiveStaged === null
-                            ? null
-                            : {
-                                kind: effectiveStaged.target.kind,
-                                label: effectiveStaged.label,
-                                tooltip: `Next turn: ${effectiveStaged.label}`,
-                                onCancel:
-                                  onCancelStagedSwitch === undefined
-                                    ? undefined
-                                    : () => {
-                                        onCancelStagedSwitch();
-                                        focusComposer();
-                                      },
-                              }
-                        }
-                        disabled={!canChooseAgent && snapshot.state.models.length === 0}
-                        onClick={onChangeModel}
-                      />
+                      {effectiveStaged === null ? (
+                        <ModelPickerButton
+                          ref={modelPickerAnchor}
+                          kind={agent}
+                          label={name ?? "Choose model"}
+                          aria-label={`Model ${name ?? "none"}`}
+                          staged={null}
+                          disabled={!canChooseAgent && snapshot.state.models.length === 0}
+                          onClick={onChangeModel}
+                        />
+                      ) : (
+                        <ResolvedModelName
+                          modelRef={effectiveStaged.target.model}
+                          knownName={undefined}
+                          agent={effectiveStaged.target.kind}
+                          context={modelContext}
+                          profileId={effectiveStaged.target.profileId}
+                          profileRevision={effectiveStaged.target.profileRevision}
+                          acpAgentId={effectiveStaged.target.acpAgentId}
+                        >
+                          {(stagedModelName) => {
+                            const stagedLabel =
+                              stagedModelName !== undefined
+                                ? stagedSwitchLabel(effectiveStaged.target, {
+                                    profiles: stagedProfiles,
+                                    acpAgents: stagedAcpAgents,
+                                    modelName: stagedModelName,
+                                  })
+                                : effectiveStaged.label;
+                            return (
+                              <ModelPickerButton
+                                ref={modelPickerAnchor}
+                                kind={agent}
+                                label={name ?? "Choose model"}
+                                aria-label={`Model ${name ?? "none"}`}
+                                staged={{
+                                  kind: effectiveStaged.target.kind,
+                                  label: stagedLabel,
+                                  tooltip: `Next turn: ${stagedLabel}`,
+                                  onCancel:
+                                    onCancelStagedSwitch === undefined
+                                      ? undefined
+                                      : () => {
+                                          onCancelStagedSwitch();
+                                          focusComposer();
+                                        },
+                                }}
+                                disabled={!canChooseAgent && snapshot.state.models.length === 0}
+                                onClick={onChangeModel}
+                              />
+                            );
+                          }}
+                        </ResolvedModelName>
+                      )}
                       {effectiveStaged !== null ? (
                         <StagedLevelMenu
                           staged={effectiveStaged}
                           variants={effectiveStaged.target.kind === "opencode"}
                           context={modelContext}
+                          pendingValue={pendingStagedLevel}
+                          busy={pendingStagedLevel !== undefined}
                           anchor={reasoningPickerAnchor}
                           onChangeReasoning={onChangeReasoning}
                           onChoose={
@@ -1368,14 +1453,19 @@ export function ChatComposer({
                       ) : showThinkingControl ? (
                         <ReasoningDropdown
                           variants={variants}
-                          levelValue={levelValue}
+                          levelValue={pendingLevel ?? levelValue}
                           options={levelOptions}
                           loading={levelsLoading}
+                          busy={levelApplying}
                           anchor={reasoningPickerAnchor}
                           onChangeReasoning={onChangeReasoning}
-                          onChoose={onChooseLevel}
+                          onChoose={chooseLevel}
                           focusComposer={focusComposer}
-                          label={reasoning}
+                          label={
+                            pendingLevel !== undefined
+                              ? levelLabel(variants, pendingLevel)
+                              : reasoning
+                          }
                         />
                       ) : null}
                     </>

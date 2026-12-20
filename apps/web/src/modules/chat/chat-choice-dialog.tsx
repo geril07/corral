@@ -10,7 +10,6 @@ import type {
 import {
   modelKey,
   modelVisible,
-  orderModels,
   setModelFavorite,
   type ModelContext,
   type ModelPolicy,
@@ -34,13 +33,15 @@ import {
   useModelCatalogs,
   useModelPreferencesStore,
   useModelTargetOrder,
-  type ModelCatalogState,
   type ModelCatalogTarget,
 } from "../settings/index.ts";
 import {
+  agentLabel,
+  buildPickerModelRow,
+  catalogUsable,
   CHAT_SUPPORT_CHECK_FAILED,
   CHAT_SUPPORT_CHECK_PENDING,
-  CONFIGURED_DEFAULT,
+  combinedCatalogViewState,
   FAVORITES_KEY,
   favoriteKeySet,
   hasVisibleFavorite,
@@ -50,12 +51,16 @@ import {
   launchOptions,
   launchPickerInstances,
   launchScope,
+  menuStateFor,
   modelDisplayName,
+  nativeDefaultsRow,
   pickerModelKey,
   pickerTargets,
   railInstances,
+  syntheticCurrentRowDetail,
   type LaunchSelection,
   type PickerTarget,
+  type TargetMenuState,
 } from "../sessions/index.ts";
 import {
   DEFAULT_LEVEL_KEY,
@@ -78,6 +83,39 @@ export interface StagedProviderSwitch {
 /** The center-column choice for an instance whose catalog cannot enumerate a model. */
 const NATIVE_CHOICE_KEY = "\u0000native";
 
+/** Formats the `Next turn` chip label with both agent/profile and resolved model display name. */
+export function stagedSwitchLabel(
+  target: ChatSwitchTarget,
+  options: {
+    targetName?: string | undefined;
+    profiles?: readonly LaunchProfile[] | undefined;
+    acpAgents?: Readonly<Record<string, { label: string }>> | undefined;
+    models?: readonly (ChatModelRef & { name?: string | null | undefined })[] | undefined;
+    modelName?: string | undefined;
+  } = {},
+): string {
+  const profile =
+    target.profileId === null
+      ? undefined
+      : options.profiles?.find((candidate) => candidate.id === target.profileId);
+  const acpLabel =
+    target.acpAgentId == null ? undefined : options.acpAgents?.[target.acpAgentId]?.label;
+  const owner =
+    options.targetName ?? profile?.name ?? acpLabel ?? target.acpAgentId ?? agentLabel(target.kind);
+  const resolvedModel =
+    options.modelName ??
+    (target.model === null
+      ? undefined
+      : (() => {
+          const match = options.models?.find(
+            (candidate) =>
+              candidate.provider === target.model?.provider && candidate.id === target.model?.id,
+          );
+          return match !== undefined ? modelDisplayName(match) : target.model.id;
+        })());
+  return resolvedModel === undefined ? owner : `${owner} · ${resolvedModel}`;
+}
+
 /** A staged target restored from server state, with configured names when the caller has them. */
 export function stagedSwitchOf(
   target: ChatSwitchTarget,
@@ -93,31 +131,9 @@ export function stagedSwitchOf(
       : target.acpAgentId != null
         ? `acp:${target.acpAgentId}`
         : `native:${target.kind}`;
-  const profile =
-    target.profileId === null
-      ? undefined
-      : options.profiles?.find((candidate) => candidate.id === target.profileId);
-  const acpLabel =
-    target.acpAgentId == null ? undefined : options.acpAgents?.[target.acpAgentId]?.label;
-  const modelName =
-    target.model === null
-      ? undefined
-      : (() => {
-          const match = options.models?.find(
-            (candidate) =>
-              candidate.provider === target.model?.provider && candidate.id === target.model?.id,
-          );
-          return match === undefined ? undefined : modelDisplayName(match);
-        })();
   return {
     key,
-    label:
-      profile?.name ??
-      acpLabel ??
-      modelName ??
-      target.model?.id ??
-      target.acpAgentId ??
-      target.kind,
+    label: stagedSwitchLabel(target, options),
     target,
   };
 }
@@ -162,61 +178,6 @@ export interface ChatChoiceDialogProps {
 
 const EMPTY_ACP: Readonly<Record<string, AcpAgentDefinition>> = {};
 const EMPTY_CONTEXT: ModelContext = {};
-
-function menuForTarget(
-  catalogState: ModelCatalogState | undefined,
-  policy: ModelPolicy,
-  loaded: boolean,
-  failure: unknown,
-  disconnected: boolean,
-  retryPreferences: () => void,
-) {
-  const catalog = catalogState?.catalog;
-  const all = catalog?.models ?? [];
-  const favorite = (model: { provider: string | null; id: string }) => isFavorite(policy, model);
-  const models = loaded
-    ? orderModels(
-        policy,
-        all.filter((model) => modelVisible(policy, model)),
-      )
-    : [];
-  const unavailable = failure
-    ? "Could not load model preferences."
-    : disconnected
-      ? "Disconnected. Reconnect to load models."
-      : undefined;
-  const status = catalog?.status;
-  const partial = status === "partial";
-  const hasInventory = all.length > 0;
-  const refreshable = !unavailable && hasInventory && (status === "ready" || status === "partial");
-  const catalogRetry =
-    !disconnected && (status === "error" || status === "stale" || (partial && !hasInventory))
-      ? () => catalogState?.refresh()
-      : undefined;
-  return {
-    all,
-    models,
-    favorite,
-    catalog,
-    catalogReady: catalog !== undefined && status !== "error" && status !== "stale",
-    catalogUsable: status === "ready" || status === "partial",
-    pickerLoading: !unavailable && (!loaded || Boolean(catalogState?.loading)),
-    partial: !unavailable && partial && !hasInventory,
-    refreshInventory: refreshable ? () => catalogState?.refresh() : undefined,
-    refreshHint: partial ? (catalog?.message ?? undefined) : undefined,
-    pickerStatus:
-      unavailable ??
-      (status === "error" ||
-      status === "unsupported" ||
-      status === "stale" ||
-      (partial && !hasInventory)
-        ? (catalog?.message ?? undefined)
-        : undefined),
-    pickerRetry: failure ? retryPreferences : catalogRetry,
-    refreshing: catalogState?.refreshing ?? false,
-    disconnected,
-  };
-}
 
 /**
  * Changes the model and reasoning level of the running chat, or stages a switch to another
@@ -444,14 +405,14 @@ export function ChatChoiceDialog({
   // Precompute each target's filtered/ordered menu once per catalog or preference change so typing
   // in the search field never re-runs orderModels or modelVisible.
   const menus = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof menuForTarget>>();
+    const map = new Map<string, TargetMenuState>();
     for (const target of targets) {
       const targetPolicy =
         policies.get(target.scopeKey) ??
         policyForPreferences(preferenceStore.state, preferenceStore.edits, target.scope);
       map.set(
         target.key,
-        menuForTarget(
+        menuStateFor(
           catalogs.get(target.catalogKey),
           targetPolicy,
           prefsLoaded,
@@ -569,34 +530,32 @@ export function ChatChoiceDialog({
       const targetMenu = menus.get(target.key)!;
       const running = target.key === currentKey;
       const blocked = blockedForTarget(target);
-      const stale =
-        targetMenu.catalog?.status === "stale" || targetMenu.catalog?.status === "error";
+      const catalogDisabled = targetMenu.catalogRowsDisabled;
       const currentDisabled =
-        blocked || !modelSwitchSupported || (usesLiveCatalog ? liveModelsUnavailable : stale);
-      const disabled = running ? currentDisabled : blocked || stale;
+        blocked ||
+        !modelSwitchSupported ||
+        (usesLiveCatalog ? liveModelsUnavailable : catalogDisabled);
+      const disabled = running ? currentDisabled : blocked || catalogDisabled;
       const variants = supportsVariantsForTarget(target);
       return modelList.map((model) => {
         const key = pickerModelKey(target.scopeKey, model);
         outRecords.set(key, { target, model, disabled, key });
-        return {
+        return buildPickerModelRow({
           key,
-          source: target.instance,
-          name: modelDisplayName(model),
-          provider: model.provider ?? undefined,
-          providerName: model.providerName,
-          searchText: model.id,
+          target,
+          model,
+          disabled,
+          favorites,
           current:
             focusedCommitted &&
             target.key === committedTarget.key &&
             reported !== undefined &&
             chatModelKey(model) === reported,
-          disabled,
-          favorite: favorites.has(modelKey(model)),
+          isDefault: false,
           levels: choiceOfFor(target, model),
-          levelTitle: variants ? "Variant" : "Thinking",
+          variants,
           levelLabel: variants ? variantChoiceLabel : thinkingLevelLabel,
-          default: false,
-        };
+        });
       });
     },
     [
@@ -671,7 +630,10 @@ export function ChatChoiceDialog({
         name: modelDisplayName(entry ?? committedModel),
         provider: committedModel.provider ?? undefined,
         searchText: committedModel.id,
-        detail: entry === undefined ? "Custom model" : "Hidden by filter",
+        detail: syntheticCurrentRowDetail({
+          inCatalog: entry !== undefined,
+          unconfirmed: entry === undefined,
+        }),
         current: true,
         disabled: true,
         favorite: isFavorite(
@@ -693,16 +655,16 @@ export function ChatChoiceDialog({
     if (
       !browsingRunning &&
       browserHasDriver &&
-      (tabMenu.models.length === 0 || tabMenu.catalog?.status === "stale") &&
+      (tabMenu.models.length === 0 || tabMenu.catalogRowsDisabled) &&
       !tabMenu.pickerLoading
     ) {
-      built.push({
-        key: NATIVE_CHOICE_KEY,
-        source: tabTarget.instance,
-        name: CONFIGURED_DEFAULT,
-        detail: "Native defaults",
-        disabled: blockedForTarget(tabTarget),
-      });
+      built.push(
+        nativeDefaultsRow({
+          key: NATIVE_CHOICE_KEY,
+          source: tabTarget.instance,
+          disabled: blockedForTarget(tabTarget),
+        }),
+      );
     }
     return { models: built, records: outRecords };
   }, [
@@ -710,7 +672,7 @@ export function ChatChoiceDialog({
     buildRowsFor,
     tabTarget,
     tabMenu.models,
-    tabMenu.catalog?.status,
+    tabMenu.catalogRowsDisabled,
     tabMenu.pickerLoading,
     browsedKey,
     committedKey,
@@ -747,31 +709,6 @@ export function ChatChoiceDialog({
       ? favoriteTargetsForChecks
       : [];
   const combinedStates = combinedRelevantTargets.map((target) => catalogs.get(target.catalogKey));
-  const combinedRefreshableStates = combinedStates.filter(
-    (targetState): targetState is ModelCatalogState =>
-      targetState !== undefined &&
-      !targetState.known &&
-      !targetState.disconnected &&
-      targetState.catalog !== undefined &&
-      (targetState.catalog.status === "ready" ||
-        targetState.catalog.status === "partial" ||
-        targetState.catalog.status === "stale" ||
-        targetState.catalog.status === "error" ||
-        targetState.catalog.status === "unsupported"),
-  );
-  const combinedPending =
-    prefsLoaded &&
-    combinedStates.some(
-      (targetState) =>
-        targetState !== undefined && targetState.loading && !targetState.disconnected,
-    );
-  const combinedFailedState = combinedStates.find(
-    (targetState) =>
-      targetState?.catalog !== undefined &&
-      (targetState.catalog.status === "error" ||
-        targetState.catalog.status === "stale" ||
-        targetState.catalog.status === "unsupported"),
-  );
   const runningStatus = !usesLiveCatalog
     ? undefined
     : connection.status !== "connected"
@@ -779,32 +716,19 @@ export function ChatChoiceDialog({
       : state.modelsStatus === "error"
         ? "Could not load the model list."
         : undefined;
-  const combinedStatus =
-    prefsFailure !== undefined
-      ? "Could not load model preferences."
-      : (combinedFailedState?.catalog?.message ??
-        (favoritesTab || searching ? runningStatus : undefined));
-  const combinedRetry =
-    prefsFailure !== undefined
-      ? preferenceStore.retry
-      : combinedFailedState !== undefined
-        ? () => combinedFailedState.refresh()
-        : undefined;
-  const pickerLoading = combined
-    ? (prefsFailure === undefined && !prefsLoaded) ||
-      (displayedModels.length === 0 && combinedPending)
-    : false;
-  const checking = combined
-    ? combinedStates.some((targetState) => targetState?.refreshing === true)
-    : menu.refreshing;
-  const refreshCombined = () => {
-    for (const targetState of combinedRefreshableStates) targetState.refresh();
-  };
-  const onRefresh = combined
-    ? combinedRefreshableStates.length > 0
-      ? refreshCombined
-      : undefined
-    : menu.refreshInventory;
+  const combinedView = combinedCatalogViewState({
+    states: combinedStates,
+    prefsLoaded,
+    prefsFailure,
+    retryPreferences: preferenceStore.retry,
+    displayedCount: displayedModels.length,
+    extraStatus: favoritesTab || searching ? runningStatus : undefined,
+  });
+  const combinedStatus = combinedView.status;
+  const combinedRetry = combinedView.retry;
+  const pickerLoading = combined ? combinedView.loading : false;
+  const checking = combined ? combinedView.checking : menu.refreshing;
+  const onRefresh = combined ? combinedView.onRefresh : menu.refreshInventory;
   const refreshHint = combined ? undefined : menu.refreshHint;
   const partial = combined ? false : menu.partial;
   const capabilitiesStatus = chatCapabilitiesUnknown
@@ -933,10 +857,8 @@ export function ChatChoiceDialog({
     model: ChatModelRef | null,
     level: string | null,
     variant: ChatVariantChoice | undefined,
-  ): StagedProviderSwitch => ({
-    key: target.key,
-    label: launchName(target.option),
-    target: {
+  ): StagedProviderSwitch => {
+    const switchTarget: ChatSwitchTarget = {
       kind: target.option.kind,
       profileId: target.option.profile?.id ?? null,
       profileRevision: target.option.profile?.revision ?? null,
@@ -946,8 +868,16 @@ export function ChatChoiceDialog({
       model,
       level,
       ...(variant === undefined ? {} : { variant }),
-    },
-  });
+    };
+    return {
+      key: target.key,
+      label: stagedSwitchLabel(switchTarget, {
+        targetName: launchName(target.option),
+        models: menuFor(target).all,
+      }),
+      target: switchTarget,
+    };
+  };
   const connected = () => {
     if (connection.status === "connected") return;
     throw new Error("not connected to the server");
@@ -1190,11 +1120,9 @@ export function ChatChoiceDialog({
     initialFavoritesChecked.current = true;
     const usable = targetsWithFavorites.some((target) => {
       const targetState = catalogs.get(target.catalogKey);
-      if (!targetState || targetState.catalog === undefined) return false;
-      if (targetState.catalog.status !== "ready" && targetState.catalog.status !== "partial")
-        return false;
+      if (!catalogUsable(targetState)) return false;
       const targetPolicy = policyFor(target);
-      return (targetState.catalog.models ?? []).some(
+      return (targetState?.catalog?.models ?? []).some(
         (model) => modelVisible(targetPolicy, model) && isFavorite(targetPolicy, model),
       );
     });

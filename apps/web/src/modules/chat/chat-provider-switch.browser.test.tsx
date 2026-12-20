@@ -129,7 +129,7 @@ function StagedHarness({
 }: {
   client: CorralClient;
   store: ChatStore;
-  initialStaged: StagedProviderSwitch;
+  initialStaged: StagedProviderSwitch | null;
   onStage: (next: StagedProviderSwitch | null) => Promise<void> | void;
   onCancel: () => void;
   onChooseLevel: (level: string) => void;
@@ -456,13 +456,13 @@ test("rapid picks keep the newer optimistic target until it settles, then the se
   // client set in the meantime becomes visible.
   pushState({ ...IDLE_CHAT, stagedSwitch: other.target });
   await screen.rerender(view(null));
-  await expect.element(stagedButton("other-client-model")).toBeVisible();
+  await expect.element(stagedButton("OpenCode · other-client-model")).toBeVisible();
 
   // With no local copy, another client's clear and replacement both converge.
   pushState({ ...IDLE_CHAT, stagedSwitch: null });
-  await expect.element(stagedButton("other-client-model")).not.toBeInTheDocument();
+  await expect.element(stagedButton("OpenCode · other-client-model")).not.toBeInTheDocument();
   pushState({ ...IDLE_CHAT, stagedSwitch: newer.target });
-  await expect.element(stagedButton("newer-model")).toBeVisible();
+  await expect.element(stagedButton("OpenCode · newer-model")).toBeVisible();
 
   // An explicit local cancel is still delivered without affecting the server value by itself.
   (page.getByRole("button", { name: "Cancel provider switch" }).element() as HTMLElement).click();
@@ -757,4 +757,125 @@ test("the staged level menu shows no options while its catalog is loading or una
   expect(page.getByRole("button", { name: "Reasoning Default (Medium)" }).elements()).toHaveLength(
     0,
   );
+});
+
+test("staged provider-switch chip displays agent/profile and catalog model display name", async () => {
+  const { client } = fakeClient(async (kind) => {
+    if (kind !== "opencode") throw new Error(`unexpected catalog read for ${kind}`);
+    return {
+      status: "ready" as const,
+      fetchedAt: 1,
+      message: null,
+      models: [
+        {
+          provider: "openai",
+          id: "luna",
+          name: "Luna Pro",
+          variants: ["balanced", "max"],
+        },
+      ],
+    };
+  });
+  const { store } = createControlledStore([], {
+    ...RUNNING_CLAUDE,
+    stagedSwitch: STAGED_OPENCODE.target,
+  });
+
+  await render(
+    <StagedHarness
+      client={client}
+      store={store}
+      initialStaged={null}
+      onStage={() => undefined}
+      onCancel={() => undefined}
+      onChooseLevel={() => undefined}
+      onSwitchProvider={async () => undefined}
+    />,
+  );
+
+  await expect
+    .element(page.getByRole("button", { name: "Next turn: OpenCode · Luna Pro" }))
+    .toBeVisible();
+});
+
+test("changing thinking level shows optimistic pending label with aria-busy until settled", async () => {
+  const pending = Promise.withResolvers<void>();
+  const { store, pushState } = createControlledStore([], RUNNING_CLAUDE);
+
+  await render(
+    <ChatView
+      store={store}
+      agent="claude"
+      followUp={true}
+      reasoningSupported={true}
+      files={NO_FILES}
+      onSend={async () => undefined}
+      onAbort={async () => undefined}
+      onRespond={async () => ({ status: "answered" })}
+      onChangeModel={() => undefined}
+      onChangeReasoning={() => undefined}
+      onChooseLevel={() => pending.promise}
+    />,
+  );
+
+  const trigger = page.getByRole("button", { name: "Reasoning Default (Medium)" });
+  await trigger.click();
+  await page.getByRole("menuitemradio", { name: "High", exact: true }).click();
+
+  const optimistic = page.getByRole("button", { name: "Reasoning High" });
+  await expect.element(optimistic).toBeVisible();
+  await expect.element(optimistic).toHaveAttribute("aria-busy", "true");
+  await expect.element(optimistic).toBeDisabled();
+
+  pushState({
+    ...RUNNING_CLAUDE,
+    reasoning: "high",
+    selection: { model: RUNNING_CLAUDE.model!, level: "high" },
+    modelSelectionPending: false,
+  });
+  pending.resolve();
+  await expect.element(optimistic).toBeEnabled();
+  expect(optimistic.element().getAttribute("aria-busy")).toBeNull();
+});
+
+test("empty chat holds composer invisible while unloaded and reveals centered once loaded", async () => {
+  const { store } = createControlledStore([], { ...IDLE_CHAT });
+  let snapshot = { ...store.getSnapshot(), loaded: false };
+  const listeners = new Set<() => void>();
+  const unloadedStore: ChatStore = {
+    ...store,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => snapshot,
+  };
+
+  await render(
+    <ChatView
+      store={unloadedStore}
+      agent="pi"
+      followUp={true}
+      files={NO_FILES}
+      onSend={async () => undefined}
+      onAbort={async () => undefined}
+      onRespond={async () => ({ status: "answered" })}
+      onChangeModel={() => undefined}
+      onChangeReasoning={() => undefined}
+    />,
+  );
+
+  const form = page.getByRole("form", { name: "Chat message" }).element();
+  const container = form.parentElement!.parentElement!;
+  expect(container.className).toContain("opacity-0");
+
+  snapshot = { ...snapshot, loaded: true };
+  for (const listener of listeners) listener();
+
+  await vi.waitFor(() => {
+    expect(container.className).not.toContain("opacity-0");
+    expect(container.className).toContain("inset-0");
+  });
 });

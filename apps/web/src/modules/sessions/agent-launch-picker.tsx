@@ -1,6 +1,6 @@
 import type { AcpAgentDefinition, AgentSettings, LaunchProfile } from "@corral/protocol/config";
 import type { ChatRememberedChoice, ChatVariantChoice } from "@corral/protocol/chat";
-import { modelKey, modelVisible, orderModels, setModelFavorite } from "@corral/protocol/models";
+import { modelKey, modelVisible, setModelFavorite } from "@corral/protocol/models";
 import type { ModelContext } from "@corral/protocol/models";
 import { useCallback, useEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
 import {
@@ -26,7 +26,6 @@ import {
   useModelCatalogs,
   useModelPreferencesStore,
   useModelTargetOrder,
-  type ModelCatalogState,
 } from "../settings/index.ts";
 import { useCorralClient } from "../connection/index.ts";
 import {
@@ -57,6 +56,15 @@ import {
   sameModelRef,
   type PickerTarget,
 } from "./picker-favorites.ts";
+import {
+  buildPickerModelRow,
+  catalogUsable,
+  combinedCatalogViewState,
+  menuStateFor,
+  nativeDefaultsRow,
+  syntheticCurrentRowDetail,
+  type TargetMenuState,
+} from "./picker-catalog.ts";
 
 export function ChatSupportNotice({
   support,
@@ -117,65 +125,6 @@ function choiceValuesFor(
   if (supportsVariantsFor(kind)) return variantPickerKeys(model?.variants);
   if (supportsThinkingFor(kind)) return levelPickerKeys(model?.reasoningLevels);
   return [];
-}
-
-function catalogUsable(state: ModelCatalogState | undefined): boolean {
-  const status = state?.catalog?.status;
-  return status === "ready" || status === "partial";
-}
-
-function menuStateFor(
-  catalogState: ModelCatalogState | undefined,
-  policy: import("@corral/protocol/models").ModelPolicy,
-  loaded: boolean,
-  failure: unknown,
-  disconnected: boolean,
-  retryPreferences: () => void,
-) {
-  const catalog = catalogState?.catalog;
-  const all = catalog?.models ?? [];
-  const favorite = (model: { provider: string | null; id: string }) => isFavorite(policy, model);
-  const models = loaded
-    ? orderModels(
-        policy,
-        all.filter((model) => modelVisible(policy, model)),
-      )
-    : [];
-  const unavailable = failure
-    ? "Could not load model preferences."
-    : disconnected
-      ? "Disconnected. Reconnect to load models."
-      : undefined;
-  const status = catalog?.status;
-  const partial = status === "partial";
-  const hasInventory = all.length > 0;
-  const refreshable = !unavailable && hasInventory && (status === "ready" || status === "partial");
-  const catalogRetry =
-    !disconnected && (status === "error" || status === "stale" || (partial && !hasInventory))
-      ? () => catalogState?.refresh()
-      : undefined;
-  return {
-    all,
-    models,
-    favorite,
-    catalog,
-    pickerLoading: !unavailable && (!loaded || Boolean(catalogState?.loading)),
-    partial: !unavailable && partial && !hasInventory,
-    refreshInventory: refreshable ? () => catalogState?.refresh() : undefined,
-    refreshHint: partial ? (catalog?.message ?? undefined) : undefined,
-    pickerStatus:
-      unavailable ??
-      (status === "error" ||
-      status === "unsupported" ||
-      status === "stale" ||
-      (partial && !hasInventory)
-        ? (catalog?.message ?? undefined)
-        : undefined),
-    pickerRetry: failure ? retryPreferences : catalogRetry,
-    refreshing: catalogState?.refreshing ?? false,
-    catalogUsable: catalogUsable(catalogState),
-    disconnected,
-  };
 }
 
 export function AgentLaunchPicker({
@@ -369,7 +318,7 @@ export function AgentLaunchPicker({
   // Precompute each target's filtered/ordered menu once per catalog or preference change so typing
   // in the search field never re-runs orderModels or modelVisible.
   const menus = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof menuStateFor>>();
+    const map = new Map<string, TargetMenuState>();
     for (const target of targets) {
       const policy = policies.get(target.scopeKey) ?? activePolicy;
       map.set(
@@ -451,7 +400,6 @@ export function AgentLaunchPicker({
       const targetPolicy = policies.get(target.scopeKey) ?? activePolicy;
       const targetMenu = menus.get(target.key) ?? emptyMenu;
       const favorites = favoriteKeySet(targetPolicy);
-      const catalogState = catalogs.get(target.catalogKey);
       const allModels = targetMenu.all;
       const usable = targetMenu.catalogUsable;
       const disabledTarget =
@@ -462,7 +410,7 @@ export function AgentLaunchPicker({
           agents,
           acpAgents ?? {},
         ) !== undefined;
-      const stale = catalogState?.catalog?.status === "stale";
+      const catalogDisabled = targetMenu.catalogRowsDisabled;
       const configuredRow =
         defaultSelection !== undefined && launchKey(defaultSelection) === target.key
           ? launchCatalogRow(defaultSelection, allModels)
@@ -476,28 +424,25 @@ export function AgentLaunchPicker({
         const modelSelectable = chatCarriesModelFor(target.option.kind, thinkingEnabled)
           ? true
           : catalogLaunchModel(target.option, model) !== undefined;
-        const disabled = disabledTarget || !modelSelectable || stale;
+        const disabled = disabledTarget || !modelSelectable || catalogDisabled;
         outRecords.set(keyValue, { target, model, disabled, key: keyValue });
         const kind = target.option.kind;
         const variants = supportsVariantsFor(kind);
-        return {
+        return buildPickerModelRow({
           key: keyValue,
-          source: target.instance,
-          name: modelDisplayName(model),
-          provider: model.provider ?? undefined,
-          providerName: model.providerName,
-          searchText: model.id,
+          target,
+          model,
           disabled,
-          favorite: favorites.has(modelKey(model)),
+          favorites,
           current:
             target.key === key && currentRow !== undefined && sameModelRef(currentRow, model),
-          default:
+          isDefault:
             (configuredRow !== undefined && sameModelRef(configuredRow, model)) ||
             (profileRow !== undefined && sameModelRef(profileRow, model)),
           levels: thinkingEnabled ? choiceValuesFor(kind, model) : undefined,
-          levelTitle: variants ? "Variant" : "Thinking",
+          variants,
           levelLabel: variants ? variantChoiceLabel : thinkingLevelLabel,
-        };
+        });
       });
     },
     [
@@ -505,7 +450,6 @@ export function AgentLaunchPicker({
       activePolicy,
       menus,
       emptyMenu,
-      catalogs,
       blocked,
       key,
       profiles,
@@ -569,7 +513,7 @@ export function AgentLaunchPicker({
     browsing &&
     !blocked &&
     browseSelection.profile?.model == null &&
-    (tabMenu.models.length === 0 || tabMenu.catalog?.status === "stale") &&
+    (tabMenu.models.length === 0 || tabMenu.catalogRowsDisabled) &&
     tabMenu.catalog !== undefined;
   const combined = searching || favoritesTab;
   const targetBuilt = useMemo(() => {
@@ -585,7 +529,7 @@ export function AgentLaunchPicker({
             name: modelDisplayName(expectedMatch ?? expectedRef),
             current: true,
             disabled: blocked,
-            detail: expectedMatch !== undefined ? "Current · hidden by filter" : "Current",
+            detail: syntheticCurrentRowDetail({ inCatalog: expectedMatch !== undefined }),
             favorite: isFavorite(currentPolicy, expectedRef),
           }
         : undefined
@@ -611,16 +555,7 @@ export function AgentLaunchPicker({
       ...(currentSynthetic === undefined ? [] : [currentSynthetic]),
       ...(browseDefault === undefined ? [] : [browseDefault]),
       ...buildTargetRows(tabTarget, tabMenu.models, outRecords),
-      ...(nativeChoice
-        ? [
-            {
-              key: NATIVE_ROW_KEY,
-              name: CONFIGURED_DEFAULT,
-              detail: "Native defaults",
-              disabled: false,
-            },
-          ]
-        : []),
+      ...(nativeChoice ? [nativeDefaultsRow({ key: NATIVE_ROW_KEY, disabled: false })] : []),
     ];
     return { models: built, records: outRecords };
   }, [
@@ -660,55 +595,18 @@ export function AgentLaunchPicker({
       ? favoriteTargetsForChecks
       : [];
   const combinedStates = combinedRelevantTargets.map((target) => catalogs.get(target.catalogKey));
-  const combinedRefreshableStates = combinedStates.filter(
-    (state): state is ModelCatalogState =>
-      state !== undefined &&
-      !state.known &&
-      !state.disconnected &&
-      state.catalog !== undefined &&
-      (state.catalog.status === "ready" ||
-        state.catalog.status === "partial" ||
-        state.catalog.status === "stale" ||
-        state.catalog.status === "error" ||
-        state.catalog.status === "unsupported"),
-  );
-  const combinedPending = !prefsLoaded
-    ? false
-    : combinedStates.some((state) => state !== undefined && state.loading && !state.disconnected);
-  const combinedFailedState = combinedStates.find(
-    (state) =>
-      state?.catalog !== undefined &&
-      (state.catalog.status === "error" ||
-        state.catalog.status === "stale" ||
-        state.catalog.status === "unsupported"),
-  );
-  const combinedRefresh = () => {
-    for (const state of combinedRefreshableStates) state.refresh();
-  };
-  const combinedStatus =
-    prefsFailure !== undefined
-      ? "Could not load model preferences."
-      : (combinedFailedState?.catalog?.message ?? undefined);
-  const combinedRetry =
-    prefsFailure !== undefined
-      ? preferenceStore.retry
-      : combinedFailedState !== undefined
-        ? () => combinedFailedState.refresh()
-        : undefined;
-  const pickerLoading = combined
-    ? (prefsFailure === undefined && !prefsLoaded) ||
-      (displayedModels.length === 0 && combinedPending)
-    : tabMenu.pickerLoading;
-  const pickerStatus = combined ? combinedStatus : tabMenu.pickerStatus;
-  const pickerRetry = combined ? combinedRetry : tabMenu.pickerRetry;
-  const checking = combined
-    ? combinedStates.some((state) => state?.refreshing === true)
-    : tabMenu.refreshing;
-  const onRefresh = combined
-    ? combinedRefreshableStates.length > 0
-      ? combinedRefresh
-      : undefined
-    : tabMenu.refreshInventory;
+  const combinedView = combinedCatalogViewState({
+    states: combinedStates,
+    prefsLoaded,
+    prefsFailure,
+    retryPreferences: preferenceStore.retry,
+    displayedCount: displayedModels.length,
+  });
+  const pickerLoading = combined ? combinedView.loading : tabMenu.pickerLoading;
+  const pickerStatus = combined ? combinedView.status : tabMenu.pickerStatus;
+  const pickerRetry = combined ? combinedView.retry : tabMenu.pickerRetry;
+  const checking = combined ? combinedView.checking : tabMenu.refreshing;
+  const onRefresh = combined ? combinedView.onRefresh : tabMenu.refreshInventory;
 
   const currentKind = currentTarget?.option.kind;
   const currentSupportsThinking = currentKind !== undefined && supportsThinkingFor(currentKind);

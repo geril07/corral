@@ -175,6 +175,18 @@ export const CONFIGURED_DEFAULT = "Configured default";
 /** The synthetic current row a launch needs when no visible catalog row names its model. */
 export const CURRENT_ROW_KEY = "current";
 
+/** Shared detail copy for a synthetic current-model row when it is absent from visible rows. */
+export function syntheticCurrentRowDetail(options: {
+  inCatalog: boolean;
+  unconfirmed?: boolean | undefined;
+  configuredDefault?: boolean | undefined;
+}): string {
+  if (options.inCatalog) return "Current · hidden by filter";
+  if (options.unconfirmed) return "Current · not confirmed";
+  if (options.configuredDefault) return CONFIGURED_DEFAULT;
+  return "Current";
+}
+
 export function launchCurrentModelRow<T extends ChatModelRef & { name?: string }>(
   selection: LaunchSelection,
   catalog: readonly T[],
@@ -190,12 +202,11 @@ export function launchCurrentModelRow<T extends ChatModelRef & { name?: string }
     name: row !== undefined ? modelDisplayName(row) : model,
     current: true,
     disabled: blocked,
-    detail:
-      row !== undefined
-        ? "Current · hidden by filter"
-        : selection.expectedModel
-          ? "Current · not confirmed"
-          : CONFIGURED_DEFAULT,
+    detail: syntheticCurrentRowDetail({
+      inCatalog: row !== undefined,
+      unconfirmed: Boolean(selection.expectedModel),
+      configuredDefault: !selection.expectedModel,
+    }),
   };
 }
 

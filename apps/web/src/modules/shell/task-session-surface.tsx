@@ -58,7 +58,7 @@ export interface TaskSessionSurfaceProps {
   reasoningAnchor?: Ref<HTMLButtonElement> | undefined;
   onChangeModel: () => void;
   onChangeReasoning: () => void;
-  onChooseLevel: (level: string) => void;
+  onChooseLevel: (level: string) => Promise<void> | void;
   /** A search hit to reveal in this session, when the hit names this one. */
   reveal?:
     | {

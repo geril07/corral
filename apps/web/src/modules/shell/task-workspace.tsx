@@ -38,6 +38,7 @@ import {
   SubagentChatTab,
   subagentTitle,
   useChatSession,
+  useChatSessionStores,
   useChatTurn,
   visibleUserText,
   type ChatFiles,
@@ -274,8 +275,17 @@ export function useTaskWorkspace({
     mainTab?.kind === "terminal" ? terminalById.get(mainTab.terminalId ?? "") : undefined;
   const companionTerminal =
     companionTab?.kind === "terminal" ? terminalById.get(companionTab.terminalId ?? "") : undefined;
-  const mainChat = useChatSession(client, mainSession);
-  const companionChat = useChatSession(client, companionSession);
+  const chatStores = useChatSessionStores(client, mainSession, companionSession);
+  const mainChat = useChatSession(
+    client,
+    mainSession,
+    mainSession === undefined ? undefined : chatStores.get(mainSession.id),
+  );
+  const companionChat = useChatSession(
+    client,
+    companionSession,
+    companionSession === undefined ? undefined : chatStores.get(companionSession.id),
+  );
   const actionGroup = focusGroup;
   const focusedSession = actionGroup === "main" ? mainSession : companionSession;
   const focusedTerminal = actionGroup === "main" ? mainTerminal : companionTerminal;
@@ -665,7 +675,7 @@ export function useTaskWorkspace({
   // The composer's level menu applies one level or variant directly; the picker stays the path
   // for browsing another model's levels.
   const chooseSessionLevel = useCallback(
-    (session: Session | undefined, level: string) => {
+    async (session: Session | undefined, level: string): Promise<void> => {
       const chat =
         session === undefined
           ? undefined
@@ -682,15 +692,19 @@ export function useTaskWorkspace({
       const model = state.selection?.model ?? state.model;
       if (model === null) return;
       const variants = drivers.find((driver) => driver.kind === session.kind)?.variants === true;
-      void (
-        variants
-          ? chat.setModel(
-              { provider: model.provider, id: model.id },
-              undefined,
-              variantChoiceOf(level),
-            )
-          : chat.setReasoning(level)
-      ).catch(report);
+      try {
+        if (variants) {
+          await chat.setModel(
+            { provider: model.provider, id: model.id },
+            undefined,
+            variantChoiceOf(level),
+          );
+        } else {
+          await chat.setReasoning(level);
+        }
+      } catch (error) {
+        report(error);
+      }
     },
     [companionChat, companionSession?.id, drivers, mainChat, mainSession?.id, report, setFailure],
   );
