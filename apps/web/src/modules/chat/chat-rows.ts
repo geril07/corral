@@ -1,5 +1,6 @@
 import type {
   ChatItem,
+  ChatStartupPhase,
   ChatSubagentDescriptor,
   ChatToolCall,
   ChatTurnState,
@@ -54,6 +55,8 @@ export type ChatRow =
     }
   /** The live tail while the turn runs; it becomes the turn's fold when the turn ends. */
   | { kind: "working"; key: string; startedAt: number | null }
+  /** Intermediate provider startup indicator before the driver is ready to work. */
+  | { kind: "starting"; key: string; phase: ChatStartupPhase }
   /**
    * Every subagent one turn delegated, shown as one card between the turn's fold and its answer.
    * The card is not part of the fold: its key is its own, so either disclosure moves alone.
@@ -72,6 +75,10 @@ export interface ChatRowInput {
   readonly turnStartedAt?: number | null;
   /** When it left `working`; `null` while it runs and before the first turn. */
   readonly turnEndedAt?: number | null;
+  /** Intermediate provider startup phase while the driver is starting or connecting. */
+  readonly startupPhase?: ChatStartupPhase | null;
+  /** True while a sent message is actively being handed off to the driver before `working`. */
+  readonly dispatching?: boolean;
   /** The session's child agents, placed in the turn whose call started them. */
   readonly subagents?: readonly ChatSubagentDescriptor[];
 }
@@ -92,6 +99,8 @@ export function chatRows({
   turn,
   turnStartedAt = null,
   turnEndedAt = null,
+  startupPhase = null,
+  dispatching = false,
   subagents = [],
 }: ChatRowInput): ChatRow[] {
   const rows: ChatRow[] = [];
@@ -161,6 +170,10 @@ export function chatRows({
   // A working session with no prompt yet has no segment to fold; the row still says it is live.
   if (turn === "working" && !liveTurn) {
     rows.push({ kind: "working", key: "working", startedAt: turnStartedAt });
+  } else if (turn !== "working" && startupPhase !== null) {
+    rows.push({ kind: "starting", key: "starting", phase: startupPhase });
+  } else if (turn !== "working" && dispatching) {
+    rows.push({ kind: "working", key: "working", startedAt: null });
   }
   return rows;
 }

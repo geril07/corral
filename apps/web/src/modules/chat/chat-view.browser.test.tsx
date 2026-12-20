@@ -4137,3 +4137,50 @@ test("edit explains work, queued messages and unconfirmed delivery without navig
   await expect.element(edit).toHaveAttribute("aria-description", "Not delivered");
   expect(page.getByRole("button", { name: "Go to message" }).elements()).toHaveLength(0);
 });
+
+test("startupPhase renders provider starting copy until the driver settles or starts working", async () => {
+  const script = scriptedChat(
+    recorded([], {
+      state: { ...IDLE_CHAT, startupPhase: "starting" },
+      items: [],
+    }),
+  );
+  chats.push(script);
+  await render(
+    <div className="h-screen">
+      <ChatView
+        store={script.store}
+        agent="opencode"
+        followUp
+        onChangeModel={() => {}}
+        onChangeReasoning={() => {}}
+        files={NO_FILES}
+        onSend={async () => {}}
+        onAbort={async () => {}}
+        onRespond={async () => ({ status: "answered" })}
+      />
+    </div>,
+  );
+  await expect.element(page.getByText("Starting OpenCode").first()).toBeVisible();
+
+  script.push({
+    type: "event",
+    sequence: 1,
+    event: { type: "state", state: { ...IDLE_CHAT, startupPhase: "connecting" } },
+  });
+  await expect.element(page.getByText("Connecting to OpenCode").first()).toBeVisible();
+
+  script.push({
+    type: "event",
+    sequence: 2,
+    event: { type: "state", state: { ...IDLE_CHAT, startupPhase: "resuming" } },
+  });
+  await expect.element(page.getByText("Resuming OpenCode session").first()).toBeVisible();
+
+  script.push({
+    type: "event",
+    sequence: 3,
+    event: { type: "state", state: { ...IDLE_CHAT, startupPhase: null } },
+  });
+  await expect.element(page.getByText("Resuming OpenCode session").first()).not.toBeInTheDocument();
+});

@@ -1,11 +1,13 @@
 import { markSearch } from "./chat-find.ts";
 import type {
   ChatItem,
+  ChatStartupPhase,
   ChatSubagentDescriptor,
   ChatTurnState,
   ChatAssistantMessage,
   ChatUserMessage,
 } from "@corral/protocol/chat";
+import type { AgentKind } from "@corral/protocol/rpc";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { ContentLane } from "../../common/ui/index.ts";
 import {
@@ -38,6 +40,14 @@ export interface ChatTimelineProps {
   turnStartedAt: number | null;
   /** When it left `working`; `null` while it runs and before the first turn. */
   turnEndedAt: number | null;
+  /** Intermediate provider startup phase while the driver is starting or connecting. */
+  startupPhase?: ChatStartupPhase | null | undefined;
+  /** True while a sent message is actively being handed off to the driver before `working`. */
+  dispatching?: boolean | undefined;
+  /** Session provider kind for the startup indicator icon. */
+  agent?: AgentKind | undefined;
+  /** Display name of the provider for the startup indicator copy. */
+  providerName?: string | undefined;
   /** The agent is waiting on the user, so no work is happening and a reasoning row is not live. */
   waiting: boolean;
   /** The scroller's scrollbar width, so the composer's dock can reserve the same gutter. */
@@ -125,6 +135,7 @@ function rowHasItem(row: TimelineRow, itemId: string): boolean {
     case "turn":
       return row.rows.some((inner) => rowHasItem(inner, itemId));
     case "working":
+    case "starting":
     case "subagent-group":
       return false;
   }
@@ -147,6 +158,10 @@ export function ChatTimeline({
   turn,
   turnStartedAt,
   turnEndedAt,
+  startupPhase = null,
+  dispatching = false,
+  agent,
+  providerName,
   waiting,
   onScrollbarWidth,
   memory,
@@ -168,7 +183,15 @@ export function ChatTimeline({
 }: ChatTimelineProps) {
   const rows = useMemo((): TimelineRow[] => {
     const merged: TimelineRow[] = [
-      ...chatRows({ items, turn, turnStartedAt, turnEndedAt, subagents }),
+      ...chatRows({
+        items,
+        turn,
+        turnStartedAt,
+        turnEndedAt,
+        startupPhase,
+        dispatching,
+        subagents,
+      }),
       ...(localRows ?? []).map((row): TimelineRow => ({ kind: "local", ...row })),
     ];
     // The footer is the feed's end, after every row and card: the present and the queued turns.
@@ -176,7 +199,17 @@ export function ChatTimeline({
       merged.push({ kind: "local", key: "timeline-footer", content: footer });
     }
     return merged;
-  }, [items, localRows, turn, turnStartedAt, turnEndedAt, subagents, footer]);
+  }, [
+    items,
+    localRows,
+    turn,
+    turnStartedAt,
+    turnEndedAt,
+    startupPhase,
+    dispatching,
+    subagents,
+    footer,
+  ]);
   // The actions row belongs to each turn's answer; the projection's rows put it under the last
   // assistant message the same way (`hiddenKeys`).
   const actionsFor = useMemo(() => terminalAssistantIds(items), [items]);
@@ -537,6 +570,8 @@ export function ChatTimeline({
               onRetrySwitch={onRetrySwitch}
               onForkMessage={onForkMessage}
               onRewindMessage={onRewindMessage}
+              agent={agent}
+              providerName={providerName}
               onOpenSubagent={
                 item.kind === "item" &&
                 item.item.kind === "subagent-result" &&
@@ -559,6 +594,8 @@ export function ChatTimeline({
       onRewindMessage,
       onOpenSubagent,
       openable,
+      agent,
+      providerName,
     ],
   );
 

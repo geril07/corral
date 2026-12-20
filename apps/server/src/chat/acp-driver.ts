@@ -512,6 +512,9 @@ export class AcpDriver implements ChatDriver {
         if (isRecord(result)) this.#projection.loadModelState(result["configOptions"]);
         firstStart = importHistory && !this.#projection.historySawUser;
       } else {
+        if (this.timeline.state.startupPhase === "starting") {
+          this.timeline.setState({ startupPhase: "connecting" });
+        }
         const result = await this.#client.request(
           "session/new",
           { cwd: this.#request.cwd, mcpServers },

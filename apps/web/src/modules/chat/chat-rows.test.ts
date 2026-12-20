@@ -799,3 +799,21 @@ test("a subagent whose turn is not in the page is not drawn as a card", () => {
   });
   expect(rows.some((row) => row.kind === "subagent-group")).toBe(false);
 });
+
+test("startupPhase and dispatching show an intermediate row before working starts", () => {
+  expect(chatRows({ items: [], turn: "idle", startupPhase: "starting" })).toEqual([
+    { kind: "starting", key: "starting", phase: "starting" },
+  ]);
+  expect(chatRows({ items: [user("u1")], turn: "idle", dispatching: true })).toEqual([
+    { kind: "item", key: "u1", item: user("u1") },
+    { kind: "working", key: "working", startedAt: null },
+  ]);
+  expect(
+    chatRows({
+      items: [],
+      turn: "working",
+      turnStartedAt: 1_000,
+      startupPhase: "connecting",
+    }),
+  ).toEqual([{ kind: "working", key: "working", startedAt: 1_000 }]);
+});

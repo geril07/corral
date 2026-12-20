@@ -117,6 +117,8 @@ export function useChatPane(
       turn: snapshot.state.turn,
       turnStartedAt: snapshot.state.turnStartedAt,
       turnEndedAt: snapshot.state.turnEndedAt,
+      startupPhase: snapshot.state.startupPhase ?? null,
+      dispatching: snapshot.state.sendBlocked?.reason === "dispatching",
       waiting: request !== undefined,
       onScrollbarWidth: reportScrollbar,
       memory,

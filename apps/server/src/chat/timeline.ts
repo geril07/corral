@@ -18,6 +18,7 @@ import type { ChatItemWriteMeta, ChatTimelineStore } from "./chat-timeline-store
 export function emptyChatState(): ChatSessionState {
   return {
     turn: "idle",
+    startupPhase: null,
     waitingOnSubagents: null,
     turnStartedAt: null,
     turnEndedAt: null,
@@ -370,6 +371,9 @@ export class ChatTimeline {
             subagentIds: [...this.#waited],
           };
     if (patch.turn !== undefined && patch.turn !== this.#state.turn) {
+      if (patch.turn !== "idle" && patch.startupPhase === undefined) {
+        next.startupPhase = null;
+      }
       const at = options.replay ? null : this.#now();
       if (patch.turn === "working") {
         next.turnStartedAt = at;

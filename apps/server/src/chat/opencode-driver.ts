@@ -654,6 +654,9 @@ export class OpenCodeDriver implements ChatDriver {
     const buffered: unknown[] = [];
     let connected = false;
     try {
+      if (this.timeline.state.startupPhase === "starting") {
+        this.timeline.setState({ startupPhase: "connecting" });
+      }
       if (!this.#hydrated) await this.#ensureSession();
       // No abort signal on the stream: aborting a fetch with an open body destroys an undici
       // response with an error nobody can observe. Cancelling the body stops the read instead, and

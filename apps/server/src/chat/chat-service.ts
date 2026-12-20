@@ -531,6 +531,27 @@ export class ChatService {
         requiresPreparationSignal: registration.requiresPreparationSignal === true,
         orderedTurnBoundaries: registration.orderedTurnBoundaries === true,
       });
+      if (driver.whenReady !== undefined) {
+        timeline.setState({
+          startupPhase: request.how === "resume" ? "resuming" : "starting",
+        });
+        void driver.whenReady().then(
+          () => {
+            if (
+              this.#drivers.get(sessionId) === driver &&
+              !timeline.closed &&
+              timeline.state.startupPhase !== null
+            ) {
+              timeline.setState({ startupPhase: null });
+            }
+          },
+          () => {
+            if (!timeline.closed && timeline.state.startupPhase !== null) {
+              timeline.setState({ startupPhase: null });
+            }
+          },
+        );
+      }
       driver.start();
     } catch (error) {
       // A driver that throws instead of reporting through `onExit` is treated as one that exited:

@@ -6,9 +6,11 @@ import type {
   ChatNotice,
   ChatProviderSwitch,
   ChatReasoning,
+  ChatStartupPhase,
   ChatToolCall,
   ChatUserMessage,
 } from "@corral/protocol/chat";
+import type { AgentKind } from "@corral/protocol/rpc";
 import { collectComposerContextReferences } from "@corral/protocol/composer-context";
 import {
   Fragment,
@@ -26,6 +28,7 @@ import { useChatFeedback } from "./chat-feedback.tsx";
 import { tokenizeComposerText } from "../../common/composer-inline-tokens.ts";
 import { useNow } from "../../common/hooks/use-now.ts";
 import {
+  AgentIcon,
   Button,
   ContextChip,
   ContextChipLabel,
@@ -90,6 +93,7 @@ const ACTION_ICON: Readonly<Record<ChatToolAction, IconName>> = {
  */
 function ActivityRow({
   icon,
+  iconNode,
   label,
   labelRef,
   expanded,
@@ -100,6 +104,7 @@ function ActivityRow({
   onClick,
 }: {
   icon?: IconName | undefined;
+  iconNode?: ReactNode | undefined;
   label: ReactNode;
   /** Measures the label, so a row can tell whether its text was cut off (see `ToolCallItem`). */
   labelRef?: Ref<HTMLSpanElement> | undefined;
@@ -112,16 +117,17 @@ function ActivityRow({
   hint?: string | undefined;
   onClick?: (() => void) | undefined;
 }) {
+  const leadingIcon = iconNode ?? (icon !== undefined ? <Icon name={icon} /> : null);
   const content = (
     <>
-      {icon !== undefined && (
+      {leadingIcon !== null && (
         <span
           className={[
             "flex w-6 shrink-0 items-center justify-center",
             failed ? "text-destructive" : "text-muted-foreground",
           ].join(" ")}
         >
-          <Icon name={icon} />
+          {leadingIcon}
         </span>
       )}
       <span
@@ -1031,6 +1037,36 @@ export function WorkingItem({
   );
 }
 
+function startingPhaseLabel(phase: ChatStartupPhase, providerName?: string): string {
+  const name = providerName?.trim();
+  switch (phase) {
+    case "connecting":
+      return name ? `Connecting to ${name}` : "Connecting";
+    case "resuming":
+      return name ? `Resuming ${name} session` : "Resuming session";
+    case "starting":
+      return name ? `Starting ${name}` : "Starting";
+  }
+}
+
+/** Provider startup row shown while the driver starts, connects, or resumes before working. */
+export function StartingItem({
+  phase,
+  agent,
+  providerName,
+}: {
+  phase: ChatStartupPhase;
+  agent?: AgentKind | undefined;
+  providerName?: string | undefined;
+}) {
+  return (
+    <ActivityRow
+      iconNode={agent === undefined ? undefined : <AgentIcon kind={agent} size="chrome" />}
+      label={<TextShimmer text={startingPhaseLabel(phase, providerName)} active />}
+    />
+  );
+}
+
 /**
  * The live label, in its own component so the clock re-renders one text node instead of the fold
  * and every row inside it (`useNow` is a state tick, not a DOM write). The running action comes
@@ -1204,6 +1240,10 @@ export interface TranscriptRowProps {
   onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
   /** Opens a subagent's child chat from its result row or launch group. */
   onOpenSubagent?: ((id: string) => void) | undefined;
+  /** Session provider kind for the startup indicator icon. */
+  agent?: AgentKind | undefined;
+  /** Display name of the provider for the startup indicator copy. */
+  providerName?: string | undefined;
 }
 
 /**
@@ -1220,9 +1260,14 @@ export function TranscriptRow({
   onForkMessage,
   onRewindMessage,
   onOpenSubagent,
+  agent,
+  providerName,
 }: TranscriptRowProps) {
   if (row.kind === "working") {
     return <WorkingItem startedAt={row.startedAt} waiting={waiting} />;
+  }
+  if (row.kind === "starting") {
+    return <StartingItem phase={row.phase} agent={agent} providerName={providerName} />;
   }
   if (row.kind === "subagent-group") {
     return (

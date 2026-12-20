@@ -11,6 +11,7 @@ import type { ModelContext } from "@corral/protocol/models";
 import { useRef, useMemo, useSyncExternalStore, useCallback, type ReactNode } from "react";
 import { toast } from "../../common/ui/index.ts";
 import { useOptionalCorralClient } from "../connection/index.ts";
+import { agentLabel } from "../sessions/index.ts";
 import { ChatAttachmentContext } from "./chat-attachments.tsx";
 import { stagedSwitchOf } from "./chat-choice-dialog.tsx";
 import { ChatComposer, useComposerState, type ChatComposerProps } from "./chat-composer.tsx";
@@ -100,6 +101,7 @@ function ChatSessionView({
       state: {
         ...state,
         turn: state.turn === "working" ? ("idle" as const) : state.turn,
+        startupPhase: null,
         sendBlocked: null,
       },
     };
@@ -259,13 +261,18 @@ function ChatSessionView({
             snapshot.loaded &&
             snapshot.failure === null &&
             snapshot.items.length === 0 &&
-            queuedRows.length === 0
+            queuedRows.length === 0 &&
+            snapshot.state.startupPhase == null
           }
           transcript={
             <ChatSkillsContext value={activeSkillNames}>
               <EditBlockContext value={editBlock}>
                 <ChatTimeline
                   {...pane.timelineProps}
+                  agent={composer.agent}
+                  providerName={
+                    composer.agent === undefined ? undefined : agentLabel(composer.agent)
+                  }
                   onRetrySwitch={onRetrySwitch}
                   subagents={snapshot.subagents}
                   onOpenSubagent={onOpenSubagent === undefined ? undefined : openSubagent}

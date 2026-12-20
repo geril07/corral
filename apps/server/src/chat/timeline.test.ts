@@ -190,3 +190,21 @@ test("removing a persisted item evicted from the hot tail still streams the remo
     "newer",
   ]);
 });
+
+test("startupPhase clears automatically when the turn enters working or error", () => {
+  const timeline = new ChatTimeline(0, () => 1_000);
+  timeline.setState({ startupPhase: "starting" });
+  expect(timeline.state.startupPhase).toBe("starting");
+
+  timeline.setState({ startupPhase: "connecting" });
+  expect(timeline.state.startupPhase).toBe("connecting");
+
+  timeline.setState({ turn: "working" });
+  expect(timeline.state.startupPhase).toBeNull();
+
+  timeline.setState({ turn: "idle", startupPhase: "resuming" });
+  expect(timeline.state.startupPhase).toBe("resuming");
+
+  timeline.setState({ turn: "error" });
+  expect(timeline.state.startupPhase).toBeNull();
+});

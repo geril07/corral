@@ -428,6 +428,13 @@ export type ChatItem = z.infer<typeof ChatItem>;
 export const ChatTurnState = z.enum(["idle", "working", "settled", "aborted", "error"]);
 export type ChatTurnState = z.infer<typeof ChatTurnState>;
 
+/**
+ * Intermediate lifecycle step while a chat driver is starting its runtime, connecting, or
+ * resuming the native session before it is ready to work.
+ */
+export const ChatStartupPhase = z.enum(["starting", "connecting", "resuming"]);
+export type ChatStartupPhase = z.infer<typeof ChatStartupPhase>;
+
 /** One entry of the session's model list, with what the UI shows for it. */
 export const ChatModel = ChatModelRef.extend({
   /** Display name; equals `id` when the agent has no separate one. */
@@ -492,6 +499,11 @@ export type ChatWaitingOnSubagents = z.infer<typeof ChatWaitingOnSubagents>;
 export const ChatSessionState = z.object({
   waitingOnSubagents: ChatWaitingOnSubagents.nullable().optional(),
   turn: ChatTurnState,
+  /**
+   * Present while the driver is starting its runtime, connecting, or resuming the native session
+   * before it is ready to work; `null` or absent once ready or working.
+   */
+  startupPhase: ChatStartupPhase.nullable().optional(),
   /**
    * Epoch milliseconds when the turn entered `working`, or `null` before the first turn. The
    * server stamps it where the turn changes, so a client that opens mid-turn measures from the
