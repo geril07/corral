@@ -413,13 +413,21 @@ test("warm rail visits and reopening keep the inventory and options while RPCs a
   const level = (name: string) => page.getByRole("button", { name, exact: true });
   const list = () => dialog.getByRole("listbox", { name: "Models" }).element();
   const search = dialog.getByRole("combobox", { name: "Search models" });
+  const row = (name: RegExp) => dialog.getByRole("option", { name });
   const refresh = option("Refresh");
+  await expect.element(row(/^pi model 0\b/)).toBeVisible();
+  // The level card opens on hover or ArrowRight instead of auto-opening on mount.
+  await row(/^pi model 0\b/).hover();
   await expect.element(level("Level-0")).toBeVisible();
   await rail("OpenCode").click();
+  await expect.element(row(/^opencode model 0\b/)).toBeVisible();
+  await row(/^opencode model 0\b/).hover();
   await expect.element(level("Variant-0")).toBeVisible();
   try {
     await search.fill("opencode");
     await userEvent.keyboard("{ArrowDown}");
+    await expect.element(row(/^opencode model 1\b/)).toHaveAttribute("aria-selected", "true");
+    await userEvent.keyboard("{ArrowRight}");
     await expect.element(level("Variant-1")).toBeVisible();
     await refresh.click();
     await expect.element(refresh).toHaveAttribute("aria-busy", "true");
@@ -431,14 +439,20 @@ test("warm rail visits and reopening keep the inventory and options while RPCs a
     await expect.element(level("Variant-1")).toBeVisible();
     await search.fill("");
     await rail("Pi").click();
-    expect(level("Level-0").element()).toBeVisible();
+    await expect.element(row(/^pi model 0\b/)).toBeVisible();
+    await row(/^pi model 0\b/).hover();
+    await expect.element(level("Level-0")).toBeVisible();
     await rail("OpenCode").click();
-    expect(level("Variant-0").element()).toBeVisible();
+    await expect.element(row(/^opencode model 0\b/)).toBeVisible();
+    await row(/^opencode model 0\b/).hover();
+    await expect.element(level("Variant-0")).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
     await picker(/^Agent /).click();
-    expect(level("Level-0").element()).toBeVisible();
+    await expect.element(row(/^pi model 0\b/)).toBeVisible();
     expect(list().textContent).toContain("pi model");
+    await row(/^pi model 0\b/).hover();
+    await expect.element(level("Level-0")).toBeVisible();
     // One manual probe per searched target; a warm revisit must not force another refresh.
     expect(reads.filter((read) => read.endsWith(":refresh"))).toHaveLength(2);
   } finally {
@@ -516,7 +530,7 @@ test("a candidate's thinking option launches its model and level while the saved
   await high.click();
   await expect.element(dialog).not.toBeInTheDocument();
   await expect
-    .element(composer().getByRole("button", { name: "Agent Pi · stub/stub-2" }))
+    .element(composer().getByRole("button", { name: "Agent Pi · Stub Two" }))
     .toBeVisible();
   await expect.element(composer().getByRole("button", { name: "Reasoning High" })).toBeVisible();
   expect(client.tasks.getSnapshot().tasks).toEqual([]);
