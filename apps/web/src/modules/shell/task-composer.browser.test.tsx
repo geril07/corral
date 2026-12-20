@@ -786,6 +786,60 @@ function holdCreates(client: CorralClient): () => void {
   return release;
 }
 
+test("a rapid double submit creates one task and shows the busy state", async () => {
+  const { client, project, screen } = await appWithProject("composer-double-submit");
+  const original = client.connection.api;
+  const creates: CreateTaskInput[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const gatedTasks = new Proxy(original.tasks, {
+    get(target, property, receiver) {
+      if (property !== "create") return Reflect.get(target, property, receiver);
+      return async (input: CreateTaskInput) => {
+        creates.push(input);
+        await held;
+        return target.create(input);
+      };
+    },
+  });
+  Object.assign(client.connection, {
+    api: new Proxy(original, {
+      get(target, property, receiver) {
+        return property === "tasks" ? gatedTasks : Reflect.get(target, property, receiver);
+      },
+    }),
+  });
+
+  await newTaskButton().click();
+  await chooseTaskProject(project.name);
+  await expect.element(promptField()).toHaveFocus();
+  const prompt = "Sent once";
+  await promptField().fill(prompt);
+  // Two Enter keydowns in the same task, before React can commit the busy state.
+  const editor = promptField().element();
+  for (let index = 0; index < 2; index += 1) {
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+  }
+
+  expect(creates).toHaveLength(1);
+  await expect.element(createButton()).toBeDisabled();
+  await expect.element(createButton()).toHaveAttribute("aria-busy", "true");
+  await expect.element(composer()).toHaveAttribute("aria-busy", "true");
+  expect(composer().element().querySelector('[data-slot="spinner"]')).not.toBeNull();
+
+  release();
+  await vi.waitFor(() => {
+    expect(client.tasks.getSnapshot().tasks.filter((task) => task.prompt === prompt)).toHaveLength(
+      1,
+    );
+  });
+  await screen.unmount();
+});
+
 test("a pending create's busy state belongs to its own draft and leaves the next one alone", async () => {
   const { client, project, screen } = await appWithProject("composer-late-create");
   const secondRepo = await createGitRepo("composer-late-create-two");

@@ -31,6 +31,7 @@ import {
   Input,
   ModelPickerButton,
   PromptEditor,
+  Spinner,
   toast,
   type ModelPickerHandle,
   type PromptEditorHandle,
@@ -171,6 +172,8 @@ export function TaskComposer(props: TaskComposerProps) {
   const pendingRef = useRef<PendingAttachment[]>([]);
   const activeUploadsRef = useRef(new Map<string, Promise<PendingAttachment | undefined>>());
   const [waitingToCreate, setWaitingToCreate] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const setPendingAttachments = (
     update: PendingAttachment[] | ((current: PendingAttachment[]) => PendingAttachment[]),
   ) => {
@@ -427,9 +430,14 @@ export function TaskComposer(props: TaskComposerProps) {
   const hasNonRetryableFailure = pendingAttachments.some(
     (entry) => entry.status === "failed" && (entry.error?.retryable === false || !entry.sourceFile),
   );
+  // The parent's create owns the busy state once it starts; release the local submit guard so a
+  // failed create can retry while its own `creating` prop keeps the control disabled.
+  useEffect(() => {
+    if (creating) submittingRef.current = false;
+  }, [creating]);
+  const busy = creating || waitingToCreate || submitting;
   const ready =
-    !creating &&
-    !waitingToCreate &&
+    !busy &&
     !projectMissing &&
     !hasNonRetryableFailure &&
     (promptText !== "" || pendingAttachments.length > 0) &&
@@ -437,62 +445,71 @@ export function TaskComposer(props: TaskComposerProps) {
     (agent === undefined || (agentProblem === undefined && !chatUnknown && !chatUnsupported));
 
   const submit = async () => {
-    if (!ready || projectMissing) return;
-    const current = pendingRef.current;
-    const needsUpload = current.filter(
-      (entry) =>
-        entry.status === "pending" ||
-        (entry.status === "failed" && entry.error?.retryable !== false && entry.sourceFile),
-    );
-    if (needsUpload.length > 0) {
-      setWaitingToCreate(true);
-      try {
-        await Promise.all(
-          needsUpload.map((entry) =>
-            entry.status === "failed"
-              ? uploadEntry(entry)
-              : (activeUploadsRef.current.get(entry.localId) ?? uploadEntry(entry)),
-          ),
-        );
-      } finally {
-        setWaitingToCreate(false);
+    if (submittingRef.current || !ready || projectMissing) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    let handedOff = false;
+    try {
+      const current = pendingRef.current;
+      const needsUpload = current.filter(
+        (entry) =>
+          entry.status === "pending" ||
+          (entry.status === "failed" && entry.error?.retryable !== false && entry.sourceFile),
+      );
+      if (needsUpload.length > 0) {
+        setWaitingToCreate(true);
+        try {
+          await Promise.all(
+            needsUpload.map((entry) =>
+              entry.status === "failed"
+                ? uploadEntry(entry)
+                : (activeUploadsRef.current.get(entry.localId) ?? uploadEntry(entry)),
+            ),
+          );
+        } finally {
+          setWaitingToCreate(false);
+        }
       }
+      const settled = pendingRef.current;
+      if (settled.some((entry) => entry.status !== "ready" || entry.attachment === undefined)) {
+        return;
+      }
+      const finalPrompt = inlineAttachmentsEnabled
+        ? rewriteAttachmentContextIdsForSend(promptText, settled)
+        : promptText;
+      const attachmentIds = settled.flatMap((entry) =>
+        entry.attachment !== undefined ? [entry.attachment.id] : [],
+      );
+      onCreate({
+        projectId: draft.projectId,
+        ...(finalPrompt === "" ? {} : { prompt: finalPrompt }),
+        ...(attachmentIds.length === 0 ? {} : { attachmentIds }),
+        ...(agent === undefined
+          ? {}
+          : {
+              agent: launchChoice(agent),
+            }),
+        workspace:
+          draft.projectId === null
+            ? { type: "scratch" }
+            : workspace.key !== NEW_WORKTREE
+              ? { type: "main-worktree" }
+              : worktreeBase === ""
+                ? { type: "new-branch" }
+                : { type: "new-branch", baseBranch: worktreeBase },
+      });
+      handedOff = true;
+    } finally {
+      setSubmitting(false);
+      if (!handedOff) submittingRef.current = false;
     }
-    const settled = pendingRef.current;
-    if (settled.some((entry) => entry.status !== "ready" || entry.attachment === undefined)) {
-      return;
-    }
-    const finalPrompt = inlineAttachmentsEnabled
-      ? rewriteAttachmentContextIdsForSend(promptText, settled)
-      : promptText;
-    const attachmentIds = settled.flatMap((entry) =>
-      entry.attachment !== undefined ? [entry.attachment.id] : [],
-    );
-    onCreate({
-      projectId: draft.projectId,
-      ...(finalPrompt === "" ? {} : { prompt: finalPrompt }),
-      ...(attachmentIds.length === 0 ? {} : { attachmentIds }),
-      ...(agent === undefined
-        ? {}
-        : {
-            agent: launchChoice(agent),
-          }),
-      workspace:
-        draft.projectId === null
-          ? { type: "scratch" }
-          : workspace.key !== NEW_WORKTREE
-            ? { type: "main-worktree" }
-            : worktreeBase === ""
-              ? { type: "new-branch" }
-              : { type: "new-branch", baseBranch: worktreeBase },
-    });
   };
 
   return (
     <div className="task-composer-shell flex flex-auto flex-col justify-center min-h-0 my-0 mx-auto">
       <form
         aria-label="New task"
-        aria-busy={creating}
+        aria-busy={busy || undefined}
         className="flex flex-col gap-chrome-control min-w-0"
         onSubmit={(event) => {
           event.preventDefault();
@@ -659,10 +676,11 @@ export function TaskComposer(props: TaskComposerProps) {
               <Button
                 type="submit"
                 size="icon-sm"
-                aria-label={creating ? "Creating task" : "Create task"}
+                aria-label={busy ? "Creating task" : "Create task"}
+                aria-busy={busy || undefined}
                 disabled={!ready}
               >
-                <Icon name="up" />
+                {busy ? <Spinner /> : <Icon name="up" />}
               </Button>
             </div>
           </div>
@@ -964,6 +982,9 @@ function TaskLevelMenu({
   const menu = useModelMenu({
     scope: launchScope(agent),
     context,
+    ...(agent.profile?.revision === undefined
+      ? {}
+      : { expectedProfileRevision: agent.profile.revision }),
     ...(agent.acpAgent ? { acpAgentId: agent.acpAgent.id } : {}),
   });
   // OpenCode keeps the model in `expectedModel` rather than the launch flag, so the catalog row

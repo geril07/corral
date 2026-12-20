@@ -13,7 +13,11 @@ import {
 import { toast, type VisualDraftRow } from "../../common/ui/index.ts";
 import { useCorralClient } from "../connection/index.ts";
 import { useConfig } from "../keymap/index.ts";
-import { describeLaunchError, resolveNewTaskLaunch } from "../sessions/index.ts";
+import {
+  describeLaunchError,
+  projectLaunchConfigured,
+  resolveNewTaskLaunch,
+} from "../sessions/index.ts";
 import type { TaskComposerDraft } from "../tasks/index.ts";
 import {
   draftForProject,
@@ -154,8 +158,12 @@ export function useShellDrafts(
       const settings = project === undefined ? config.tasks : taskSettingsFor(config, project.path);
       // Before the server's config and shared memory arrive, the defaults may not name the real
       // agent; leave the draft unpinned so it follows what loads instead of freezing a placeholder.
+      // A remembered default also stays unpinned so the composer can reconcile it against the
+      // model catalog until the user explicitly picks a model in the draft.
       const opening =
-        configLoaded && modelMemory.loaded
+        configLoaded &&
+        modelMemory.loaded &&
+        (projectLaunchConfigured(settings, project) || modelMemory.memory === null)
           ? resolveNewTaskLaunch({
               settings,
               projectTemplate: project,
@@ -320,6 +328,9 @@ export function useShellDrafts(
     (input: CreateTaskInput) => {
       const submitted = activeDraft;
       if (submitted === undefined) return;
+      // A second submit for the same draft incarnation must not start another create before
+      // React has committed the busy state.
+      if (creatingKeysRef.current.includes(submitted.key)) return;
       const existingIds = new Set(client.tasks.getSnapshot().tasks.map((task) => task.id));
       const finishCreatedTask = (task: Task) => {
         const undo = discardUndo.current;

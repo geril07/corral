@@ -1,5 +1,5 @@
 import type { CorralClient } from "@corral/client/corral-client";
-import { expect, test } from "vite-plus/test";
+import { expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { renderApp } from "../../../test/render-app.tsx";
 import { realServerClients } from "../../../test/real-client.ts";
@@ -191,6 +191,30 @@ test("the last explicitly selected model and each model's thinking survive new t
   await app.unmount();
 }, 60_000);
 
+/** A client whose Pi catalog omits the named model. */
+function withoutPiModel(client: CorralClient, modelId: string): CorralClient {
+  const catalog = client.connection.api.models.catalog.bind(client.connection.api.models);
+  const api = new Proxy(client.connection.api, {
+    get(target, property, receiver) {
+      if (property !== "models") return Reflect.get(target, property, receiver);
+      const models = Reflect.get(target, property, receiver) as object;
+      return new Proxy(models, {
+        get(modelTarget, modelProperty, modelReceiver) {
+          if (modelProperty !== "catalog") {
+            return Reflect.get(modelTarget, modelProperty, modelReceiver);
+          }
+          return async (input: Parameters<typeof catalog>[0]) => {
+            const result = await catalog(input);
+            if (input.scope.kind !== "pi") return result;
+            return { ...result, models: result.models.filter((model) => model.id !== modelId) };
+          };
+        },
+      });
+    },
+  });
+  return { ...client, connection: { ...client.connection, api } };
+}
+
 test("selecting a model whose remembered thinking is unavailable falls back to Default with one warning and keeps memory", async () => {
   const real = newClient();
   await expect.poll(() => real.connection.state.getSnapshot().status).toBe("connected");
@@ -258,6 +282,44 @@ test("selecting a model whose remembered thinking is unavailable falls back to D
       },
       thinking: { level: "high", variant: null },
     });
+  await rendered.unmount();
+}, 60_000);
+
+test("opening New Task on a remembered model absent from the catalog reconciles it before submit", async () => {
+  const real = newClient();
+  await expect.poll(() => real.connection.state.getSnapshot().status).toBe("connected");
+  const client = withoutPiModel(real, "stub-2");
+  await client.connection.api.models.select({
+    target: {
+      kind: "pi",
+      profileId: null,
+      profileRevision: null,
+      model: { provider: "stub", id: "stub-2" },
+    },
+  });
+  const { project, rendered } = await appWithProject(client);
+  await expect.poll(() => client.config.getSnapshot().loaded).toBe(true);
+  await expect.poll(() => client.modelMemory.getSnapshot().loaded).toBe(true);
+  await expect.poll(() => client.modelMemory.getSnapshot().memory?.target.model.id).toBe("stub-2");
+
+  // Config and shared memory are already loaded before New Task opens; the remembered model is
+  // absent from the live catalog, so the automatic default reconciles to a live model.
+  await openTaskDraftForProject(project.name);
+  await expectDraft("Stub One", "Default");
+  await promptField().fill("Use a live remembered model");
+  await expect.element(composer().getByRole("button", { name: "Create task" })).toBeEnabled();
+  await userEvent.keyboard("{Enter}");
+  const task = await vi.waitFor(() => {
+    const found = client.tasks
+      .getSnapshot()
+      .tasks.find((entry) => entry.prompt === "Use a live remembered model");
+    if (found === undefined) throw new Error("the task is not in the store yet");
+    return found;
+  });
+  const session = client.sessions
+    .getSnapshot()
+    .sessions.find((candidate) => candidate.id === task.primarySessionId);
+  expect(session?.launch?.model).toBe("stub/stub-1");
   await rendered.unmount();
 }, 60_000);
 
