@@ -54,8 +54,6 @@ interface DispatchAttempt {
   id: string;
   token: number;
   delivery: "pending" | "accepted" | "unknown";
-  sawWorking: boolean;
-  settled: boolean;
   nativeBoundary: "none" | "pending" | "settled" | "aborted";
   /** The driver's own whole-turn answer while `nativeBoundary` waits on it. */
   boundary: Promise<"settled" | "aborted"> | null;
@@ -78,8 +76,6 @@ interface TurnControl extends SelectionSessionContext {
   lastTurn: ChatTurnState;
   /** The levels and models last seen, so a fresh report re-tries a skipped choice. */
   offerSignature: string;
-  /** A fresh report must also retry a choice refused during discovery. */
-  offerLoading: boolean;
   /** A boundary pass is queued or running; another request coalesces into one more pass. */
   driveQueued: boolean;
   /** A boundary arrived while a pass was running; one more pass follows it. */
@@ -97,7 +93,6 @@ interface TurnControl extends SelectionSessionContext {
   /** First-turn attachment ids, consumed by the launch prompt only. */
   initialAttachments: readonly string[];
   expectedModel: ChatModelRef | undefined;
-  orderedTurnBoundaries: boolean;
   recoveryQueued: boolean;
   recoveryAgain: boolean;
   unsubscribe: () => void;
@@ -131,7 +126,6 @@ export interface TurnQueueOptions {
 
 export interface TurnAttachOptions {
   requiresPreparationSignal: boolean;
-  orderedTurnBoundaries: boolean;
 }
 
 /**
@@ -208,7 +202,6 @@ export class TurnQueue {
       ready: false,
       lastTurn: driver.state.turn,
       offerSignature: offerSignatureOf(driver.state),
-      offerLoading: false,
       driveQueued: false,
       driveAgain: false,
       attempt: null,
@@ -222,7 +215,6 @@ export class TurnQueue {
       initialModel: request.model,
       initialProvider: request.provider,
       expectedModel: request.expectedModel,
-      orderedTurnBoundaries: options.orderedTurnBoundaries,
       recoveryQueued: false,
       recoveryAgain: false,
       failedSelection: null,
@@ -326,7 +318,7 @@ export class TurnQueue {
     driver: ChatDriver,
     text: string,
     attachmentIds?: readonly string[],
-    acceptedAt: number | null = Date.now(),
+    acceptedAt = Date.now(),
   ): Promise<string> {
     const control = this.#control(sessionId, driver);
     if (attachmentIds !== undefined && attachmentIds.length > 0) {
@@ -576,7 +568,13 @@ export class TurnQueue {
       // Atomically remove from queue before steering so a concurrent boundary cannot dispatch it twice.
       this.#removeQueued(control, id);
       try {
-        driver.send(entry.text, "steer", entrySelection, attachments, entry.acceptedAt ?? null);
+        driver.send(
+          entry.text,
+          "steer",
+          entrySelection,
+          attachments,
+          entry.acceptedAt ?? Date.now(),
+        );
       } catch (error) {
         // Definite synchronous pre-dispatch failure: restore the entry at the front so nothing is lost.
         this.#choices.enqueueFirst(sessionId, entry);
@@ -787,9 +785,6 @@ export class TurnQueue {
         .filter((entry) => entry.status !== "completed" && !isInternal(entry))
         .map((entry) => this.#publishedEntry(control.sessionId, entry)),
       sendBlocked: this.#sendBlocked(control),
-      followUp: control.queue
-        .filter((entry) => entry.status === "queued" && !isInternal(entry))
-        .map((entry) => entry.text),
     });
   }
 
@@ -799,7 +794,6 @@ export class TurnQueue {
       entry.status === "undelivered" ||
       entry.status === "uncertain" ||
       entry.status === "boundary-unknown" ||
-      entry.status === "boundary-unverified" ||
       entry.status === "uncertain-idle" ||
       entry.status === "accepted-idle";
     return {
@@ -840,24 +834,15 @@ export class TurnQueue {
     const previous = control.lastTurn;
     control.lastTurn = state.turn;
     const attempt = control.attempt;
-    if (attempt !== null) {
-      if (state.turn === "error") attempt.failed = true;
-      if (state.turn === "working") attempt.sawWorking = true;
-      if (attempt.sawWorking && previous === "working" && state.turn === "settled") {
-        attempt.settled = true;
-      }
-    }
+    if (attempt !== null && state.turn === "error") attempt.failed = true;
     if (!control.ready && (state.models.length > 0 || state.model !== null)) {
       control.ready = true;
       if (state.turn !== "working") this.#scheduleDrive(control);
     }
     // Loading is not a new offer: counting it would make selection validation start another
     // refresh indefinitely. A completed refresh still retries a choice refused while it loaded.
-    if (state.modelsStatus === "loading" || state.reasoningStatus === "loading") {
-      control.offerLoading = true;
-    } else {
+    if (state.reasoningStatus !== "loading") {
       const offer = offerSignatureOf(state);
-      control.offerLoading = false;
       if (offer !== control.offerSignature) {
         control.offerSignature = offer;
         control.failedSelection = null;
@@ -958,11 +943,7 @@ export class TurnQueue {
     if (
       attempt === null ||
       attempt.delivery !== "accepted" ||
-      !(
-        (control.orderedTurnBoundaries && attempt.settled) ||
-        attempt.nativeBoundary === "settled" ||
-        attempt.nativeBoundary === "aborted"
-      )
+      (attempt.nativeBoundary !== "settled" && attempt.nativeBoundary !== "aborted")
     )
       return false;
     this.#settleAttempt(control, attempt);
@@ -1035,8 +1016,6 @@ export class TurnQueue {
       id: entry.id,
       token: ++control.attemptToken,
       delivery: "pending",
-      sawWorking: false,
-      settled: false,
       nativeBoundary: "none",
       boundary: null,
       failed: false,
@@ -1058,7 +1037,7 @@ export class TurnQueue {
         "prompt",
         selectionOfChoice(entry.selection),
         attachments,
-        entry.acceptedAt ?? null,
+        entry.acceptedAt ?? Date.now(),
       );
       if (clearInternal) void receipt.outcome.then(clearInternal, clearInternal);
     } catch (error) {
@@ -1145,12 +1124,7 @@ export class TurnQueue {
       // crash after this point cannot be told apart from a turn the agent ran, so it is never
       // resent.
       attempt.delivery = "accepted";
-      const status =
-        control.orderedTurnBoundaries || attempt.nativeBoundary !== "none"
-          ? "accepted"
-          : "boundary-unverified";
-      this.#setQueueStatus(control, attempt.id, status);
-      if (status === "boundary-unverified") this.#surfaceQueued(control, attempt.id);
+      this.#setQueueStatus(control, attempt.id, "accepted");
       if (!control.driver.closed) this.#scheduleDrive(control);
       return;
     }
@@ -1176,10 +1150,7 @@ export class TurnQueue {
       control.initialPending ||
       control.attempt !== null ||
       control.queue.some(
-        (entry) =>
-          entry.status === "uncertain" ||
-          entry.status === "boundary-unknown" ||
-          entry.status === "boundary-unverified",
+        (entry) => entry.status === "uncertain" || entry.status === "boundary-unknown",
       )
     );
   }
@@ -1188,10 +1159,7 @@ export class TurnQueue {
     return (
       control.initialPending ||
       control.queue.some(
-        (entry) =>
-          entry.status === "uncertain" ||
-          entry.status === "boundary-unknown" ||
-          entry.status === "boundary-unverified",
+        (entry) => entry.status === "uncertain" || entry.status === "boundary-unknown",
       )
     );
   }
@@ -1226,9 +1194,7 @@ export class TurnQueue {
         itemId: `chat:queue:${uncertain.id}`,
       };
     }
-    const boundary = control.queue.find(
-      (entry) => entry.status === "boundary-unknown" || entry.status === "boundary-unverified",
-    );
+    const boundary = control.queue.find((entry) => entry.status === "boundary-unknown");
     if (boundary !== undefined) {
       return {
         reason: "boundary-unknown",
@@ -1258,7 +1224,7 @@ export class TurnQueue {
     text: string,
     options: {
       id?: string;
-      acceptedAt?: number | null;
+      acceptedAt?: number;
       first?: boolean;
       selection?: ChatTurnChoice | null;
       status?: "queued" | "undelivered";
@@ -1267,7 +1233,7 @@ export class TurnQueue {
   ): ChatQueuedMessage {
     const entry: ChatQueuedMessage = {
       id: options.id ?? `queued:${newId()}`,
-      ...(options.acceptedAt === null ? {} : { acceptedAt: options.acceptedAt ?? Date.now() }),
+      acceptedAt: options.acceptedAt ?? Date.now(),
       text,
       ...(options.attachmentIds === undefined ? {} : { attachmentIds: [...options.attachmentIds] }),
       revision: 1,
@@ -1287,10 +1253,7 @@ export class TurnQueue {
       control.attempt !== null ||
       control.driver.recoverIdle === undefined ||
       !control.queue.some(
-        (entry) =>
-          entry.status === "uncertain" ||
-          entry.status === "boundary-unknown" ||
-          entry.status === "boundary-unverified",
+        (entry) => entry.status === "uncertain" || entry.status === "boundary-unknown",
       ) ||
       !(await control.driver.recoverIdle()) ||
       control.driver.closed
@@ -1298,7 +1261,7 @@ export class TurnQueue {
       return;
     for (const entry of control.queue) {
       if (entry.status === "uncertain") this.#setQueueStatus(control, entry.id, "uncertain-idle");
-      else if (entry.status === "boundary-unknown" || entry.status === "boundary-unverified")
+      else if (entry.status === "boundary-unknown")
         this.#setQueueStatus(control, entry.id, "accepted-idle");
       else continue;
       this.#surfaceQueued(control, entry.id);
@@ -1363,7 +1326,6 @@ export class TurnQueue {
         entry.status === "undelivered" ||
         entry.status === "uncertain" ||
         entry.status === "boundary-unknown" ||
-        entry.status === "boundary-unverified" ||
         entry.status === "uncertain-idle" ||
         entry.status === "accepted-idle"
       )
@@ -1393,9 +1355,7 @@ export class TurnQueue {
             ? `The reopened agent reported idle. This message was accepted, but how its earlier turn ended is unknown; work it started may still have effects: ${entry.text}`
             : entry.status === "boundary-unknown"
               ? `This message was accepted, but its turn boundary is unknown. Later turns are paused.${recovery} ${entry.text}`
-              : entry.status === "boundary-unverified"
-                ? `This message was accepted, but this agent's turn boundary cannot currently be confirmed. Later turns are paused.${recovery} ${entry.text}`
-                : `This queued message was not sent: ${entry.text}${reason === undefined ? "" : ` (${reason})`}`;
+              : `This queued message was not sent: ${entry.text}${reason === undefined ? "" : ` (${reason})`}`;
     control.driver.timeline.put({ kind: "error", id: `chat:queue:${entry.id}`, text });
   }
 

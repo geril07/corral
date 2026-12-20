@@ -482,12 +482,36 @@ test("model reasoning capabilities distinguish unknown and unsupported and respe
   ]);
 });
 
-test("a queue update carries the steering, and leaves the server's follow-up queue alone", () => {
+test("a queue update carries the steering, and leaves the server's queue alone", () => {
   const { timeline, apply } = projection();
   apply({ type: "queue_update", steering: ["wait"], followUp: ["then this"] });
   expect(timeline.state.steering).toEqual(["wait"]);
   // The server owns the queue; pi's native follow-up is not the same list.
-  expect(timeline.state.followUp).toEqual([]);
+  expect(timeline.state.queue).toEqual([]);
+});
+
+test("compaction replaces its in-progress notice with the final outcome", () => {
+  const { timeline, apply } = projection();
+  apply({ type: "compaction_start", reason: "auto" });
+  const [active] = itemsOf(timeline);
+  expect(active).toMatchObject({ kind: "notice", text: "Compacting the conversation…" });
+
+  apply({ type: "compaction_end", result: { summary: "Compacted." } });
+  expect(itemsOf(timeline)).toEqual([
+    { kind: "notice", id: active!.id, text: "Compacted the conversation." },
+  ]);
+
+  apply({ type: "compaction_start", reason: "manual" });
+  const started = itemsOf(timeline);
+  expect(started).toHaveLength(2);
+  expect(started[1]).toMatchObject({ kind: "notice", text: "Compacting the conversation…" });
+  expect(started[1]!.id).not.toBe(active!.id);
+
+  apply({ type: "compaction_end", errorMessage: "model refused" });
+  expect(itemsOf(timeline)).toEqual([
+    { kind: "notice", id: active!.id, text: "Compacted the conversation." },
+    { kind: "error", id: expect.any(String), text: "Compaction failed: model refused" },
+  ]);
 });
 
 test("unknown and malformed fields are ignored instead of throwing", () => {

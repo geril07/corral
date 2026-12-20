@@ -65,7 +65,7 @@ const BASE_STATE: ChatSessionState = {
   turnStartedAt: STARTED_AT,
   turnEndedAt: null,
   steering: [],
-  followUp: [],
+  queue: [],
   model: { provider: "anthropic", id: "claude-sonnet-4-5", name: "Sonnet 4.5" },
   models: [{ provider: "anthropic", id: "claude-sonnet-4-5", name: "Sonnet 4.5" }],
   reasoning: "high",

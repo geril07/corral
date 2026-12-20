@@ -42,7 +42,6 @@ function createScriptedHarness() {
       modelSwitch: true,
       reasoningLevels: true,
     },
-    orderedTurnBoundaries: true,
     args: () => [],
     create(launch: ChatDriverStart): ChatDriver {
       const timeline: ChatTimeline = launch.timeline;
@@ -54,6 +53,7 @@ function createScriptedHarness() {
       };
       let closed = false;
       let msgSeq = 0;
+      let activeBoundary: PromiseWithResolvers<"settled" | "aborted"> | undefined;
 
       const driver: ChatDriver = {
         sessionId: launch.sessionId,
@@ -104,7 +104,7 @@ function createScriptedHarness() {
           closed = true;
           launch.onExit(null);
         },
-        send(text, _mode, _selection, _attachments, acceptedAt) {
+        send(text, mode, _selection, _attachments, acceptedAt) {
           record.sent.push(text);
           const convKey = launch.agentSessionId ?? launch.sessionId;
           sentByConversation.set(convKey, [...(sentByConversation.get(convKey) ?? []), text]);
@@ -118,9 +118,12 @@ function createScriptedHarness() {
             kind: "user-message",
             id: userId,
             text,
-            acceptedAt: acceptedAt ?? undefined,
+            ...(acceptedAt === undefined ? {} : { acceptedAt }),
           });
           timeline.setState({ turn: "working" });
+          const boundary =
+            mode === "prompt" ? Promise.withResolvers<"settled" | "aborted">() : undefined;
+          if (boundary !== undefined) activeBoundary = boundary;
 
           const finish = () => {
             if (closed) return;
@@ -131,6 +134,10 @@ function createScriptedHarness() {
               streaming: false,
             });
             timeline.setState({ turn: "settled" });
+            if (boundary !== undefined) {
+              boundary.resolve("settled");
+              if (activeBoundary === boundary) activeBoundary = undefined;
+            }
           };
 
           if (kind === "pi" && holdPiTurn) {
@@ -140,10 +147,16 @@ function createScriptedHarness() {
             queueMicrotask(finish);
           }
 
-          return { id: userId, outcome: Promise.resolve(null) };
+          return {
+            id: userId,
+            outcome: Promise.resolve(null),
+            ...(boundary === undefined ? {} : { boundary: boundary.promise }),
+          };
         },
         async abort() {
           timeline.setState({ turn: "aborted" });
+          activeBoundary?.resolve("aborted");
+          activeBoundary = undefined;
         },
         respond() {},
         async setModel(model) {
@@ -491,53 +504,37 @@ test("chat.switchProvider while working queues the switch behind the active turn
     .toBe(true);
 });
 
-test.each([false, true])(
-  "queued switch retry after restart preserves acceptance (legacy: %s)",
-  async (legacy) => {
-    harness.launches.length = 0;
-    harness.setHoldPiTurn(true);
-    const { api, task } = await addTask(server, "Queued retry");
-    const { id: sessionId } = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
-    await api.chat.send({ sessionId, text: "Working", mode: "prompt" });
-    const id = await api.chat.switchProvider({
-      sessionId,
-      target: { kind: "claude" },
-      text: "Retry me",
-      mode: "follow-up",
-    });
-    const acceptedAt = readQueue(server.dataDir, sessionId).find((row) => row["id"] === id)?.[
-      "created_at"
-    ];
-    expect(acceptedAt).toEqual(expect.any(Number));
-    harness.failClaudeStart();
-    harness.launches[0]!.settleNext?.();
-    await expect.poll(() => readRuns(server.dataDir, sessionId).at(-1)?.status).toBe("failed");
-    const run = readRuns(server.dataDir, sessionId).at(-1)!;
-    expect(run.handoffMeta?.pendingAcceptedAt).toBe(acceptedAt);
-    if (legacy) {
-      const db = new DatabaseSync(join(server.dataDir, DATABASE_FILE));
-      try {
-        new SqliteChatRunStore(db).markFailed(run.id, {
-          ...run.handoffMeta!,
-          pendingAcceptedAt: undefined,
-        });
-      } finally {
-        db.close();
-      }
-    }
-    await server.restart();
-    const after = await server.rpc();
-    await after.chat.retrySwitch({ sessionId });
-    const history = await after.chat.history({ sessionId });
-    const prompt = history.items.find(
-      ({ item }) => item.kind === "user-message" && item.text.includes("Retry me"),
-    )?.item;
-    expect(prompt).toBeDefined();
-    expect(prompt?.kind === "user-message" && prompt.acceptedAt).toBe(
-      legacy ? undefined : acceptedAt,
-    );
-  },
-);
+test("queued switch retry after restart preserves acceptance", async () => {
+  harness.launches.length = 0;
+  harness.setHoldPiTurn(true);
+  const { api, task } = await addTask(server, "Queued retry");
+  const { id: sessionId } = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
+  await api.chat.send({ sessionId, text: "Working", mode: "prompt" });
+  const id = await api.chat.switchProvider({
+    sessionId,
+    target: { kind: "claude" },
+    text: "Retry me",
+    mode: "follow-up",
+  });
+  const acceptedAt = readQueue(server.dataDir, sessionId).find((row) => row["id"] === id)?.[
+    "created_at"
+  ];
+  expect(acceptedAt).toEqual(expect.any(Number));
+  harness.failClaudeStart();
+  harness.launches[0]!.settleNext?.();
+  await expect.poll(() => readRuns(server.dataDir, sessionId).at(-1)?.status).toBe("failed");
+  const run = readRuns(server.dataDir, sessionId).at(-1)!;
+  expect(run.handoffMeta?.pendingAcceptedAt).toBe(acceptedAt);
+  await server.restart();
+  const after = await server.rpc();
+  await after.chat.retrySwitch({ sessionId });
+  const history = await after.chat.history({ sessionId });
+  const prompt = history.items.find(
+    ({ item }) => item.kind === "user-message" && item.text.includes("Retry me"),
+  )?.item;
+  expect(prompt).toBeDefined();
+  expect(prompt?.kind === "user-message" && prompt.acceptedAt).toBe(acceptedAt);
+});
 
 test("a staged provider target survives a restart without switching the running provider", async () => {
   harness.launches.length = 0;

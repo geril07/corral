@@ -9,7 +9,7 @@ import type {
 } from "@corral/protocol/chat";
 import { AgentKind, agentCommand, type EnvEntry } from "@corral/protocol/config";
 import { modelVisible, orderModels } from "@corral/protocol/models";
-import type { ChatRespondOutput, ChatSendMode } from "@corral/protocol/rpc";
+import type { ChatRespondOutput } from "@corral/protocol/rpc";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENTS } from "../agents/agents.ts";
@@ -437,14 +437,15 @@ export class DelegationManager {
     sessionId: string,
     subagentId: string,
     prompt: string,
-    options: { mode?: ChatSendMode; requireIdle?: boolean } = {},
+    options: { mode?: "prompt" | "steer" | "follow-up"; requireIdle?: boolean } = {},
   ): Promise<string> {
     const run = this.#ownedRunForRpc(sessionId, subagentId);
     const trimmed = prompt.trim();
     if (trimmed === "") throw new DelegationError("A non-empty prompt is required.");
 
     const existing = this.#live.get(subagentId);
-    const mode = options.mode ?? "prompt";
+    // Subagents have no server-side follow-up queue; a follow-up is sent as the next prompt.
+    const mode: "prompt" | "steer" = options.mode === "steer" ? "steer" : "prompt";
 
     if (existing !== undefined && !existing.driver.closed) {
       if (options.requireIdle === true && existing.activeTurn) {
@@ -906,7 +907,7 @@ export class DelegationManager {
     launch: {
       how: "start" | "resume";
       prompt: string | null;
-      mode: ChatSendMode;
+      mode: "prompt" | "steer";
       level?: string | undefined;
       variant?: string | undefined;
     },
@@ -1132,7 +1133,7 @@ export class DelegationManager {
   async #dispatchChildPrompt(
     entry: LiveSubagent,
     text: string,
-    mode: ChatSendMode,
+    mode: "prompt" | "steer",
     level?: string,
     variant?: string,
   ): Promise<string | undefined> {

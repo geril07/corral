@@ -5,7 +5,7 @@ import type {
   ChatModelSelection,
 } from "@corral/protocol/chat";
 import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
-import type { AgentState, ChatSendMode } from "@corral/protocol/rpc";
+import type { AgentState } from "@corral/protocol/rpc";
 import {
   getSessionInfo as sdkGetSessionInfo,
   getSessionMessages as sdkGetSessionMessages,
@@ -515,10 +515,10 @@ export class ClaudeDriver implements ChatDriver {
    */
   send(
     text: string,
-    mode: ChatSendMode,
+    mode: "prompt" | "steer",
     _selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
-    acceptedAt: number | null = Date.now(),
+    acceptedAt = Date.now(),
   ): ChatSendReceipt {
     if (this.#closed) throw this.#unavailable();
     const mentionsFrom = handoffEndOffset(text);
@@ -553,7 +553,7 @@ export class ClaudeDriver implements ChatDriver {
       text,
       attachments?.map((attachment) => toAttachmentRef(attachment)),
       {
-        acceptedAt: acceptedAt ?? undefined,
+        acceptedAt,
         ...(mode === "steer" ? { steer: true as const } : {}),
       },
     );
@@ -568,7 +568,7 @@ export class ClaudeDriver implements ChatDriver {
         type: "user",
         message: { role: "user", content },
         parent_tool_use_id: null,
-        priority: mode === "steer" ? "now" : mode === "follow-up" ? "later" : "next",
+        priority: mode === "steer" ? "now" : "next",
         uuid,
       },
       (error) => this.#settleDelivery(uuid, error),

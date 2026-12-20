@@ -27,9 +27,6 @@ import {
   type ChatChoiceStore,
 } from "./chat-choices.ts";
 
-// created_at is NOT NULL. A retry of a pre-clock failed switch has no known acceptance time.
-const UNKNOWN_ACCEPTANCE = -1;
-
 const QUEUE_STATUSES: readonly ChatQueueStatus[] = [
   "queued",
   "sending",
@@ -37,7 +34,6 @@ const QUEUE_STATUSES: readonly ChatQueueStatus[] = [
   "undelivered",
   "uncertain",
   "boundary-unknown",
-  "boundary-unverified",
   "uncertain-idle",
   "accepted-idle",
   "completed",
@@ -257,13 +253,20 @@ export class SqliteChatChoices implements ChatChoiceStore {
         (selection === null && typeof row["selection"] === "string") ||
         (switchTarget === null && typeof row["switch_target"] === "string");
       const status = unreadable && stored === "queued" ? "undelivered" : stored;
+      const rawCreatedAt = row["created_at"];
+      const createdAt = Number(rawCreatedAt);
+      const acceptedAt =
+        rawCreatedAt === null ||
+        rawCreatedAt === undefined ||
+        rawCreatedAt === -1 ||
+        !Number.isFinite(createdAt)
+          ? Date.now()
+          : createdAt;
       return [
         {
           id,
           text,
-          ...(row["created_at"] === UNKNOWN_ACCEPTANCE
-            ? {}
-            : { acceptedAt: Number(row["created_at"]) }),
+          acceptedAt,
           ...(attachmentIds === undefined ? {} : { attachmentIds }),
           revision,
           selection,
@@ -292,7 +295,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
         message.switchTarget === undefined ? null : JSON.stringify(message.switchTarget),
         message.attachmentIds === undefined ? null : JSON.stringify(message.attachmentIds),
         message.status,
-        message.acceptedAt ?? UNKNOWN_ACCEPTANCE,
+        message.acceptedAt ?? Date.now(),
         sessionId,
         message.revision ?? 1,
       );
@@ -320,7 +323,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
         message.switchTarget === undefined ? null : JSON.stringify(message.switchTarget),
         message.attachmentIds === undefined ? null : JSON.stringify(message.attachmentIds),
         message.status,
-        message.acceptedAt ?? UNKNOWN_ACCEPTANCE,
+        message.acceptedAt ?? Date.now(),
         sessionId,
         message.revision ?? 1,
       );

@@ -304,6 +304,32 @@ test("a staged provider target is durable and cleared only explicitly", () => {
   }
 });
 
+test("a queue row with an unknown legacy acceptance time gets a numeric timestamp", () => {
+  const db = openDatabase(dataDir);
+  try {
+    const sessionId = seedSession(db);
+    const choices = new SqliteChatChoices(db);
+    insertQueue(db, sessionId, "queued:legacy", "old row", null, "queued");
+    db.prepare("UPDATE chat_queue SET created_at = -1 WHERE id = ?").run("queued:legacy");
+    const before = Date.now();
+    const row = choices.queue(sessionId).find((entry) => entry.id === "queued:legacy");
+    expect(row?.acceptedAt).toEqual(expect.any(Number));
+    expect(row?.acceptedAt).toBeGreaterThanOrEqual(before);
+    expect(row?.acceptedAt).toBeLessThanOrEqual(Date.now());
+
+    choices.enqueue(sessionId, {
+      id: "queued:new",
+      text: "new row",
+      selection: null,
+      status: "queued",
+    });
+    const created = choices.queue(sessionId).find((entry) => entry.id === "queued:new");
+    expect(created?.acceptedAt).toEqual(expect.any(Number));
+  } finally {
+    db.close();
+  }
+});
+
 test("a queued message keeps its attachment ids across the store", () => {
   const db = openDatabase(dataDir);
   try {

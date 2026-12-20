@@ -8,7 +8,7 @@ import type {
   ChatVariantChoice,
 } from "@corral/protocol/chat";
 import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
-import type { ChatSendMode, AgentStatus } from "@corral/protocol/rpc";
+import type { AgentStatus } from "@corral/protocol/rpc";
 import { readFileSync } from "node:fs";
 import { readOpenCodeModelCatalog } from "./opencode-catalog.ts";
 import {
@@ -288,10 +288,10 @@ export class OpenCodeDriver implements ChatDriver {
 
   send(
     text: string,
-    mode: ChatSendMode,
+    mode: "prompt" | "steer",
     selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
-    acceptedAt: number | null = Date.now(),
+    acceptedAt = Date.now(),
   ): ChatSendReceipt {
     if (mode === "prompt" && this.#modelWriteUnknown) {
       throw new ChatUnavailableError(
@@ -351,7 +351,7 @@ export class OpenCodeDriver implements ChatDriver {
         ids.messageId,
         attachments?.map((attachment) => toAttachmentRef(attachment)),
         {
-          acceptedAt: acceptedAt ?? undefined,
+          acceptedAt,
           ...(mode === "steer" ? { steer: true as const } : {}),
         },
       );

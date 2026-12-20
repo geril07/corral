@@ -7,7 +7,6 @@ import type {
   ChatSessionState,
 } from "@corral/protocol/chat";
 import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
-import type { ChatSendMode } from "@corral/protocol/rpc";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { AcpClient, AcpRpcError, AcpTimeoutError, AcpUnavailableError } from "./acp-client.ts";
@@ -237,10 +236,10 @@ export class AcpDriver implements ChatDriver {
 
   send(
     text: string,
-    mode: ChatSendMode,
+    mode: "prompt" | "steer",
     _selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
-    acceptedAt: number | null = Date.now(),
+    acceptedAt = Date.now(),
   ): ChatSendReceipt {
     if (this.#closed) throw this.#unavailable();
     if (mode !== "prompt") {
@@ -262,7 +261,7 @@ export class AcpDriver implements ChatDriver {
     const itemId = this.#projection.userMessage(
       text,
       attachments?.map((attachment) => toAttachmentRef(attachment)),
-      { acceptedAt: acceptedAt ?? undefined },
+      { acceptedAt },
     );
     this.timeline.setState({ turn: "working" });
     const outcome = this.#client.request("session/prompt", { sessionId, prompt }).then(

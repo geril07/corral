@@ -400,8 +400,7 @@ export function ChatChoiceDialog({
   ]);
   const usesLiveCatalog = currentTarget.scope.kind === "acp";
   const browsingLive = browsingRunning && usesLiveCatalog;
-  const liveModelsPending =
-    usesLiveCatalog && (state.modelsStatus === "error" || state.modelsStatus === "loading");
+  const liveModelsUnavailable = usesLiveCatalog && state.modelsStatus === "error";
   const catalogTargets: ModelCatalogTarget[] = useMemo(() => {
     const seen = new Set<string>();
     const list: ModelCatalogTarget[] = [];
@@ -574,7 +573,7 @@ export function ChatChoiceDialog({
       const stale =
         targetMenu.catalog?.status === "stale" || targetMenu.catalog?.status === "error";
       const currentDisabled =
-        blocked || !modelSwitchSupported || (usesLiveCatalog ? liveModelsPending : stale);
+        blocked || !modelSwitchSupported || (usesLiveCatalog ? liveModelsUnavailable : stale);
       const disabled = running ? currentDisabled : blocked || stale;
       const variants = supportsVariantsForTarget(target);
       return modelList.map((model) => {
@@ -610,7 +609,7 @@ export function ChatChoiceDialog({
       blockedForTarget,
       modelSwitchSupported,
       usesLiveCatalog,
-      liveModelsPending,
+      liveModelsUnavailable,
       supportsVariantsForTarget,
       focusedCommitted,
       committedTarget.key,
@@ -780,9 +779,7 @@ export function ChatChoiceDialog({
       ? "Disconnected. Reconnect to load models."
       : state.modelsStatus === "error"
         ? "Could not load the model list."
-        : state.modelsStatus === "loading"
-          ? "Loading models…"
-          : undefined;
+        : undefined;
   const combinedStatus =
     prefsFailure !== undefined
       ? "Could not load model preferences."

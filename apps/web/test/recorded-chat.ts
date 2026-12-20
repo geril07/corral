@@ -14,7 +14,7 @@ export const IDLE_CHAT: ChatSessionState = {
   turnStartedAt: null,
   turnEndedAt: null,
   steering: [],
-  followUp: [],
+  queue: [],
   model: null,
   models: [],
   reasoning: null,

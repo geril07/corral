@@ -125,7 +125,6 @@ export const ChatQueueStatus = z.enum([
   "undelivered",
   "uncertain",
   "boundary-unknown",
-  "boundary-unverified",
   "uncertain-idle",
   "accepted-idle",
   "completed",
@@ -177,8 +176,7 @@ export const ChatQueuedMessage = z.object({
    * `undelivered`: it was definitely not sent, and the server will not send it on its own.
    * `uncertain`: a restart interrupted the attempt, so it may or may not have reached the agent;
    * it is never resent automatically. `boundary-unknown`: delivery was confirmed, but a stop or
-   * restart prevented confirmation of the turn boundary. `boundary-unverified` means the driver
-   * cannot establish which attempt a boundary belongs to. `uncertain-idle` and `accepted-idle`
+   * restart prevented confirmation of the turn boundary. `uncertain-idle` and `accepted-idle`
    * preserve those delivery facts after a new exclusive frontend confirmed idle; they do not claim
    * how the previous turn ended. `completed` is an internal launch marker.
    */
@@ -497,16 +495,8 @@ export const ChatSessionState = z.object({
   turnEndedAt: z.number().nullable(),
   /** Messages sent to steer the turn the agent is working on, in send order. */
   steering: z.array(z.string()),
-  /**
-   * Texts of the messages that will run after the current turn, in queue order. The server owns
-   * this queue; a driver's own follow-up queue is not used. It is the readable form of `queue`.
-   */
-  followUp: z.array(z.string()),
-  /**
-   * The messages queued for later turns with the selections they captured. Absent on a stream
-   * recorded before the queue became the server's.
-   */
-  queue: z.array(ChatQueuedMessage).optional(),
+  /** The messages queued for later turns with the selections they captured. */
+  queue: z.array(ChatQueuedMessage).default([]),
   /**
    * Present when server invariants block new turns/sends; `null` when sending is allowed.
    * Kept strictly in sync with `TurnQueue.#blocked()` (`uncertain-idle` and `accepted-idle` do
@@ -521,7 +511,7 @@ export const ChatSessionState = z.object({
   /** Every model the driver offers for a switch; includes `model`. */
   models: z.array(ChatModel),
   /** Freshness of a separately discovered live model catalog; absent when not reported. */
-  modelsStatus: z.enum(["loading", "ready", "error"]).optional(),
+  modelsStatus: z.enum(["ready", "error"]).optional(),
   /** The reasoning level in effect; `null` when the driver has none or has not reported one. */
   reasoning: z.string().nullable(),
   /**

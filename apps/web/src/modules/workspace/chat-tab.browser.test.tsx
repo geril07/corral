@@ -103,7 +103,7 @@ function seededClient(
       }
       return {
         models: current.models,
-        status: current.modelsStatus === "loading" ? "partial" : "ready",
+        status: "ready",
         fetchedAt: Date.now(),
         message: null,
       };

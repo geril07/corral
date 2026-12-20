@@ -276,7 +276,7 @@ test("an OpenCode follow-up keeps its captured variant after a later choice", as
   const captured = await untilChat(
     api,
     session.id,
-    (view) => view.state.queue?.some((entry) => entry.text === "queued variant") === true,
+    (view) => view.state.queue?.some((entry) => entry.text === "queued variant"),
     "the captured variant",
   );
   expect(
@@ -517,7 +517,7 @@ test("a native initial prompt with unknown delivery is not replayed after recove
     (view) =>
       view.state.queue?.some(
         (entry) => entry.text === "possibly delivered initial" && entry.status === "uncertain",
-      ) === true,
+      ),
     "the uncertain initial prompt",
   );
   expect(
@@ -533,7 +533,7 @@ test("a native initial prompt with unknown delivery is not replayed after recove
     (view) =>
       view.state.queue?.some(
         (entry) => entry.text === "possibly delivered initial" && entry.status === "uncertain",
-      ) === true,
+      ),
     "the uncertainty after restart",
   );
   expect(
@@ -706,7 +706,7 @@ test("a lost model switch response refuses another prompt without retrying", asy
     (view) =>
       view.state.queue?.some(
         (entry) => entry.text === "keep these words" && entry.status === "undelivered",
-      ) === true,
+      ),
     "the unsent message",
   );
   await expect(
@@ -747,7 +747,7 @@ test("an ambiguous model-switch answer shows no provider text and is not retried
       (snapshot) =>
         snapshot.state.queue?.some(
           (entry) => entry.text === "keep these words" && entry.status === "undelivered",
-        ) === true,
+        ),
       "the unsent message",
     );
     // The 500's own sentence never reaches a client item or the durable queue.
@@ -785,7 +785,7 @@ test("an unexpected OpenCode 2xx model write is ambiguous, not a refusal or a re
       (snapshot) =>
         snapshot.state.queue?.some(
           (entry) => entry.text === "keep these words" && entry.status === "undelivered",
-        ) === true,
+        ),
       "the ambiguous write",
     );
     // The prompt was never sent, the response body never reaches the client, and the write is not
@@ -847,7 +847,7 @@ test("frontend exit during a lost model switch keeps the shared generation guard
       (view) =>
         view.state.queue?.some(
           (entry) => entry.text === "unsent after exit" && entry.status === "undelivered",
-        ) === true,
+        ),
       "the definitely unsent prompt",
     );
     expect(
@@ -871,7 +871,7 @@ test("OpenCode ignores a stale durable completion while the current execution is
   const queued = await untilChat(
     api,
     session.id,
-    (view) => view.state.followUp.includes("must wait"),
+    (view) => view.state.queue.some((entry) => entry.text === "must wait"),
     "the queued message",
   );
   expect(queued.state.turn).toBe("working");
@@ -891,7 +891,7 @@ test("OpenCode shutdown interruption does not release a queued prompt", async ()
   await untilChat(
     api,
     session.id,
-    (view) => view.state.followUp.includes("wait for recovery"),
+    (view) => view.state.queue.some((entry) => entry.text === "wait for recovery"),
     "the paused prompt",
   );
   expect(

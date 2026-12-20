@@ -128,7 +128,7 @@ export async function executeQueuedProviderSwitch(
       preflight,
       entry.text,
       entry.attachmentIds,
-      entry.acceptedAt,
+      entry.acceptedAt ?? Date.now(),
     );
     return { outcome: "transferred" };
   } catch {
@@ -327,7 +327,7 @@ async function performProviderCutover(
   preflight: PreflightSwitchResult,
   userText: string,
   attachmentIds?: readonly string[],
-  acceptedAt?: number,
+  acceptedAt = Date.now(),
 ): Promise<string> {
   const sessionId = stored.id;
   const fromKind = stored.kind;
@@ -477,6 +477,7 @@ async function startRunAndDispatchHandoff(
   },
 ): Promise<string> {
   const { stored, runId, privateLaunch, handoffText, handoffStats, switchItem, userText } = input;
+  const acceptedAt = input.acceptedAt ?? Date.now();
   try {
     await launchFrontend(runtime, stored, UNATTACHED_SIZE, "start", null, privateLaunch, runId);
     runtime.store.setState(stored.id, "running");
@@ -489,7 +490,7 @@ async function startRunAndDispatchHandoff(
       composed,
       "prompt",
       input.attachmentIds,
-      input.acceptedAt ?? null,
+      acceptedAt,
     );
     runtime.chat.runs.markActive(runId, {
       ...handoffStats,
@@ -505,7 +506,7 @@ async function startRunAndDispatchHandoff(
       ...handoffStats,
       switchItemId: switchItem.id,
       pendingText: userText,
-      pendingAcceptedAt: input.acceptedAt,
+      pendingAcceptedAt: acceptedAt,
       ...(input.attachmentIds === undefined
         ? {}
         : { pendingAttachmentIds: [...input.attachmentIds] }),

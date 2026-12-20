@@ -56,7 +56,7 @@ export const initialChatSnapshot: ChatStoreSnapshot = {
     turnStartedAt: null,
     turnEndedAt: null,
     steering: [],
-    followUp: [],
+    queue: [],
     model: null,
     models: [],
     reasoning: null,
@@ -265,16 +265,15 @@ function replaceOrAppend(items: readonly ChatItem[], item: ChatItem): readonly C
  * `sending`, `accepted`, or `completed` never appear in the pending queue.
  */
 export function visibleQueuedEntries(state: ChatSessionState): readonly ChatQueuedMessage[] {
-  return (state.queue ?? []).filter((entry) => entry.status === "queued");
+  return state.queue.filter((entry) => entry.status === "queued");
 }
 
 /**
  * Non-completed, non-active queue entries that require user visibility or recovery
- * (`undelivered`, `uncertain`, `boundary-unknown`, `boundary-unverified`, `uncertain-idle`,
- * `accepted-idle`).
+ * (`undelivered`, `uncertain`, `boundary-unknown`, `uncertain-idle`, `accepted-idle`).
  */
 export function recoveryQueueEntries(state: ChatSessionState): readonly ChatQueuedMessage[] {
-  return (state.queue ?? []).filter(
+  return state.queue.filter(
     (entry) =>
       entry.status !== "queued" &&
       entry.status !== "sending" &&

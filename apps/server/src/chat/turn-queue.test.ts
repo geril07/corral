@@ -60,6 +60,32 @@ function createHarness() {
     } = {},
   ): ChatDriver => {
     const timeline = new ChatTimeline();
+    const baseSend = overrides.send;
+    const send: ChatDriver["send"] = (text, mode, selection, attachments, acceptedAt) => {
+      let boundary: PromiseWithResolvers<"settled" | "aborted"> | undefined;
+      let stopObserving: (() => void) | undefined;
+      if (mode === "prompt") {
+        boundary = Promise.withResolvers();
+        const pending = boundary;
+        let lastTurn = timeline.state.turn;
+        stopObserving = timeline.observeState((state) => {
+          const previous = lastTurn;
+          lastTurn = state.turn;
+          if (previous === state.turn || (state.turn !== "settled" && state.turn !== "aborted"))
+            return;
+          stopObserving?.();
+          pending.resolve(state.turn === "aborted" ? "aborted" : "settled");
+        });
+      }
+      const receipt = baseSend
+        ? baseSend(text, mode, selection, attachments, acceptedAt)
+        : { id: "m1", outcome: Promise.resolve(null) };
+      if (boundary === undefined || receipt.boundary !== undefined) {
+        stopObserving?.();
+        return receipt;
+      }
+      return { ...receipt, boundary: boundary.promise };
+    };
     const driver: ChatDriver = {
       sessionId: "s1",
       timeline,
@@ -69,7 +95,7 @@ function createHarness() {
       closed: false,
       start: () => undefined,
       stop: async () => undefined,
-      send: overrides.send ?? (() => ({ id: "m1", outcome: Promise.resolve(null) })),
+      send,
       abort: async () => undefined,
       respond: () => undefined,
       setModel: async (model) => {
@@ -100,7 +126,6 @@ test("follow-ups wait for a settled boundary, dispatch in order, and remove comp
   });
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   driver.timeline.setState({
     turn: "working",
@@ -143,7 +168,6 @@ test("a refused queued provider switch keeps its text, files and target for reco
   });
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   driver.timeline.setState({
     turn: "working",
@@ -179,7 +203,6 @@ test("a refused queued provider switch keeps its text, files and target for reco
   const resumed = makeDriver();
   queue.attach(resumed, launchRequest({ how: "resume" }), resumed.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   expect(resumed.timeline.state.queue?.[0]).toMatchObject({
     id,
@@ -195,7 +218,6 @@ test("a successful queued provider switch hands the payload over exactly once", 
   const driver = makeDriver();
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   driver.timeline.setState({
     turn: "working",
@@ -233,7 +255,6 @@ test("a refused switch stops later rows from running on the old provider", async
   });
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   driver.timeline.setState({
     turn: "working",
@@ -272,7 +293,6 @@ test("an explicit retry re-queues an undelivered switch exactly once", async () 
   const driver = makeDriver();
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   driver.timeline.setState({
     turn: "working",
@@ -311,7 +331,6 @@ test("a switch row a failed cutover could not start is restorable with its paylo
   const driver = makeDriver();
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   const entry: ChatQueuedMessage = {
     id: "queued:restore",
@@ -348,7 +367,6 @@ test("a restored provider cutover keeps the row at the head and blocks later row
   });
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   driver.timeline.setState({
     turn: "working",
@@ -397,7 +415,6 @@ test("a restored provider cutover with a detached control leaves the durable row
   const driver = makeDriver();
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   driver.timeline.setState({
     turn: "working",
@@ -433,7 +450,6 @@ test("a refused switch and its halted later row have no stranded state after rec
   const driver = makeDriver();
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   driver.timeline.setState({
     turn: "working",
@@ -471,7 +487,6 @@ test("a successful switch retry removes the stale not-sent transcript item", asy
   const driver = makeDriver();
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   driver.timeline.setState({
     turn: "working",
@@ -502,7 +517,6 @@ test("a successful cutover retires the refusal on the replacement timeline", asy
   const oldDriver = makeDriver();
   queue.attach(oldDriver, launchRequest(), oldDriver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   oldDriver.timeline.setState({
     turn: "working",
@@ -531,7 +545,6 @@ test("a successful cutover retires the refusal on the replacement timeline", asy
     queue.detach("s1", oldDriver, { preserveQueue: true });
     queue.attach(replacement, launchRequest(), replacement.timeline, {
       requiresPreparationSignal: false,
-      orderedTurnBoundaries: true,
     });
     return { outcome: "transferred" };
   });
@@ -547,7 +560,6 @@ test("an immediate prompt never appears as an editable follow-up in the chat str
   const driver = makeDriver();
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   const { sequence } = driver.timeline.snapshot();
   await queue.sendPrompt("s1", driver, "send now");
@@ -558,7 +570,6 @@ test("an immediate prompt never appears as an editable follow-up in the chat str
     expect(event.state.queue).not.toContainEqual(
       expect.objectContaining({ text: "send now", status: "queued" }),
     );
-    expect(event.state.followUp).not.toContain("send now");
   }
 });
 
@@ -570,7 +581,6 @@ test("detaching with an in-flight attempt marks it uncertain until resumed idle 
   });
   queue.attach(firstDriver, launchRequest(), firstDriver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   firstDriver.timeline.setState({
     model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
@@ -585,7 +595,6 @@ test("detaching with an in-flight attempt marks it uncertain until resumed idle 
   const resumedDriver = makeDriver({ recoverIdle: async () => idle });
   queue.attach(resumedDriver, launchRequest({ how: "resume" }), resumedDriver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   await expect(queue.sendPrompt("s1", resumedDriver, "blocked")).rejects.toThrow(/paused/);
 
@@ -605,7 +614,6 @@ test("a correlated native boundary proves delivery even after an unknown transpo
   });
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: false,
   });
   driver.timeline.setState({
     model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
@@ -625,7 +633,6 @@ test("editQueued updates in place, checks revision, and refuses non-queued or em
   const driver = makeDriver();
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   driver.timeline.setState({
     turn: "working",
@@ -681,7 +688,6 @@ test("sendQueuedNow steers when working and compatible, or refuses mismatched/un
   });
   queue.attach(driver, launchRequest(), driver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   driver.timeline.setState({
     turn: "working",
@@ -739,7 +745,6 @@ test("sendBlocked tracks blocking states and clears on uncertain-idle recovery (
   });
   queue.attach(firstDriver, launchRequest(), firstDriver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   firstDriver.timeline.setState({
     model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
@@ -752,7 +757,6 @@ test("sendBlocked tracks blocking states and clears on uncertain-idle recovery (
   const resumedDriver = makeDriver({ recoverIdle: async () => true });
   queue.attach(resumedDriver, launchRequest({ how: "resume" }), resumedDriver.timeline, {
     requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
   });
   expect(resumedDriver.timeline.state.sendBlocked?.reason).toBe("delivery-uncertain");
 

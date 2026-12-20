@@ -37,7 +37,6 @@ function createScriptedHarness() {
       modelSwitch: true,
       reasoningLevels: true,
     },
-    orderedTurnBoundaries: true,
     args: () => [],
     create(launch: ChatDriverStart): ChatDriver {
       const timeline: ChatTimeline = launch.timeline;
@@ -48,6 +47,7 @@ function createScriptedHarness() {
       };
       let closed = false;
       let messageSeq = 0;
+      let activeBoundary: PromiseWithResolvers<"settled" | "aborted"> | undefined;
       const driver: ChatDriver = {
         sessionId: launch.sessionId,
         timeline,
@@ -92,10 +92,13 @@ function createScriptedHarness() {
             kind: "user-message",
             id: userId,
             text,
-            acceptedAt: acceptedAt ?? undefined,
+            ...(acceptedAt === undefined ? {} : { acceptedAt }),
             ...(mode === "steer" ? { steer: true as const } : {}),
           });
           timeline.setState({ turn: "working" });
+          const boundary =
+            mode === "prompt" ? Promise.withResolvers<"settled" | "aborted">() : undefined;
+          if (boundary !== undefined) activeBoundary = boundary;
           const finish = () => {
             if (closed) return;
             timeline.putFinal({
@@ -105,6 +108,10 @@ function createScriptedHarness() {
               streaming: false,
             });
             timeline.setState({ turn: "settled" });
+            if (boundary !== undefined) {
+              boundary.resolve("settled");
+              if (activeBoundary === boundary) activeBoundary = undefined;
+            }
           };
           if (holdNextTurns > 0) {
             holdNextTurns -= 1;
@@ -112,10 +119,16 @@ function createScriptedHarness() {
           } else {
             queueMicrotask(finish);
           }
-          return { id: userId, outcome: Promise.resolve(null) };
+          return {
+            id: userId,
+            outcome: Promise.resolve(null),
+            ...(boundary === undefined ? {} : { boundary: boundary.promise }),
+          };
         },
         async abort() {
           timeline.setState({ turn: "aborted" });
+          activeBoundary?.resolve("aborted");
+          activeBoundary = undefined;
         },
         respond() {},
         async setModel(model) {
@@ -514,36 +527,32 @@ test("rewind resolves the first visible and older messages across a gap and prov
   expect((await history(api, sessionId)).items).toEqual([]);
 });
 
-test.each([
-  "queued",
-  "uncertain",
-  "boundary-unknown",
-  "sending",
-  "accepted",
-  "boundary-unverified",
-])("rewind preserves history and a %s row added after confirmation opened", async (status) => {
-  const { api, session } = await chatTask();
-  const sessionId = session.id;
-  await send(api, sessionId, "keep me");
-  const before = await history(api, sessionId);
-  const db = new DatabaseSync(join(server.dataDir, DATABASE_FILE));
-  try {
-    db.prepare(
-      "INSERT INTO chat_queue(id,session_id,text,status,created_at) VALUES ('late',?,'do not lose',?,1)",
-    ).run(sessionId, status);
-    const queue = () => db.prepare("SELECT * FROM chat_queue WHERE session_id=?").all(sessionId);
-    const pending = queue();
-    await expect(
-      api.chat.rewind({ sessionId, epoch: before.epoch, itemId: before.items[0]!.item.id }),
-    ).rejects.toMatchObject({
-      code: status === "queued" ? "CHAT_REWIND_QUEUE_PENDING" : "CHAT_REWIND_DELIVERY_BLOCKED",
-    });
-    expect(queue()).toEqual(pending);
-    expect(await history(api, sessionId)).toEqual(before);
-  } finally {
-    db.close();
-  }
-});
+test.each(["queued", "uncertain", "boundary-unknown", "sending", "accepted"])(
+  "rewind preserves history and a %s row added after confirmation opened",
+  async (status) => {
+    const { api, session } = await chatTask();
+    const sessionId = session.id;
+    await send(api, sessionId, "keep me");
+    const before = await history(api, sessionId);
+    const db = new DatabaseSync(join(server.dataDir, DATABASE_FILE));
+    try {
+      db.prepare(
+        "INSERT INTO chat_queue(id,session_id,text,status,created_at) VALUES ('late',?,'do not lose',?,1)",
+      ).run(sessionId, status);
+      const queue = () => db.prepare("SELECT * FROM chat_queue WHERE session_id=?").all(sessionId);
+      const pending = queue();
+      await expect(
+        api.chat.rewind({ sessionId, epoch: before.epoch, itemId: before.items[0]!.item.id }),
+      ).rejects.toMatchObject({
+        code: status === "queued" ? "CHAT_REWIND_QUEUE_PENDING" : "CHAT_REWIND_DELIVERY_BLOCKED",
+      });
+      expect(queue()).toEqual(pending);
+      expect(await history(api, sessionId)).toEqual(before);
+    } finally {
+      db.close();
+    }
+  },
+);
 
 test.each([
   [1, 0],

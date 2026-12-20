@@ -35,7 +35,7 @@ const idle: ChatSessionState = {
   turnStartedAt: null,
   turnEndedAt: null,
   steering: [],
-  followUp: [],
+  queue: [],
   model: null,
   models: [],
   reasoning: null,

@@ -45,6 +45,7 @@ interface StubDriverInstance {
   readonly timeline: ChatDriverStart["timeline"];
   aborted: boolean;
   stopped: boolean;
+  boundary?: PromiseWithResolvers<"settled" | "aborted"> | undefined;
   setWorking(): void;
   settleWith(text: string): void;
   failWith(text: string): void;
@@ -71,7 +72,6 @@ function createControllableDriverHarness(kind: string) {
       modelSwitch: false,
       reasoningLevels: false,
     },
-    orderedTurnBoundaries: true,
     args: () => [],
     create(launch: ChatDriverStart): ChatDriver {
       let closed = false;
@@ -111,6 +111,8 @@ function createControllableDriverHarness(kind: string) {
             streaming: false,
           });
           setTurn("settled");
+          instance.boundary?.resolve("settled");
+          instance.boundary = undefined;
           launch.onStatus({ state: "done", updatedAt: Date.now() });
         },
         failWith(text: string) {
@@ -121,6 +123,8 @@ function createControllableDriverHarness(kind: string) {
             text,
           });
           setTurn("error");
+          instance.boundary?.resolve("aborted");
+          instance.boundary = undefined;
           launch.onStatus({ state: "error", message: text, updatedAt: Date.now() });
         },
         emitUserRequest(id: string, title: string) {
@@ -179,22 +183,33 @@ function createControllableDriverHarness(kind: string) {
           instance.stopped = true;
           launch.onExit(null);
         },
-        send(text) {
+        send(text, mode) {
           seq += 1;
           const id = `${kind}-u-${seq}`;
           instance.sentPrompts.push(text);
           launch.timeline.put({ kind: "user-message", id, text });
           setTurn("working");
           launch.onStatus({ state: "working", updatedAt: Date.now() });
+          const boundary =
+            mode === "prompt" ? Promise.withResolvers<"settled" | "aborted">() : undefined;
+          if (boundary !== undefined) {
+            instance.boundary = boundary;
+          }
           if (autoSettle) {
             const reply = customReply ? customReply(text, instance) : `reply:${text}`;
             instance.settleWith(reply);
           }
-          return { id, outcome: Promise.resolve(null) };
+          return {
+            id,
+            outcome: Promise.resolve(null),
+            ...(boundary === undefined ? {} : { boundary: boundary.promise }),
+          };
         },
         async abort() {
           instance.aborted = true;
           setTurn("aborted");
+          instance.boundary?.resolve("aborted");
+          instance.boundary = undefined;
         },
         respond(itemId, value) {
           instance.responses.push({ itemId, value });
@@ -535,7 +550,6 @@ test("coalescing batching wakes idle parent once for concurrent completions and 
   expect(parentDriver.sentPrompts).toHaveLength(1);
 
   expect(parentDriver.timeline.state.queue).toEqual([]);
-  expect(parentDriver.timeline.state.followUp).toEqual([]);
   // Parent finishes its turn -> queued completion is delivered automatically.
   parentDriver.settleWith("Parent turn done");
   await vi.waitFor(() => {

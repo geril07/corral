@@ -93,7 +93,7 @@ function emptyState(): ChatSessionState {
     turnStartedAt: null,
     turnEndedAt: null,
     steering: [],
-    followUp: [],
+    queue: [],
     model: null,
     models: [],
     reasoning: null,
@@ -592,7 +592,7 @@ test("a crash retains the accepted initial prompt with an unknown boundary on re
   const again = follow(api, session.id);
   try {
     await again.until(
-      (view) => view.state.queue?.some((entry) => entry.status === "boundary-unknown") === true,
+      (view) => view.state.queue?.some((entry) => entry.status === "boundary-unknown"),
       "the prompt with unknown boundary",
     );
     expect(again.state.queue).toContainEqual(
@@ -1416,7 +1416,7 @@ test("a pi launch that does not confirm the selected model keeps the first promp
       (view) =>
         view.state.queue?.some(
           (entry) => entry.text === "keep this model prompt" && entry.status === "undelivered",
-        ) === true,
+        ),
       "the prompt retained after the model mismatch",
     );
     expect(
@@ -1662,8 +1662,11 @@ test("a choice made during a turn reaches the queued turn, while the steer stays
       text: "second turn",
       mode: "follow-up",
     });
-    await chat.until((view) => view.state.followUp.includes("second turn"), "the queue");
-    expect(chat.state.queue?.find((entry) => entry.id === queuedId)).toMatchObject({
+    await chat.until(
+      (view) => view.state.queue.some((entry) => entry.text === "second turn"),
+      "the queue",
+    );
+    expect(chat.state.queue.find((entry) => entry.id === queuedId)).toMatchObject({
       text: "second turn",
       selection: {
         kind: "pi",
@@ -1878,8 +1881,13 @@ test("queued turns run in order, each on the model it captured", async () => {
     });
     await chat.until((view) => view.state.selection?.model.id === "stub-1", "the second choice");
     await api.chat.send({ sessionId: session.id, text: "second", mode: "follow-up" });
-    await chat.until((view) => view.state.followUp.length === 2, "both queued messages");
-    expect(chat.state.followUp).toEqual(["first", "second"]);
+    await chat.until(
+      (view) => view.state.queue.filter((entry) => entry.status === "queued").length === 2,
+      "both queued messages",
+    );
+    expect(
+      chat.state.queue.filter((entry) => entry.status === "queued").map((entry) => entry.text),
+    ).toEqual(["first", "second"]);
 
     await finishTurn(chat, api, session.id);
     await chat.until(
@@ -1887,8 +1895,13 @@ test("queued turns run in order, each on the model it captured", async () => {
       "the first queued turn",
     );
     await chat.until((view) => view.state.model?.id === "stub-2", "the first queued model");
-    await chat.until((view) => view.state.followUp.length === 1, "one message left");
-    expect(chat.state.followUp).toEqual(["second"]);
+    await chat.until(
+      (view) => view.state.queue.filter((entry) => entry.status === "queued").length === 1,
+      "one message left",
+    );
+    expect(
+      chat.state.queue.filter((entry) => entry.status === "queued").map((entry) => entry.text),
+    ).toEqual(["second"]);
     await finishTurn(chat, api, session.id);
     await chat.until(
       (view) => view.items.some((item) => item.kind === "user-message" && item.text === "second"),
@@ -1928,16 +1941,24 @@ test("cancelling a queued row removes only that row and leaves the running turn 
       mode: "follow-up",
     });
     await api.chat.send({ sessionId: session.id, text: "keep me", mode: "follow-up" });
-    await chat.until((view) => view.state.followUp.length === 2, "both queued rows");
+    await chat.until(
+      (view) => view.state.queue.filter((entry) => entry.status === "queued").length === 2,
+      "both queued rows",
+    );
 
     expect(await api.chat.cancelQueued({ sessionId: session.id, id: cancelled })).toEqual({
       text: "cancel me",
       status: "canceled",
     });
-    await chat.until((view) => view.state.followUp.length === 1, "the remaining row");
-    expect(chat.state.followUp).toEqual(["keep me"]);
-    expect(chat.state.queue?.map((entry) => entry.text)).not.toContain("cancel me");
-    expect(chat.state.queue?.map((entry) => entry.text)).toContain("keep me");
+    await chat.until(
+      (view) => view.state.queue.filter((entry) => entry.status === "queued").length === 1,
+      "the remaining row",
+    );
+    expect(
+      chat.state.queue.filter((entry) => entry.status === "queued").map((entry) => entry.text),
+    ).toEqual(["keep me"]);
+    expect(chat.state.queue.map((entry) => entry.text)).not.toContain("cancel me");
+    expect(chat.state.queue.map((entry) => entry.text)).toContain("keep me");
     // The running turn is untouched: it still owns the composer's working state and its prompt.
     expect(chat.state.turn).toBe("working");
     expect(chat.itemOfKind("user-message")?.text).toBe("Running stays");
@@ -2018,10 +2039,12 @@ test("two clients see one selection and one queue", async () => {
 
     await api.chat.send({ sessionId: session.id, text: "from A", mode: "follow-up" });
     await other.chat.send({ sessionId: session.id, text: "from B", mode: "follow-up" });
-    await left.until((view) => view.state.followUp.length === 2, "both messages");
-    await right.until((view) => view.state.followUp.length === 2, "both messages here too");
-    expect(left.state.followUp).toEqual(["from A", "from B"]);
-    expect(right.state.followUp).toEqual(left.state.followUp);
+    const queuedTexts = (state: ChatSessionState) =>
+      state.queue.filter((entry) => entry.status === "queued").map((entry) => entry.text);
+    await left.until((view) => queuedTexts(view.state).length === 2, "both messages");
+    await right.until((view) => queuedTexts(view.state).length === 2, "both messages here too");
+    expect(queuedTexts(left.state)).toEqual(["from A", "from B"]);
+    expect(queuedTexts(right.state)).toEqual(queuedTexts(left.state));
     expect(right.state.queue).toEqual(left.state.queue);
 
     await api.chat.abort({ sessionId: session.id });
@@ -2040,7 +2063,10 @@ test("an abort leaves the queue unsent and says so instead of resending it", asy
   try {
     await chat.until((view) => view.state.turn === "working", "the running turn");
     await api.chat.send({ sessionId: session.id, text: "never sent", mode: "follow-up" });
-    await chat.until((view) => view.state.followUp.includes("never sent"), "the queue");
+    await chat.until(
+      (view) => view.state.queue.some((entry) => entry.text === "never sent"),
+      "the queue",
+    );
     await api.chat.abort({ sessionId: session.id });
     await chat.until((view) => view.state.turn === "aborted", "the aborted turn");
     await chat.until(
@@ -2048,13 +2074,13 @@ test("an abort leaves the queue unsent and says so instead of resending it", asy
         view.items.some((item) => item.kind === "error" && item.text.includes("never sent")),
       "the visible unsent message",
     );
-    expect(chat.state.followUp).toEqual([]);
+    expect(chat.state.queue.filter((entry) => entry.status === "queued")).toEqual([]);
     expect(chat.state.queue).toContainEqual(
       expect.objectContaining({ text: "never sent", status: "undelivered" }),
     );
 
     await chat.until(
-      (view) => view.state.queue?.some((entry) => entry.text === "Abort with a queue") === false,
+      (view) => !view.state.queue?.some((entry) => entry.text === "Abort with a queue"),
       "the confirmed aborted boundary",
     );
     await api.chat.send({ sessionId: session.id, text: "after the stop", mode: "prompt" });
@@ -2081,7 +2107,10 @@ test("a restart keeps a queued message unsent and shows it when the session resu
     });
     await chat.until((view) => view.state.selection?.level === "high", "the next-turn choice");
     await api.chat.send({ sessionId: session.id, text: "lost in the restart", mode: "follow-up" });
-    await chat.until((view) => view.state.followUp.includes("lost in the restart"), "the queue");
+    await chat.until(
+      (view) => view.state.queue.some((entry) => entry.text === "lost in the restart"),
+      "the queue",
+    );
   } finally {
     await chat.close();
   }
@@ -2162,7 +2191,7 @@ test("a queue row a crash left in flight is uncertain, and neither resent nor dr
   const resumed = follow(api2, session.id);
   try {
     await resumed.until(
-      (view) => view.state.queue?.some((entry) => entry.status === "uncertain-idle") === true,
+      (view) => view.state.queue?.some((entry) => entry.status === "uncertain-idle"),
       "idle recovery with uncertain delivery preserved",
     );
     // The task's own first prompt may still be an accepted row when the stop lands; this test is
@@ -2186,7 +2215,7 @@ test("a queue row a crash left in flight is uncertain, and neither resent nor dr
     );
     await resumed.until(
       (view) =>
-        view.state.queue?.some((entry) => entry.text === "continue safely") === false &&
+        !view.state.queue?.some((entry) => entry.text === "continue safely") &&
         view.state.turn === "settled",
       "the new message's confirmed boundary",
     );
@@ -2205,7 +2234,7 @@ test("a queue row a crash left in flight is uncertain, and neither resent nor dr
       (view) =>
         view.state.queue?.some(
           (entry) => entry.text === "might have been sent" && entry.status === "uncertain",
-        ) === true,
+        ),
       "delivery uncertainty rechecked on the next frontend",
     );
     await expect(
@@ -2228,7 +2257,10 @@ test("an abort leaves later entries paused behind the active turn's unknown boun
     await chat.until((view) => view.state.turn === "working", "the running turn");
     await api.chat.send({ sessionId: session.id, text: "lost one", mode: "follow-up" });
     await api.chat.send({ sessionId: session.id, text: "lost two", mode: "follow-up" });
-    await chat.until((view) => view.state.followUp.length === 2, "both queued messages");
+    await chat.until(
+      (view) => view.state.queue.filter((entry) => entry.status === "queued").length === 2,
+      "both queued messages",
+    );
     await api.chat.abort({ sessionId: session.id });
     await chat.until((view) => view.state.turn === "aborted", "the aborted turn");
     await chat.until(
@@ -2246,9 +2278,7 @@ test("an abort leaves later entries paused behind the active turn's unknown boun
     await api.chat.send({ sessionId: session.id, text: "new queued", mode: "follow-up" });
     await chat.until(
       (view) =>
-        view.state.queue?.some(
-          (entry) => entry.text === "new queued" && entry.status === "queued",
-        ) === true,
+        view.state.queue?.some((entry) => entry.text === "new queued" && entry.status === "queued"),
       "the paused later entry",
     );
 
@@ -2272,7 +2302,10 @@ test("pi resumes after an idle check without resending the prior attempt or paus
     await chat.until((view) => view.state.turn === "working", "the running turn");
     await api.chat.send({ sessionId: session.id, text: "old one", mode: "follow-up" });
     await api.chat.send({ sessionId: session.id, text: "old two", mode: "follow-up" });
-    await chat.until((view) => view.state.followUp.length === 2, "both queued messages");
+    await chat.until(
+      (view) => view.state.queue.filter((entry) => entry.status === "queued").length === 2,
+      "both queued messages",
+    );
   } finally {
     await chat.close();
   }
@@ -2332,7 +2365,7 @@ test.each([
   const resumed = follow(api2, session.id);
   try {
     await resumed.until(
-      (view) => view.state.queue?.some((entry) => entry.status === "boundary-unknown") === true,
+      (view) => view.state.queue?.some((entry) => entry.status === "boundary-unknown"),
       "the unresolved boundary",
     );
     await expect(
@@ -2367,7 +2400,7 @@ test("pi waits for compaction and steer acknowledgement before recovering the ol
   try {
     await resumed.until(
       (view) =>
-        view.state.queue?.some((entry) => entry.status === "boundary-unknown") === true &&
+        view.state.queue?.some((entry) => entry.status === "boundary-unknown") &&
         view.items.some((item) => item.kind === "user-request" && item.status === "pending"),
       "the resumed compaction gate",
     );
@@ -2406,7 +2439,7 @@ test("pi waits for compaction and steer acknowledgement before recovering the ol
     const safe = session.agentSessionId!.replace(/[^A-Za-z0-9._-]/g, "_");
     await writeFile(join(agents.piRpcHome, `${safe}.steer-release`), "");
     await resumed.until(
-      (view) => view.state.queue?.some((entry) => entry.status === "accepted-idle") === true,
+      (view) => view.state.queue?.some((entry) => entry.status === "accepted-idle"),
       "the post-compaction idle check",
     );
     await api2.chat.send({ sessionId: session.id, text: "after compaction", mode: "prompt" });
@@ -2452,9 +2485,7 @@ test("a message still being accepted when the server stops is uncertain and neve
   try {
     await sending.until(
       (view) =>
-        view.state.queue?.some(
-          (entry) => entry.text === "in flight" && entry.status === "sending",
-        ) === true,
+        view.state.queue?.some((entry) => entry.text === "in flight" && entry.status === "sending"),
       "the attempt recorded before its answer",
     );
     // The row is still in the durable queue at this point, not removed on `send` returning.
@@ -2473,7 +2504,7 @@ test("a message still being accepted when the server stops is uncertain and neve
       (view) =>
         view.state.queue?.some(
           (entry) => entry.text === "in flight" && entry.status === "uncertain",
-        ) === true,
+        ),
       "the interrupted attempt",
     );
     await resumed.until(

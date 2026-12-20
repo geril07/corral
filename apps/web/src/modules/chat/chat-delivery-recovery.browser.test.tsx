@@ -23,7 +23,7 @@ const IDLE_STATE: ChatSessionState = {
   turnStartedAt: null,
   turnEndedAt: null,
   steering: [],
-  followUp: [],
+  queue: [],
   model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
   models: [
     { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },

@@ -33,7 +33,6 @@ function createScriptedHarness() {
       modelSwitch: true,
       reasoningLevels: true,
     },
-    orderedTurnBoundaries: true,
     args: () => [],
     create(launch: ChatDriverStart): ChatDriver {
       if (failNextCreate === kind) {
@@ -90,7 +89,7 @@ function createScriptedHarness() {
           closed = true;
           launch.onExit(null);
         },
-        send(text, _mode, _selection, attachments) {
+        send(text, mode, _selection, attachments) {
           record.sent.push(text);
           record.attachments.push((attachments ?? []).map((attachment) => attachment.id));
           const id = `${kind}-u-${++message}`;
@@ -110,6 +109,8 @@ function createScriptedHarness() {
                 }),
           });
           timeline.setState({ turn: "working" });
+          const boundary =
+            mode === "prompt" ? Promise.withResolvers<"settled" | "aborted">() : undefined;
           queueMicrotask(() => {
             if (closed) return;
             timeline.put({
@@ -119,8 +120,13 @@ function createScriptedHarness() {
               streaming: false,
             });
             timeline.setState({ turn: "settled" });
+            boundary?.resolve("settled");
           });
-          return { id, outcome: Promise.resolve(null) };
+          return {
+            id,
+            outcome: Promise.resolve(null),
+            ...(boundary === undefined ? {} : { boundary: boundary.promise }),
+          };
         },
         async abort() {
           timeline.setState({ turn: "aborted" });

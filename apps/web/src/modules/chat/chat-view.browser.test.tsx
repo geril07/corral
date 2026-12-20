@@ -1391,22 +1391,6 @@ test("a row whose delivery already started reports that it is still queued", asy
   await expect.element(page.getByText("Queued message is no longer queued")).toBeVisible();
 });
 
-test("a legacy follow-up without an id is shown as queued but cannot be changed", async () => {
-  const cancelled = vi.fn<() => Promise<ChatCancelQueuedOutput>>(async () => ({
-    text: "legacy",
-    status: "canceled",
-  }));
-  const chat = await renderChat(recorded([], { state: workingChat({ followUp: ["legacy"] }) }), {
-    onCancelQueued: cancelled,
-  });
-  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  await expect.element(page.getByText("legacy")).toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: "Remove from queue" }))
-    .not.toBeInTheDocument();
-  expect(cancelled).not.toHaveBeenCalled();
-});
-
 test.each(["single", "multiple"] as const)(
   "long %s queue text scrolls by keyboard without hiding the composer at the desktop minimum",
   async (shape) => {
@@ -1569,7 +1553,6 @@ test("send, steer and queue a follow-up from the keyboard; Shift+Enter is a newl
       type: "state",
       state: workingChat({
         steering: ["Tighten the assertion"],
-        followUp: ["Then run lint"],
         queue: [{ id: "q-lint", text: "Then run lint", selection: null, status: "queued" }],
       }),
     },

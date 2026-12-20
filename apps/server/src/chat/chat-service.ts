@@ -526,7 +526,6 @@ export class ChatService {
       // so a client that connects during the rebuild already sees them.
       this.#turns.attach(driver, request, timeline, {
         requiresPreparationSignal: registration.requiresPreparationSignal === true,
-        orderedTurnBoundaries: registration.orderedTurnBoundaries === true,
       });
       if (driver.whenReady !== undefined) {
         timeline.setState({
@@ -674,8 +673,7 @@ export class ChatService {
           status === "sending" ||
           status === "accepted" ||
           status === "uncertain" ||
-          status === "boundary-unknown" ||
-          status === "boundary-unverified",
+          status === "boundary-unknown",
       )
     )
       throw new ChatBranchError(
@@ -895,7 +893,7 @@ export class ChatService {
     text: string,
     mode: ChatSendMode,
     attachmentIds?: readonly string[],
-    acceptedAt: number | null = Date.now(),
+    acceptedAt = Date.now(),
   ): Promise<string> {
     if (text.trim() === "" && (attachmentIds === undefined || attachmentIds.length === 0)) {
       return Promise.reject(new ChatMessageEmptyError());
@@ -906,13 +904,7 @@ export class ChatService {
         : this.resolveAttachments(subject.sessionId, attachmentIds);
     if (mode === "follow-up") {
       return this.#mutate(subject, async (driver) =>
-        this.#turns.enqueue(
-          subject.sessionId,
-          driver,
-          text,
-          attachmentIds,
-          acceptedAt ?? undefined,
-        ),
+        this.#turns.enqueue(subject.sessionId, driver, text, attachmentIds, acceptedAt),
       );
     }
     if (mode === "steer") {

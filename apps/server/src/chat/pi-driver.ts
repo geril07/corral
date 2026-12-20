@@ -5,7 +5,6 @@ import type {
   ChatSessionState,
 } from "@corral/protocol/chat";
 import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
-import type { ChatSendMode } from "@corral/protocol/rpc";
 import { readFileSync } from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import {
@@ -264,10 +263,10 @@ export class PiDriver implements ChatDriver {
   /** Puts the message on pi's wire; the command's answer is the delivery outcome. */
   send(
     text: string,
-    mode: ChatSendMode,
+    mode: "prompt" | "steer",
     _selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
-    acceptedAt: number | null = Date.now(),
+    acceptedAt = Date.now(),
   ): ChatSendReceipt {
     if (mode === "steer") {
       this.#recoverySteers += 1;
@@ -302,11 +301,11 @@ export class PiDriver implements ChatDriver {
       text,
       attachments?.map((attachment) => toAttachmentRef(attachment)),
       {
-        acceptedAt: acceptedAt ?? undefined,
+        acceptedAt,
         ...(mode === "steer" ? { steer: true as const } : {}),
       },
     );
-    const type = mode === "steer" ? "steer" : mode === "follow-up" ? "follow_up" : "prompt";
+    const type = mode === "steer" ? "steer" : "prompt";
     const mentionsFrom = handoffEndOffset(text);
     const mentions = collectSkillMentions(text, mentionsFrom);
     const dispatchCommand = async (): Promise<PiRecord> => {

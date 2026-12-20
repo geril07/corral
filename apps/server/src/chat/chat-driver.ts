@@ -6,7 +6,7 @@ import type {
   ChatModelSelection,
   ChatSessionState,
 } from "@corral/protocol/chat";
-import type { AgentKind, AgentStatus, ChatSendMode } from "@corral/protocol/rpc";
+import type { AgentKind, AgentStatus } from "@corral/protocol/rpc";
 import type { ChatNativeHistory } from "./chat-reconcile.ts";
 import type { ChatSubagentHost } from "./subagent-host.ts";
 import type { ChatTimeline } from "./timeline.ts";
@@ -290,15 +290,14 @@ export interface ChatDriver {
    * Puts a message on the wire and returns its id plus the promise that reports whether the agent
    * accepted it. Throwing means it certainly was not sent; the receipt carries the later answer.
    * `attachments` are already validated and confined to this session; a driver forwards each in
-   * its provider's own format and never invents one. A null `acceptedAt` means a legacy retry
-   * with unknown acceptance time; omitting it means a new send.
+   * its provider's own format and never invents one. Omitting `acceptedAt` means a new send.
    */
   send(
     text: string,
-    mode: ChatSendMode,
+    mode: "prompt" | "steer",
     selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
-    acceptedAt?: number | null,
+    acceptedAt?: number,
   ): ChatSendReceipt;
   /** Validate a captured per-turn choice without mutating a currently running turn. */
   prepareSelection?(
@@ -322,8 +321,6 @@ export interface ChatDriver {
 /** One driver this build ships: what it declares, its chat argv, and how it builds a frontend. */
 export interface ChatDriverRegistration {
   readonly capabilities: ChatDriverDeclaration;
-  /** The exclusive frontend emits ordered, non-replayed whole-turn start and settlement events. */
-  readonly orderedTurnBoundaries?: boolean;
   /** The driver reports completion of history hydration through `sendInitialPrompt`. */
   readonly requiresPreparationSignal?: boolean;
   /** The argument list of a chat launch, from the agent's own CLI. */

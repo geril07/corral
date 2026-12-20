@@ -81,6 +81,8 @@ export class PiProjection {
   #modelWindows = new Map<string, number>();
   #nextId = 0;
   #live: LiveAssistant | undefined;
+  /** The active compaction notice, replaced or removed when that compaction ends. */
+  #compactionNoticeId: string | undefined;
 
   constructor(timeline: ChatTimeline, options: PiProjectionOptions) {
     this.#timeline = timeline;
@@ -147,7 +149,8 @@ export class PiProjection {
         return [];
       }
       case "compaction_start":
-        this.#notice("Compacting the conversation…");
+        if (this.#compactionNoticeId !== undefined) this.#timeline.remove(this.#compactionNoticeId);
+        this.#compactionNoticeId = this.#notice("Compacting the conversation…");
         // The next request carries a different conversation, so the last reading no longer
         // describes it; pi reports no figure of its own until that response arrives.
         this.#timeline.setState({ context: null });
@@ -610,18 +613,22 @@ export class PiProjection {
   }
 
   #compactionEnd(record: PiRecord): void {
+    const noticeId = this.#compactionNoticeId;
+    this.#compactionNoticeId = undefined;
     // An aborted compaction has no result, and leaving "Compacting…" as the last line would lie.
     if (booleanField(record, "aborted") === true) {
-      this.#notice("Compaction was stopped.");
+      this.#replaceNotice(noticeId, "Compaction was stopped.");
       return;
     }
     const error = stringField(record, "errorMessage");
     if (error !== undefined) {
+      if (noticeId !== undefined) this.#timeline.remove(noticeId);
       this.#error(`Compaction failed: ${error}`);
       return;
     }
     const result = objectField(record, "result");
-    if (result !== undefined) this.#notice("Compacted the conversation.");
+    if (result !== undefined) this.#replaceNotice(noticeId, "Compacted the conversation.");
+    else if (noticeId !== undefined) this.#timeline.remove(noticeId);
   }
 
   #textBlock(live: LiveAssistant, index: number): LiveBlock {
@@ -716,8 +723,15 @@ export class PiProjection {
     this.#live = undefined;
   }
 
-  #notice(text: string): void {
-    this.#timeline.put({ kind: "notice", id: `notice-${(this.#nextId += 1)}`, text });
+  #notice(text: string): string {
+    const id = `notice-${(this.#nextId += 1)}`;
+    this.#timeline.put({ kind: "notice", id, text });
+    return id;
+  }
+
+  #replaceNotice(id: string | undefined, text: string): void {
+    if (id === undefined) this.#notice(text);
+    else this.#timeline.put({ kind: "notice", id, text });
   }
 
   #error(text: string): void {

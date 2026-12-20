@@ -100,6 +100,7 @@ class EchoDriver implements ChatDriver {
   }
 
   send(text: string, mode: ChatSendMode): ChatSendReceipt {
+    const boundary = mode === "prompt" ? Promise.withResolvers<"settled" | "aborted">() : undefined;
     if (mode === "prompt") this.timeline.setState({ turn: "working" });
     this.#items += 1;
     const itemId = `echo-${this.#items}`;
@@ -110,8 +111,15 @@ class EchoDriver implements ChatDriver {
       text: `echo: ${text}`,
       streaming: false,
     });
-    if (mode === "prompt") this.timeline.setState({ turn: "settled" });
-    return { id: itemId, outcome: Promise.resolve(null) };
+    if (mode === "prompt") {
+      this.timeline.setState({ turn: "settled" });
+      boundary?.resolve("settled");
+    }
+    return {
+      id: itemId,
+      outcome: Promise.resolve(null),
+      ...(boundary === undefined ? {} : { boundary: boundary.promise }),
+    };
   }
 
   async abort(): Promise<void> {
@@ -144,7 +152,6 @@ interface Harness {
 
 function echoRegistration(started: EchoDriver[]): ChatDriverRegistration {
   return {
-    orderedTurnBoundaries: true,
     capabilities: {
       steer: false,
       followUp: false,
@@ -294,8 +301,8 @@ test("a catalog refresh with unchanged offers does not repeatedly prepare the se
         preparations += 1;
         // Stop the reproduction if the service schedules itself indefinitely.
         if (preparations < 4) {
-          driver.timeline.setState({ modelsStatus: "loading", reasoningStatus: "loading" });
-          driver.timeline.setState({ modelsStatus: "ready", reasoningStatus: "ready" });
+          driver.timeline.setState({ reasoningStatus: "loading" });
+          driver.timeline.setState({ reasoningStatus: "ready" });
         }
       },
     });
@@ -732,12 +739,6 @@ test("pi uses the launch snapshot only for a new conversation, not when resuming
   expect(resumed).not.toContain("--provider");
 });
 
-test("no shipped driver treats uncorrelated native turn events as a verified boundary", () => {
-  for (const registration of Object.values(CHAT_DRIVER_REGISTRY)) {
-    expect(registration?.orderedTurnBoundaries).not.toBe(true);
-  }
-});
-
 test("pi does not claim a switched model uses its default when the prior thinking level may persist", async () => {
   const started: EchoDriver[] = [];
   const chat = chatService({ started, registry: { pi: echoRegistration(started) } });
@@ -994,7 +995,6 @@ test("a queued turn whose level disappears before its boundary is not run on ano
       })
       .toBe("undelivered");
     expect(sent).toEqual([]);
-    expect(driver.timeline.state.followUp).toEqual([]);
     expect(
       driver.timeline.snapshot().items.find(({ item }) => item.id === `chat:queue:${id}`)?.item,
     ).toMatchObject({ kind: "error" });
@@ -1298,10 +1298,11 @@ test("a direct prompt holds later model changes before working arrives", async (
   }
 });
 
-test("an accepted delivery releases the captured next turn only after its own working and settled events", async () => {
+test("an accepted delivery releases the captured next turn only after its native boundary", async () => {
   const harness = echoRegistry();
   const chat = chatService(harness);
   const first = Promise.withResolvers<Error | null>();
+  const boundary = Promise.withResolvers<"settled" | "aborted">();
   try {
     await chat.launch(request("accepted-boundary", "claude"));
     const driver = harness.started[0]!;
@@ -1314,7 +1315,9 @@ test("an accepted delivery releases the captured next turn only after its own wo
     const sent: Array<{ text: string; model: string | undefined }> = [];
     driver.send = (text) => {
       sent.push({ text, model: driver.state.model?.id });
-      return { id: text, outcome: sent.length === 1 ? first.promise : Promise.resolve(null) };
+      return sent.length === 1
+        ? { id: text, outcome: first.promise, boundary: boundary.promise }
+        : { id: text, outcome: Promise.resolve(null) };
     };
     await chat.send(session, "A", "prompt");
     await chat.setModel(session, { provider: "stub", id: "b" });
@@ -1325,6 +1328,8 @@ test("an accepted delivery releases the captured next turn only after its own wo
     await chat.setModel(session, { provider: "stub", id: "a" });
     expect(sent).toEqual([{ text: "A", model: "a" }]);
     driver.timeline.setState({ turn: "settled" });
+    expect(sent).toEqual([{ text: "A", model: "a" }]);
+    boundary.resolve("settled");
     await when(() => sent.length === 2, "the captured next turn");
     expect(sent).toEqual([
       { text: "A", model: "a" },
@@ -1332,6 +1337,7 @@ test("an accepted delivery releases the captured next turn only after its own wo
     ]);
   } finally {
     first.resolve(null);
+    boundary.resolve("settled");
     await chat.closeAll();
   }
 });
@@ -1417,7 +1423,11 @@ test("an initial prompt is recorded before delivery and is never replayed on res
               sent.push(text);
               driver.timeline.setState({ turn: "working" });
               driver.timeline.setState({ turn: "settled" });
-              return { id: text, outcome: Promise.resolve(null) };
+              return {
+                id: text,
+                outcome: Promise.resolve(null),
+                boundary: Promise.resolve("settled"),
+              };
             };
             return driver;
           },
@@ -1472,7 +1482,11 @@ test("a resumed frontend hands over a task prompt the agent never received", asy
               sent.push(text);
               driver.timeline.setState({ turn: "working" });
               driver.timeline.setState({ turn: "settled" });
-              return { id: text, outcome: Promise.resolve(null) };
+              return {
+                id: text,
+                outcome: Promise.resolve(null),
+                boundary: Promise.resolve("settled"),
+              };
             };
             return driver;
           },
@@ -1501,50 +1515,6 @@ test("a resumed frontend hands over a task prompt the agent never received", asy
       "the withheld replay",
     );
     expect(sent).toEqual(["initial words"]);
-  } finally {
-    await chat.closeAll();
-  }
-});
-
-test("an agent without ordered turn boundaries cannot release a later turn on stale events", async () => {
-  const started: EchoDriver[] = [];
-  const choices = new MemoryChatChoices();
-  const chat = chatService(
-    {
-      started,
-      registry: {
-        claude: { ...echoRegistration(started), orderedTurnBoundaries: false },
-      },
-    },
-    choices,
-  );
-  try {
-    await chat.launch(request("unverified-events", "claude"));
-    const driver = started[0]!;
-    const session = subject("unverified-events", "claude");
-    const sent: string[] = [];
-    driver.send = (text) => {
-      sent.push(text);
-      return { id: text, outcome: Promise.resolve(null) };
-    };
-    await chat.send(session, "A", "prompt");
-    await when(
-      () => choices.queue(session.sessionId)[0]?.status === "boundary-unverified",
-      "the unsupported boundary",
-    );
-    await chat.send(session, "B", "follow-up");
-    driver.timeline.setState({ turn: "working" });
-    driver.timeline.setState({ turn: "settled" });
-    await chat.setModel(session, { provider: "stub", id: "b" });
-    expect(sent).toEqual(["A"]);
-    expect(
-      driver.timeline
-        .snapshot()
-        .items.some(
-          ({ item }) =>
-            item.kind === "error" && item.text.includes("boundary cannot currently be confirmed"),
-        ),
-    ).toBe(true);
   } finally {
     await chat.closeAll();
   }
@@ -1610,9 +1580,7 @@ test("an abort while a delivery is unconfirmed leaves it uncertain, and a late r
     const id = await chat.send(session, "racing", "follow-up");
     await when(
       () =>
-        driver.timeline.state.queue?.some(
-          (entry) => entry.id === id && entry.status === "sending",
-        ) === true,
+        driver.timeline.state.queue?.some((entry) => entry.id === id && entry.status === "sending"),
       "the attempt in flight",
     );
     // The turn the attempt opened is running when the user aborts it.

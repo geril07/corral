@@ -23,7 +23,6 @@ export function emptyChatState(): ChatSessionState {
     turnStartedAt: null,
     turnEndedAt: null,
     steering: [],
-    followUp: [],
     queue: [],
     model: null,
     models: [],

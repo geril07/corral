@@ -11,11 +11,7 @@ import { AttachmentThumbnail } from "./chat-attachments.tsx";
 import { formatMessageTime } from "./chat-timestamp.ts";
 import { thinkingLevelLabel } from "../../common/chat-variants.ts";
 
-/**
- * One row of the visible queue: its server entry, or the text of a legacy `followUp` list that a
- * stream recorded before the queue became the server's. A legacy row has no id to address, so it
- * cannot be sent now, edited or removed.
- */
+/** One row of the visible queue: its server entry. */
 export interface QueuedMessageRow {
   readonly entry: ChatQueuedMessage;
   readonly addressable: boolean;
@@ -26,16 +22,9 @@ const QUEUE_VISIBLE_ROWS = 3;
 
 /**
  * The queue the composer's pending turns come from: strictly `queued` entries, so a message the
- * agent already accepted never doubles its transcript row. `followUp` is read only for a stream
- * that has no `queue` at all.
+ * agent already accepted never doubles its transcript row.
  */
 export function queuedMessageRows(state: ChatSessionState): QueuedMessageRow[] {
-  if (state.queue === undefined) {
-    return state.followUp.map((text, index) => ({
-      entry: { id: `follow-up:${index}`, text, selection: null, status: "queued" },
-      addressable: false,
-    }));
-  }
   return visibleQueuedEntries(state).map((entry) => ({ entry, addressable: true }));
 }
 
