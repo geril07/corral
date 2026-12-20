@@ -435,12 +435,6 @@ export const ChatModel = ChatModelRef.extend({
    * a named entry.
    */
   variants: z.array(z.string()).optional(),
-  /**
-   * Retained from an earlier live read that the latest successful list did not include. It is
-   * useful to keep visible while a plugin list settles, but it is not confirmation: a choice on it
-   * must be refreshed before dispatch.
-   */
-  stale: z.boolean().optional(),
 });
 export type ChatModel = z.infer<typeof ChatModel>;
 
@@ -700,7 +694,6 @@ export const ChatDriverCapabilities = z.object({
   followUp: z.boolean(),
   approvals: z.boolean(),
   modelSwitch: z.boolean(),
-  modelRefresh: z.boolean().optional(),
   reasoningLevels: z.boolean(),
   /** Whether the model control is OpenCode's named variant or `Default`, not a thinking level. */
   variants: z.boolean().optional(),

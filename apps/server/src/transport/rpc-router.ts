@@ -241,7 +241,6 @@ const RPC_REQUIRED_SCOPES = {
   "chat.editQueued": "write",
   "chat.sendQueuedNow": "write",
   "chat.retryQueuedSwitch": "write",
-  "chat.refreshModels": "write",
   "chat.stageSwitch": "write",
   "chat.reload": "write",
   "chat.switchProvider": "write",
@@ -1332,19 +1331,6 @@ export function createRpcRouter({
               input.variant,
               input.expectedMemory,
             );
-          },
-          (error) =>
-            error instanceof SessionNotFoundError
-              ? errors.SESSION_NOT_FOUND({ data: { id: error.id } })
-              : chatError(error, errors),
-        ),
-      ),
-      refreshModels: os.chat.refreshModels.handler(({ input, errors }) =>
-        translating(
-          async () => {
-            const subject = sessions.chatSubject(input.sessionId);
-            if (!subject) throw new SessionNotFoundError(input.sessionId);
-            await chat.refreshModels(subject);
           },
           (error) =>
             error instanceof SessionNotFoundError

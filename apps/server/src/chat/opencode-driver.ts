@@ -89,8 +89,6 @@ const RECONNECT_DELAY_MS = 250;
 const REQUEST_TIMEOUT_MS = 10_000;
 /** The page size asked of `GET /api/session/:id/message`; the server may return fewer. */
 const HISTORY_PAGE_LIMIT = 200;
-const MODELS_SETTLE_DELAY_MS = 250;
-const MODELS_SETTLE_MAX_MS = 12_000;
 /**
  * Background settle window for commands/skills after hydrate. OpenCode's initial `/api/command`
  * and `/api/skill` calls can return empty or built-ins only while plugins activate, and `/api/event`
@@ -174,7 +172,7 @@ export class OpenCodeDriver implements ChatDriver {
   #commandsLoaded = false;
   #skillsLoaded = false;
   #commandsSettleAbort: AbortController | undefined;
-  #modelsSettleAbort: AbortController | undefined;
+  #modelWriteUnknown = false;
   #lastDurableSequence = -1;
   readonly #turnBoundaries = new Map<
     string,
@@ -295,6 +293,12 @@ export class OpenCodeDriver implements ChatDriver {
     attachments?: readonly ChatDispatchAttachment[],
     acceptedAt: number | null = Date.now(),
   ): ChatSendReceipt {
+    if (mode === "prompt" && this.#modelWriteUnknown) {
+      throw new ChatUnavailableError(
+        "the model switch outcome is unknown; stop and restart the session before sending another prompt",
+        "turn-unconfirmed",
+      );
+    }
     if (mode === "prompt" && this.timeline.state.turn === "working") {
       // The client offers steer and follow-up while a turn runs; a prompt would be a second
       // writer on the same turn, so it is refused visibly and nothing is sent — and no user item
@@ -451,7 +455,15 @@ export class OpenCodeDriver implements ChatDriver {
     selection: ChatModelSelection,
     options: { forDispatch: boolean },
   ): Promise<void> {
-    if (options.forDispatch) this.#prepared = null;
+    if (options.forDispatch) {
+      this.#prepared = null;
+      if (this.#modelWriteUnknown) {
+        throw new ChatUnavailableError(
+          "the model switch outcome is unknown; stop and restart the session before sending another prompt",
+          "turn-unconfirmed",
+        );
+      }
+    }
     if (selection.level !== null)
       throw new ChatReasoningUnsupportedError(
         selection.level,
@@ -539,43 +551,6 @@ export class OpenCodeDriver implements ChatDriver {
     return model;
   }
 
-  /** Refresh the live catalog in place, keeping partial data and treating failure as unknown. */
-  async refreshModels(): Promise<void> {
-    if (this.#closed) throw new ChatUnavailableError("the chat frontend was stopped", "exited");
-    this.timeline.setState({ modelsStatus: "loading" });
-    try {
-      const { models } = await this.#catalog();
-      this.#publishModels(models, "ready");
-    } catch (error) {
-      // Keep the previous rows: a failed refresh is not proof that a model was removed.
-      this.timeline.setState({ modelsStatus: "error" });
-      throw new ChatUnavailableError(
-        `opencode could not refresh its model list: ${messageOf(error)}`,
-        "turn-unconfirmed",
-      );
-    }
-  }
-
-  /** Merge a live list into the shown rows so a smaller partial response never erases useful data. */
-  #publishModels(models: ChatModel[], status: "ready" | "error"): void {
-    const incoming = new Map(models.map((model) => [modelIdentity(model), model]));
-    const merged = new Map<string, ChatModel>(
-      this.timeline.state.models.map((entry) => [
-        modelIdentity(entry),
-        incoming.has(modelIdentity(entry)) ? entry : { ...entry, stale: true },
-      ]),
-    );
-    for (const [key, model] of incoming) {
-      const fresh = { ...model };
-      delete fresh.stale;
-      merged.set(key, fresh);
-    }
-    this.timeline.setState({
-      models: [...merged.values()],
-      modelsStatus: status,
-    });
-  }
-
   /** `POST …/model` with the ref shape OpenCode documents; `204` is the only success. */
   async #switchModel(model: ChatModelRef, variant: ChatVariantChoice | undefined): Promise<void> {
     if (model.provider === null)
@@ -598,10 +573,12 @@ export class OpenCodeDriver implements ChatDriver {
       // connection, a 5xx or an unexpected 2xx may have applied it before the answer went missing,
       // and only the native server's own generation can end that doubt.
       if (error instanceof OpenCodeHttpError && error.unexpectedSuccess) {
+        this.#modelWriteUnknown = true;
         throw new ChatRefusalError("the model switch outcome is unknown; the message was not sent");
       }
       if (error instanceof OpenCodeHttpError && error.status < 500 && error.status !== 408)
         throw new ChatRefusalError(messageOf(error));
+      this.#modelWriteUnknown = true;
       throw new ChatRefusalError("the model switch outcome is unknown; the message was not sent");
     }
   }
@@ -718,7 +695,7 @@ export class OpenCodeDriver implements ChatDriver {
   async #modelCatalog(): Promise<{ models: ChatModel[]; windows: Map<string, number> }> {
     try {
       const catalog = await this.#catalog();
-      this.#publishModels(catalog.models, "ready");
+      this.timeline.setState({ models: catalog.models, modelsStatus: "ready" });
       return catalog;
     } catch {
       this.timeline.setState({ modelsStatus: "error" });
@@ -838,7 +815,6 @@ export class OpenCodeDriver implements ChatDriver {
       else this.#report({ state: "done" });
       this.#sendPromptIfNeeded();
       this.#scheduleCommandsSettle();
-      if (catalog.models.length === 0) this.#scheduleModelsSettle();
       return undefined;
     } catch (error) {
       return `the opencode session could not be read: ${messageOf(error)}`;
@@ -872,42 +848,6 @@ export class OpenCodeDriver implements ChatDriver {
 
   #locationQuery(): string {
     return `location[directory]=${encodeURIComponent(this.#request.cwd)}`;
-  }
-
-  #scheduleModelsSettle(): void {
-    this.#modelsSettleAbort?.abort();
-    const controller = new AbortController();
-    this.#modelsSettleAbort = controller;
-    const { signal } = controller;
-    const startedAt = Date.now();
-    let previous: string | undefined;
-
-    void (async () => {
-      try {
-        while (!this.#closed && !this.#stopping && !signal.aborted) {
-          // oxlint-disable-next-line no-await-in-loop -- bounded background settle poll
-          await delay(MODELS_SETTLE_DELAY_MS, signal);
-          if (this.#closed || this.#stopping || signal.aborted) return;
-          try {
-            // oxlint-disable-next-line no-await-in-loop -- wait for each poll before the next
-            const catalog = await this.#catalog(undefined, signal);
-            if (this.#closed || this.#stopping || signal.aborted) return;
-            if (catalog.models.length > 0) {
-              this.#projection.setModelWindows(catalog.windows);
-              this.#publishModels(catalog.models, "ready");
-              const fingerprint = JSON.stringify(catalog.models);
-              if (fingerprint === previous) return;
-              previous = fingerprint;
-            }
-          } catch {
-            // Transient startup errors must not fail the session.
-          }
-          if (Date.now() - startedAt >= MODELS_SETTLE_MAX_MS) return;
-        }
-      } finally {
-        if (this.#modelsSettleAbort === controller) this.#modelsSettleAbort = undefined;
-      }
-    })();
   }
 
   #scheduleCommandsSettle(): void {
@@ -1256,8 +1196,6 @@ export class OpenCodeDriver implements ChatDriver {
     this.#reconnectTimer = undefined;
     this.#commandsSettleAbort?.abort();
     this.#commandsSettleAbort = undefined;
-    this.#modelsSettleAbort?.abort();
-    this.#modelsSettleAbort = undefined;
   }
 
   #clearRequestTimer(itemId: string): void {
@@ -1396,10 +1334,6 @@ function sameModelRef(left: ChatModelRef, right: ChatModelRef): boolean {
   return left.provider === right.provider && left.id === right.id;
 }
 
-function modelIdentity(model: ChatModelRef): string {
-  return `${model.provider ?? ""}/${model.id}`;
-}
-
 /** The native session's model, with the variant it currently has if OpenCode reports one. */
 type SessionModel = ChatModelRef & { variant?: string };
 
@@ -1489,7 +1423,6 @@ export const openCodeChatDriver: ChatDriverRegistration = {
     followUp: true,
     approvals: true,
     modelSwitch: true,
-    modelRefresh: true,
     reasoningLevels: false,
     variants: true,
     attachments: true,

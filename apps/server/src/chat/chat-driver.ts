@@ -305,7 +305,6 @@ export interface ChatDriver {
     selection: ChatModelSelection,
     options: { forDispatch: boolean },
   ): Promise<void>;
-  refreshModels?(): Promise<void>;
   /**
    * The native conversation projected as ordered prompt turns, for `chat.reload`'s append-only
    * reconciliation. `null` when the driver cannot read it, or read it completely; the reload then

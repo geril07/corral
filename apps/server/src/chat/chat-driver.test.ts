@@ -430,7 +430,7 @@ test("a driver is one registry entry: it answers chat.capabilities and starts th
     expect(recordsOf(chat.capabilities())).toEqual([
       "claude:modelSwitch,reasoningLevels",
       "pi:steer,followUp,approvals,modelSwitch,reasoningLevels,attachments,slashCommands,skills",
-      "opencode:steer,followUp,approvals,modelSwitch,modelRefresh,variants,attachments,slashCommands,skills",
+      "opencode:steer,followUp,approvals,modelSwitch,variants,attachments,slashCommands,skills",
       "antigravity:followUp,approvals,modelSwitch,reasoningLevels,slashCommands,skills",
       "acp:followUp,approvals,modelSwitch,reasoningLevels,attachments,slashCommands",
     ]);
@@ -1678,7 +1678,7 @@ test("the registry refuses an agent kind this build has no driver for", async ()
     expect(recordsOf(chatService().capabilities())).toEqual([
       "claude:steer,followUp,approvals,modelSwitch,reasoningLevels,attachments,slashCommands,skills",
       "pi:steer,followUp,approvals,modelSwitch,reasoningLevels,attachments,slashCommands,skills",
-      "opencode:steer,followUp,approvals,modelSwitch,modelRefresh,variants,attachments,slashCommands,skills",
+      "opencode:steer,followUp,approvals,modelSwitch,variants,attachments,slashCommands,skills",
       "antigravity:followUp,approvals,modelSwitch,reasoningLevels,slashCommands,skills",
       "acp:followUp,approvals,modelSwitch,reasoningLevels,attachments,slashCommands",
     ]);

@@ -1781,11 +1781,6 @@ export const contract = {
       })
       .input(ChatSetModelInput)
       .output(z.void()),
-    /** Refreshes the live model catalog when the driver supports it. */
-    refreshModels: authenticated
-      .errors({ ...sessionNotFound, ...chatUnavailable })
-      .input(z.object({ sessionId: SessionId }))
-      .output(z.void()),
     /**
      * Stages a provider switch for the composer's next message, or clears it. The target is
      * durable and changes no running turn or applied choice; only a send acts on it.

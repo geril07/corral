@@ -571,10 +571,7 @@ function StagedCatalogLevelMenu({
     model === null || catalog.catalog === undefined
       ? undefined
       : catalog.catalog.models.find(
-          (candidate) =>
-            candidate.provider === model.provider &&
-            candidate.id === model.id &&
-            candidate.stale !== true,
+          (candidate) => candidate.provider === model.provider && candidate.id === model.id,
         );
   const ready =
     catalog.catalog !== undefined &&

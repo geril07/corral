@@ -157,7 +157,6 @@ export interface ChatChoiceDialogProps {
     expectedMemory?: ChatRememberedChoice,
   ) => Promise<void>;
   onSetReasoning: (level: string) => Promise<void>;
-  onRefreshModels?: (() => Promise<void>) | undefined;
   onClose: () => void;
 }
 
@@ -245,7 +244,6 @@ export function ChatChoiceDialog({
   anchor,
   onSetModel,
   onSetReasoning,
-  onRefreshModels,
   onClose,
 }: ChatChoiceDialogProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -538,7 +536,7 @@ export function ChatChoiceDialog({
   const committedEntry =
     reported === undefined
       ? undefined
-      : committedMenu.all.find((model) => chatModelKey(model) === reported && model.stale !== true);
+      : committedMenu.all.find((model) => chatModelKey(model) === reported);
   const currentEntry =
     committedEntry ??
     (committedRunning &&
@@ -577,11 +575,10 @@ export function ChatChoiceDialog({
         targetMenu.catalog?.status === "stale" || targetMenu.catalog?.status === "error";
       const currentDisabled =
         blocked || !modelSwitchSupported || (usesLiveCatalog ? liveModelsPending : stale);
-      const disabledBase = running ? currentDisabled : blocked || stale;
+      const disabled = running ? currentDisabled : blocked || stale;
       const variants = supportsVariantsForTarget(target);
       return modelList.map((model) => {
         const key = pickerModelKey(target.scopeKey, model);
-        const disabled = disabledBase || model.stale === true;
         outRecords.set(key, { target, model, disabled, key });
         return {
           key,
@@ -590,7 +587,6 @@ export function ChatChoiceDialog({
           provider: model.provider ?? undefined,
           providerName: model.providerName,
           searchText: model.id,
-          detail: model.stale === true ? "Not in the latest live list" : undefined,
           current:
             focusedCommitted &&
             target.key === committedTarget.key &&
@@ -812,9 +808,7 @@ export function ChatChoiceDialog({
     ? combinedRefreshableStates.length > 0
       ? refreshCombined
       : undefined
-    : browsingLive && onRefreshModels !== undefined
-      ? () => void refreshRunning()
-      : menu.refreshInventory;
+    : menu.refreshInventory;
   const refreshHint = combined ? undefined : menu.refreshHint;
   const partial = combined ? false : menu.partial;
   const capabilitiesStatus = chatCapabilitiesUnknown
@@ -1031,7 +1025,7 @@ export function ChatChoiceDialog({
     const record = records.get(key);
     if (record === undefined) return;
     const { target, model } = record;
-    if (model.stale === true || record.disabled) return;
+    if (record.disabled) return;
     const isRunningTarget = target.key === currentKey;
     const sameCommitted =
       target.key === committedTarget.key &&
@@ -1105,7 +1099,7 @@ export function ChatChoiceDialog({
     const record = records.get(key);
     if (record === undefined) return;
     const { target, model } = record;
-    if (model.stale === true || record.disabled) return;
+    if (record.disabled) return;
     const isRunningTarget = target.key === currentKey;
     if (isRunningTarget && !modelSwitchSupported) return;
     const targetVariants = supportsVariantsForTarget(target);
@@ -1220,14 +1214,6 @@ export function ChatChoiceDialog({
     preferenceStore.edits,
   ]);
 
-  const refreshRunning = () =>
-    apply(async () => {
-      try {
-        await onRefreshModels?.();
-      } catch {
-        // The catalog status owns the error, so a later successful refresh clears it.
-      }
-    });
   const statusTarget = highlightedRecordTarget(highlight, records) ?? committedTarget;
   const statusMenu = menuFor(statusTarget);
   const hasReadyModelLevels =
@@ -1252,18 +1238,11 @@ export function ChatChoiceDialog({
     state.reasoningStatus === "loading" &&
     !hasReadyModelLevels;
   const onRetryStatus = combined
-    ? (combinedRetry ??
-      (liveModelsPending
-        ? () => void refreshRunning()
-        : capabilitiesStatus !== undefined
-          ? onRetryChatCapabilities
-          : undefined))
+    ? (combinedRetry ?? (capabilitiesStatus !== undefined ? onRetryChatCapabilities : undefined))
     : browsingLive
-      ? liveModelsPending
-        ? () => void refreshRunning()
-        : chatCapabilitiesUnknown && chatCapabilitiesFailed
-          ? onRetryChatCapabilities
-          : undefined
+      ? chatCapabilitiesUnknown && chatCapabilitiesFailed
+        ? onRetryChatCapabilities
+        : undefined
       : (menu.pickerRetry ??
         (browsingRunning && chatCapabilitiesUnknown && chatCapabilitiesFailed
           ? onRetryChatCapabilities
@@ -1292,15 +1271,7 @@ export function ChatChoiceDialog({
       partial={partial}
       loading={loading}
       modelStatus={modelStatus}
-      onRetryModels={
-        combined
-          ? undefined
-          : browsingLive
-            ? state.modelsStatus === "error" && onRefreshModels !== undefined
-              ? () => void refreshRunning()
-              : undefined
-            : menu.pickerRetry
-      }
+      onRetryModels={combined || browsingLive ? undefined : menu.pickerRetry}
       levels={levels}
       level={selectedLevel}
       levelTitle={committedVariants ? "Variant" : "Thinking"}

@@ -346,69 +346,6 @@ test("a prepared selection switches the model before its prompt, and the catalog
   }
 }, 20_000);
 
-test("a startup-only model missing from the live pair refreshes before one explicit prompt", async () => {
-  // The metadata/startup list named the model, but the launched server's first live list is still
-  // settling and omits it. It appears on the next live read.
-  writeFakeState("catalog-mode", "delayed:1");
-  const test1 = await harness();
-  try {
-    await until(() => test1.statuses.length > 0, "the frontend to report its first state");
-    expect(test1.timeline.state.models.some((model) => model.id === "other-model")).toBe(false);
-    expect(await prompts()).toEqual([]);
-
-    await test1.driver.refreshModels();
-    expect(test1.timeline.state.models.some((model) => model.id === "other-model")).toBe(true);
-
-    const selection = { model: { provider: "other", id: "other-model" }, level: null };
-    await test1.driver.prepareSelection(selection, { forDispatch: true });
-    test1.driver.send("send once", "prompt", selection);
-    await until(() => test1.timeline.state.turn === "settled", "the turn");
-    expect(await prompts()).toHaveLength(1);
-  } finally {
-    await test1.stop();
-  }
-});
-
-test("a later successful list that omits a known pair marks it stale, not removed", async () => {
-  writeFakeState("catalog-mode", "omits-after:2");
-  const test1 = await harness();
-  try {
-    await until(
-      () => test1.timeline.state.models.some((model) => model.id === "other-model"),
-      "the first complete list",
-    );
-    await test1.driver.refreshModels();
-    expect(
-      test1.timeline.state.models.some(
-        (model) => model.id === "other-model" && model.stale !== true,
-      ),
-    ).toBe(true);
-
-    await test1.driver.refreshModels();
-    expect(test1.timeline.state.models).toContainEqual(
-      expect.objectContaining({ provider: "other", id: "other-model", stale: true }),
-    );
-    expect(test1.timeline.state.modelsStatus).toBe("ready");
-  } finally {
-    await test1.stop();
-  }
-});
-
-test("a failed live refresh keeps previous rows and reports the failure", async () => {
-  const test1 = await harness();
-  try {
-    await until(() => test1.timeline.state.models.length === 2, "the model catalog");
-    writeFakeState("catalog-mode", "error");
-    await expect(test1.driver.refreshModels()).rejects.toMatchObject({
-      name: "ChatUnavailableError",
-    });
-    expect(test1.timeline.state.models).toHaveLength(2);
-    expect(test1.timeline.state.modelsStatus).toBe("error");
-  } finally {
-    await test1.stop();
-  }
-});
-
 test("a custom variant literally named Default stays named; explicit Default sends no variant", async () => {
   const test1 = await harness();
   try {

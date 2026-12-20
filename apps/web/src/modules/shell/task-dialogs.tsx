@@ -164,11 +164,6 @@ export function TaskDialogs({
               }
               onSetModel={chat.setModel}
               onSetReasoning={chat.setReasoning}
-              onRefreshModels={
-                drivers.find((entry) => entry.kind === dialog.session.kind)?.modelRefresh
-                  ? () => client.connection.api.chat.refreshModels({ sessionId: dialog.session.id })
-                  : undefined
-              }
               onClose={() => setDialog(undefined)}
             />
           );

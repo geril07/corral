@@ -179,6 +179,7 @@ export class ChatService {
   #onModelChanged: ((sessionId: string, model: ChatModelRef) => void) | undefined;
   readonly #preserveQueueOnStop = new Set<string>();
   readonly #memoryChanges = new ChangeFeed();
+  readonly #readyPromises = new WeakMap<ChatDriver, Promise<void>>();
 
   constructor(options: ChatServiceOptions) {
     this.#chatDir = `${options.dataDir}/chat`;
@@ -531,7 +532,9 @@ export class ChatService {
         timeline.setState({
           startupPhase: request.how === "resume" ? "resuming" : "starting",
         });
-        void driver.whenReady().then(
+        const ready = driver.whenReady();
+        this.#readyPromises.set(driver, ready);
+        void ready.then(
           () => {
             if (
               this.#drivers.get(sessionId) === driver &&
@@ -779,7 +782,7 @@ export class ChatService {
   async waitReady(sessionId: string): Promise<void> {
     const driver = this.#drivers.get(sessionId);
     if (driver === undefined || driver.closed) return;
-    await driver.whenReady?.();
+    await (this.#readyPromises.get(driver) ?? driver.whenReady?.());
   }
 
   /**
@@ -1107,14 +1110,6 @@ export class ChatService {
         this.#runs.updateModel(activeRun.id, model.id, model.provider);
       }
       this.#onModelChanged?.(subject.sessionId, model);
-    });
-  }
-
-  async refreshModels(subject: ChatSubject): Promise<void> {
-    await this.#mutate(subject, async (driver) => {
-      if (driver.refreshModels === undefined)
-        throw new ChatUnavailableError("This agent cannot refresh its model list.", "no-driver");
-      await driver.refreshModels();
     });
   }
 

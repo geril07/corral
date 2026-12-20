@@ -25,7 +25,6 @@ export interface ChatDriverInfo {
   steer: boolean;
   followUp: boolean;
   modelSwitch: boolean;
-  modelRefresh?: boolean | undefined;
   reasoningLevels: boolean;
   variants?: boolean | undefined;
   slashCommands?: boolean | undefined;

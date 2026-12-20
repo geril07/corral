@@ -235,7 +235,6 @@ export function useModelCatalogs(
               model.providerName ?? null,
               model.reasoningLevels ?? null,
               model.variants ?? null,
-              model.stale ?? null,
             ]),
           },
     ]),

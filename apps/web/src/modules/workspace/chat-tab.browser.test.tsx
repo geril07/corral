@@ -75,9 +75,6 @@ function seededClient(
   const setReasoning = vi
     .fn<(input: { sessionId: string; level: string }) => Promise<void>>()
     .mockResolvedValue(undefined);
-  const refreshModels = vi
-    .fn<(input: { sessionId: string }) => Promise<void>>()
-    .mockResolvedValue(undefined);
   const thinking = vi
     .fn<(input: { scope: ModelScope; model: ChatModelRef }) => Promise<ChatRememberedChoice>>()
     .mockImplementation(thinkingImpl);
@@ -86,7 +83,6 @@ function seededClient(
       (input: { scope: ModelScope; refresh?: boolean; context?: unknown }) => Promise<ModelCatalog>
     >()
     .mockImplementation(async (input) => {
-      if (input.refresh) await refreshModels({ sessionId: "seeded" });
       const current = chatState.getSnapshot().state;
       if (current.models.length === 0 && current.modelsStatus === undefined) {
         return real.connection.api.models.catalog(
@@ -122,7 +118,6 @@ function seededClient(
             if (chatProperty === "abort") return abort;
             if (chatProperty === "setModel") return setModel;
             if (chatProperty === "setReasoning") return setReasoning;
-            if (chatProperty === "refreshModels") return refreshModels;
             return Reflect.get(chatTarget, chatProperty, chatReceiver);
           },
         });
@@ -194,7 +189,6 @@ function seededClient(
     abort,
     setModel,
     setReasoning,
-    refreshModels,
     thinking,
     chatStore,
     chatState,
@@ -1215,18 +1209,20 @@ test("model level discovery shows loading, failure and recovery instead of waiti
         followUp: true,
         approvals: true,
         modelSwitch: true,
-        modelRefresh: true,
         reasoningLevels: true,
       },
     ],
   });
-  const { client, real, tasks, sessions, chatStore, chatState, chatSession, refreshModels } =
-    seededClient(state, async () => undefined, {
+  const { client, real, tasks, sessions, chatStore, chatState, chatSession } = seededClient(
+    state,
+    async () => undefined,
+    {
       subscribe: capabilities.subscribe,
       getSnapshot: capabilities.getSnapshot,
       retry: () => {},
       close: () => {},
-    });
+    },
+  );
   const { repo } = await appWithProject(client);
   const project = await vi.waitFor(() => {
     const found = real.projects.getSnapshot().projects.find((each) => each.path === repo);
@@ -1323,10 +1319,6 @@ test("model level discovery shows loading, failure and recovery instead of waiti
       state: { ...state, modelsStatus: "error", reasoningStatus: "error" },
     });
     await expect.element(dialog).toMatchTextContent("Could not load the model list.");
-    refreshModels.mockRejectedValueOnce(new Error("provider secret"));
-    await dialog.getByRole("button", { name: "Retry" }).click();
-    await vi.waitFor(() => expect(refreshModels).toHaveBeenCalledWith({ sessionId: chatSession }));
-    await expect.element(dialog).not.toMatchTextContent("provider secret");
 
     chatState.set({
       ...chatState.getSnapshot(),
@@ -1337,13 +1329,6 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     chatState.set({
       ...chatState.getSnapshot(),
       sequence: 6,
-      state: { ...state, modelsStatus: "error", reasoningStatus: "error" },
-    });
-    await dialog.getByRole("button", { name: "Retry" }).click();
-    await vi.waitFor(() => expect(refreshModels).toHaveBeenCalledTimes(2));
-    chatState.set({
-      ...chatState.getSnapshot(),
-      sequence: 7,
       state: {
         ...state,
         modelsStatus: "ready",
@@ -1358,7 +1343,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
 
     chatState.set({
       ...chatState.getSnapshot(),
-      sequence: 8,
+      sequence: 7,
       state: {
         ...state,
         model: null,
@@ -1377,7 +1362,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     // as a custom model and does not predict Default as its thinking level.
     chatState.set({
       ...chatState.getSnapshot(),
-      sequence: 9,
+      sequence: 8,
       state: {
         ...state,
         model: null,
