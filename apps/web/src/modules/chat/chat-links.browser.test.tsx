@@ -15,12 +15,20 @@ import { IDLE_CHAT } from "../../../test/recorded-chat.ts";
 import { writeRepoFile } from "../../../test/repo-file-command.ts";
 import { createGitRepo } from "../../../test/git-repo.ts";
 import { renderApp } from "../../../test/render-app.tsx";
+import { stubClipboard } from "../../../test/clipboard.ts";
 import { ChatViewHarness as ChatView } from "../../../test/chat-view-harness.tsx";
 import { ToastProvider } from "../../common/ui/index.ts";
 import { LocalLinks, type ChatFiles } from "./local-links.tsx";
-import { UserMessageItem } from "./chat-items.tsx";
+import { AssistantMessageItem, UserMessageItem } from "./chat-items.tsx";
 
 const { newClient } = realServerClients();
+
+function rowsForLine(line: number): HTMLElement[] {
+  return [...document.querySelectorAll("diffs-container")].flatMap((host) => {
+    const row = host.shadowRoot?.querySelector<HTMLElement>(`[data-line="${line}"]`);
+    return row === null || row === undefined ? [] : [row];
+  });
+}
 
 /** A one-frame VP8 WebM (548 bytes, 16×16): Chromium decodes it, so the `<video>` really loads. */
 const WEBM_BASE64 =
@@ -174,62 +182,47 @@ async function laneWith(text: string, prepare?: (repo: string) => Promise<void>)
   return { real, repo, task: created };
 }
 
-test("a resolved path is a link that opens the editor; an unresolved one stays text", async () => {
-  await writeConfig({ editor: { command: "/bin/sh -c 'sleep 60' _ {file}" } });
-  const { real, repo, task } = await laneWith(
-    "Look at src/app.ts:3 and src/missing.ts, then done.",
-    (root) => writeRepoFile(root, "src/app.ts", { text: "const answer = 42;\n" }),
+test("a resolved path opens the in-app viewer at its line; an unresolved one stays text", async () => {
+  await laneWith("Look at src/app.ts:3 and src/missing.ts, then done.", (root) =>
+    writeRepoFile(root, "src/app.ts", { text: "const a = 1;\nconst b = 2;\nconst answer = 42;\n" }),
   );
 
-  // A file link is an action, not a URL: a button, so no `href` can be copied or opened.
-  const link = page.getByRole("button", { name: "src/app.ts:3" });
+  // Path-shaped links are compact file chips: icon, basename and the line suffix.
+  const link = page.getByRole("button", { name: "app.ts · L3" });
   await expect.element(link).toBeVisible();
   // `src/missing.ts` is not in the workspace, so resolution left it plain text.
   await expect.element(page.getByRole("button", { name: /missing/ })).not.toBeInTheDocument();
 
   await link.click();
 
-  // The editor runs as a task-owned terminal in the task's workspace, with the resolved absolute path.
-  const opened = await vi.waitFor(async () => {
-    const listed = await real.connection.api.terminals.list();
-    const terminal = listed.find((each) => each.command === "/bin/sh");
-    if (terminal === undefined) throw new Error("the editor terminal is not open yet");
-    return terminal;
-  });
-  expect(opened.args).toEqual(["-c", "sleep 60", "_", `${repo}/src/app.ts`]);
-  expect(opened.cwd).toBe(task.workspacePath);
-  expect(opened.taskId).toBe(task.id);
-  // Clicking also shows it: the lane gives way to the terminal that was opened.
-  await expect.element(page.getByRole("log", { name: "Chat transcript" })).not.toBeInTheDocument();
-  await expect.element(page.getByRole("tab", { name: /^sh · / })).toBeVisible();
-  await expect.element(page.getByRole("region", { name: "active terminal" })).toBeVisible();
-
-  // Closing that tab closes the process and the chat is the view left behind.
-  const editorTab = page.getByRole("tab", { name: /^sh · / });
-  await userEvent.hover(editorTab);
-  const close = editorTab
-    .element()
-    .closest(".visual-tab")
-    ?.querySelector<HTMLElement>('[aria-label^="Close "]');
-  if (close === null || close === undefined) throw new Error("the tab has no close control");
-  await userEvent.click(close);
-  await vi.waitFor(async () => {
-    const listed = await real.connection.api.terminals.list();
-    expect(listed.find((each) => each.command === "/bin/sh")).toBeUndefined();
-  });
-  await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
+  // The configured default open location is beside: the file opens in the companion group.
+  const companion = page.getByRole("tablist", { name: "Companion tabs" });
+  await expect
+    .element(companion.getByRole("tab", { name: "app.ts" }))
+    .toHaveAttribute("aria-selected", "true");
+  await vi.waitFor(() =>
+    expect(rowsForLine(3).some((row) => row.hasAttribute("data-selected-line"))).toBe(true),
+  );
 });
 
-test("an explicit Markdown link to a workspace path opens the editor", async () => {
+test("an explicit Markdown link keeps its prose label and Mod+Click opens the editor", async () => {
   await writeConfig({ editor: { command: "/bin/sh -c 'sleep 60' _ {file}" } });
   const { real, repo } = await laneWith("See [the file](src/app.ts:3) for it.", (root) =>
-    writeRepoFile(root, "src/app.ts", { text: "const answer = 42;\n" }),
+    writeRepoFile(root, "src/app.ts", { text: "line-1\nline-2\nline-3\n" }),
   );
 
-  // The label is the agent's words; the destination is the path that opens the editor.
+  // The label is the agent's words; the destination is the path that opens the viewer.
   const link = page.getByRole("button", { name: "the file" });
   await expect.element(link).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "app.ts · L3" })).not.toBeInTheDocument();
   await link.click();
+  await expect.element(page.getByRole("tab", { name: "app.ts" })).toBeVisible();
+
+  // Mod+Click routes to the external editor with the destination path and position.
+  const again = page.getByRole("button", { name: "the file" });
+  again
+    .element()
+    .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
 
   const opened = await vi.waitFor(async () => {
     const listed = await real.connection.api.terminals.list();
@@ -238,6 +231,148 @@ test("an explicit Markdown link to a workspace path opens the editor", async () 
     return terminal;
   });
   expect(opened.args).toEqual(["-c", "sleep 60", "_", `${repo}/src/app.ts`]);
+});
+
+test("inline-code paths render chips for line and range suffixes while prose code stays code", async () => {
+  await laneWith(
+    "Check `src/app.ts:1-2`, `src/app.ts#L2`, `src/missing.ts:4`, and `const answer = 42` now.",
+    (root) =>
+      writeRepoFile(root, "src/app.ts", {
+        text: "line-1\nline-2\nline-3\n",
+      }),
+  );
+
+  const rangeChip = page.getByRole("button", { name: "app.ts · L1–2" });
+  const hashChip = page.getByRole("button", { name: "app.ts · L2" });
+  await expect.element(rangeChip).toBeVisible();
+  await expect.element(hashChip).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /missing/ })).not.toBeInTheDocument();
+  const code = [...document.querySelectorAll("code")].map((node) => node.textContent);
+  expect(code).toContain("src/missing.ts:4");
+  expect(code).toContain("const answer = 42");
+
+  await rangeChip.click();
+  await expect.element(page.getByRole("tab", { name: "app.ts" })).toBeVisible();
+  await vi.waitFor(() =>
+    expect(
+      [1, 2].every((line) =>
+        rowsForLine(line).some((row) => row.hasAttribute("data-selected-line")),
+      ),
+    ).toBe(true),
+  );
+});
+
+test("duplicate basenames in one message qualify each chip with its parent segment", async () => {
+  await laneWith(
+    "See `src/a/index.ts` and `src/b/index.ts`, plus [guide](docs/guide.md).",
+    async (root) => {
+      await Promise.all([
+        writeRepoFile(root, "src/a/index.ts", { text: "export const a = 1;\n" }),
+        writeRepoFile(root, "src/b/index.ts", { text: "export const b = 2;\n" }),
+        writeRepoFile(root, "docs/guide.md", { text: "# Guide\n" }),
+      ]);
+    },
+  );
+
+  await expect.element(page.getByRole("button", { name: "a/index.ts" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "b/index.ts" })).toBeVisible();
+  // Custom prose labels keep their prose link styling rather than becoming path chips.
+  await expect.element(page.getByRole("button", { name: "guide" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "guide.md" })).not.toBeInTheDocument();
+});
+
+test("Mod+Shift+Click and middle-click open file links in the alternate group", async () => {
+  await laneWith("See `src/a.ts` and `src/b.ts` now.", async (root) => {
+    await Promise.all([
+      writeRepoFile(root, "src/a.ts", { text: "export const a = 1;\n" }),
+      writeRepoFile(root, "src/b.ts", { text: "export const b = 2;\n" }),
+    ]);
+  });
+  const sessions = page.getByRole("tablist", { name: "Sessions" });
+
+  // Default beside would put it in companion; the alternate target is the focused main group.
+  page
+    .getByRole("button", { name: "a.ts" })
+    .element()
+    .dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true, shiftKey: true }),
+    );
+  await expect
+    .element(sessions.getByRole("tab", { name: "a.ts" }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect
+    .element(page.getByRole("tablist", { name: "Companion tabs" }))
+    .not.toBeInTheDocument();
+
+  await sessions.getByRole("tab", { name: /^Chat/ }).click();
+  const bChip = page.getByRole("button", { name: "b.ts" }).element();
+  bChip.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 1 }));
+  bChip.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+  await expect
+    .element(sessions.getByRole("tab", { name: "b.ts" }))
+    .toHaveAttribute("aria-selected", "true");
+});
+
+test("a file chip context menu copies the relative path, opens the editor and follows open location", async () => {
+  await writeConfig({ editor: { command: "/bin/sh -c 'sleep 60' _ {file}" } });
+  const { real, repo } = await laneWith("See src/app.ts:2.", (root) =>
+    writeRepoFile(root, "src/app.ts", { text: "line-1\nline-2\n" }),
+  );
+  const clipboard = stubClipboard(async () => undefined);
+  try {
+    const chip = page.getByRole("button", { name: "app.ts · L2" });
+    await userEvent.click(chip, { button: "right" });
+    const menu = page.getByRole("menu", { name: "File actions for src/app.ts" });
+    await expect.element(menu).toBeVisible();
+    expect(
+      menu
+        .getByRole("menuitem")
+        .elements()
+        .map((element) => element.textContent),
+    ).toEqual(["Open", "Open in this group", "Open in editor", "Copy relative path"]);
+
+    await menu.getByRole("menuitem", { name: "Copy relative path" }).click();
+    await vi.waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith("src/app.ts"));
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-slot="toast-title"]')?.textContent).toBe("Path copied"),
+    );
+
+    await userEvent.click(chip, { button: "right" });
+    await page
+      .getByRole("menu", { name: "File actions for src/app.ts" })
+      .getByRole("menuitem", { name: "Open in editor" })
+      .click();
+    const opened = await vi.waitFor(async () => {
+      const listed = await real.connection.api.terminals.list();
+      const terminal = listed.find((each) => each.command === "/bin/sh");
+      if (terminal === undefined) throw new Error("the editor terminal is not open yet");
+      return terminal;
+    });
+    expect(opened.args).toEqual(["-c", "sleep 60", "_", `${repo}/src/app.ts`]);
+  } finally {
+    clipboard.restore();
+  }
+});
+
+test("with openLocation current the menu offers Open to side and opens the companion group", async () => {
+  window.localStorage.setItem(
+    "corral.appearance",
+    JSON.stringify({ scale: 100, tabPosition: "top", openLocation: "current" }),
+  );
+  await laneWith("See src/app.ts.", (root) =>
+    writeRepoFile(root, "src/app.ts", { text: "line-1\n" }),
+  );
+  const chip = page.getByRole("button", { name: "app.ts" });
+  await userEvent.click(chip, { button: "right" });
+  const menu = page.getByRole("menu", { name: "File actions for src/app.ts" });
+  await expect.element(menu).toBeVisible();
+  await expect.element(menu.getByRole("menuitem", { name: "Open to side" })).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Open to side" }).click();
+  await expect
+    .element(
+      page.getByRole("tablist", { name: "Companion tabs" }).getByRole("tab", { name: "app.ts" }),
+    )
+    .toHaveAttribute("aria-selected", "true");
 });
 
 test("a destination outside the workspace is refused in place, whichever way it arrives", async () => {
@@ -581,6 +716,7 @@ test("user message renders resolved workspace file chips, outside notes, unresol
   const open = vi.fn<(path: string, line?: number, column?: number) => Promise<void>>(
     async () => undefined,
   );
+  const openFile = vi.fn<(path: string, options?: object) => void>();
   const files: ChatFiles = {
     resolve: async (paths) =>
       paths.map((requested) => {
@@ -608,6 +744,7 @@ test("user message renders resolved workspace file chips, outside notes, unresol
       throw new Error("no reads here");
     },
     open,
+    openFile,
   };
   const text = [
     "# literal heading",
@@ -640,7 +777,23 @@ test("user message renders resolved workspace file chips, outside notes, unresol
   const fileChip = page.getByRole("button", { name: "app.ts" });
   await expect.element(fileChip).toBeVisible();
   await fileChip.click();
+  await vi.waitFor(() => expect(openFile).toHaveBeenCalledWith("src/app.ts", {}));
+
+  fileChip
+    .element()
+    .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
   await vi.waitFor(() => expect(open).toHaveBeenCalledWith("src/app.ts", undefined, undefined));
+
+  await userEvent.click(fileChip, { button: "right" });
+  const menu = page.getByRole("menu", { name: "File actions for src/app.ts" });
+  await expect.element(menu).toBeVisible();
+  expect(
+    menu
+      .getByRole("menuitem")
+      .elements()
+      .map((element) => element.textContent),
+  ).toEqual(["Open", "Open in this group", "Open in editor", "Copy relative path"]);
+  await userEvent.keyboard("{Escape}");
 
   expect(article.textContent).toContain("[missing.ts](src/missing.ts)");
   expect(page.getByRole("button", { name: /missing/ }).elements()).toHaveLength(0);
@@ -652,4 +805,83 @@ test("user message renders resolved workspace file chips, outside notes, unresol
   expect(skillChips[0]?.textContent).toBe("$review");
   expect(article.textContent).toContain("$unknown");
   expect(article.textContent).toContain("$10k");
+});
+
+function resolvedLinkFixture(text: string) {
+  const open = vi.fn<(path: string, line?: number, column?: number) => Promise<void>>(
+    async () => undefined,
+  );
+  const openFile = vi.fn<(path: string, options?: object) => void>();
+  const files: ChatFiles = {
+    resolve: async (paths) =>
+      paths.map((requested) => ({
+        status: "ok" as const,
+        target: {
+          requested,
+          path: requested,
+          name: "app.ts",
+          kind: "file" as const,
+          size: 100,
+          media: null,
+          mime: "text/plain",
+          previewable: false,
+        },
+      })),
+    read: async () => {
+      throw new Error("no reads here");
+    },
+    open,
+    openFile,
+  };
+  return {
+    open,
+    openFile,
+    tree: (
+      <ToastProvider>
+        <LocalLinks files={files} texts={[text]}>
+          <AssistantMessageItem
+            answer={false}
+            item={{ kind: "assistant-message", id: "a1", text, streaming: false }}
+          />
+        </LocalLinks>
+      </ToastProvider>
+    ),
+  };
+}
+
+test("plain Shift+Click and Alt+Click do not activate file links", async () => {
+  const fixture = resolvedLinkFixture("See [the file](src/app.ts:3) and [app.ts](src/app.ts).");
+  await render(fixture.tree);
+  const prose = page.getByRole("button", { name: "the file" });
+  const chip = page.getByRole("button", { name: "src/app.ts" });
+  await expect.element(prose).toBeVisible();
+  await expect.element(chip).toBeVisible();
+
+  for (const modifier of [{ shiftKey: true }, { altKey: true }]) {
+    for (const link of [prose, chip]) {
+      link
+        .element()
+        .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...modifier }));
+    }
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(fixture.open).not.toHaveBeenCalled();
+  expect(fixture.openFile).not.toHaveBeenCalled();
+});
+
+test("a prose file link shows its path tooltip on hover and keyboard focus", async () => {
+  const fixture = resolvedLinkFixture("See [the file](src/app.ts:3).");
+  await render(fixture.tree);
+  const link = page.getByRole("button", { name: "the file" });
+  await expect.element(link).toBeVisible();
+
+  await userEvent.hover(link);
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent("src/app.ts:3");
+  await userEvent.unhover(link);
+  await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+
+  // Keyboard focus opens the same hint for a user who never hovers.
+  await userEvent.tab();
+  await expect.element(link).toHaveFocus();
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent("src/app.ts:3");
 });

@@ -28,6 +28,11 @@ test("absolute paths, relative paths and a line and column suffix are detected",
     { path: "../sibling/readme.md" },
   ]);
   expect(paths("open `README.md` next")).toEqual([{ path: "README.md" }]);
+  expect(paths("see src/app.ts#L12 and src/b.ts#L12-L20 and lib/c.ts:4-9")).toEqual([
+    { path: "src/app.ts", line: 12 },
+    { path: "src/b.ts", line: 12, endLine: 20 },
+    { path: "lib/c.ts", line: 4, endLine: 9 },
+  ]);
 });
 
 test("a path token stops at prose punctuation and at a colon that is not a position", () => {
@@ -36,6 +41,7 @@ test("a path token stops at prose punctuation and at a colon that is not a posit
     { path: "src/b.ts" },
   ]);
   expect(paths("src/app.ts:12, next")).toEqual([{ path: "src/app.ts", line: 12 }]);
+  expect(paths("src/app.ts:12-20 next")).toEqual([{ path: "src/app.ts", line: 12, endLine: 20 }]);
   // `:12x` is not a line number, so the suffix is not consumed and the token stays a path.
   expect(paths("src/app.ts:12x")).toEqual([{ path: "src/app.ts" }]);
   expect(paths("ratio 12:30")).toEqual([]);
@@ -71,12 +77,19 @@ test("words without a slash or an extension are not candidates", () => {
   expect(pathCandidates("a word like README stays text")).toEqual([]);
 });
 
-test("the plugin links path-shaped text and skips code spans and existing links", () => {
+test("the plugin links path-shaped text and inline-code paths, skipping prose code spans and existing links", () => {
   const tree: MarkdownNode = {
     type: "root",
     children: [
       { type: "paragraph", children: [{ type: "text", value: "see src/app.ts" }] },
-      { type: "paragraph", children: [{ type: "inlineCode", value: "src/app.ts" }] },
+      {
+        type: "paragraph",
+        children: [
+          { type: "inlineCode", value: "src/app.ts:12-20" },
+          { type: "inlineCode", value: "const answer = 42" },
+          { type: "inlineCode", value: "README.md" },
+        ],
+      },
       {
         type: "paragraph",
         children: [
@@ -96,8 +109,23 @@ test("the plugin links path-shaped text and skips code spans and existing links"
       children: [{ type: "text", value: "src/app.ts" }],
     },
   ]);
-  // Inline code is untouched, and a link is never nested inside a link.
-  expect(paragraphs[1]?.children).toEqual([{ type: "inlineCode", value: "src/app.ts" }]);
+  // A whole-span path becomes a file link keeping its inline-code child, so an unresolved span
+  // still renders as ordinary code; prose code spans stay untouched and links never nest.
+  expect(paragraphs[1]?.children).toEqual([
+    {
+      type: "link",
+      url: fileLinkHref({ path: "src/app.ts", line: 12, endLine: 20 }),
+      title: null,
+      children: [{ type: "inlineCode", value: "src/app.ts:12-20" }],
+    },
+    { type: "inlineCode", value: "const answer = 42" },
+    {
+      type: "link",
+      url: fileLinkHref({ path: "README.md" }),
+      title: null,
+      children: [{ type: "inlineCode", value: "README.md" }],
+    },
+  ]);
   expect(paragraphs[2]?.children).toEqual([
     { type: "link", url: "https://x.dev", children: [{ type: "text", value: "x" }] },
   ]);
@@ -106,6 +134,12 @@ test("the plugin links path-shaped text and skips code spans and existing links"
 test("an explicit link destination is a path only when it is one", () => {
   expect(pathTargetOf("/etc/passwd")).toEqual({ path: "/etc/passwd" });
   expect(pathTargetOf("src/app.ts:12:3")).toEqual({ path: "src/app.ts", line: 12, column: 3 });
+  expect(pathTargetOf("src/app.ts:12-20")).toEqual({ path: "src/app.ts", line: 12, endLine: 20 });
+  expect(pathTargetOf("src/app.ts#L12-L20")).toEqual({
+    path: "src/app.ts",
+    line: 12,
+    endLine: 20,
+  });
   expect(pathTargetOf("./notes.md")).toEqual({ path: "./notes.md" });
   expect(pathTargetOf("docs/handbook")).toEqual({ path: "docs/handbook" });
   // Not paths this lane owns: a scheme, a protocol-relative URL, an in-page anchor, a bare word.
@@ -218,6 +252,7 @@ test("a file link URL round-trips its path and position", () => {
     { path: "src/a.ts" },
     { path: "src/a.ts", line: 12 },
     { path: "dir with space/a.ts", line: 3, column: 4 },
+    { path: "src/a.ts", line: 12, endLine: 20 },
   ]) {
     expect(parseFileLinkHref(fileLinkHref(target))).toEqual(target);
   }

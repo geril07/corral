@@ -1,5 +1,6 @@
 import { AgentKind } from "@corral/protocol/config";
 import type { Session, Task, TerminalInfo } from "@corral/protocol/rpc";
+import { labelPathsByBasename } from "../../common/lib/file-labels.ts";
 import { recordOf } from "./json-record.ts";
 
 /** A device-local layout; the server owns the sessions, not their presentation. */
@@ -82,6 +83,38 @@ export function openFileTabLayout(
     ...(file.sessionId === undefined || file.sessionId === "" ? {} : { sessionId: file.sessionId }),
     group,
   };
+  return openReusableTabLayout(layout, candidate, group, options);
+}
+
+/** Opens or focuses a subagent conversation tab with the same reuse and alternate-group rules. */
+export function openSubagentTabLayout(
+  layout: TaskTabLayout,
+  subagent: {
+    sessionId: string;
+    subagentId: string;
+    title?: string | undefined;
+    agentKind?: AgentKind | undefined;
+  },
+  group: TaskTabGroup,
+  options: { moveExisting?: boolean } = {},
+): TaskTabLayout {
+  const candidate: TaskTab = {
+    kind: "subagent",
+    sessionId: subagent.sessionId,
+    subagentId: subagent.subagentId,
+    ...(subagent.title === undefined ? {} : { title: subagent.title }),
+    ...(subagent.agentKind === undefined ? {} : { agentKind: subagent.agentKind }),
+    group,
+  };
+  return openReusableTabLayout(layout, candidate, group, options);
+}
+
+function openReusableTabLayout(
+  layout: TaskTabLayout,
+  candidate: TaskTab,
+  group: TaskTabGroup,
+  options: { moveExisting?: boolean },
+): TaskTabLayout {
   const id = tabId(candidate);
   const existing = layout.tabs.find((tab) => tabId(tab) === id);
   if (existing === undefined) return addTab(layout, candidate);
@@ -96,49 +129,7 @@ export function openFileTabLayout(
 export function fileTabLabels(
   tabs: readonly { id: string; path: string }[],
 ): ReadonlyMap<string, string> {
-  const byBasename = new Map<string, { id: string; segments: string[] }[]>();
-  for (const tab of tabs) {
-    const segments = tab.path.split("/");
-    const basename = segments[segments.length - 1] ?? tab.path;
-    const bucket = byBasename.get(basename) ?? [];
-    bucket.push({ id: tab.id, segments });
-    byBasename.set(basename, bucket);
-  }
-  const labels = new Map<string, string>();
-  for (const [basename, bucket] of byBasename) {
-    if (bucket.length === 1) {
-      labels.set(bucket[0]!.id, basename);
-      continue;
-    }
-    const depths = new Map(bucket.map((entry) => [entry.id, 0]));
-    for (let guard = 0; guard < 32; guard += 1) {
-      const byLabel = new Map<string, { id: string; segments: string[] }[]>();
-      for (const entry of bucket) {
-        const depth = Math.min(depths.get(entry.id) ?? 0, entry.segments.length - 1);
-        const label = entry.segments.slice(entry.segments.length - 1 - depth).join("/");
-        const group = byLabel.get(label) ?? [];
-        group.push(entry);
-        byLabel.set(label, group);
-      }
-      let deepened = false;
-      for (const group of byLabel.values()) {
-        if (group.length < 2) continue;
-        for (const entry of group) {
-          const depth = depths.get(entry.id) ?? 0;
-          if (depth < entry.segments.length - 1) {
-            depths.set(entry.id, depth + 1);
-            deepened = true;
-          }
-        }
-      }
-      if (!deepened) break;
-    }
-    for (const entry of bucket) {
-      const depth = Math.min(depths.get(entry.id) ?? 0, entry.segments.length - 1);
-      labels.set(entry.id, entry.segments.slice(entry.segments.length - 1 - depth).join("/"));
-    }
-  }
-  return labels;
+  return labelPathsByBasename(tabs);
 }
 
 export function tabsInGroup(

@@ -4,6 +4,7 @@ import { externalUrl } from "@corral/protocol/external-url";
 import type { FileBytes, FileResolution, FileTarget } from "@corral/protocol/rpc";
 import {
   createContext,
+  isValidElement,
   useCallback,
   useContext,
   useEffect,
@@ -12,15 +13,22 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { labelPathsByBasename } from "../../common/lib/file-labels.ts";
+import { type LinkActivation } from "../../common/lib/link-activation.ts";
 import { openWebLink } from "../../common/lib/open-web-link.ts";
 import {
   ActionLink,
-  Hint,
   Button,
+  ContextChip,
+  ContextChipLabel,
+  ContextChipSuffix,
+  DropdownMenuItem,
   FileTypeIcon,
+  Hint,
   Icon,
   LinkAnchor,
   MediaPreview,
+  RowMenu,
   type MarkdownLinks,
 } from "../../common/ui/index.ts";
 import {
@@ -28,20 +36,34 @@ import {
   linkTargetCandidates,
   localLinkPlugin,
   parseFileLinkHref,
+  parsePathToken,
   pathCandidates,
   pathTargetOf,
   type LocalTarget,
 } from "./local-links.ts";
 
+export interface ChatFileOpenOptions {
+  readonly line?: number | undefined;
+  readonly endLine?: number | undefined;
+  readonly alternate?: boolean | undefined;
+}
+
 /**
  * What the chat lane may ask of the server for a local link (`files.*`): resolve candidates, read
- * a previewable file's bytes and open a file in the editor. The workspace builds it, so this module
- * stays free of the connection (as the B0 store does).
+ * a previewable file's bytes, open a workspace file in an in-app tab or the editor, and copy its
+ * relative path. The workspace builds it, so this module stays free of the connection.
  */
 export interface ChatFiles {
   resolve(paths: readonly string[]): Promise<FileResolution[]>;
   read(path: string): Promise<FileBytes>;
+  /** Opens or focuses an in-app `file` tab; isolated fixtures may omit it. */
+  openFile?: ((path: string, options?: ChatFileOpenOptions) => void) | undefined;
+  /** Opens a file in the user's editor. */
   open(path: string, line?: number, column?: number): Promise<void>;
+  /** Copies a workspace-relative path and confirms through the shell's toast. */
+  copyPath?: ((path: string) => void) | undefined;
+  /** Device-local default group for file tabs; absent falls back to beside. */
+  openLocation?: "beside" | "current" | undefined;
 }
 
 interface LocalLinksState {
@@ -56,13 +78,19 @@ interface LocalLinksState {
    * refusing the call, so the lane can say why that text is not a link.
    */
   outside: ReadonlySet<string>;
-  /** Opens a file in the user's editor. */
-  open(target: LocalTarget): void;
+  openLocation: "beside" | "current";
+  /** Opens a resolved file in an in-app tab, or in the alternate group. */
+  openFile(target: LocalTarget, alternate: boolean): void;
+  /** Opens a resolved file in the user's external editor. */
+  openEditor(target: LocalTarget): void;
+  /** Copies the canonical workspace-relative path. */
+  copyPath(path: string): void;
   /** A `blob:` URL of a previewable file's bytes, cached for the life of the lane. */
   media(path: string): Promise<string>;
 }
 
 const LocalLinksContext = createContext<LocalLinksState | undefined>(undefined);
+const MessageFileLabelsContext = createContext<ReadonlyMap<string, string> | undefined>(undefined);
 
 /**
  * Resolves and renders the workspace paths an agent's text names: candidates come from detection,
@@ -164,7 +192,23 @@ export function LocalLinks({
     };
   }, []);
 
-  const open = useCallback(
+  const openFile = useCallback(
+    (target: LocalTarget, alternate: boolean) => {
+      if (files.openFile === undefined) return;
+      try {
+        files.openFile(target.path, {
+          ...(target.line === undefined ? {} : { line: target.line }),
+          ...(target.endLine === undefined ? {} : { endLine: target.endLine }),
+          ...(alternate ? { alternate: true } : {}),
+        });
+      } catch (error) {
+        report("open file", error, `open:${target.path}`, target.path);
+      }
+    },
+    [files, report],
+  );
+
+  const openEditor = useCallback(
     (target: LocalTarget) => {
       files.open(target.path, target.line, target.column).catch((error: unknown) => {
         if (procedureMissing(error)) {
@@ -176,6 +220,13 @@ export function LocalLinks({
       });
     },
     [files, report],
+  );
+
+  const copyPath = useCallback(
+    (path: string) => {
+      files.copyPath?.(path);
+    },
+    [files],
   );
 
   const media = useCallback(
@@ -193,11 +244,42 @@ export function LocalLinks({
     [files],
   );
 
+  const openLocation = files.openLocation ?? "beside";
   const value = useMemo<LocalLinksState>(
-    () => ({ known, outside, unsupported, open, media }),
-    [known, outside, unsupported, open, media],
+    () => ({
+      known,
+      outside,
+      unsupported,
+      openLocation,
+      openFile,
+      openEditor,
+      copyPath,
+      media,
+    }),
+    [known, outside, unsupported, openLocation, openFile, openEditor, copyPath, media],
   );
   return <LocalLinksContext value={value}>{children}</LocalLinksContext>;
+}
+
+/** Resolves the labels of the workspace files a single message links to. */
+export function FileLinkLabelsProvider({
+  paths,
+  children,
+}: {
+  paths: readonly string[];
+  children: ReactNode;
+}) {
+  const links = useLocalLinks();
+  const known = links?.known;
+  const labels = useMemo(() => {
+    const resolved = new Set<string>();
+    for (const path of paths) {
+      const file = known?.get(path);
+      if (file?.kind === "file") resolved.add(file.path);
+    }
+    return labelPathsByBasename([...resolved].map((path) => ({ id: path, path })));
+  }, [known, paths]);
+  return <MessageFileLabelsContext value={labels}>{children}</MessageFileLabelsContext>;
 }
 
 /** The lane's link state, or `undefined` outside a chat lane (Markdown then renders plain links). */
@@ -233,10 +315,123 @@ export function useMarkdownLinks(): MarkdownLinks {
   return MARKDOWN_LINKS;
 }
 
+function basenameOf(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash < 0 ? path : path.slice(slash + 1);
+}
+
+function stripDotSlash(path: string): string {
+  return path.startsWith("./") ? path.slice(2) : path;
+}
+
+function positionLabel(target: LocalTarget): string | undefined {
+  if (target.line === undefined) return undefined;
+  if (target.endLine !== undefined && target.endLine > target.line) {
+    return `L${target.line}–${target.endLine}`;
+  }
+  if (target.column !== undefined) return `L${target.line}:${target.column}`;
+  return `L${target.line}`;
+}
+
+function targetTooltip(path: string, target: LocalTarget): string {
+  if (target.line === undefined) return path;
+  if (target.endLine !== undefined && target.endLine > target.line) {
+    return `${path}:${target.line}-${target.endLine}`;
+  }
+  if (target.column !== undefined) return `${path}:${target.line}:${target.column}`;
+  return `${path}:${target.line}`;
+}
+
+function childrenText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(childrenText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return childrenText(node.props.children);
+  return "";
+}
+
+/** Whether a Markdown link's visible label is the path itself rather than custom prose. */
+function isPathShapedLabel(children: ReactNode, target: LocalTarget): boolean {
+  const text = childrenText(children).trim();
+  if (text === "") return false;
+  const expected = stripDotSlash(target.path);
+  if (stripDotSlash(text) === expected) return true;
+  const parsed = parsePathToken(text);
+  if (parsed !== undefined) {
+    const parsedPath = stripDotSlash(parsed.path);
+    if (parsedPath === expected || parsedPath === basenameOf(expected)) return true;
+  }
+  return text === basenameOf(expected);
+}
+
 /**
- * Every anchor the lane's Markdown renders. A local file link opens the editor with the position
- * the message named; media is previewed inline instead; an ordinary web link goes to the OS browser
- * in the desktop app and to a new tab in a browser, never into this window
+ * A resolved workspace file inside a message: path-shaped marks and inline-code paths become a
+ * compact chip (`index.ts · L12–20`), while custom prose labels keep link styling with an icon.
+ * Both carry Scheme X's click modifiers and context menu.
+ */
+export function ResolvedFileLink({
+  file,
+  target,
+  variant,
+  children,
+}: {
+  file: FileTarget;
+  target: LocalTarget;
+  variant: "chip" | "prose";
+  children?: ReactNode;
+}) {
+  const links = useLocalLinks();
+  const labels = useContext(MessageFileLabelsContext);
+  if (links === undefined) return <>{children}</>;
+  const canonical: LocalTarget = { ...target, path: file.path };
+  const label = labels?.get(file.path) ?? file.name ?? basenameOf(file.path);
+  const suffix = positionLabel(canonical);
+  const tooltip = targetTooltip(file.path, canonical);
+  const activate = (activation: LinkActivation) => {
+    if (activation === "editor") links.openEditor(canonical);
+    else links.openFile(canonical, activation === "alternate");
+  };
+  const body =
+    variant === "chip" ? (
+      <Hint content={tooltip}>
+        <ContextChip kind="file" onActivate={activate}>
+          <FileTypeIcon path={file.path} size="inline" />
+          <ContextChipLabel>
+            {label}
+            {suffix !== undefined && <ContextChipSuffix> · {suffix}</ContextChipSuffix>}
+          </ContextChipLabel>
+        </ContextChip>
+      </Hint>
+    ) : (
+      <ActionLink title={tooltip} onActivate={activate}>
+        <span className="me-1 inline-flex align-middle">
+          <FileTypeIcon path={file.path} size="chrome" />
+        </span>
+        {children}
+      </ActionLink>
+    );
+  return (
+    <RowMenu
+      label={`File actions for ${file.path}`}
+      trigger={<span className="inline-flex min-w-0 max-w-full align-baseline">{body}</span>}
+    >
+      <DropdownMenuItem onClick={() => links.openFile(canonical, false)}>Open</DropdownMenuItem>
+      <DropdownMenuItem onClick={() => links.openFile(canonical, true)}>
+        {links.openLocation === "current" ? "Open to side" : "Open in this group"}
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => links.openEditor(canonical)}>
+        Open in editor
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => links.copyPath(file.path)}>
+        Copy relative path
+      </DropdownMenuItem>
+    </RowMenu>
+  );
+}
+
+/**
+ * Every anchor the lane's Markdown renders. A local file link opens the in-app viewer with the
+ * position the message named; media is previewed inline instead; an ordinary web link goes to the
+ * OS browser in the desktop app and to a new tab in a browser, never into this window
  * (`docs/architecture.md`, **Local trust boundary**).
  *
  * **Nothing else is a link.** A destination the lane does not own — `mailto:`, an app route, an
@@ -263,19 +458,14 @@ function LocalLinkAnchor({ href, children }: { href?: string | undefined; childr
           </Hint>
         );
       }
-      // An action, not a URL: no `href`, so a modifier click or "copy link" cannot promise one.
       return (
-        <ActionLink
-          title={[file.path, target.line, target.column]
-            .filter((part) => part !== undefined)
-            .join(":")}
-          onActivate={() => links.open(target)}
+        <ResolvedFileLink
+          file={file}
+          target={target}
+          variant={isPathShapedLabel(children, target) ? "chip" : "prose"}
         >
-          <span className="me-1 inline-flex align-middle">
-            <FileTypeIcon path={file.path} size="chrome" />
-          </span>
           {children}
-        </ActionLink>
+        </ResolvedFileLink>
       );
     }
     if (links?.outside.has(target.path) === true) {
@@ -347,7 +537,7 @@ function FileMedia({ file, target }: { file: FileTarget; target: LocalTarget }) 
       <FileRow
         file={file}
         note={`Too large to preview · ${formatBytes(file.size)}`}
-        onOpen={() => links?.open(target)}
+        onOpen={() => links?.openEditor({ ...target, path: file.path })}
       />
     );
   }
@@ -356,7 +546,7 @@ function FileMedia({ file, target }: { file: FileTarget; target: LocalTarget }) 
       <FileRow
         file={file}
         note={`Preview unavailable · ${formatBytes(file.size)}`}
-        onOpen={() => links?.open(target)}
+        onOpen={() => links?.openEditor({ ...target, path: file.path })}
       />
     );
   }

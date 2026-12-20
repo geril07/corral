@@ -1,6 +1,6 @@
 import type { CorralClient } from "@corral/client/corral-client";
 import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
-import type { Session } from "@corral/protocol/rpc";
+import type { Session, Task } from "@corral/protocol/rpc";
 import { useRef, type RefObject } from "react";
 import { firstFocusable, type ModelPickerHandle } from "../../common/ui/index.ts";
 import {
@@ -9,8 +9,10 @@ import {
   type ChatSessionHandle,
   type StagedProviderSwitch,
 } from "../chat/index.ts";
+import type { OpenFileTarget } from "../files/index.ts";
 import { AgentLaunchPicker, launchSelectionOfTarget, retryTargetOf } from "../sessions/index.ts";
 import { RenameDialog, type RenameTarget } from "../workspace/index.ts";
+import { QuickOpenDialog } from "./quick-open.tsx";
 import type { ChatDriverInfo } from "./task-session-surface.tsx";
 import type { TaskTabGroup, TaskTabLayout } from "./task-tabs.ts";
 
@@ -21,7 +23,8 @@ export type DialogState =
   | { kind: "chat-reasoning"; session: Session }
   | { kind: "first-turn-target"; session: Session }
   | { kind: "chat-rewind"; session: Session; itemId: string; epoch: string; prompt: string }
-  | { kind: "rename"; target: RenameTarget; origin: DialogOrigin };
+  | { kind: "rename"; target: RenameTarget; origin: DialogOrigin }
+  | { kind: "find-file" };
 
 export interface TaskDialogAnchors {
   mainModel: RefObject<HTMLButtonElement | null>;
@@ -71,6 +74,8 @@ export function TaskDialogs({
   anchors,
   layout,
   focusGroup,
+  task,
+  onOpenFile,
 }: {
   taskOpen: boolean;
   client: CorralClient;
@@ -94,6 +99,8 @@ export function TaskDialogs({
   anchors: TaskDialogAnchors;
   layout: TaskTabLayout | undefined;
   focusGroup: TaskTabGroup;
+  task: Task | undefined;
+  onOpenFile: (path: string, options?: OpenFileTarget) => void;
 }) {
   // A committed launch closes the picker through its exit animation before the host unmounts it.
   const firstTurnPicker = useRef<ModelPickerHandle>(null);
@@ -232,6 +239,15 @@ export function TaskDialogs({
                 : client.connection.api.sessions.setLabel({ id: dialog.target.id, label: name })
             ).catch(report);
           }}
+          onClose={() => setDialog(undefined)}
+        />
+      )}
+      {dialog?.kind === "find-file" && task !== undefined && (
+        <QuickOpenDialog
+          client={client}
+          taskId={task.id}
+          workspaceRevision={task.workspaceRevision}
+          onOpenFile={onOpenFile}
           onClose={() => setDialog(undefined)}
         />
       )}

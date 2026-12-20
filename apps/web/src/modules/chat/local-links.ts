@@ -16,6 +16,8 @@ export interface LocalTarget {
   path: string;
   line?: number;
   column?: number;
+  /** Last line of a range suffix (`:12-20` or `#L12-L20`). */
+  endLine?: number;
 }
 
 export interface DetectedLink {
@@ -41,19 +43,49 @@ const TRAILING_PATH = /[./]+$/;
 /** A single file name with an extension, e.g. `README.md`. */
 const FILE_NAME = /^[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)+$/;
 
-/** The `:line[:col]` suffix of a path token, only when the digits end a token. */
-const POSITION = /^:(\d{1,7})(?::(\d{1,7}))?(?![A-Za-z0-9_])/;
+/** The `:line[:col]`, `:line-endLine` or `#Lline[-Lend]` suffix of a path token. */
+const POSITION =
+  /^(?::(?<line>\d{1,7})(?:-(?<endLine>\d{1,7})|:(?<column>\d{1,7}))?|#L(?<hashLine>\d{1,7})(?:-L?(?<hashEndLine>\d{1,7}))?)(?![A-Za-z0-9_-])/;
 /** The same suffix at the end of a whole URL or token. */
-const POSITION_SUFFIX = /:(\d{1,7})(?::(\d{1,7}))?$/;
+const POSITION_SUFFIX =
+  /(?::(?<line>\d{1,7})(?:-(?<endLine>\d{1,7})|:(?<column>\d{1,7}))?|#L(?<hashLine>\d{1,7})(?:-L?(?<hashEndLine>\d{1,7}))?)$/;
+/** Characters a bare path token's portion may hold; `#` is only the hash line suffix. */
+const PATH_TOKEN_BODY = /^[A-Za-z0-9._/@+-]+$/;
 /** A URL scheme (`https:`, `mailto:`, `javascript:`, and a Windows drive like `C:`). */
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
-/** Splits a path token's `:line[:col]` suffix: `src/a.ts:12:3` → path `src/a.ts`, line 12, col 3. */
+type PositionGroups = Readonly<Record<string, string | undefined>> | undefined;
+
+function targetPosition(groups: PositionGroups): Pick<LocalTarget, "line" | "column" | "endLine"> {
+  if (groups === undefined) return {};
+  const lineText = groups["line"] ?? groups["hashLine"];
+  if (lineText === undefined) return {};
+  const line = Number(lineText);
+  if (!Number.isInteger(line) || line < 1) return {};
+  const columnText = groups["column"];
+  const column = columnText === undefined ? undefined : Number(columnText);
+  const endText = groups["endLine"] ?? groups["hashEndLine"];
+  const endLine = endText === undefined ? undefined : Number(endText);
+  return {
+    line,
+    ...(column !== undefined && Number.isInteger(column) && column > 0 ? { column } : {}),
+    ...(endLine !== undefined && Number.isInteger(endLine) && endLine >= line ? { endLine } : {}),
+  };
+}
+
+/** Splits a path token's position suffix: `src/a.ts:12:3` or `src/a.ts#L12-L20`. */
 function splitPosition(raw: string): LocalTarget {
   const match = POSITION_SUFFIX.exec(raw);
   if (match === null) return { path: raw };
-  const target: LocalTarget = { path: raw.slice(0, match.index), line: Number(match[1]) };
-  if (match[2] !== undefined) target.column = Number(match[2]);
+  return { path: raw.slice(0, match.index), ...targetPosition(match.groups) };
+}
+
+/** A whole path token (as written inside inline code), or `undefined` for prose. */
+export function parsePathToken(value: string): LocalTarget | undefined {
+  const trimmed = value.trim();
+  if (trimmed === "" || /\s/.test(trimmed)) return undefined;
+  const target = splitPosition(trimmed);
+  if (!PATH_TOKEN_BODY.test(target.path) || !plausiblePath(target.path)) return undefined;
   return target;
 }
 
@@ -162,6 +194,11 @@ export function pathCandidates(text: string): string[] {
   return [...seen];
 }
 
+/** Every path candidate a message's text offers, bare tokens as well as explicit link targets. */
+export function linkCandidatesInText(text: string): string[] {
+  return [...new Set([...pathCandidates(text), ...linkTargetCandidates(text)])];
+}
+
 /**
  * `#corral-file?path=…&line=…`: the token the remark transform puts on a link node so the anchor
  * knows which file it means. It is internal — the anchor never renders it as an `href`, because a
@@ -171,6 +208,7 @@ export function fileLinkHref(target: LocalTarget): string {
   const params = new URLSearchParams({ path: target.path });
   if (target.line !== undefined) params.set("line", String(target.line));
   if (target.column !== undefined) params.set("column", String(target.column));
+  if (target.endLine !== undefined) params.set("endLine", String(target.endLine));
   return `#corral-file?${params.toString()}`;
 }
 
@@ -184,6 +222,8 @@ export function parseFileLinkHref(href: string): LocalTarget | undefined {
   if (line !== undefined) target.line = line;
   const column = positive(params.get("column"));
   if (column !== undefined) target.column = column;
+  const endLine = positive(params.get("endLine"));
+  if (line !== undefined && endLine !== undefined && endLine >= line) target.endLine = endLine;
   return target;
 }
 
@@ -261,6 +301,21 @@ function linkifyChildren(parent: MarkdownNode): void {
     if (child.type === "link") {
       rewriteDestination(child);
       next.push(child);
+      continue;
+    }
+    // An inline code span is a file path only when the whole span is one; otherwise it stays code.
+    if (child.type === "inlineCode" && typeof child.value === "string") {
+      const target = parsePathToken(child.value);
+      if (target !== undefined) {
+        next.push({
+          type: "link",
+          url: fileLinkHref(target),
+          title: null,
+          children: [{ type: "inlineCode", value: child.value }],
+        });
+      } else {
+        next.push(child);
+      }
       continue;
     }
     if (!NOT_PROSE.has(child.type)) linkifyChildren(child);

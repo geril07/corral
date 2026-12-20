@@ -821,7 +821,8 @@ test("closing the last companion tab collapses it but leaves the main strip alon
   expect(sessionTabs().getByRole("tab").elements()).toHaveLength(mainCount);
 });
 
-test("a subagent row opens its conversation as a focused, read-only tab", async () => {
+/** The live task plus a client whose parent timeline exposes one completed subagent row. */
+async function seedSubagent() {
   const seeded = await seed();
   const client = newClient();
   const openChat = client.openChat.bind(client);
@@ -880,18 +881,28 @@ test("a subagent row opens its conversation as a focused, read-only tab", async 
     });
     return { ...chat, subscribe: parent.subscribe, getSnapshot: parent.getSnapshot };
   };
+  return { seeded, client };
+}
+
+test("a subagent row opens its conversation as a focused, read-only tab", async () => {
+  const { seeded, client } = await seedSubagent();
 
   await renderApp(client, [seeded.href]);
   await expect.element(page.getByRole("button", { name: "1 subagent" })).toBeVisible();
   await page.getByRole("button", { name: "1 subagent" }).click();
   await page.getByRole("button", { name: "Earlier check, Completed" }).click();
 
-  // The row opens the child as its own tab, named from the descriptor.
-  await expect.element(sessionTab(/Earlier check/)).toHaveAttribute("aria-selected", "true");
+  // The default open location is beside: the child opens in the companion group.
+  await expect
+    .element(companionTabs().getByRole("tab", { name: /Earlier check/ }))
+    .toHaveAttribute("aria-selected", "true");
   await expect.element(page.getByText("Child answer")).toBeVisible();
-  // A provider-managed child is read-only: no composer and no prototype banner.
-  expect(page.getByRole("textbox", { name: "Message" }).elements()).toHaveLength(0);
-  expect(page.getByText("Read-only · Provider-managed subagent").elements()).toHaveLength(0);
+  // A provider-managed child is read-only: its pane carries no composer and no prototype banner.
+  const childPanel = page.getByRole("tabpanel").filter({ hasText: "Child answer" });
+  await expect
+    .element(childPanel.getByRole("textbox", { name: "Message" }))
+    .not.toBeInTheDocument();
+  expect(childPanel.getByText("Read-only · Provider-managed subagent").elements()).toHaveLength(0);
   // The keyboard lands in the child's own pane, not on the tab that opened it: the strip must
   // not show a focus ring for a tab that was only the way in.
   await expect
@@ -899,11 +910,62 @@ test("a subagent row opens its conversation as a focused, read-only tab", async 
     .toBe(true);
   expect(document.activeElement?.getAttribute("role")).not.toBe("tab");
 
-  await closeSessionTab(sessionTab(/Earlier check/));
-  await expect.element(sessionTab(/Earlier check/)).not.toBeInTheDocument();
+  await closeSessionTab(companionTabs().getByRole("tab", { name: /Earlier check/ }));
+  await expect
+    .element(companionTabs().getByRole("tab", { name: /Earlier check/ }))
+    .not.toBeInTheDocument();
   // Closing the tab returns to the strip's neighbouring tab; the parent is one click away.
   await userEvent.click(sessionTab(/^Chat/));
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
+});
+
+test("a subagent row opens the alternate group from its context menu and middle-click", async () => {
+  const { seeded, client } = await seedSubagent();
+  await renderApp(client, [seeded.href]);
+  await page.getByRole("button", { name: "1 subagent" }).click();
+
+  const row = page.getByRole("button", { name: "Earlier check, Completed" });
+  await userEvent.click(row, { button: "right" });
+  const menu = page.getByRole("menu", { name: "Subagent actions for Earlier check" });
+  await expect.element(menu).toBeVisible();
+  expect(
+    menu
+      .getByRole("menuitem")
+      .elements()
+      .map((element) => element.textContent),
+  ).toEqual(["Open", "Open in this group"]);
+  await menu.getByRole("menuitem", { name: "Open in this group" }).click();
+  await expect.element(sessionTab(/Earlier check/)).toHaveAttribute("aria-selected", "true");
+  await expect.element(companionTabs()).not.toBeInTheDocument();
+
+  await closeSessionTab(sessionTab(/Earlier check/));
+  await userEvent.click(sessionTab(/^Chat/));
+  const subagentRow = page.getByRole("button", { name: "Earlier check, Completed" }).element();
+  // Plain Shift and Alt are not activation gestures for a subagent link either.
+  for (const modifier of [{ shiftKey: true }, { altKey: true }]) {
+    subagentRow.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, ...modifier }),
+    );
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(
+    sessionTabs()
+      .getByRole("tab", { name: /Earlier check/ })
+      .elements(),
+  ).toHaveLength(0);
+  expect(
+    companionTabs()
+      .getByRole("tab", { name: /Earlier check/ })
+      .elements(),
+  ).toHaveLength(0);
+
+  subagentRow.dispatchEvent(
+    new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 1 }),
+  );
+  subagentRow.dispatchEvent(
+    new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+  );
+  await expect.element(sessionTab(/Earlier check/)).toHaveAttribute("aria-selected", "true");
 });
 
 test("the session menu reloads a chat agent and leaves no notice when nothing diverged", async () => {

@@ -231,6 +231,11 @@ export function useShellCommands(
           return actionAvailability(currentTaskId !== undefined, "Select a task to remove.");
         case "settle-task":
           return actionAvailability(currentTaskId !== undefined, "Select a task to settle.");
+        case "find-file":
+          return (
+            taskActionAvailability?.["find-file"] ??
+            actionAvailability(false, "Select a task first.")
+          );
         case "next-task": {
           const next = stepActive(taskOrder, selected?.id, 1);
           return actionAvailability(

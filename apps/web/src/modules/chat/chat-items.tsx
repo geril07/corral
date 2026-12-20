@@ -57,7 +57,7 @@ import {
   useAttachmentPreviewUrl,
 } from "./chat-attachments.tsx";
 import { RequestOutcome } from "./chat-request.tsx";
-import { SubagentGroupCard, SubagentResultRow } from "./subagent-row.tsx";
+import { SubagentGroupCard, SubagentResultRow, type OpenSubagentById } from "./subagent-row.tsx";
 import {
   compactionNoticeState,
   toolAction,
@@ -70,7 +70,13 @@ import {
   type ChatRow,
   type ChatToolAction,
 } from "./chat-rows.ts";
-import { useLocalLinks, useMarkdownLinks } from "./local-links.tsx";
+import { linkCandidatesInText } from "./local-links.ts";
+import {
+  FileLinkLabelsProvider,
+  ResolvedFileLink,
+  useLocalLinks,
+  useMarkdownLinks,
+} from "./local-links.tsx";
 
 /** How long a copied message shows the check, as T3's copy state does (~1.2 s, no toast). */
 const COPIED_MS = 1200;
@@ -481,8 +487,11 @@ function UserMessageContent({
   }, [text, skills]);
   if (keyedSegments.length === 0) return null;
   if (keyedSegments.every(({ segment }) => segment.type === "text")) return <>{text}</>;
+  const filePaths = keyedSegments.flatMap(({ segment }) =>
+    segment.type === "file" ? [segment.path] : [],
+  );
   return (
-    <>
+    <FileLinkLabelsProvider paths={filePaths}>
       {keyedSegments.map(({ key, segment }) => {
         if (segment.type === "text") return <span key={key}>{segment.text}</span>;
         if (segment.type === "skill") {
@@ -534,15 +543,12 @@ function UserMessageContent({
               );
             }
             return (
-              <ContextChip
+              <ResolvedFileLink
                 key={key}
-                kind="file"
-                title={resolved.path}
-                onActivate={() => links.open({ path: segment.path })}
-              >
-                <FileTypeIcon path={segment.path} size="inline" />
-                <ContextChipLabel>{segment.label}</ContextChipLabel>
-              </ContextChip>
+                file={resolved}
+                target={{ path: resolved.path }}
+                variant="chip"
+              />
             );
           }
           if (links?.outside.has(segment.path) === true) {
@@ -562,7 +568,7 @@ function UserMessageContent({
           return <span key={key}>{segment.source}</span>;
         }
       })}
-    </>
+    </FileLinkLabelsProvider>
   );
 }
 
@@ -704,6 +710,7 @@ export function AssistantMessageItem({
 }) {
   const [busy, setBusy] = useState(false);
   const links = useMarkdownLinks();
+  const messagePaths = useMemo(() => linkCandidatesInText(item.text), [item.text]);
   return (
     <div
       className={[
@@ -713,7 +720,9 @@ export function AssistantMessageItem({
     >
       {/* A selection inside this message can be quoted into the composer (`SelectionAction`). */}
       <article className="min-w-0 w-full" aria-label="Agent message" data-selection-action>
-        <Markdown text={item.text} streaming={item.streaming} links={links} />
+        <FileLinkLabelsProvider paths={messagePaths}>
+          <Markdown text={item.text} streaming={item.streaming} links={links} />
+        </FileLinkLabelsProvider>
       </article>
       {answer && !item.streaming && (
         <MessageActions
@@ -768,6 +777,7 @@ export function ReasoningItem({
 }) {
   const live = item.streaming && !waiting;
   const links = useMarkdownLinks();
+  const messagePaths = useMemo(() => linkCandidatesInText(item.text), [item.text]);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const atLiveEdgeRef = useRef(true);
   useLayoutEffect(() => {
@@ -803,7 +813,9 @@ export function ReasoningItem({
           }}
           className="ms-8 my-1 max-h-96 overflow-y-auto px-0.5 py-1 text-muted-foreground select-text"
         >
-          <Markdown text={item.text} streaming={live} links={links} />
+          <FileLinkLabelsProvider paths={messagePaths}>
+            <Markdown text={item.text} streaming={live} links={links} />
+          </FileLinkLabelsProvider>
         </div>
       )}
     </div>
@@ -1295,7 +1307,7 @@ export interface TranscriptRowProps {
   /** Opens the rewind confirmation for this user message. */
   onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
   /** Opens a subagent's child chat from its result row or launch group. */
-  onOpenSubagent?: ((id: string) => void) | undefined;
+  onOpenSubagent?: OpenSubagentById | undefined;
   /** Session provider kind for the startup indicator icon. */
   agent?: AgentKind | undefined;
   /** Display name of the provider for the startup indicator copy. */

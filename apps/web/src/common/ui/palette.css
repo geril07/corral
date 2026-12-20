@@ -139,4 +139,23 @@
     font-size: 0.6875rem;
     letter-spacing: 0.05px;
   }
+
+  .visual-palette-match {
+    border-radius: 0.125rem;
+    background: color-mix(in srgb, var(--status-working) 20%, transparent);
+    color: inherit;
+  }
+
+  .visual-palette-footer {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    min-height: 2rem;
+    padding: 0 0.75rem;
+    border-top: 1px solid var(--border);
+    color: var(--muted-foreground);
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    letter-spacing: 0.05px;
+  }
 }

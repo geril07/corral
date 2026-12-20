@@ -16,6 +16,7 @@ import {
   type ChatSessionHandle,
   type ChatTranscriptStore,
   type StagedProviderSwitch,
+  type SubagentOpenOptions,
 } from "../chat/index.ts";
 
 /** The capabilities the composer and the choice dialogs read for the focused agent. */
@@ -72,7 +73,9 @@ export interface TaskSessionSurfaceProps {
   onForkMessage?: ((item: ChatAssistantMessage) => Promise<void>) | undefined;
   onRewindMessage?: ((item: ChatUserMessage) => void) | undefined;
   /** A subagent row: the workspace opens the child conversation in its own tab. */
-  onOpenSubagent?: ((subagent: ChatSubagentDescriptor) => void) | undefined;
+  onOpenSubagent?:
+    | ((subagent: ChatSubagentDescriptor, options?: SubagentOpenOptions) => void)
+    | undefined;
 }
 
 /**

@@ -25,6 +25,7 @@ import {
 } from "react";
 import { chatRows, terminalAssistantIds, type ChatRow } from "./chat-rows.ts";
 import { TranscriptRow } from "./chat-items.tsx";
+import type { OpenSubagentById } from "./subagent-row.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 
 /** Motion is the user's setting: an animated jump is a courtesy, never a movement to impose. */
@@ -81,7 +82,7 @@ export interface ChatTimelineProps {
   onRetrySwitch?: (() => Promise<void>) | undefined;
   /** The main session's child conversations, one launch card per delegating turn. */
   subagents?: readonly ChatSubagentDescriptor[] | undefined;
-  onOpenSubagent?: ((id: string) => void) | undefined;
+  onOpenSubagent?: OpenSubagentById | undefined;
   /** A search or delivery jump. A new nonce can revisit the same item. */
   reveal?:
     | {

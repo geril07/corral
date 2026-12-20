@@ -17,6 +17,7 @@ export {
 } from "./combobox.tsx";
 export {
   Command,
+  CommandFooter,
   CommandInput,
   CommandList,
   CommandGroup,
@@ -47,6 +48,7 @@ export { MediaLightbox, MediaPreview, type MediaSource } from "./media-preview.t
 export {
   ContextChip,
   ContextChipLabel,
+  ContextChipSuffix,
   type ContextChipKind,
   type ContextChipProps,
   type ContextChipState,

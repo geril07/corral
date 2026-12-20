@@ -10,6 +10,7 @@ import {
   fileTargetGroup,
   moveTab,
   openFileTabLayout,
+  openSubagentTabLayout,
   parseLayout,
   reconcileLayout,
   selectTab,
@@ -481,6 +482,38 @@ describe("file tabs", () => {
     // Reconcile drops session-scoped file tabs whose session disappeared while keeping task-scoped ones.
     const pruned = reconcileLayout(l, task("s1"), [SESSIONS[1]!]);
     expect(tabsInGroup(pruned, "companion").map(tabId)).toEqual(["file:src/a.ts"]);
+  });
+
+  test("subagent tabs reuse an existing view and move only for an alternate target", () => {
+    let l = openSubagentTabLayout(
+      layout(),
+      { sessionId: "s1", subagentId: "child-1", title: "Child", agentKind: "claude" },
+      "companion",
+    );
+    expect(l.active.companion).toBe("subagent:s1:child-1");
+    expect(l.tabs.find((tab) => tab.kind === "subagent")).toMatchObject({
+      title: "Child",
+      agentKind: "claude",
+      group: "companion",
+    });
+
+    const focused = openSubagentTabLayout(
+      l,
+      { sessionId: "s1", subagentId: "child-1", title: "Child", agentKind: "claude" },
+      "main",
+    );
+    expect(ids(focused)).toEqual(ids(l));
+    expect(focused.active.companion).toBe("subagent:s1:child-1");
+
+    const moved = openSubagentTabLayout(
+      l,
+      { sessionId: "s1", subagentId: "child-1", title: "Child", agentKind: "claude" },
+      "main",
+      { moveExisting: true },
+    );
+    expect(tabsInGroup(moved, "main").map(tabId)).toContain("subagent:s1:child-1");
+    expect(tabsInGroup(moved, "companion")).toEqual([]);
+    expect(moved.active.main).toBe("subagent:s1:child-1");
   });
 
   test("labels disambiguate a shared basename with the minimal distinguishing parent segments", () => {

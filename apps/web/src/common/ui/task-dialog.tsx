@@ -48,10 +48,13 @@ export function TaskCommandDialog({
   title,
   description,
   onClose,
+  onRequestClose,
   finalFocus,
   children,
 }: Omit<DialogProps, "description"> & {
   description?: string;
+  /** Called synchronously when a close starts, before the exit animation finishes. */
+  onRequestClose?: (() => void) | undefined;
   finalFocus?: DialogFinalFocus;
 }) {
   const [open, setOpen] = useState(true);
@@ -61,7 +64,11 @@ export function TaskCommandDialog({
       open={open}
       title={title}
       {...(description === undefined ? {} : { description })}
-      onOpenChange={(next) => !next && setOpen(false)}
+      onOpenChange={(next) => {
+        if (next) return;
+        onRequestClose?.();
+        setOpen(false);
+      }}
       onOpenChangeComplete={(next) => !next && onClose()}
       finalFocus={finalFocus}
     >

@@ -45,6 +45,7 @@ import {
   type ChatSessionHandle,
   type ChatTranscriptStore,
   type StagedProviderSwitch,
+  type SubagentOpenOptions,
 } from "../chat/index.ts";
 import { FileViewer, type FileReveal, type OpenFileTarget } from "../files/index.ts";
 import {
@@ -67,6 +68,7 @@ import {
   fileTabLabels,
   fileTargetGroup,
   openFileTabLayout,
+  openSubagentTabLayout,
   retitleTab,
   tabId,
   tabNumber,
@@ -546,9 +548,27 @@ export function useTaskWorkspace({
             }),
           );
         },
+        openFile: (path, options) => {
+          openFileTab(path, {
+            ...(options?.line === undefined ? {} : { line: options.line }),
+            ...(options?.endLine === undefined ? {} : { endLine: options.endLine }),
+            ...(options?.alternate === true ? { alternate: true } : {}),
+            sessionId: session.id,
+          });
+        },
+        copyPath: copyFilePath,
+        openLocation: appearance.openLocation,
       };
     },
-    [changeFor, client, markPendingTerminal, task],
+    [
+      appearance.openLocation,
+      changeFor,
+      client,
+      copyFilePath,
+      markPendingTerminal,
+      openFileTab,
+      task,
+    ],
   );
 
   const focusSessionPane = useCallback(
@@ -561,21 +581,40 @@ export function useTaskWorkspace({
   // A subagent's conversation is a tab of its own, opened beside the parent when the split is
   // already there; the tab strip, not a panel inside the chat, is the way in and out.
   const openSubagentTab = useCallback(
-    (session: Session, agent: ChatSubagentDescriptor) => {
+    (session: Session, agent: ChatSubagentDescriptor, options?: SubagentOpenOptions) => {
       if (task === undefined) return;
       const owner = { id: task.id, primarySessionId: task.primarySessionId };
-      changeFor(owner, (current) =>
-        addTab(current, {
-          kind: "subagent",
-          sessionId: session.id,
-          subagentId: agent.id,
-          title: subagentTitle(agent),
-          agentKind: agent.kind,
-          group: current.focused,
-        }),
-      );
+      const id = tabId({
+        kind: "subagent",
+        sessionId: session.id,
+        subagentId: agent.id,
+        group: "main",
+      });
+      let targetGroup: TaskTabGroup = "main";
+      changeFor(owner, (current) => {
+        const group = fileTargetGroup(
+          current.focused,
+          openLocationRef.current,
+          options?.alternate === true,
+        );
+        const existing = current.tabs.find((tab) => tabId(tab) === id);
+        targetGroup =
+          existing !== undefined && options?.alternate !== true ? existing.group : group;
+        return openSubagentTabLayout(
+          current,
+          {
+            sessionId: session.id,
+            subagentId: agent.id,
+            title: subagentTitle(agent),
+            agentKind: agent.kind,
+          },
+          group,
+          { moveExisting: options?.alternate === true },
+        );
+      });
+      if (taskIdRef.current === owner.id) focusPane(targetGroup, id);
     },
-    [changeFor, task],
+    [changeFor, focusPane, task],
   );
 
   const restartSession = useCallback(
@@ -881,6 +920,7 @@ export function useTaskWorkspace({
         else if (focusedTerminal !== undefined) renameTerminal(focusedTerminal, "key");
       },
       selectSessionNumber: tabActions.selectNumber,
+      findFile: () => setDialog({ kind: "find-file" }),
     },
   });
 
@@ -1107,7 +1147,7 @@ export function useTaskWorkspace({
         reveal={revealForTask?.sessionId === session.id ? revealForTask : undefined}
         onForkMessage={chat && ((item) => forkMessage(chat, item))}
         onRewindMessage={(item) => requestRewind(session, item)}
-        onOpenSubagent={(agent) => openSubagentTab(session, agent)}
+        onOpenSubagent={(agent, options) => openSubagentTab(session, agent, options)}
       />
     );
   };
@@ -1216,6 +1256,8 @@ export function useTaskWorkspace({
       }}
       layout={layout}
       focusGroup={focusGroup}
+      task={task}
+      onOpenFile={openFileTab}
     />
   );
 

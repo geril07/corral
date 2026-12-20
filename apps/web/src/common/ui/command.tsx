@@ -50,16 +50,24 @@ function CommandDialog({
 
 function CommandInput({
   className,
+  trailing,
+  inputRef,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.Input>) {
+}: React.ComponentProps<typeof CommandPrimitive.Input> & {
+  /** A quiet status control at the band's trailing edge, such as a delayed spinner. */
+  trailing?: React.ReactNode;
+  inputRef?: React.Ref<HTMLInputElement> | undefined;
+}) {
   return (
     <div data-slot="command-input-wrapper" className="visual-search-band">
       <SearchIcon aria-hidden="true" className="visual-search-band-icon" />
       <CommandPrimitive.Input
+        ref={inputRef}
         data-slot="command-input"
         className={cn("visual-search-band-input", className)}
         {...props}
       />
+      {trailing}
     </div>
   );
 }
@@ -150,6 +158,12 @@ function CommandShortcut({ className, ...props }: React.ComponentProps<"span">) 
   );
 }
 
+function CommandFooter({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div data-slot="command-footer" className={cn("visual-palette-footer", className)} {...props} />
+  );
+}
+
 export {
   Command,
   CommandDialog,
@@ -160,4 +174,5 @@ export {
   CommandItem,
   CommandShortcut,
   CommandSeparator,
+  CommandFooter,
 };

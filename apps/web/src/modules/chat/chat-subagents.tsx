@@ -13,6 +13,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useEnterGuard } from "../../common/hooks/use-enter-guard.ts";
+import { activationFromMouse } from "../../common/lib/link-activation.ts";
 import {
   Button,
   ComposerSurface,
@@ -26,7 +27,7 @@ import { pendingRequest } from "./chat-rows.ts";
 import { ChatTimeline } from "./chat-timeline.tsx";
 import { chatTranscriptStore } from "./chat-transcript.ts";
 import { LocalLinks, type ChatFiles } from "./local-links.tsx";
-import { SubagentRow, subagentTitle } from "./subagent-row.tsx";
+import { SubagentRow, subagentTitle, type OpenSubagentById } from "./subagent-row.tsx";
 import { BackgroundActivity } from "./chat-background-activity.tsx";
 
 export function ChatSubagentView({
@@ -305,7 +306,7 @@ export function WaitingCard({
   members: readonly ChatSubagentDescriptor[];
   needsInput: boolean;
   startedAt: number;
-  onOpen: ((id: string) => void) | undefined;
+  onOpen: OpenSubagentById | undefined;
   onAbort: ((id: string) => Promise<void>) | undefined;
 }) {
   const first = members[0];
@@ -324,7 +325,24 @@ export function WaitingCard({
         single ? (
           <>
             {needsInput && onOpen && (
-              <Button size="xs" variant="ghost" onClick={() => onOpen(first.id)}>
+              <Button
+                size="xs"
+                variant="ghost"
+                onMouseDown={(event) => {
+                  if (event.button === 1) event.preventDefault();
+                }}
+                onAuxClick={(event) => {
+                  if (event.button !== 1) return;
+                  event.preventDefault();
+                  onOpen(first.id, { alternate: true });
+                }}
+                onClick={(event) => {
+                  if (event.button !== 0) return;
+                  const activation = activationFromMouse(event);
+                  if (activation === undefined) return;
+                  onOpen(first.id, activation === "alternate" ? { alternate: true } : {});
+                }}
+              >
                 Open
               </Button>
             )}
@@ -342,7 +360,10 @@ export function WaitingCard({
           status={agent.status}
           model={agent.model}
           startedAt={agent.startedAt}
-          onOpen={onOpen && (() => onOpen(agent.id))}
+          onOpen={
+            onOpen &&
+            ((alternate?: boolean) => onOpen(agent.id, alternate ? { alternate: true } : {}))
+          }
           action={single ? null : stop(agent)}
         />
       ))}

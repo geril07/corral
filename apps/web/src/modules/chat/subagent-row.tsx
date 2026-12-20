@@ -2,9 +2,24 @@ import type { AgentKind } from "@corral/protocol/config";
 import type { ChatSubagentDescriptor, ChatSubagentResultItem } from "@corral/protocol/chat";
 import type { ReactNode } from "react";
 import { useNow } from "../../common/hooks/use-now.ts";
-import { AgentIcon, Button, CompactTooltip, DisclosureIcon } from "../../common/ui/index.ts";
+import { activationFromMouse } from "../../common/lib/link-activation.ts";
+import {
+  AgentIcon,
+  Button,
+  CompactTooltip,
+  DisclosureIcon,
+  DropdownMenuItem,
+  RowMenu,
+} from "../../common/ui/index.ts";
 import { formatTurnDuration } from "./chat-duration.ts";
+import { useLocalLinks } from "./local-links.tsx";
 import { formatMessageTime } from "./chat-timestamp.ts";
+
+export interface SubagentOpenOptions {
+  readonly alternate?: boolean | undefined;
+}
+
+export type OpenSubagentById = (id: string, options?: SubagentOpenOptions) => void;
 
 export type SubagentStatus = ChatSubagentDescriptor["status"];
 
@@ -142,7 +157,7 @@ export interface SubagentRowProps {
   resultPreview?: string | null | undefined;
   /** A group member measures itself; a result row reports its outcome and completion time. */
   variant: "group-member" | "result";
-  onOpen?: (() => void) | undefined;
+  onOpen?: ((alternate?: boolean) => void) | undefined;
   /** A trailing control that belongs to the row's state, never to its identity. */
   action?: ReactNode | undefined;
 }
@@ -168,6 +183,8 @@ export function SubagentRow({
   const start = startedAt ?? null;
   const settledEnd = active ? null : (endedAt ?? null);
   const terminal = isTerminalStatus(status);
+  const links = useLocalLinks();
+  const openLocation = links?.openLocation ?? "beside";
   const statusLabel =
     variant === "result" && terminal ? RESULT_LABEL[status] : STATUS_LABEL[status];
   const detail = (terminal ? plainSubagentPreview(resultPreview) : null) ?? statusLabel;
@@ -199,26 +216,52 @@ export function SubagentRow({
     </>
   );
   const className = "flex w-full min-w-0 items-center gap-2.5 px-2 py-1.5 text-left";
-  const row = (
-    <CompactTooltip label={title} reason={reason}>
-      {onOpen === undefined ? (
+  const row =
+    onOpen === undefined ? (
+      <CompactTooltip label={title} reason={reason}>
         <div role="group" aria-label={`${title}, ${statusLabel}`} className={className}>
           {content}
         </div>
-      ) : (
-        <Button
-          variant="ghost"
-          size="subagent"
-          layout="navigation"
-          aria-label={`${title}, ${statusLabel}`}
-          aria-description={model === null || model === undefined ? undefined : model}
-          onClick={onOpen}
-        >
-          {content}
-        </Button>
-      )}
-    </CompactTooltip>
-  );
+      </CompactTooltip>
+    ) : (
+      <RowMenu
+        label={`Subagent actions for ${title}`}
+        trigger={
+          <span className="flex min-w-0 flex-1">
+            <CompactTooltip label={title} reason={reason}>
+              <Button
+                variant="ghost"
+                size="subagent"
+                layout="navigation"
+                aria-label={`${title}, ${statusLabel}`}
+                aria-description={model === null || model === undefined ? undefined : model}
+                onMouseDown={(event) => {
+                  if (event.button === 1) event.preventDefault();
+                }}
+                onAuxClick={(event) => {
+                  if (event.button !== 1) return;
+                  event.preventDefault();
+                  onOpen(true);
+                }}
+                onClick={(event) => {
+                  if (event.button !== 0) return;
+                  const activation = activationFromMouse(event);
+                  if (activation === undefined) return;
+                  onOpen(activation === "alternate");
+                }}
+              >
+                {content}
+              </Button>
+            </CompactTooltip>
+          </span>
+        }
+      >
+        <DropdownMenuItem onClick={() => onOpen(false)}>Open</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onOpen(true)}>
+          {openLocation === "current" ? "Open to side" : "Open in this group"}
+        </DropdownMenuItem>
+      </RowMenu>
+    );
   return action == null ? (
     row
   ) : (
@@ -231,12 +274,15 @@ export function SubagentRow({
 
 export interface SubagentResultRowProps {
   item: ChatSubagentResultItem;
-  onOpen?: ((subagentId: string) => void) | undefined;
+  onOpen?: OpenSubagentById | undefined;
 }
 
 /** One result row, kept in the timeline at its completion moment and never folded away. */
 export function SubagentResultRow({ item, onOpen }: SubagentResultRowProps) {
-  const open = onOpen === undefined ? undefined : () => onOpen(item.subagentId);
+  const open =
+    onOpen === undefined
+      ? undefined
+      : (alternate?: boolean) => onOpen(item.subagentId, alternate ? { alternate: true } : {});
   return (
     <div
       data-item-id={item.id}
@@ -263,7 +309,7 @@ export interface SubagentGroupCardProps {
   members: readonly ChatSubagentDescriptor[];
   expanded: boolean;
   onToggle: () => void;
-  onOpen?: ((subagentId: string) => void) | undefined;
+  onOpen?: OpenSubagentById | undefined;
 }
 
 /**
@@ -337,7 +383,12 @@ export function SubagentGroupCard({
               startedAt={member.startedAt ?? null}
               endedAt={member.endedAt ?? null}
               resultPreview={member.resultPreview}
-              {...(onOpen === undefined ? {} : { onOpen: () => onOpen(member.id) })}
+              {...(onOpen === undefined
+                ? {}
+                : {
+                    onOpen: (alternate?: boolean) =>
+                      onOpen(member.id, alternate ? { alternate: true } : {}),
+                  })}
             />
           ))}
         </div>

@@ -22,6 +22,7 @@ import { ChatSkillsContext, EditBlockContext } from "./chat-items.tsx";
 import { ChatTimeline } from "./chat-timeline.tsx";
 import type { ChatTranscriptStore } from "./chat-transcript.ts";
 import type { ChatFiles } from "./local-links.tsx";
+import type { SubagentOpenOptions } from "./subagent-row.tsx";
 import { WaitingCard } from "./chat-subagents.tsx";
 import { useQueuedEdit } from "./use-queued-edit.ts";
 
@@ -51,7 +52,9 @@ export interface ChatViewProps extends ChatComposerProps {
   memory: ChatTranscriptStore;
   autoFocus?: boolean | undefined;
   /** Opens a subagent's conversation in its own tab; the workspace owns the tab strip. */
-  onOpenSubagent?: ((subagent: ChatSubagentDescriptor) => void) | undefined;
+  onOpenSubagent?:
+    | ((subagent: ChatSubagentDescriptor, options?: SubagentOpenOptions) => void)
+    | undefined;
   onAbortSubagent?: ((subagentId: string) => Promise<void>) | undefined;
 }
 
@@ -219,9 +222,9 @@ function ChatSessionView({
   useSearchWindow(store, snapshot, timelineReveal);
   const parent = useRef<HTMLDivElement>(null);
   const openSubagent = useCallback(
-    (subagentId: string) => {
+    (subagentId: string, options?: SubagentOpenOptions) => {
       const agent = snapshot.subagents.find((candidate) => candidate.id === subagentId);
-      if (agent !== undefined) onOpenSubagent?.(agent);
+      if (agent !== undefined) onOpenSubagent?.(agent, options);
     },
     [onOpenSubagent, snapshot.subagents],
   );
