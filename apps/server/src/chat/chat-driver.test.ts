@@ -10,7 +10,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import type {
   ChatDriver,
   ChatDriverRegistration,
@@ -1060,65 +1060,7 @@ async function maxFrontend(sessionId: string) {
   return { chat, driver, session };
 }
 
-test("a cached level in a failed report is unconfirmed: not applied and not removed", async () => {
-  const { chat, driver, session } = await maxFrontend("stale-level");
-  const sent: string[] = [];
-  const echoed = driver.send.bind(driver);
-  driver.send = (text, mode) => {
-    sent.push(text);
-    return echoed(text, mode);
-  };
-  const applied: string[] = [];
-  driver.setReasoning = async (level) => {
-    applied.push(level);
-    driver.timeline.setState({ reasoning: level });
-  };
-  try {
-    // The list still holds max, but the refresh that would prove the model offers it failed.
-    driver.timeline.setState({ reasoningStatus: "error" });
-    await expect(chat.send(session, "on max?", "prompt")).rejects.toBeInstanceOf(
-      ChatReasoningUnsupportedError,
-    );
-    // The choice is kept, and it is the cached list that is not evidence — neither of the level nor
-    // of a removal.
-    expect(driver.timeline.state.selection).toEqual({
-      model: { provider: "stub", id: "m1" },
-      level: "max",
-    });
-    expect(driver.timeline.state.selectionIssue).toEqual({ level: "max", reason: "unconfirmed" });
-    expect(driver.timeline.state.reasoningLevels).toContain("max");
-    expect(applied).toEqual([]);
-    expect(sent).toEqual([]);
-
-    // A refresh still in flight is the same: a cached level is not evidence until the report lands.
-    driver.timeline.setState({ reasoningStatus: "loading" });
-    await expect(chat.send(session, "on max now?", "prompt")).rejects.toBeInstanceOf(
-      ChatReasoningUnsupportedError,
-    );
-    expect(driver.timeline.state.selectionIssue).toEqual({ level: "max", reason: "unconfirmed" });
-    expect(sent).toEqual([]);
-  } finally {
-    await chat.closeAll();
-  }
-});
-
-test("an unchanged fresh report clears a level refused while discovery was loading", async () => {
-  const { chat, driver, session } = await maxFrontend("loading-level");
-  try {
-    await flushPasses();
-    driver.timeline.setState({ reasoningStatus: "loading" });
-    await expect(chat.send(session, "too early", "prompt")).rejects.toBeInstanceOf(
-      ChatReasoningUnsupportedError,
-    );
-    expect(driver.timeline.state.selectionIssue?.reason).toBe("unconfirmed");
-    driver.timeline.setState({ reasoningStatus: "ready" });
-    await vi.waitFor(() => expect(driver.timeline.state.selectionIssue).toBeNull());
-  } finally {
-    await chat.closeAll();
-  }
-});
-
-test("a fresh report decides the level: offering it runs the turn, a list without it is unavailable", async () => {
+test("a fresh report without the selected level marks it unavailable and refuses the send", async () => {
   const { chat, driver, session } = await maxFrontend("fresh-level");
   const sent: string[] = [];
   const echoed = driver.send.bind(driver);
@@ -1127,12 +1069,6 @@ test("a fresh report decides the level: offering it runs the turn, a list withou
     return echoed(text, mode);
   };
   try {
-    driver.timeline.setState({ reasoningStatus: "error" });
-    await expect(chat.send(session, "too early", "prompt")).rejects.toBeInstanceOf(
-      ChatReasoningUnsupportedError,
-    );
-    // A fresh report that still offers the level returns the choice without a new user action.
-    driver.timeline.setState({ reasoningStatus: "ready" });
     await chat.send(session, "on max", "prompt");
     expect(sent).toEqual(["on max"]);
     expect(driver.timeline.state.selectionIssue).toBeNull();
@@ -1152,32 +1088,6 @@ test("a fresh report decides the level: offering it runs the turn, a list withou
     });
     expect(driver.timeline.state.selectionIssue).toEqual({ level: "max", reason: "unavailable" });
     expect(sent).toEqual(["on max"]);
-  } finally {
-    await chat.closeAll();
-  }
-});
-
-test("a degraded report does not make another model's cached list a fresh one", async () => {
-  const harness = echoRegistry();
-  const chat = chatService(harness);
-  try {
-    await chat.launch(request("other-model-level", "claude"));
-    const driver = harness.started[0]!;
-    const running = { provider: "stub", id: "m1", name: "M1", reasoningLevels: ["low"] };
-    const other = { provider: "stub", id: "m2", name: "M2", reasoningLevels: ["low", "max"] };
-    driver.timeline.setState({
-      models: [running, other],
-      model: { provider: "stub", id: "m1", name: "M1" },
-      reasoningLevels: ["low"],
-      reasoningStatus: "ready",
-      reasoning: "low",
-      turn: "working",
-    });
-    // The catalog still lists max on m2, but the live report that would prove the levels is failed.
-    driver.timeline.setState({ reasoningStatus: "error" });
-    await expect(
-      chat.setModel(subject("other-model-level", "claude"), { provider: "stub", id: "m2" }, "max"),
-    ).rejects.toBeInstanceOf(ChatReasoningUnsupportedError);
   } finally {
     await chat.closeAll();
   }

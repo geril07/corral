@@ -80,7 +80,7 @@ test("pending memory is written only on native confirmation and never overwrites
   expect(manager.rememberedLevel(scope, model)).toBe("high");
 });
 
-test("levelOffer distinguishes offered, removed, and unconfirmed reports", () => {
+test("levelOffer distinguishes offered and explicitly removed levels", () => {
   const manager = new ChatSelectionManager(new MemoryChatChoices());
   const model: ChatModelRef = { provider: "anthropic", id: "claude-sonnet" };
   const driver = fakeDriver({
@@ -91,11 +91,12 @@ test("levelOffer distinguishes offered, removed, and unconfirmed reports", () =>
   expect(manager.levelOffer(driver, model, "high")).toBe("offered");
   expect(manager.levelOffer(driver, model, "max")).toBe("removed");
 
+  // Loading or errored reports never speculatively refuse a level before the CLI answers.
   driver.timeline.setState({ reasoningStatus: "loading" });
-  expect(manager.levelOffer(driver, model, "high")).toBe("unconfirmed");
+  expect(manager.levelOffer(driver, model, "high")).toBe("offered");
 
   driver.timeline.setState({ reasoningStatus: "error" });
-  expect(manager.levelOffer(driver, model, "max")).toBe("unconfirmed");
+  expect(manager.levelOffer(driver, model, "max")).toBe("offered");
 });
 
 test("applySelection throws ChatModelLevelError when a model switch succeeds but the level is refused", async () => {

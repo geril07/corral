@@ -346,50 +346,6 @@ test("a prepared selection switches the model before its prompt, and the catalog
   }
 }, 20_000);
 
-test("an empty partial variant offer leaves a named choice unconfirmed without sending", async () => {
-  const test1 = await harness();
-  try {
-    await until(() => test1.timeline.state.models.length > 0, "the model catalog");
-    await expect(
-      test1.driver.prepareSelection(
-        {
-          model: { provider: "other", id: "other-model" },
-          level: null,
-          variant: { kind: "named", name: "high" },
-        },
-        { forDispatch: true },
-      ),
-    ).rejects.toMatchObject({ name: "ChatVariantUnconfirmedError" });
-    expect(await modelSwitches()).toEqual([]);
-    expect(await prompts()).toEqual([]);
-  } finally {
-    await test1.stop();
-  }
-}, 20_000);
-
-test("a malformed live variant list stays unknown rather than rejecting a missing name as removed", async () => {
-  writeFakeState("catalog-mode", "malformed-variants");
-  const test1 = await harness();
-  try {
-    await until(() => test1.timeline.state.models.length > 0, "the model catalog");
-    expect(test1.timeline.state.models[0]?.variants).toBeUndefined();
-    await expect(
-      test1.driver.prepareSelection(
-        {
-          model: { provider: "stub", id: "stub-model" },
-          level: null,
-          variant: { kind: "named", name: "balanced" },
-        },
-        { forDispatch: true },
-      ),
-    ).rejects.toMatchObject({ name: "ChatVariantUnconfirmedError" });
-    expect(await modelSwitches()).toEqual([]);
-    expect(await prompts()).toEqual([]);
-  } finally {
-    await test1.stop();
-  }
-}, 20_000);
-
 test("a startup-only model missing from the live pair refreshes before one explicit prompt", async () => {
   // The metadata/startup list named the model, but the launched server's first live list is still
   // settling and omits it. It appears on the next live read.
@@ -406,29 +362,6 @@ test("a startup-only model missing from the live pair refreshes before one expli
     const selection = { model: { provider: "other", id: "other-model" }, level: null };
     await test1.driver.prepareSelection(selection, { forDispatch: true });
     test1.driver.send("send once", "prompt", selection);
-    await until(() => test1.timeline.state.turn === "settled", "the turn");
-    expect(await prompts()).toHaveLength(1);
-  } finally {
-    await test1.stop();
-  }
-});
-
-test("an unconfirmed send refreshes automatically, then a manual refresh and explicit resend sends once", async () => {
-  writeFakeState("catalog-mode", "delayed:99");
-  const test1 = await harness();
-  try {
-    await until(() => test1.statuses.length > 0, "the frontend to report its first state");
-    const selection = { model: { provider: "other", id: "other-model" }, level: null };
-    const receipt = test1.driver.send("too early", "prompt", selection);
-    const failure = await receipt.outcome;
-    expect(failure?.name).toBe("ChatRefusalError");
-    expect(await prompts()).toEqual([]);
-    expect(usersOf(test1.timeline)).toHaveLength(0);
-
-    writeFakeState("catalog-mode", "normal");
-    await test1.driver.refreshModels();
-    expect(test1.timeline.state.models.some((model) => model.id === "other-model")).toBe(true);
-    test1.driver.send("send now", "prompt", selection);
     await until(() => test1.timeline.state.turn === "settled", "the turn");
     expect(await prompts()).toHaveLength(1);
   } finally {
@@ -476,43 +409,6 @@ test("a failed live refresh keeps previous rows and reports the failure", async 
   }
 });
 
-test("the same model id under another provider is not the selected model", async () => {
-  const test1 = await harness();
-  try {
-    await until(() => test1.timeline.state.models.length > 0, "the model catalog");
-    await expect(
-      test1.driver.prepareSelection(
-        { model: { provider: "wrong", id: "other-model" }, level: null },
-        { forDispatch: true },
-      ),
-    ).rejects.toMatchObject({ name: "ChatUnavailableError" });
-    expect(await prompts()).toEqual([]);
-  } finally {
-    await test1.stop();
-  }
-});
-
-test("a named variant missing from an incomplete live list is refreshed before the prompt", async () => {
-  writeFakeState("catalog-mode", "delayed-variants:1");
-  const test1 = await harness();
-  try {
-    await until(() => test1.timeline.state.models.length > 0, "the model catalog");
-    expect(test1.timeline.state.models[0]?.variants).toEqual([]);
-    const selection = {
-      model: { provider: "stub", id: "stub-model" },
-      level: null,
-      variant: { kind: "named" as const, name: "high" },
-    };
-    await test1.driver.prepareSelection(selection, { forDispatch: true });
-    test1.driver.send("named after refresh", "prompt", selection);
-    await until(() => test1.timeline.state.turn === "settled", "the turn");
-    expect(await prompts()).toHaveLength(1);
-    expect(test1.timeline.state.models[0]?.variants).toContain("high");
-  } finally {
-    await test1.stop();
-  }
-});
-
 test("a custom variant literally named Default stays named; explicit Default sends no variant", async () => {
   const test1 = await harness();
   try {
@@ -540,32 +436,6 @@ test("a custom variant literally named Default stays named; explicit Default sen
     await test1.stop();
   }
 });
-
-test("a selection with no offered model never reaches the session and leaves no user item", async () => {
-  const test1 = await harness();
-  try {
-    await until(() => test1.timeline.state.models.length > 0, "the model catalog");
-    const receipt = test1.driver.send("keep these words", "prompt", {
-      model: { provider: "stub", id: "missing-model" },
-      level: null,
-    });
-    const failure = await receipt.outcome;
-    expect(failure?.name).toBe("ChatRefusalError");
-    expect(failure?.message).toContain("The selected model was not confirmed by the running agent");
-    await until(
-      () =>
-        items(test1.timeline).some(
-          (item) => item.kind === "error" && item.text.includes("did not switch the model"),
-        ),
-      "the visible refusal",
-    );
-    expect(usersOf(test1.timeline)).toHaveLength(0);
-    expect(await prompts()).toEqual([]);
-    expect(await modelSwitches()).toEqual([]);
-  } finally {
-    await test1.stop();
-  }
-}, 20_000);
 
 test("a steer keeps the running turn's model and a selection chosen meanwhile does not switch it", async () => {
   const test1 = await harness();
@@ -713,24 +583,6 @@ test("a named variant is applied on the same model and an explicit Default remov
       id: "stub-model",
       providerID: "stub",
     });
-  } finally {
-    await test1.stop();
-  }
-}, 20_000);
-
-test("a named variant the model does not offer is refused before the prompt", async () => {
-  const test1 = await harness();
-  try {
-    await until(() => test1.timeline.state.models.length > 0, "the model catalog");
-    const selection = {
-      model: { provider: "stub", id: "stub-model" },
-      level: null,
-      variant: { kind: "named" as const, name: "not-offered" },
-    };
-    await expect(test1.driver.prepareSelection(selection, { forDispatch: true })).rejects.toThrow(
-      "opencode has not confirmed this model's variants",
-    );
-    expect(await prompts()).toEqual([]);
   } finally {
     await test1.stop();
   }

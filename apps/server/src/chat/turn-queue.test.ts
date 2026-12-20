@@ -2,7 +2,6 @@ import { expect, test } from "vite-plus/test";
 import type { ChatQueuedMessage } from "@corral/protocol/chat";
 import { MemoryChatChoices } from "./chat-choices.ts";
 import type { ChatDriver, ChatLaunchRequest } from "./chat-driver.ts";
-import { ChatVariantUnconfirmedError } from "./chat-errors.ts";
 import { ChatSelectionManager } from "./chat-selection.ts";
 import { ChatTimeline } from "./timeline.ts";
 import { TurnQueue } from "./turn-queue.ts";
@@ -305,35 +304,6 @@ test("an explicit retry re-queues an undelivered switch exactly once", async () 
   await expect.poll(() => calls).toBe(2);
   await expect.poll(() => choices.queue("s1")).toEqual([]);
   expect(calls).toBe(2);
-});
-
-test("a variant refusal keeps the attachment ids captured by the send", async () => {
-  const { choices, queue, makeDriver } = createHarness();
-  const driver = makeDriver({
-    prepareSelection: async () => {
-      throw new ChatVariantUnconfirmedError("high");
-    },
-  });
-  choices.setSelection("s1", {
-    model: { provider: "stub", id: "stub-model" },
-    level: null,
-    variant: { kind: "named", name: "high" },
-  });
-  queue.attach(driver, launchRequest({ kind: "opencode" }), driver.timeline, {
-    requiresPreparationSignal: false,
-    orderedTurnBoundaries: true,
-  });
-
-  await expect(
-    queue.sendPrompt("s1", driver, "keep this refused file", ["attachment-1"]),
-  ).rejects.toMatchObject({ name: "ChatVariantUnconfirmedError" });
-  expect(choices.queue("s1")).toEqual([
-    expect.objectContaining({
-      text: "keep this refused file",
-      attachmentIds: ["attachment-1"],
-      status: "undelivered",
-    }),
-  ]);
 });
 
 test("a switch row a failed cutover could not start is restorable with its payload", () => {

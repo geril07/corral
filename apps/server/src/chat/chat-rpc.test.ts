@@ -2893,55 +2893,6 @@ test("a level applied before a model stops offering it is remembered, not applie
   }
 });
 
-test("a failed level report leaves the choice unconfirmed rather than removed", async () => {
-  vi.stubEnv("FAKE_PI_RPC_DIALOG", "none");
-  const { api, session } = await chatTask("Stale level");
-  const first = follow(api, session.id);
-  try {
-    await first.until((view) => view.state.turn === "settled", "the settled turn");
-    await api.chat.setModel({
-      sessionId: session.id,
-      model: { provider: "stub", id: "stub-2" },
-      level: "max",
-    });
-    await first.until((view) => view.state.reasoning === "max", "the applied level");
-  } finally {
-    await first.close();
-  }
-  await api.sessions.stop({ id: session.id });
-
-  vi.stubEnv("FAKE_PI_RPC", "refresh-fail");
-  await api.sessions.restart({ id: session.id, size: SIZE });
-  const resumed = follow(api, session.id);
-  try {
-    await resumed.until(
-      (view) => view.state.selectionIssue?.reason === "unconfirmed",
-      "the unconfirmed level",
-    );
-    expect(resumed.state.reasoningStatus).toBe("error");
-    expect(resumed.state.selection?.level).toBe("max");
-    await expect(
-      api.chat.send({ sessionId: session.id, text: "must not leave", mode: "prompt" }),
-    ).rejects.toMatchObject({ code: "CHAT_REASONING_UNSUPPORTED" });
-  } finally {
-    await resumed.close();
-  }
-  await api.sessions.stop({ id: session.id });
-
-  // The failure was not evidence of removal: a fresh report restores the same level.
-  vi.stubEnv("FAKE_PI_RPC", "normal");
-  await api.sessions.restart({ id: session.id, size: SIZE });
-  const restored = follow(api, session.id);
-  try {
-    await restored.until(
-      (view) => view.state.reasoning === "max" && view.state.selectionIssue === null,
-      "the level used again",
-    );
-  } finally {
-    await restored.close();
-  }
-});
-
 test("a level chosen during a turn is refused when the live report does not offer it", async () => {
   // The launch's fresh catalog already lacks `high` on stub-1.
   await mkdir(agents.piRpcHome, { recursive: true });

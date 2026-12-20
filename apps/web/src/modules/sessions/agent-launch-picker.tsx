@@ -1,9 +1,5 @@
 import type { AcpAgentDefinition, AgentSettings, LaunchProfile } from "@corral/protocol/config";
-import {
-  CHAT_MODEL_UNCONFIRMED,
-  type ChatRememberedChoice,
-  type ChatVariantChoice,
-} from "@corral/protocol/chat";
+import type { ChatRememberedChoice, ChatVariantChoice } from "@corral/protocol/chat";
 import { modelKey, modelVisible, orderModels, setModelFavorite } from "@corral/protocol/models";
 import type { ModelContext } from "@corral/protocol/models";
 import { useCallback, useEffect, useMemo, useRef, useState, type Ref, type RefObject } from "react";
@@ -564,9 +560,6 @@ export function AgentLaunchPicker({
     expectedRef === undefined
       ? undefined
       : currentAll.find((model) => sameModelRef(model, expectedRef));
-  const expectedKnown = expectedMatch !== undefined;
-  const unconfirmedCurrent =
-    !currentMenu.pickerLoading && currentChatCarries && expectedRef !== undefined && !expectedKnown;
   const browseCatalogUsable = catalogUsable(tabCatalog);
   const browseConfiguredRow =
     browsing && browseCatalogUsable && tabTarget !== undefined
@@ -592,7 +585,7 @@ export function AgentLaunchPicker({
             name: modelDisplayName(expectedMatch ?? expectedRef),
             current: true,
             disabled: blocked,
-            detail: expectedKnown ? "Current · hidden by filter" : "Current · not confirmed",
+            detail: expectedMatch !== undefined ? "Current · hidden by filter" : "Current",
             favorite: isFavorite(currentPolicy, expectedRef),
           }
         : undefined
@@ -640,7 +633,6 @@ export function AgentLaunchPicker({
     currentMenu.all,
     expectedMatch,
     blocked,
-    expectedKnown,
     currentPolicy,
     selection,
     browseSelection.profile?.model,
@@ -1138,11 +1130,8 @@ export function AgentLaunchPicker({
       refreshHint={combined ? undefined : tabMenu.refreshHint}
       partial={combined ? false : tabMenu.partial}
       loading={pickerLoading}
-      modelStatus={pickerStatus ?? (unconfirmedCurrent ? CHAT_MODEL_UNCONFIRMED : undefined)}
-      onRetryStatus={
-        pickerRetry ??
-        (unconfirmedCurrent && pickerStatus === undefined ? () => tabCatalog?.refresh() : undefined)
-      }
+      modelStatus={pickerStatus}
+      onRetryStatus={pickerRetry}
       reasoningStatus={reasoningStatus}
       footer={footer}
       onQuickChoice={(index) => {

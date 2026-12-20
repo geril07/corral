@@ -108,31 +108,15 @@ export type ChatTurnChoice = z.infer<typeof ChatTurnChoice>;
 
 /**
  * Why a selection's level or variant is stored but will not be applied. The choice itself stays in
- * `selection` and in the agent's remembered preference: `unavailable` is a fresh report that does
- * not offer it, while `unconfirmed` is a report that is loading, failed or absent, which is not
- * evidence that it was removed.
+ * `selection` and in the agent's remembered preference when a live report says the model no longer
+ * offers it.
  */
 export const ChatSelectionIssue = z.object({
   level: z.string().min(1).optional(),
   variant: z.string().min(1).optional(),
-  reason: z.enum(["unavailable", "unconfirmed"]),
+  reason: z.literal("unavailable"),
 });
 export type ChatSelectionIssue = z.infer<typeof ChatSelectionIssue>;
-
-/** A message-specific variant refusal, shared by the server and composer. */
-export function chatVariantMessageFailure(
-  variant: string,
-  reason: ChatSelectionIssue["reason"],
-): string {
-  return `Variant ${variant} ${reason}. Message not sent.`;
-}
-
-/**
- * One sentence for a selected model the live report has not confirmed. It is a refresh/reselection
- * cause, not a removal, so the driver, the picker and the launch picker share this definition.
- */
-export const CHAT_MODEL_UNCONFIRMED =
-  "The selected model was not confirmed by the running agent. Refresh the model list or choose another model.";
 
 /** The remembered choice for a model: at most one of a level or an OpenCode variant. */
 export const ChatRememberedChoice = z.object({

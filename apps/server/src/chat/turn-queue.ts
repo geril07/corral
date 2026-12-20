@@ -12,7 +12,6 @@ import type {
   ChatTurnChoice,
   ChatTurnState,
 } from "@corral/protocol/chat";
-import { chatVariantMessageFailure } from "@corral/protocol/chat";
 import type {
   ChatCancelQueuedOutput,
   ChatEditQueuedOutput,
@@ -35,7 +34,6 @@ import {
   ChatMessageEmptyError,
   ChatRefusalError,
   ChatUnavailableError,
-  ChatVariantUnconfirmedError,
   messageOf,
 } from "./chat-errors.ts";
 import {
@@ -355,24 +353,13 @@ export class TurnQueue {
     }
     if (this.#blocked(control) || driver.state.turn === "working") throw turnUnconfirmed();
     if (control.queue.some((entry) => entry.status === "queued")) throw turnUnconfirmed();
-    let issue: ChatSelectionIssue | null;
-    try {
-      issue = await this.#selections.applySelection(control, control.selection, {
-        strict: false,
-        forDispatch: true,
-      });
-    } catch (error) {
-      if (error instanceof ChatVariantUnconfirmedError)
-        this.#recordVariantRefusal(control, text, error.variant, "unconfirmed", attachmentIds);
-      throw error;
-    }
+    const issue = await this.#selections.applySelection(control, control.selection, {
+      strict: false,
+      forDispatch: true,
+    });
     // A skipped level or variant is not a reason to deliver the words on whatever the agent
     // happens to have: the user asked for this one, and the state says it cannot be applied.
-    if (issue !== null) {
-      if (issue.variant !== undefined)
-        this.#recordVariantRefusal(control, text, issue.variant, issue.reason, attachmentIds);
-      throw issueError(issue);
-    }
+    if (issue !== null) throw issueError(issue);
     if (this.#blocked(control) || driver.timeline.state.turn === "working") throw turnUnconfirmed();
     // A prompt with no Corral choice runs on the native model; capturing the driver's current
     // state would send it back as Corral's own override.
@@ -896,10 +883,8 @@ export class TurnQueue {
       control.offerLoading = true;
     } else {
       const offer = offerSignatureOf(state);
-      const retryUnconfirmed =
-        control.offerLoading && control.selectionIssue?.reason === "unconfirmed";
       control.offerLoading = false;
-      if (offer !== control.offerSignature || retryUnconfirmed) {
+      if (offer !== control.offerSignature) {
         control.offerSignature = offer;
         control.failedSelection = null;
         if (control.ready && state.turn !== "working") this.#scheduleDrive(control);
@@ -1068,8 +1053,6 @@ export class TurnQueue {
         entry.id,
         `the queued turn could not start: ${messageOf(error)}`,
       );
-      if (error instanceof ChatVariantUnconfirmedError)
-        this.#surfaceVariantFailure(control, entry.id, error.variant, "unconfirmed");
       return;
     }
     if (issue !== null) {
@@ -1078,8 +1061,6 @@ export class TurnQueue {
       this.#setQueueStatus(control, entry.id, "undelivered");
       this.#haltQueue(control, { surface: true, reason: mentionOf(issue) });
       this.#surfaceQueued(control, entry.id, mentionOf(issue));
-      if (issue.variant !== undefined)
-        this.#surfaceVariantFailure(control, entry.id, issue.variant, issue.reason);
       return;
     }
     if (this.#blocked(control) || driver.state.turn === "working") return;
@@ -1452,45 +1433,6 @@ export class TurnQueue {
   #surfaceQueued(control: TurnControl, id: string, reason?: string): void {
     const entry = control.queue.find((candidate) => candidate.id === id);
     if (entry !== undefined) this.#surfaceEntry(control, entry, reason);
-  }
-
-  #surfaceVariantFailure(
-    control: TurnControl,
-    id: string,
-    variant: string,
-    reason: "unconfirmed" | "unavailable",
-  ): void {
-    if (control.driver.timeline.closed) return;
-    control.driver.timeline.put({
-      kind: "error",
-      id: `chat:queue:${id}`,
-      text: chatVariantMessageFailure(variant, reason),
-    });
-  }
-
-  #recordVariantRefusal(
-    control: TurnControl,
-    text: string,
-    variant: string,
-    reason: "unconfirmed" | "unavailable",
-    attachmentIds?: readonly string[],
-  ): void {
-    const selection = control.selection;
-    if (
-      control.scope.kind !== "opencode" ||
-      selection?.variant?.kind !== "named" ||
-      selection.variant.name !== variant ||
-      control.driver.closed ||
-      !this.#isCurrentDriver(control.sessionId, control.driver)
-    )
-      return;
-    const entry = this.#createEntry(control, text, {
-      selection: this.#entrySelection(control),
-      status: "undelivered",
-      ...(attachmentIds === undefined ? {} : { attachmentIds }),
-    });
-    this.#publish(control);
-    this.#surfaceVariantFailure(control, entry.id, variant, reason);
   }
 
   #surfaceEntry(control: TurnControl, entry: ChatQueuedMessage, reason?: string): void {

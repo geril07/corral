@@ -7,12 +7,10 @@ import type {
   ChatModelSelection,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
-import { CHAT_MODEL_UNCONFIRMED } from "@corral/protocol/chat";
 import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
 import type { ChatSendMode, AgentStatus } from "@corral/protocol/rpc";
 import { readFileSync } from "node:fs";
-import { OpenCodeVariantNames } from "../models/opencode-variants.ts";
-import { openCodeProviderNames, withProviderName } from "../models/opencode-providers.ts";
+import { readOpenCodeModelCatalog } from "./opencode-catalog.ts";
 import {
   ChatModelUnsupportedError,
   ChatNativeSessionNotFoundError,
@@ -20,7 +18,6 @@ import {
   ChatRefusalError,
   ChatRequestUnknownError,
   ChatUnavailableError,
-  ChatVariantUnconfirmedError,
   messageOf,
 } from "./chat-errors.ts";
 import type {
@@ -92,18 +89,6 @@ const RECONNECT_DELAY_MS = 250;
 const REQUEST_TIMEOUT_MS = 10_000;
 /** The page size asked of `GET /api/session/:id/message`; the server may return fewer. */
 const HISTORY_PAGE_LIMIT = 200;
-/**
- * How long one unconfirmed model or variant is polled for a live `GET /api/model` pair. A
- * successful list may still be incomplete while plugins settle; the bound keeps a send from
- * hanging forever, and its absence after it is still not evidence of removal.
- *
- * Measured on OpenCode v2.4.5 (isolated config/data): successive 200 responses on one server
- * generation listed 0, then 581, then 384 enabled models; a selected pair present in the second was
- * absent from the third. That is why neither a short list nor a later omission is a removal.
- */
-const LIVE_REFRESH_TIMEOUT_MS = 1_500;
-const LIVE_REFRESH_EMPTY_TIMEOUT_MS = 4_000;
-const LIVE_REFRESH_DELAY_MS = 150;
 const MODELS_SETTLE_DELAY_MS = 250;
 const MODELS_SETTLE_MAX_MS = 12_000;
 /**
@@ -458,9 +443,9 @@ export class OpenCodeDriver implements ChatDriver {
   }
 
   /**
-   * Validates a choice without touching the session, and holds it for the next prompt when the
-   * service says this is the dispatch. A snapshot can confirm an offer, but not its absence:
-   * OpenCode does not report when asynchronous plugin discovery has settled.
+   * Validates the shape of a choice without touching the session, and holds it for the next prompt
+   * when the service says this is the dispatch. The CLI itself validates the model and variant on
+   * switch; we never refuse a send based on a settling catalog snapshot.
    */
   async prepareSelection(
     selection: ChatModelSelection,
@@ -472,11 +457,8 @@ export class OpenCodeDriver implements ChatDriver {
         selection.level,
         "opencode models have no thinking levels in this build",
       );
-    const model = await this.#offeredModel(selection.model, selection.variant);
-    if (selection.variant?.kind === "named") {
-      if (!model.variants?.includes(selection.variant.name))
-        throw new ChatVariantUnconfirmedError(selection.variant.name);
-    }
+    if (selection.model.provider === null)
+      throw new ChatModelUnsupportedError(selection.model, "opencode models need a provider");
     if (options.forDispatch) this.#prepared = selection;
   }
 
@@ -488,25 +470,21 @@ export class OpenCodeDriver implements ChatDriver {
   }
 
   /**
-   * Applies a prompt's own model before its text: the service prepared it at the boundary, and a
-   * prepared choice that names another model proves the two calls are out of step, so the turn is
-   * refused instead of running on either. The session's current model is read first: a switch for
-   * an equal `id` and `providerID` would replace the ref the terminal chose and drop its `variant`,
-   * so only a real difference is switched, and the switch names no variant (Corral's selection has
-   * none; the model's default is the honest choice). A read that fails or names no model refuses the
-   * turn, because switching blind could silently discard the terminal's variant and not switching
-   * could run on the terminal's model.
+   * Applies a prompt's own model before its text. The session's current model is read first so an
+   * equal `id` and `providerID` without an explicit variant does not overwrite a variant chosen in
+   * the terminal; otherwise `POST /api/session/:id/model` switches directly and any CLI rejection
+   * is surfaced as the turn refusal.
    */
   async #applyTurnSelection(selection: ChatModelSelection): Promise<void> {
     const prepared = this.#prepared;
     this.#prepared = null;
-    // The service never sends a level for a driver without levels; a level that arrives anyway is
-    // a choice this session cannot run, and substituting the default would be a silent change.
     if (selection.level !== null)
       throw new ChatReasoningUnsupportedError(
         selection.level,
         "opencode models have no thinking levels in this build",
       );
+    if (selection.model.provider === null)
+      throw new ChatModelUnsupportedError(selection.model, "opencode models need a provider");
     if (
       prepared !== null &&
       (!sameModelRef(prepared.model, selection.model) ||
@@ -514,17 +492,20 @@ export class OpenCodeDriver implements ChatDriver {
     )
       throw new ChatRefusalError("opencode has not confirmed this turn's selection");
     const current = await this.#sessionModel();
-    const model = await this.#offeredModel(selection.model, selection.variant);
-    if (selection.variant?.kind === "named") {
-      if (!model.variants?.includes(selection.variant.name))
-        throw new ChatVariantUnconfirmedError(selection.variant.name);
-    }
     const switchNeeded =
       !sameModelRef(current, selection.model) ||
       (selection.variant !== undefined &&
         variantKeyOf(selection.variant) !== variantKeyOf(current.variant));
     if (switchNeeded) await this.#switchModel(selection.model, selection.variant);
     if (!this.#closed) {
+      const known = this.timeline.state.models.find((entry) =>
+        sameModelRef(entry, selection.model),
+      );
+      const model: ChatModel = known ?? {
+        provider: selection.model.provider,
+        id: selection.model.id,
+        name: selection.model.id,
+      };
       const variant = variantAfterSelection(current, selection);
       this.timeline.setState({
         model,
@@ -558,47 +539,6 @@ export class OpenCodeDriver implements ChatDriver {
     return model;
   }
 
-  /**
-   * A snapshot confirms a model's presence, never that a missing plugin model was removed. A
-   * successful but incomplete list is therefore re-read for a bounded time before a choice is
-   * refused as unconfirmed.
-   */
-  async #offeredModel(
-    model: ChatModelRef,
-    variant: ChatVariantChoice | undefined,
-  ): Promise<ChatModel> {
-    if (model.provider === null)
-      throw new ChatModelUnsupportedError(model, "opencode models need a provider");
-    const timeoutMs =
-      this.timeline.state.models.length === 0
-        ? LIVE_REFRESH_EMPTY_TIMEOUT_MS
-        : LIVE_REFRESH_TIMEOUT_MS;
-    const deadline = Date.now() + timeoutMs;
-    let models: ChatModel[];
-    try {
-      models = (await this.#catalog(deadline)).models;
-    } catch (error) {
-      if (variant?.kind === "named") throw new ChatVariantUnconfirmedError(variant.name);
-      throw new ChatUnavailableError(
-        `opencode could not confirm its model list: ${messageOf(error)}`,
-        "turn-unconfirmed",
-      );
-    }
-    this.#publishModels(models, "ready");
-    let offered = models.find((entry) => sameModelRef(entry, model));
-    if (
-      offered === undefined ||
-      (variant?.kind === "named" && !offered.variants?.includes(variant.name))
-    ) {
-      offered = await this.#refreshForChoice(model, variant, deadline);
-    }
-    if (offered === undefined && variant?.kind === "named")
-      throw new ChatVariantUnconfirmedError(variant.name);
-    if (offered === undefined)
-      throw new ChatUnavailableError(CHAT_MODEL_UNCONFIRMED, "turn-unconfirmed");
-    return offered;
-  }
-
   /** Refresh the live catalog in place, keeping partial data and treating failure as unknown. */
   async refreshModels(): Promise<void> {
     if (this.#closed) throw new ChatUnavailableError("the chat frontend was stopped", "exited");
@@ -614,38 +554,6 @@ export class OpenCodeDriver implements ChatDriver {
         "turn-unconfirmed",
       );
     }
-  }
-
-  async #refreshForChoice(
-    model: ChatModelRef,
-    variant: ChatVariantChoice | undefined,
-    deadline: number,
-  ): Promise<ChatModel | undefined> {
-    if (this.#closed) return undefined;
-    this.timeline.setState({ modelsStatus: "loading" });
-    let sawSuccess = false;
-    let latest: ChatModel[] | undefined;
-    while (!this.#closed && Date.now() < deadline) {
-      try {
-        // oxlint-disable-next-line no-await-in-loop -- polling a settling plugin list is the point
-        const { models } = await this.#catalog(deadline);
-        sawSuccess = true;
-        latest = models;
-        this.#publishModels(models, "ready");
-        const offered = models.find((entry) => sameModelRef(entry, model));
-        if (
-          offered !== undefined &&
-          (variant?.kind !== "named" || offered.variants?.includes(variant.name))
-        )
-          return offered;
-      } catch {
-        // A failed probe says nothing about the pair; keep polling until the bound.
-      }
-      // oxlint-disable-next-line no-await-in-loop -- see above
-      await delay(LIVE_REFRESH_DELAY_MS);
-    }
-    if (!this.#closed) this.timeline.setState({ modelsStatus: sawSuccess ? "ready" : "error" });
-    return latest?.find((entry) => sameModelRef(entry, model));
   }
 
   /** Merge a live list into the shown rows so a smaller partial response never erases useful data. */
@@ -705,14 +613,10 @@ export class OpenCodeDriver implements ChatDriver {
     deadline?: number,
     signal?: AbortSignal,
   ): Promise<{ models: ChatModel[]; windows: Map<string, number> }> {
-    const query = this.#locationQuery();
-    const [models, providers] = await Promise.all([
-      this.#json("GET", `/api/model?${query}`, undefined, undefined, deadline, signal),
-      this.#json("GET", `/api/provider?${query}`, undefined, undefined, deadline, signal).catch(
-        () => undefined,
-      ),
-    ]);
-    return catalogOf(models, openCodeProviderNames(providers));
+    return readOpenCodeModelCatalog(this.#request.server!, this.#request.cwd, {
+      ...(deadline === undefined ? {} : { deadline }),
+      ...(signal === undefined ? {} : { signal }),
+    });
   }
 
   /** Connect, hydrate, and keep the stream alive until the frontend stops or the server dies. */
@@ -1487,42 +1391,6 @@ function recordField(value: unknown, key: string): unknown {
   return recordOf(value)?.[key];
 }
 
-/**
- * The enabled models of `GET /api/model` and their context windows. An entry carries both `id`
- * and `modelID` (2.2.5), or only `id` (2.3.2); a message's ref uses `id`, which is the key that
- * has to match. `GET /api/model` lists chat models unless asked otherwise.
- */
-function catalogOf(
-  body: unknown,
-  providerNames: ReadonlyMap<string, string> = new Map(),
-): { models: ChatModel[]; windows: Map<string, number> } {
-  const models: ChatModel[] = [];
-  const windows = new Map<string, number>();
-  for (const entry of arrayField(body, "data") ?? []) {
-    const provider = stringField(entry, "providerID");
-    const id = stringField(entry, "id") ?? stringField(entry, "modelID");
-    if (provider === undefined || id === undefined) continue;
-    if (recordField(entry, "enabled") === false) continue;
-    const name = stringField(entry, "name");
-    const variants = variantNames(recordField(entry, "variants"));
-    models.push(
-      withProviderName(
-        {
-          provider,
-          id,
-          name: name === undefined || name === "" ? id : name,
-          ...(variants === undefined ? {} : { variants }),
-        },
-        providerNames,
-      ),
-    );
-    const context = recordField(recordField(entry, "limit"), "context");
-    if (typeof context !== "number" || !Number.isInteger(context) || context <= 0) continue;
-    windows.set(`${provider}/${id}`, context);
-  }
-  return { models, windows };
-}
-
 function sameModelRef(left: ChatModelRef, right: ChatModelRef): boolean {
   return left.provider === right.provider && left.id === right.id;
 }
@@ -1569,12 +1437,6 @@ function variantAfterSelection(
   if (selection.variant?.kind === "default") return null;
   if (sameModelRef(current, selection.model)) return current.variant ?? null;
   return null;
-}
-
-/** Custom variants may change anything in the request, so nothing but the name is exposed. */
-function variantNames(value: unknown): string[] | undefined {
-  const parsed = OpenCodeVariantNames.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
 }
 
 function stringField(value: unknown, key: string): string | undefined {

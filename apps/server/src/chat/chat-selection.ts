@@ -26,8 +26,8 @@ import {
   type ChatSubject,
 } from "./chat-errors.ts";
 
-/** What a live report says about one level: offered, freshly gone, or not yet confirmed. */
-export type LevelOffer = "offered" | "removed" | "unconfirmed";
+/** What a live report says about one level: offered (or not yet known) vs explicitly removed. */
+export type LevelOffer = "offered" | "removed";
 
 /**
  * The per-frontend selection state `ChatSelectionManager` reads and mutates. Backed directly by
@@ -400,11 +400,6 @@ export class ChatSelectionManager {
           record(issue);
           if (!options.strict) return issue;
         }
-        if (error instanceof ChatUnavailableError) {
-          if (selection.level !== null) record({ level: selection.level, reason: "unconfirmed" });
-          else if (selection.variant?.kind === "named")
-            record({ variant: selection.variant.name, reason: "unconfirmed" });
-        }
         throw error;
       }
     }
@@ -433,11 +428,8 @@ export class ChatSelectionManager {
         return null;
       }
       const offer = this.levelOffer(driver, selection.model, level);
-      if (!options.strict && offer !== "offered") {
-        const issue: ChatSelectionIssue = {
-          level,
-          reason: offer === "removed" ? "unavailable" : "unconfirmed",
-        };
+      if (!options.strict && offer === "removed") {
+        const issue: ChatSelectionIssue = { level, reason: "unavailable" };
         record(issue);
         return issue;
       }
@@ -470,25 +462,19 @@ export class ChatSelectionManager {
   }
 
   /**
-   * Whether the live report offers the level. Freshness is checked before the level's presence: a
-   * list that is still loading or whose refresh failed is not a fresh report, so a cached level
-   * still in it is no evidence the model takes it — and a failure is not evidence of removal
-   * either. Only a fresh list decides `offered`/`removed`. A driver with no separate level query
-   * leaves the status unset; its model report is the one it has.
-   *
-   * Another model's list is the catalog's report, not the live query the running model has, and a
-   * switch re-reads it before the level is applied, so it decides only whether to try.
+   * Whether the live report explicitly removed `level`. While a report is loading, errored, or
+   * absent, returns `"offered"` so we never speculatively refuse a send before the CLI answers.
    */
   levelOffer(driver: ChatDriver, model: ChatModelRef, level: string): LevelOffer {
     const status = driver.state.reasoningStatus;
-    if (status === "loading" || status === "error") return "unconfirmed";
+    if (status === "loading" || status === "error") return "offered";
     if (sameModelRef(driver.state.model, model)) {
       return driver.state.reasoningLevels.includes(level) ? "offered" : "removed";
     }
     const levels = driver.state.models.find((candidate) =>
       sameModelRef(candidate, model),
     )?.reasoningLevels;
-    if (levels === undefined) return "unconfirmed";
+    if (levels === undefined) return "offered";
     return levels.includes(level) ? "offered" : "removed";
   }
 
@@ -550,12 +536,8 @@ export class ChatSelectionManager {
    * it.
    */
   #refuseLevelOffline(context: SelectionSessionContext, model: ChatModelRef, level: string): void {
-    const offer = this.levelOffer(context.driver, model, level);
-    if (offer === "offered") return;
-    const issue: ChatSelectionIssue = {
-      level,
-      reason: offer === "removed" ? "unavailable" : "unconfirmed",
-    };
+    if (this.levelOffer(context.driver, model, level) !== "removed") return;
+    const issue: ChatSelectionIssue = { level, reason: "unavailable" };
     this.setSelectionIssue(context, issue);
     throw new ChatReasoningUnsupportedError(level, mentionOf(issue));
   }
@@ -565,28 +547,20 @@ export class ChatSelectionManager {
     model: ChatModelRef,
     variant: ChatVariantChoice,
   ): void {
-    const name = variant.kind === "default" ? "Default" : variant.name;
+    if (variant.kind === "default") return;
     const entry = context.driver.state.models.find((candidate) => sameModelRef(candidate, model));
-    const offered = variant.kind === "default" || entry?.variants?.includes(variant.name) === true;
-    if (offered) return;
-    const issue: ChatSelectionIssue = {
-      variant: name,
-      reason: entry?.variants === undefined ? "unconfirmed" : "unavailable",
-    };
+    if (entry?.variants === undefined || entry.variants.includes(variant.name)) return;
+    const issue: ChatSelectionIssue = { variant: variant.name, reason: "unavailable" };
     this.setSelectionIssue(context, issue);
-    throw new ChatVariantUnsupportedError(name, mentionOf(issue));
+    throw new ChatVariantUnsupportedError(variant.name, mentionOf(issue));
   }
 }
 
-/** The user-facing explanation of a selection part the live driver has not confirmed. */
+/** The user-facing explanation of a selection part the live driver no longer offers. */
 export function mentionOf(issue: ChatSelectionIssue): string {
   if (issue.variant !== undefined)
-    return issue.reason === "unavailable"
-      ? `the model no longer offers the variant "${issue.variant}"`
-      : `the variant "${issue.variant}" has not been confirmed by the running model`;
-  return issue.reason === "unavailable"
-    ? `the model no longer offers the thinking level "${issue.level}"`
-    : `the thinking level "${issue.level}" has not been confirmed by the running model`;
+    return `the model no longer offers the variant "${issue.variant}"`;
+  return `the model no longer offers the thinking level "${issue.level}"`;
 }
 
 export function issueError(issue: ChatSelectionIssue): Error {

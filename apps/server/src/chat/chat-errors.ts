@@ -29,16 +29,6 @@ export class ChatNativeSessionNotFoundError extends Error {
   }
 }
 
-export class ChatVariantUnconfirmedError extends ChatUnavailableError {
-  readonly variant: string;
-
-  constructor(variant: string) {
-    super("opencode has not confirmed this model's variants", "turn-unconfirmed");
-    this.name = "ChatVariantUnconfirmedError";
-    this.variant = variant;
-  }
-}
-
 /** `chat.reload` was asked to reopen a frontend whose turn is still working. */
 export class ChatTurnActiveError extends Error {
   constructor(message = "The agent is still working; reload it after the turn ends.") {

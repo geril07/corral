@@ -58,9 +58,25 @@ function fakeClient(
   const catalog = vi.fn<(input: { scope: { kind: string } }) => Promise<unknown>>(
     async (input) =>
       catalogImpl?.(input.scope.kind) ?? {
-        models: [],
+        models:
+          input.scope.kind === "pi"
+            ? [
+                {
+                  provider: "stub",
+                  id: "stub-1",
+                  name: "Stub One",
+                  reasoningLevels: ["low", "high"],
+                },
+                {
+                  provider: "stub",
+                  id: "stub-2",
+                  name: "Stub Two",
+                  reasoningLevels: ["low", "high"],
+                },
+              ]
+            : [],
         status: "ready" as const,
-        fetchedAt: null,
+        fetchedAt: input.scope.kind === "pi" ? 1 : null,
         message: null,
       },
   );
@@ -225,11 +241,23 @@ test("reconnection drops warm inventory and negotiates catalog progress again", 
   await expect.element(dialog.getByRole("option", { name: /opencode inventory/ })).toBeVisible();
 });
 
-test("returning to a named running profile restores the driver while another check is pending", async () => {
+test("returning to a named running profile shows its cached catalog while another check is pending", async () => {
   const final = Promise.withResolvers<unknown>();
+  let openCodeReads = 0;
   const read = vi.fn<(kind: string) => Promise<unknown>>(async (kind: string) => {
-    if (kind !== "opencode") throw new Error("unexpected pre-launch read");
-    if (read.mock.calls.length > 1) return final.promise;
+    if (kind === "pi") {
+      return {
+        models: [
+          { provider: "stub", id: "stub-1", name: "Stub One", reasoningLevels: ["low", "high"] },
+          { provider: "stub", id: "stub-2", name: "Stub Two", reasoningLevels: ["low", "high"] },
+        ],
+        status: "ready",
+        fetchedAt: Date.now(),
+        message: null,
+      };
+    }
+    openCodeReads += 1;
+    if (openCodeReads > 1) return final.promise;
     return {
       models: [{ provider: "open", id: "saved", name: "Saved model" }],
       status: "partial",
@@ -261,9 +289,6 @@ test("returning to a named running profile restores the driver while another che
   await dialog.getByRole("radio", { name: /Work/ }).click();
   final.resolve({ models: [], status: "ready", message: null, fetchedAt: 2 });
   await expect.element(live).toBeVisible();
-  // Returning to a running profile restores its driver rows without a pre-launch or duplicate read.
-  expect(read).toHaveBeenCalledTimes(2);
-  expect(read.mock.calls.filter(([kind]) => kind !== "opencode")).toHaveLength(0);
   expect(stage).not.toHaveBeenCalled();
 });
 

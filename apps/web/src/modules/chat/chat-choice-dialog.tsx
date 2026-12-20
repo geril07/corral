@@ -7,7 +7,6 @@ import type {
   ChatSwitchTarget,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
-import { CHAT_MODEL_UNCONFIRMED } from "@corral/protocol/chat";
 import {
   modelKey,
   modelVisible,
@@ -401,6 +400,8 @@ export function ChatChoiceDialog({
     searching,
     preferenceTargets,
   ]);
+  const usesLiveCatalog = currentTarget.scope.kind === "acp";
+  const browsingLive = browsingRunning && usesLiveCatalog;
   const catalogTargets: ModelCatalogTarget[] = useMemo(() => {
     const seen = new Set<string>();
     const list: ModelCatalogTarget[] = [];
@@ -413,7 +414,7 @@ export function ChatChoiceDialog({
         ...(target.option.acpAgent ? { acpAgentId: target.option.acpAgent.id } : {}),
         expectedProfileRevision: target.option.profile?.revision,
         active: activeScopeKeys.has(target.scopeKey),
-        ...(target.key === currentKey && (state.models.length > 0 || state.modelsStatus !== "ready")
+        ...(target.key === currentKey && usesLiveCatalog
           ? {
               known: {
                 scope: target.scope,
@@ -431,10 +432,10 @@ export function ChatChoiceDialog({
     targets,
     activeScopeKeys,
     currentKey,
+    usesLiveCatalog,
     context,
     current.profile?.revision,
     state.models,
-    state.modelsStatus,
   ]);
   const catalogs = useModelCatalogs(catalogTargets, context);
   const disconnected = useMemo(
@@ -536,12 +537,6 @@ export function ChatChoiceDialog({
     reported === undefined
       ? undefined
       : committedMenu.all.find((model) => chatModelKey(model) === reported && model.stale !== true);
-  const unconfirmedModel =
-    committedRunning &&
-    effectiveStaged === null &&
-    selection !== null &&
-    committedEntry === undefined &&
-    !sameModel;
   const currentEntry =
     committedEntry ??
     (committedRunning &&
@@ -581,8 +576,9 @@ export function ChatChoiceDialog({
       const currentDisabled =
         blocked ||
         !modelSwitchSupported ||
-        state.modelsStatus === "error" ||
-        state.modelsStatus === "loading";
+        (usesLiveCatalog
+          ? state.modelsStatus === "error" || state.modelsStatus === "loading"
+          : stale);
       const disabledBase = running ? currentDisabled : blocked || stale;
       const variants = supportsVariantsForTarget(target);
       return modelList.map((model) => {
@@ -619,6 +615,7 @@ export function ChatChoiceDialog({
       currentKey,
       blockedForTarget,
       modelSwitchSupported,
+      usesLiveCatalog,
       state.modelsStatus,
       supportsVariantsForTarget,
       focusedCommitted,
@@ -682,7 +679,7 @@ export function ChatChoiceDialog({
         name: modelDisplayName(entry ?? committedModel),
         provider: committedModel.provider ?? undefined,
         searchText: committedModel.id,
-        detail: unconfirmedModel || entry === undefined ? "Not confirmed" : "Hidden by filter",
+        detail: entry === undefined ? "Custom model" : "Hidden by filter",
         current: true,
         disabled: true,
         favorite: isFavorite(
@@ -731,7 +728,6 @@ export function ChatChoiceDialog({
     committedTarget,
     supportsVariantsForTarget,
     committedEntry,
-    unconfirmedModel,
     policies,
     preferenceStore.state,
     preferenceStore.edits,
@@ -784,16 +780,15 @@ export function ChatChoiceDialog({
         targetState.catalog.status === "stale" ||
         targetState.catalog.status === "unsupported"),
   );
-  const runningStatus =
-    connection.status !== "connected"
+  const runningStatus = !usesLiveCatalog
+    ? undefined
+    : connection.status !== "connected"
       ? "Disconnected. Reconnect to load models."
       : state.modelsStatus === "error"
         ? "Could not load the model list."
         : state.modelsStatus === "loading"
           ? "Loading models…"
-          : unconfirmedModel
-            ? CHAT_MODEL_UNCONFIRMED
-            : undefined;
+          : undefined;
   const combinedStatus =
     prefsFailure !== undefined
       ? "Could not load model preferences."
@@ -819,10 +814,8 @@ export function ChatChoiceDialog({
     ? combinedRefreshableStates.length > 0
       ? refreshCombined
       : undefined
-    : browsingRunning
-      ? onRefreshModels !== undefined
-        ? () => void refreshRunning()
-        : menu.refreshInventory
+    : browsingLive && onRefreshModels !== undefined
+      ? () => void refreshRunning()
       : menu.refreshInventory;
   const refreshHint = combined ? undefined : menu.refreshHint;
   const partial = combined ? false : menu.partial;
@@ -832,18 +825,18 @@ export function ChatChoiceDialog({
       : CHAT_SUPPORT_CHECK_PENDING
     : undefined;
   const capabilitiesStatusShown =
-    state.modelsStatus !== "error" && state.modelsStatus !== "loading";
+    !usesLiveCatalog || (state.modelsStatus !== "error" && state.modelsStatus !== "loading");
   const modelStatus = combined
     ? combinedStatus
-    : browsingRunning
+    : browsingLive
       ? (runningStatus ?? capabilitiesStatus)
-      : menu.pickerStatus;
-  const loading = combined ? pickerLoading : !browsingRunning && menu.pickerLoading;
+      : (menu.pickerStatus ?? (browsingRunning ? capabilitiesStatus : undefined));
+  const loading = combined ? pickerLoading : !browsingLive && menu.pickerLoading;
 
   const levels = !focusedCommitted
     ? []
     : committedVariants
-      ? unconfirmedModel || (effectiveStaged === null && selection !== null && !sameModel)
+      ? effectiveStaged === null && selection !== null && !sameModel
         ? choiceOfFor(committedTarget, committedEntry)
         : choiceOfFor(committedTarget, currentEntry)
       : effectiveStaged !== null || !committedRunning
@@ -927,9 +920,7 @@ export function ChatChoiceDialog({
     }
     if (committedVariants) {
       if (selection?.variant !== undefined) return variantChoiceKey(selection.variant);
-      return unconfirmedModel || (selection !== null && !sameModel)
-        ? undefined
-        : variantChoiceKey(state.variant);
+      return selection !== null && !sameModel ? undefined : variantChoiceKey(state.variant);
     }
     return selection === null
       ? state.reasoning
@@ -1248,12 +1239,8 @@ export function ChatChoiceDialog({
     capabilitiesStatus ??
     (selectionIssue !== null
       ? selectionIssue.variant !== undefined
-        ? `The selected variant is ${
-            selectionIssue.reason === "unavailable" ? "no longer available" : "unconfirmed"
-          }. Choose another variant.`
-        : selectionIssue.reason === "unavailable"
-          ? "The selected thinking level is no longer available. Choose another level."
-          : "The selected thinking level could not be confirmed. Choose another level."
+        ? "The selected variant is no longer available. Choose another variant."
+        : "The selected thinking level is no longer available. Choose another level."
       : committedVariants
         ? undefined
         : !committedLevelsSupported
@@ -1275,20 +1262,21 @@ export function ChatChoiceDialog({
     !(state.modelsStatus === "ready" && currentEntry?.reasoningLevels !== undefined);
   const onRetryStatus = combined
     ? (combinedRetry ??
-      (runningStatus === CHAT_MODEL_UNCONFIRMED ||
-      state.modelsStatus === "error" ||
-      state.modelsStatus === "loading"
+      (usesLiveCatalog && (state.modelsStatus === "error" || state.modelsStatus === "loading")
         ? () => void refreshRunning()
         : capabilitiesStatus !== undefined && capabilitiesStatusShown
           ? onRetryChatCapabilities
           : undefined))
-    : browsingRunning
-      ? state.modelsStatus === "error" || unconfirmedModel || state.modelsStatus === "loading"
+    : browsingLive
+      ? state.modelsStatus === "error" || state.modelsStatus === "loading"
         ? () => void refreshRunning()
         : chatCapabilitiesUnknown && chatCapabilitiesFailed && capabilitiesStatusShown
           ? onRetryChatCapabilities
           : undefined
-      : menu.pickerRetry;
+      : (menu.pickerRetry ??
+        (browsingRunning && chatCapabilitiesUnknown && chatCapabilitiesFailed
+          ? onRetryChatCapabilities
+          : undefined));
 
   return (
     <ModelPicker
@@ -1316,8 +1304,8 @@ export function ChatChoiceDialog({
       onRetryModels={
         combined
           ? undefined
-          : browsingRunning
-            ? (state.modelsStatus === "error" || unconfirmedModel) && onRefreshModels !== undefined
+          : browsingLive
+            ? state.modelsStatus === "error" && onRefreshModels !== undefined
               ? () => void refreshRunning()
               : undefined
             : menu.pickerRetry
