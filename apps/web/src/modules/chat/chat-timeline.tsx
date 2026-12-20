@@ -1,3 +1,5 @@
+import type { ChatFailure } from "@corral/client/chat-state";
+import { describeChatError } from "@corral/client/rpc-errors";
 import { markSearch } from "./chat-find.ts";
 import type {
   ChatItem,
@@ -9,7 +11,7 @@ import type {
 } from "@corral/protocol/chat";
 import type { AgentKind } from "@corral/protocol/rpc";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
-import { ContentLane } from "../../common/ui/index.ts";
+import { Button, ContentLane } from "../../common/ui/index.ts";
 import {
   useCallback,
   useEffect,
@@ -71,6 +73,8 @@ export interface ChatTimelineProps {
   hasOlder?: boolean | undefined;
   /** True while an older page fetch is in flight. */
   loadingOlder?: boolean | undefined;
+  /** Inline failure from the last attempt to load older persisted items. */
+  olderFailure?: ChatFailure | null | undefined;
   /** Loads the next older page of persisted items when scrolled near the top. */
   onLoadOlder?: (() => Promise<void> | void) | undefined;
   /** Retries a failed provider switch inline from its divider. */
@@ -172,6 +176,7 @@ export function ChatTimeline({
   alignEnd = true,
   hasOlder = false,
   loadingOlder = false,
+  olderFailure = null,
   onLoadOlder,
   onRetrySwitch,
   subagents = NO_SUBAGENTS,
@@ -259,6 +264,20 @@ export function ChatTimeline({
     setLeftAt((current) => (following ? undefined : (current ?? lastItem.current)));
   }, []);
 
+  const triggerLoadOlder = useCallback(() => {
+    if (loadingOlder || onLoadOlder === undefined) return;
+    const node = scrollNode();
+    const firstKey = rows[0]?.key;
+    if (node !== null && firstKey !== undefined) {
+      prependAnchorRef.current = {
+        firstKey,
+        scrollHeight: node.scrollHeight,
+        scrollTop: node.scrollTop,
+      };
+    }
+    void onLoadOlder();
+  }, [loadingOlder, onLoadOlder, rows, scrollNode]);
+
   /**
    * The latch follows the list's own at-end state on every scroll, whatever moved it: a wheel, a
    * scrollbar or a key. That makes it reversible — a wheel back to the bottom re-arms it even after
@@ -281,28 +300,38 @@ export function ChatTimeline({
       (row) => row.getBoundingClientRect().bottom > box.top + 1,
     );
     const key = reading?.dataset["rowKey"];
-    if (key !== undefined) {
-      memory.remember({ key, index: rows.findIndex((row) => row.key === key) }, following);
+    if (key !== undefined && reading !== undefined) {
+      const offsetWithinRow = Math.max(
+        0,
+        Math.round(box.top - reading.getBoundingClientRect().top),
+      );
+      memory.remember(
+        { key, index: rows.findIndex((row) => row.key === key), offsetWithinRow },
+        following,
+      );
     }
     if (
       hasOlder &&
       !loadingOlder &&
+      olderFailure === null &&
       onLoadOlder !== undefined &&
       !following &&
       node.scrollHeight > node.clientHeight &&
       node.scrollTop <= LOAD_OLDER_THRESHOLD_PX
     ) {
-      const firstKey = rows[0]?.key;
-      if (firstKey !== undefined) {
-        prependAnchorRef.current = {
-          firstKey,
-          scrollHeight: node.scrollHeight,
-          scrollTop: node.scrollTop,
-        };
-      }
-      void onLoadOlder();
+      triggerLoadOlder();
     }
-  }, [hasOlder, loadingOlder, memory, onLoadOlder, rows, scrollNode, setFollowing]);
+  }, [
+    hasOlder,
+    loadingOlder,
+    memory,
+    olderFailure,
+    onLoadOlder,
+    rows,
+    scrollNode,
+    setFollowing,
+    triggerLoadOlder,
+  ]);
 
   // Preserve the visual scroll anchor when older pages are prepended above the viewport.
   useLayoutEffect(() => {
@@ -599,6 +628,60 @@ export function ChatTimeline({
     ],
   );
 
+  const olderHistoryHeader = useMemo(() => {
+    if (!hasOlder && olderFailure === null) return null;
+    const problem =
+      olderFailure === null
+        ? null
+        : describeChatError(olderFailure.message, { operation: "load older messages" });
+    const retryable =
+      olderFailure !== null &&
+      olderFailure.code !== "FORBIDDEN" &&
+      olderFailure.code !== "UNAUTHORIZED" &&
+      onLoadOlder !== undefined;
+    return (
+      <ContentLane className="mx-auto">
+        <div className="flex flex-col gap-1.5 py-2">
+          {hasOlder && (
+            <div className="flex items-center gap-3 text-center text-xs text-muted-foreground">
+              <span className="h-px min-w-4 flex-1 bg-foreground/15" />
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={loadingOlder || onLoadOlder === undefined}
+                aria-label="Load earlier turns"
+                onClick={triggerLoadOlder}
+              >
+                {loadingOlder ? "Loading earlier turns…" : "Load earlier turns"}
+              </Button>
+              <span className="h-px min-w-4 flex-1 bg-foreground/15" />
+            </div>
+          )}
+          {problem !== null && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-center gap-2 text-center text-xs text-destructive"
+            >
+              <span className="break-words whitespace-pre-wrap">{problem.description}</span>
+              {retryable && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={loadingOlder}
+                  onClick={triggerLoadOlder}
+                >
+                  Retry
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      </ContentLane>
+    );
+  }, [hasOlder, loadingOlder, olderFailure, onLoadOlder, triggerLoadOlder]);
+
   /**
    * A session that was scrolled before opens on the row it was reading, and one that was at the
    * end opens at the end. A remembered row that no longer exists — the fold that held it is
@@ -613,6 +696,13 @@ export function ChatTimeline({
       : anchorIndex >= 0
         ? anchorIndex
         : Math.min(remembered.index, rows.length - 1);
+  const restoredOffset =
+    anchorIndex >= 0 &&
+    remembered?.offsetWithinRow !== undefined &&
+    Number.isFinite(remembered.offsetWithinRow) &&
+    remembered.offsetWithinRow > 0
+      ? remembered.offsetWithinRow
+      : 0;
   return (
     <LegendList
       ref={list}
@@ -620,12 +710,18 @@ export function ChatTimeline({
       keyExtractor={(row: TimelineRow) => row.key}
       // Folds and highlights change outside the list's row data.
       extraData={expanded}
+      ListHeaderComponent={olderHistoryHeader}
       renderItem={renderItem}
       estimatedItemSize={96}
       estimatedListSize={{ width: 720, height: 480 }}
       {...(remembered === undefined || restored.atEnd || startIndex < 0
         ? { initialScrollAtEnd: true }
-        : { initialScrollIndex: { index: startIndex } })}
+        : {
+            initialScrollIndex: {
+              index: startIndex,
+              ...(restoredOffset > 0 ? { viewOffset: -restoredOffset } : {}),
+            },
+          })}
       alignItemsAtEnd={alignEnd}
       maintainScrollAtEnd={follow ? followConfig : false}
       recycleItems={false}

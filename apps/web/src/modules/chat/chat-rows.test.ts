@@ -8,6 +8,7 @@ import { expect, test } from "vite-plus/test";
 import {
   chatRows,
   commandProgramName,
+  compactionNoticeState,
   pendingRequest,
   searchLabel,
   toolAction,
@@ -816,4 +817,42 @@ test("startupPhase and dispatching show an intermediate row before working start
       startupPhase: "connecting",
     }),
   ).toEqual([{ kind: "working", key: "working", startedAt: 1_000 }]);
+});
+
+test("compactionNoticeState distinguishes active compaction, completed compaction, and ordinary notices", () => {
+  expect(
+    compactionNoticeState({
+      kind: "notice",
+      id: "compaction:1",
+      text: "Compacting context…",
+    }),
+  ).toBe("active");
+  expect(
+    compactionNoticeState({
+      kind: "notice",
+      id: "compaction:1",
+      text: "Context compacted 120k → 30k tokens",
+    }),
+  ).toBe("completed");
+  expect(
+    compactionNoticeState({
+      kind: "notice",
+      id: "notice-1",
+      text: "Compacting the conversation…",
+    }),
+  ).toBe("active");
+  expect(
+    compactionNoticeState({
+      kind: "notice",
+      id: "notice-2",
+      text: "Compacted the conversation.",
+    }),
+  ).toBe("completed");
+  expect(
+    compactionNoticeState({
+      kind: "notice",
+      id: "notice-3",
+      text: "Session resumed.",
+    }),
+  ).toBeNull();
 });

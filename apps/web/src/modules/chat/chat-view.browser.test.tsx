@@ -1,3 +1,5 @@
+import type { ChatStoreSnapshot } from "@corral/client/chat-state";
+import { Store } from "@corral/client/store";
 import { expectPromptValue } from "../../../test/prompt-value.ts";
 import type { ChatViewProps } from "./chat-view.tsx";
 import type { ChatAnswer, ChatItem, ChatStreamMessage, ChatToolCall } from "@corral/protocol/chat";
@@ -4094,4 +4096,212 @@ test("startupPhase renders provider starting copy until the driver settles or st
     event: { type: "state", state: { ...IDLE_CHAT, startupPhase: null } },
   });
   await expect.element(page.getByText("Resuming OpenCode session").first()).not.toBeInTheDocument();
+});
+
+test("long agent errors wrap inside the lane and compaction notices show active shimmer then completed divider", async () => {
+  const longToken = "E".repeat(220);
+  const chat = await renderChat(
+    recorded([], {
+      items: [
+        { kind: "notice", id: "compaction:live", text: "Compacting the conversation…" },
+        { kind: "error", id: "err-long", text: `Failure:\n${longToken}` },
+      ],
+    }),
+  );
+
+  await vi.waitFor(() => {
+    const el = document.querySelector<HTMLElement>('[data-compaction="active"]');
+    expect(el).not.toBeNull();
+    expect(el?.querySelector('[data-component="text-shimmer"]')).not.toBeNull();
+  });
+
+  const errorGroup = page.getByRole("group", { name: "Agent error" });
+  await expect.element(errorGroup).toBeVisible();
+  const errorBox = errorGroup.element();
+  const lane = page.getByTestId("chat-timeline").element();
+  expect(errorBox.scrollWidth).toBeLessThanOrEqual(lane.clientWidth);
+
+  chat.script.push({
+    type: "event",
+    sequence: 1,
+    event: {
+      type: "item",
+      item: { kind: "notice", id: "compaction:live", text: "Compacted the conversation." },
+    },
+  });
+  await vi.waitFor(() => {
+    const el = document.querySelector<HTMLElement>('[data-compaction="completed"]');
+    expect(el).not.toBeNull();
+    expect(el?.textContent).toContain("Compacted the conversation.");
+    expect(el?.querySelector('[data-component="text-shimmer"]')).toBeNull();
+  });
+});
+
+test("top-of-timeline older history divider supports click load, loading state, and inline retry on failure", async () => {
+  const state = new Store<ChatStoreSnapshot>({
+    loaded: true,
+    live: true,
+    epoch: "test",
+    sequence: 1,
+    state: IDLE_CHAT,
+    items: [{ kind: "user-message", id: "u-top", text: "Recent prompt" }],
+    hasOlder: true,
+    oldestSeq: 5,
+    loadingOlder: false,
+    olderFailure: null,
+    failure: null,
+    subagents: [],
+  });
+  const loadOlder = vi.fn<() => Promise<void>>(async () => {
+    state.set({ ...state.getSnapshot(), loadingOlder: true, olderFailure: null });
+  });
+  const store = {
+    subscribe: state.subscribe,
+    getSnapshot: state.getSnapshot,
+    setWatching: () => {},
+    loadOlder,
+    loadWindow: async () => {},
+    reloadHistory: async () => {},
+    close: () => {},
+  };
+  await render(
+    <ToastProvider>
+      <div className="h-screen w-full">
+        <ChatView
+          store={store}
+          agent="pi"
+          followUp
+          onChangeModel={() => {}}
+          onChangeReasoning={() => {}}
+          files={NO_FILES}
+          onSend={async () => {}}
+          onAbort={async () => {}}
+          onRespond={async () => ({ status: "answered" })}
+        />
+      </div>
+    </ToastProvider>,
+  );
+
+  const loadButton = page.getByRole("button", { name: "Load earlier turns" });
+  await expect.element(loadButton).toBeVisible();
+  await expect.element(loadButton).toHaveTextContent("Load earlier turns");
+  await userEvent.click(loadButton);
+  expect(loadOlder).toHaveBeenCalledTimes(1);
+  await expect.element(loadButton).toHaveTextContent("Loading earlier turns…");
+  await expect.element(loadButton).toBeDisabled();
+
+  state.set({
+    ...state.getSnapshot(),
+    loadingOlder: false,
+    olderFailure: { code: "ERROR", message: "Earlier page timed out" },
+  });
+  await expect.element(page.getByText("Earlier page timed out")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Retry" }));
+  expect(loadOlder).toHaveBeenCalledTimes(2);
+});
+
+test("expanded streaming reasoning renders markdown in a bounded scroller that follows live output until scrolled up", async () => {
+  const lines = Array.from({ length: 30 }, (_, i) => `- Reasoning step **${i + 1}**`).join("\n");
+  const chat = await renderChat(
+    recorded([], {
+      items: [
+        { kind: "user-message", id: "u1", text: "Think deeply" },
+        { kind: "reasoning", id: "r-live", text: lines, streaming: true },
+      ],
+      state: workingChat(),
+    }),
+  );
+
+  await userEvent.click(page.getByRole("button", { name: /^Thinking/ }));
+  const row = page.getByRole("button", { name: /Reasoning step \*\*1\*\*/ });
+  await userEvent.click(row);
+
+  const body = await vi.waitFor(() => {
+    const el = document.querySelector<HTMLElement>("[data-reasoning-body]");
+    if (el === null) throw new Error("reasoning body not mounted");
+    return el;
+  });
+  await vi.waitFor(() => {
+    expect(body.querySelectorAll("li").length).toBe(30);
+    expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+    expect(body.scrollTop + body.clientHeight).toBeGreaterThanOrEqual(body.scrollHeight - 6);
+  });
+
+  // Appending more reasoning while at the bottom keeps following the live edge.
+  const moreLines = `${lines}\n${Array.from({ length: 15 }, (_, i) => `- Reasoning step **${i + 31}**`).join("\n")}`;
+  chat.script.push({
+    type: "event",
+    sequence: 1,
+    event: {
+      type: "item",
+      item: { kind: "reasoning", id: "r-live", text: moreLines, streaming: true },
+    },
+  });
+  await vi.waitFor(() => {
+    expect(body.textContent).toContain("Reasoning step 45");
+    expect(body.scrollTop + body.clientHeight).toBeGreaterThanOrEqual(body.scrollHeight - 6);
+  });
+
+  // Scrolling up manually stops auto-following subsequent deltas.
+  body.scrollTop = 0;
+  body.dispatchEvent(new Event("scroll"));
+  const evenMore = `${moreLines}\n- Reasoning step **46**\n- Reasoning step **47**`;
+  chat.script.push({
+    type: "event",
+    sequence: 2,
+    event: {
+      type: "item",
+      item: { kind: "reasoning", id: "r-live", text: evenMore, streaming: true },
+    },
+  });
+  await vi.waitFor(() => expect(body.textContent).toContain("Reasoning step 47"));
+  expect(body.scrollTop).toBe(0);
+});
+
+test("closing the tab and coming back preserves offsetWithinRow inside a tall row", async () => {
+  const memory = chatTranscriptStore();
+  const tallAnswer = Array.from(
+    { length: 80 },
+    (_, i) => `Paragraph ${i + 1}: detailed explanation line for scroll offset preservation.`,
+  ).join("\n\n");
+  const items: ChatItem[] = [
+    { kind: "user-message", id: "u-tall", text: "Explain everything" },
+    { kind: "assistant-message", id: "a-tall", text: tallAnswer, streaming: false },
+    { kind: "user-message", id: "u-after", text: "Thanks" },
+    { kind: "assistant-message", id: "a-after", text: "Done.", streaming: false },
+  ];
+
+  const first = await renderChat(recorded([], { items }), {}, { memory });
+  await vi.waitFor(() => expect(first.script.store.getSnapshot().loaded).toBe(true));
+  await vi.waitFor(() => expect(atEnd(scrollNode())).toBe(true));
+
+  // Scroll partway into the tall assistant row.
+  const scroller = scrollNode();
+  const tallRow = scroller.querySelector<HTMLElement>('[data-row-key="a-tall"]');
+  if (tallRow === null) throw new Error("tall row not mounted");
+  const targetOffset = 320;
+  const rowOffsetTop =
+    tallRow.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  scroller.scrollTop = rowOffsetTop + targetOffset;
+  scroller.dispatchEvent(new Event("scroll"));
+
+  await vi.waitFor(() => {
+    const anchor = memory.read().anchor;
+    expect(anchor?.key).toBe("a-tall");
+    expect(anchor?.offsetWithinRow ?? 0).toBeGreaterThan(200);
+  });
+  const savedOffset = memory.read().anchor?.offsetWithinRow ?? 0;
+  await first.unmount();
+
+  const second = await renderChat(recorded([], { items }), {}, { memory });
+  await vi.waitFor(() => expect(topRowKey()).toBe("a-tall"));
+  await vi.waitFor(() => {
+    const nextScroller = scrollNode();
+    const nextRow = nextScroller.querySelector<HTMLElement>('[data-row-key="a-tall"]');
+    if (nextRow === null) throw new Error("restored tall row missing");
+    const restoredWithin =
+      nextScroller.getBoundingClientRect().top - nextRow.getBoundingClientRect().top;
+    expect(Math.abs(restoredWithin - savedOffset)).toBeLessThan(24);
+  });
+  await second.unmount();
 });

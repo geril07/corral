@@ -19,6 +19,8 @@ export interface ChatTranscriptAnchor {
   key: string;
   /** The row's index when it was remembered, so a row that no longer exists restores near it. */
   index: number;
+  /** How many pixels into this row the viewport's top edge sat, so tall rows restore in place. */
+  offsetWithinRow?: number;
 }
 
 /**

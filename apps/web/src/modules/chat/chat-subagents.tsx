@@ -162,6 +162,7 @@ export function ChatSubagentView({
             onAway={() => undefined}
             hasOlder={snapshot.hasOlder}
             loadingOlder={snapshot.loadingOlder}
+            olderFailure={connected ? snapshot.olderFailure : null}
             onLoadOlder={() => store.loadOlder()}
             alignEnd={false}
             reveal={reveal}

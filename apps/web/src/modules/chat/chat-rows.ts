@@ -1,5 +1,6 @@
 import type {
   ChatItem,
+  ChatNotice,
   ChatStartupPhase,
   ChatSubagentDescriptor,
   ChatToolCall,
@@ -383,6 +384,18 @@ function hiddenKeys(rows: readonly ChatRow[], terminals: ReadonlySet<string>): R
     }
   }
   return hidden;
+}
+
+/**
+ * Classifies a notice as a compaction lifecycle row when its id or text describes context
+ * compaction. Active compaction renders with a shimmer; completed or stopped compaction renders
+ * as a subtle completed divider.
+ */
+export function compactionNoticeState(item: ChatNotice): "active" | "completed" | null {
+  if (!item.id.startsWith("compaction:") && !/\bcompact(?:ing|ed|ion)\b/iu.test(item.text)) {
+    return null;
+  }
+  return /\bcompacting\b/iu.test(item.text) ? "active" : "completed";
 }
 
 /** The pending request the agent waits on, if any; the last one wins if a driver appends two. */

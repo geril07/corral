@@ -59,6 +59,7 @@ import {
 import { RequestOutcome } from "./chat-request.tsx";
 import { SubagentGroupCard, SubagentResultRow } from "./subagent-row.tsx";
 import {
+  compactionNoticeState,
   toolAction,
   toolTarget,
   toolReadPath,
@@ -747,6 +748,8 @@ function modelLabel(model: ChatModelRef): string {
   return model.provider === null ? model.id : `${model.provider}/${model.id}`;
 }
 
+const REASONING_LIVE_EDGE_PX = 4;
+
 /**
  * The turn header already names the live action. Show the available text once,
  * either as the closed row's preview or beneath the expanded heading.
@@ -764,6 +767,19 @@ export function ReasoningItem({
   waiting: boolean;
 }) {
   const live = item.streaming && !waiting;
+  const links = useMarkdownLinks();
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const atLiveEdgeRef = useRef(true);
+  useLayoutEffect(() => {
+    if (!expanded) {
+      atLiveEdgeRef.current = true;
+      return;
+    }
+    const scroller = scrollerRef.current;
+    if (live && atLiveEdgeRef.current && scroller !== null) {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
+  }, [expanded, live, item.text]);
   const preview = item.text.replace(/\s+/gu, " ").trim();
   const label =
     !expanded && preview !== "" ? (
@@ -777,9 +793,18 @@ export function ReasoningItem({
     <div className="flex flex-col">
       <ActivityRow icon="thinking" label={label} expanded={expanded} onClick={onToggle} />
       {expanded && (
-        <p className="m-0 ms-8 my-1 text-sm whitespace-pre-wrap text-muted-foreground italic">
-          {item.text}
-        </p>
+        <div
+          ref={scrollerRef}
+          data-reasoning-body
+          onScroll={(event) => {
+            const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+            atLiveEdgeRef.current =
+              scrollHeight - scrollTop - clientHeight <= REASONING_LIVE_EDGE_PX;
+          }}
+          className="ms-8 my-1 max-h-96 overflow-y-auto px-0.5 py-1 text-muted-foreground select-text"
+        >
+          <Markdown text={item.text} streaming={live} links={links} />
+        </div>
       )}
     </div>
   );
@@ -1118,35 +1143,56 @@ function LifecycleDivider({ children }: { children: ReactNode }) {
   );
 }
 
+function renderNoticeText(text: string): ReactNode {
+  const parts = text.split("→");
+  if (parts.length === 1) return text;
+  return parts.map((part, index) => (
+    <Fragment key={index}>
+      {index > 0 && <span className="chat-arrow-glyph">→</span>}
+      {part}
+    </Fragment>
+  ));
+}
+
 export function NoticeItem({ item }: { item: ChatNotice }) {
-  const parts = item.text.split("→");
+  const compaction = compactionNoticeState(item);
+  if (compaction !== null) {
+    return (
+      <LifecycleDivider>
+        <span role="note" data-compaction={compaction} className="inline-flex items-center gap-1.5">
+          <Icon name="minimize" size="row" />
+          {compaction === "active" ? (
+            <TextShimmer text={item.text} active />
+          ) : (
+            <span>{renderNoticeText(item.text)}</span>
+          )}
+        </span>
+      </LifecycleDivider>
+    );
+  }
   return (
     <LifecycleDivider>
-      <span role="note">
-        {parts.length === 1
-          ? item.text
-          : parts.map((part, index) => (
-              <Fragment key={index}>
-                {index > 0 && <span className="chat-arrow-glyph">→</span>}
-                {part}
-              </Fragment>
-            ))}
-      </span>
+      <span role="note">{renderNoticeText(item.text)}</span>
     </LifecycleDivider>
   );
 }
 
 export function ErrorItem({ item }: { item: ChatError }) {
   return (
-    <p
+    <div
       data-item-id={item.id}
       tabIndex={-1}
-      className="m-0 ps-0.5 py-1 text-sm text-destructive focus-visible:outline focus-visible:outline-ring"
+      className="my-1 flex min-w-0 items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive focus-visible:outline focus-visible:outline-ring"
       role="group"
       aria-label="Agent error"
     >
-      {item.text}
-    </p>
+      <span className="mt-0.5 flex shrink-0 items-center text-destructive">
+        <Icon name="status-error" />
+      </span>
+      <p className="m-0 min-w-0 flex-1 leading-relaxed break-words whitespace-pre-wrap">
+        {item.text}
+      </p>
+    </div>
   );
 }
 
@@ -1211,7 +1257,10 @@ export function ProviderSwitchItem({
         )}
       </LifecycleDivider>
       {failed && item.error !== undefined && (
-        <p className="m-0 text-xs text-destructive" role="alert">
+        <p
+          className="m-0 pb-1 text-xs text-destructive break-words whitespace-pre-wrap"
+          role="alert"
+        >
           {item.error}
         </p>
       )}

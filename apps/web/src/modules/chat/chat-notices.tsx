@@ -1,16 +1,14 @@
 import type { ChatStoreSnapshot } from "@corral/client/chat-state";
 import type { ChatStore } from "@corral/client/chat-store";
 import { describeChatError } from "@corral/client/rpc-errors";
-import { useEffect, useState } from "react";
-import { Button, toast } from "../../common/ui/index.ts";
+import { useState } from "react";
+import { Button } from "../../common/ui/index.ts";
 import { useChatFeedback } from "./chat-feedback.tsx";
 
 export function ChatReadStatus({
   snapshot,
   store,
   connected,
-  sessionId,
-  label,
   onRefresh,
 }: {
   snapshot: ChatStoreSnapshot;
@@ -22,29 +20,6 @@ export function ChatReadStatus({
 }) {
   const report = useChatFeedback();
   const [reading, setReading] = useState(false);
-  const older = snapshot.olderFailure;
-  useEffect(() => {
-    if (!connected || !older) return undefined;
-    const id = `chat-older:${sessionId}`;
-    const problem = describeChatError(older.message, { operation: "load older messages" });
-    toast.add({
-      id,
-      type: "error",
-      title: problem.title,
-      description: label ? `${label} · ${problem.description}` : problem.description,
-      ...(older.code === "FORBIDDEN" || older.code === "UNAUTHORIZED"
-        ? {}
-        : {
-            actionProps: {
-              children: "Retry",
-              onClick: () => {
-                if (store.getSnapshot().olderFailure === older) void store.loadOlder();
-              },
-            },
-          }),
-    });
-    return () => toast.close(id);
-  }, [connected, older, store, sessionId, label]);
   const { failure, live, loaded } = snapshot;
   if (!connected || live || !failure) return null;
   const retry = async () => {

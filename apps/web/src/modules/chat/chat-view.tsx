@@ -269,6 +269,7 @@ function ChatSessionView({
               <EditBlockContext value={editBlock}>
                 <ChatTimeline
                   {...pane.timelineProps}
+                  olderFailure={connected ? snapshot.olderFailure : null}
                   agent={composer.agent}
                   providerName={
                     composer.agent === undefined ? undefined : agentLabel(composer.agent)
