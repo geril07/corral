@@ -12,7 +12,7 @@ import {
 import { recoveryQueueEntries, type ChatStoreSnapshot } from "@corral/client/chat-state";
 import { useAttempt } from "../../common/hooks/use-attempt.ts";
 import { useChatFeedback } from "./chat-feedback.tsx";
-import { type ChatSwitchTarget } from "@corral/protocol/chat";
+import type { ChatModelRef, ChatSwitchTarget } from "@corral/protocol/chat";
 import type { AcpAgentDefinition, LaunchProfile } from "@corral/protocol/config";
 import type { ModelContext } from "@corral/protocol/models";
 import type {
@@ -606,6 +606,79 @@ function StagedCatalogLevelMenu({
       onChangeReasoning={onChangeReasoning}
       onChoose={onChoose}
       focusComposer={focusComposer}
+    />
+  );
+}
+
+/**
+ * Resolves OpenCode variant options from the shared model catalog when live chat state does not
+ * carry the active model's variants (for example, when the driver's single startup read raced
+ * provider loading). Mirrors `ResolvedModelName` and `StagedCatalogLevelMenu`.
+ */
+function CatalogVariantMenu({
+  agent,
+  model,
+  context,
+  profileId,
+  profileRevision,
+  acpAgentId,
+  levelValue,
+  busy,
+  anchor,
+  onChangeReasoning,
+  onChoose,
+  focusComposer,
+  label,
+}: {
+  agent: AgentKind;
+  model: ChatModelRef;
+  context: ModelContext;
+  profileId?: string | null | undefined;
+  profileRevision?: string | null | undefined;
+  acpAgentId?: string | null | undefined;
+  levelValue: string | null | undefined;
+  busy?: boolean | undefined;
+  anchor?: Ref<HTMLButtonElement> | undefined;
+  onChangeReasoning: () => void;
+  onChoose?: ((value: string) => void) | undefined;
+  focusComposer: () => void;
+  label?: string | undefined;
+}) {
+  const catalog = useModelCatalog(
+    {
+      scope: { kind: agent, profileId: profileId ?? null },
+      context,
+      ...(profileRevision == null ? {} : { expectedProfileRevision: profileRevision }),
+      ...(acpAgentId == null ? {} : { acpAgentId }),
+    },
+    true,
+  );
+  const row =
+    catalog.catalog === undefined
+      ? undefined
+      : catalog.catalog.models.find((candidate) => sameModelRef(candidate, model));
+  const ready =
+    catalog.catalog !== undefined &&
+    (catalog.catalog.status === "ready" || catalog.catalog.status === "partial");
+  const options: LevelOption[] =
+    !ready || row === undefined
+      ? []
+      : variantPickerKeys(row.variants).map((key) => ({
+          value: key,
+          label: variantChoiceLabel(key),
+        }));
+  return (
+    <ReasoningDropdown
+      variants
+      levelValue={levelValue}
+      options={options}
+      loading={catalog.loading && !catalog.disconnected}
+      busy={busy}
+      anchor={anchor}
+      onChangeReasoning={onChangeReasoning}
+      onChoose={onChoose}
+      focusComposer={focusComposer}
+      label={label}
     />
   );
 }
@@ -1451,22 +1524,47 @@ export function ChatComposer({
                           focusComposer={focusComposer}
                         />
                       ) : showThinkingControl ? (
-                        <ReasoningDropdown
-                          variants={variants}
-                          levelValue={pendingLevel ?? levelValue}
-                          options={levelOptions}
-                          loading={levelsLoading}
-                          busy={levelApplying}
-                          anchor={reasoningPickerAnchor}
-                          onChangeReasoning={onChangeReasoning}
-                          onChoose={chooseLevel}
-                          focusComposer={focusComposer}
-                          label={
-                            pendingLevel !== undefined
-                              ? levelLabel(variants, pendingLevel)
-                              : reasoning
-                          }
-                        />
+                        variants &&
+                        levelOptions.length === 0 &&
+                        chosen !== null &&
+                        client !== undefined ? (
+                          <CatalogVariantMenu
+                            agent={agent}
+                            model={chosen}
+                            context={modelContext}
+                            profileId={catalogProfileId}
+                            profileRevision={catalogProfileRevision}
+                            acpAgentId={catalogAcpAgentId}
+                            levelValue={pendingLevel ?? levelValue}
+                            busy={levelApplying}
+                            anchor={reasoningPickerAnchor}
+                            onChangeReasoning={onChangeReasoning}
+                            onChoose={chooseLevel}
+                            focusComposer={focusComposer}
+                            label={
+                              pendingLevel !== undefined
+                                ? levelLabel(variants, pendingLevel)
+                                : reasoning
+                            }
+                          />
+                        ) : (
+                          <ReasoningDropdown
+                            variants={variants}
+                            levelValue={pendingLevel ?? levelValue}
+                            options={levelOptions}
+                            loading={levelsLoading}
+                            busy={levelApplying}
+                            anchor={reasoningPickerAnchor}
+                            onChangeReasoning={onChangeReasoning}
+                            onChoose={chooseLevel}
+                            focusComposer={focusComposer}
+                            label={
+                              pendingLevel !== undefined
+                                ? levelLabel(variants, pendingLevel)
+                                : reasoning
+                            }
+                          />
+                        )
                       ) : null}
                     </>
                   );

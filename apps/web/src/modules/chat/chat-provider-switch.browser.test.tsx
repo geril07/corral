@@ -879,3 +879,57 @@ test("empty chat holds composer invisible while unloaded and reveals centered on
     expect(container.className).toContain("inset-0");
   });
 });
+
+test("opencode variant dropdown resolves options from the shared catalog when live state models lack the active model", async () => {
+  const { client } = fakeClient(async (kind) => {
+    if (kind !== "opencode") throw new Error(`unexpected catalog read for ${kind}`);
+    return {
+      status: "ready" as const,
+      fetchedAt: 1,
+      message: null,
+      models: [
+        {
+          provider: "opencode-go",
+          id: "deepseek-v4.1-flash",
+          name: "DeepSeek V4.1 Flash 1214",
+          variants: ["low", "medium", "high"],
+        },
+      ],
+    };
+  });
+  const { store } = createControlledStore([], {
+    ...IDLE_CHAT,
+    model: {
+      provider: "opencode-go",
+      id: "deepseek-v4.1-flash",
+      name: "deepseek-v4.1-flash",
+    },
+    variant: "high",
+    models: [],
+  });
+  const chooseLevel = vi.fn<(level: string) => void>();
+
+  await render(
+    <CorralClientProvider client={client}>
+      <ChatView
+        store={store}
+        agent="opencode"
+        variants={true}
+        followUp={true}
+        files={NO_FILES}
+        onSend={async () => undefined}
+        onAbort={async () => undefined}
+        onRespond={async () => ({ status: "answered" })}
+        onChangeModel={() => undefined}
+        onChangeReasoning={() => undefined}
+        onChooseLevel={chooseLevel}
+      />
+    </CorralClientProvider>,
+  );
+
+  const trigger = page.getByRole("button", { name: "Variant High" });
+  await expect.element(trigger).toBeEnabled();
+  await trigger.click();
+  await page.getByRole("menuitemradio", { name: "Low", exact: true }).click();
+  expect(chooseLevel).toHaveBeenCalledWith("low");
+});
