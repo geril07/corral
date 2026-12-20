@@ -220,12 +220,14 @@ export function setModelFavorite(
 ): ModelPolicy {
   const key = modelKey(model);
   const present = policy.favorites.some((m) => modelKey(m) === key);
-  if (favorite === present) return policy;
+  const base =
+    favorite && !modelVisible(policy, model) ? setModelVisible(policy, model, true) : policy;
+  if (favorite === present) return base;
   return {
-    ...policy,
+    ...base,
     favorites: favorite
-      ? [...policy.favorites, { provider: model.provider, id: model.id }]
-      : policy.favorites.filter((m) => modelKey(m) !== key),
+      ? [...base.favorites, { provider: model.provider, id: model.id }]
+      : base.favorites.filter((m) => modelKey(m) !== key),
   };
 }
 export function toggleModelFavorite(policy: ModelPolicy, model: ModelRef): ModelPolicy {

@@ -5,10 +5,14 @@ import type {
   ResolvedTaskSettings,
 } from "@corral/protocol/config";
 import type { ChatModelRef, ChatRememberedChoice } from "@corral/protocol/chat";
-import type {
-  ModelMemory,
-  ModelSelectionTarget,
-  ModelThinkingPreference,
+import {
+  modelVisible,
+  orderModels,
+  type ModelCatalog,
+  type ModelMemory,
+  type ModelPolicy,
+  type ModelSelectionTarget,
+  type ModelThinkingPreference,
 } from "@corral/protocol/models";
 import {
   catalogLaunchModel,
@@ -173,4 +177,55 @@ export function resolveNewTaskLaunch(options: {
   )
     return rememberedLaunchSelection(options.memory, options.profiles, options.acpAgents);
   return defaultLaunch(options.settings, options.profiles, options.agents);
+}
+
+/**
+ * When a new task's automatic remembered model is no longer in the provider's ready catalog or
+ * was disabled in Settings, fall back to the first visible favorite (or first visible model) so
+ * the user never hits `Model unavailable` on an obsolete default.
+ */
+export function reconcileRememberedLaunch(
+  selection: LaunchSelection,
+  catalog: ModelCatalog | undefined,
+  policy: ModelPolicy,
+  prefsLoaded: boolean,
+): LaunchSelection {
+  const expected = selection.expectedModel;
+  if (
+    expected === undefined ||
+    catalog?.status !== "ready" ||
+    catalog.models.length === 0 ||
+    !prefsLoaded
+  )
+    return selection;
+  const present = catalog.models.some(
+    (model) => model.provider === expected.provider && model.id === expected.id,
+  );
+  if (present && modelVisible(policy, expected)) return selection;
+  const visible = orderModels(
+    policy,
+    catalog.models.filter((model) => modelVisible(policy, model)),
+  );
+  const replacement = visible[0];
+  if (replacement === undefined) {
+    const { expectedModel: _dropped, thinking: _thinking, ...rest } = selection;
+    return { ...rest, model: "" };
+  }
+  const ref = { provider: replacement.provider, id: replacement.id };
+  const chatCarriesModel =
+    selection.kind === "opencode" || selection.kind === "antigravity" || selection.kind === "acp";
+  const raw = chatCarriesModel
+    ? ""
+    : (catalogLaunchModel(selection, ref) ??
+      (!supportsModel(selection.kind)
+        ? ""
+        : ref.provider === null
+          ? ref.id
+          : `${ref.provider}/${ref.id}`));
+  const { thinking: _thinking, ...rest } = selection;
+  return {
+    ...rest,
+    model: raw,
+    expectedModel: ref,
+  };
 }

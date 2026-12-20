@@ -3,7 +3,12 @@ import { pendingFiles, type PendingUpload } from "./pending-attachments.ts";
 import { ChatSendInput, type ChatDeclinePermissionsOutput } from "@corral/protocol/rpc";
 import { useRequestDock, type Respond } from "./chat-request.tsx";
 import { ConfirmedModel } from "./confirmed-model.tsx";
-import { launchModelRef, ResolvedModelName, sameModelRef } from "./model-name.tsx";
+import {
+  knownModelDisplayName,
+  launchModelRef,
+  ResolvedModelName,
+  sameModelRef,
+} from "./model-name.tsx";
 import { recoveryQueueEntries, type ChatStoreSnapshot } from "@corral/client/chat-state";
 import { useAttempt } from "../../common/hooks/use-attempt.ts";
 import { useChatFeedback } from "./chat-feedback.tsx";
@@ -840,7 +845,8 @@ export function ChatComposer({
     (nextChoice?.level ?? null) === null;
   const showThinkingControl = variants || (reasoningSupported !== false && !levelsKnownEmpty);
   const runningModelRef = chosen ?? launchModelRef(launch);
-  const runningKnownName =
+  const runningKnownName = knownModelDisplayName(applied, chosenModelEntry, chosen);
+  const runningFallbackName =
     chosen === null
       ? undefined
       : sameModel && applied !== null
@@ -1319,6 +1325,7 @@ export function ChatComposer({
               <ResolvedModelName
                 modelRef={runningModelRef}
                 knownName={runningKnownName}
+                fallbackName={runningFallbackName}
                 agent={agent}
                 context={modelContext}
                 profileId={catalogProfileId}

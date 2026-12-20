@@ -52,6 +52,7 @@ export {
   launchThinkingChoice,
   launchThinkingPreference,
   projectLaunchConfigured,
+  reconcileRememberedLaunch,
   rememberedLaunchSelection,
   resolveNewTaskLaunch,
 } from "./model-memory.ts";

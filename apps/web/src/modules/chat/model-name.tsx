@@ -1,4 +1,4 @@
-import type { ChatModelRef } from "@corral/protocol/chat";
+import type { ChatModel, ChatModelRef } from "@corral/protocol/chat";
 import type { ModelContext } from "@corral/protocol/models";
 import type { AgentKind, LaunchSnapshot } from "@corral/protocol/rpc";
 import type { ReactNode } from "react";
@@ -20,9 +20,29 @@ export function launchModelRef(launch: LaunchSnapshot | null | undefined): ChatM
   return { provider: launch.provider, id: launch.model };
 }
 
+/**
+ * Returns a human-readable model name already known from live chat state, or `undefined` when
+ * the driver only echoed the raw model id (so `ResolvedModelName` falls through to `ModelCatalog`).
+ */
+export function knownModelDisplayName(
+  applied: ChatModel | null,
+  listed: ChatModel | undefined,
+  modelRef: ChatModelRef | null,
+): string | undefined {
+  if (modelRef === null) return undefined;
+  const listedName = listed === undefined ? undefined : modelDisplayName(listed);
+  if (listedName !== undefined && listedName !== listed!.id) return listedName;
+  if (applied !== null && sameModelRef(applied, modelRef)) {
+    const appliedName = modelDisplayName(applied);
+    if (appliedName !== applied.id) return appliedName;
+  }
+  return undefined;
+}
+
 function CatalogModelName({
   modelRef,
   knownName,
+  fallbackName,
   agent,
   context,
   profileId,
@@ -32,6 +52,7 @@ function CatalogModelName({
 }: {
   modelRef: ChatModelRef;
   knownName: string | undefined;
+  fallbackName?: string | undefined;
   agent: AgentKind;
   context: ModelContext;
   profileId: string | null | undefined;
@@ -52,14 +73,15 @@ function CatalogModelName({
     knownName !== undefined || catalog.catalog === undefined
       ? undefined
       : catalog.catalog.models.find((candidate) => sameModelRef(candidate, modelRef));
-  const name = knownName ?? (matched === undefined ? undefined : modelDisplayName(matched));
+  const name = knownName ?? (matched === undefined ? fallbackName : modelDisplayName(matched));
   return <>{children(name)}</>;
 }
 
-/** Resolves a model's display name from state or the shared catalog without a raw-id fallback. */
+/** Resolves a model's display name from state or the shared catalog, with an optional fallback. */
 export function ResolvedModelName({
   modelRef,
   knownName,
+  fallbackName,
   agent,
   context,
   profileId,
@@ -69,6 +91,7 @@ export function ResolvedModelName({
 }: {
   modelRef: ChatModelRef | null;
   knownName: string | undefined;
+  fallbackName?: string | undefined;
   agent: AgentKind;
   context: ModelContext;
   profileId?: string | null | undefined;
@@ -78,11 +101,12 @@ export function ResolvedModelName({
 }) {
   const client = useOptionalCorralClient();
   if (client === undefined || knownName !== undefined || modelRef === null)
-    return <>{children(knownName)}</>;
+    return <>{children(knownName ?? fallbackName)}</>;
   return (
     <CatalogModelName
       modelRef={modelRef}
       knownName={knownName}
+      fallbackName={fallbackName}
       agent={agent}
       context={context}
       profileId={profileId}

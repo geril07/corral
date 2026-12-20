@@ -86,6 +86,20 @@ test("setting a favorite is idempotent so conflicts can retry the intended state
   expect(setModelFavorite(favorited, one, false).favorites).toEqual([]);
 });
 
+test("starring a hidden or allowlist-excluded model automatically enables it", () => {
+  const denied = setModelVisible(defaultModelPolicy(), one, false);
+  expect(modelVisible(denied, one)).toBe(false);
+  const starredDenied = setModelFavorite(denied, one, true);
+  expect(modelVisible(starredDenied, one)).toBe(true);
+  expect(starredDenied.favorites).toEqual([one]);
+
+  const allowEmpty = { ...defaultModelPolicy(), mode: "allow" as const };
+  expect(modelVisible(allowEmpty, one)).toBe(false);
+  const starredAllowed = setModelFavorite(allowEmpty, one, true);
+  expect(modelVisible(starredAllowed, one)).toBe(true);
+  expect(starredAllowed.favorites).toEqual([one]);
+});
+
 test("bulk show clears provider/model exclusions, not other providers or favorites", () => {
   let policy = setModelVisible(defaultModelPolicy(), other, false);
   policy = setModelVisible(policy, one, false);

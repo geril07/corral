@@ -11,7 +11,12 @@ import {
 import { thinkingLabel } from "../../common/thinking-label.ts";
 import { AgentIcon } from "../../common/ui/index.ts";
 import { modelDisplayName } from "../sessions/index.ts";
-import { launchModelRef, ResolvedModelName, sameModelRef } from "./model-name.tsx";
+import {
+  knownModelDisplayName,
+  launchModelRef,
+  ResolvedModelName,
+  sameModelRef,
+} from "./model-name.tsx";
 
 function stoppedReasoning(
   snapshot: ChatStoreSnapshot,
@@ -78,7 +83,8 @@ export function ConfirmedModel({
     modelRef === null
       ? undefined
       : snapshot.state.models.find((candidate) => sameModelRef(candidate, modelRef));
-  const knownName =
+  const knownName = knownModelDisplayName(applied, listed, modelRef);
+  const fallbackName =
     applied !== null && sameModelRef(applied, modelRef)
       ? modelDisplayName(applied)
       : listed === undefined
@@ -89,6 +95,7 @@ export function ConfirmedModel({
     <ResolvedModelName
       modelRef={modelRef}
       knownName={knownName}
+      fallbackName={fallbackName}
       agent={agent}
       context={context}
       profileId={profileId}

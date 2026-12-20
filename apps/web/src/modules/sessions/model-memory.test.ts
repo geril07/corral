@@ -1,10 +1,12 @@
 import { defaultClientConfig, type LaunchProfile } from "@corral/protocol/config";
-import type { ModelMemory } from "@corral/protocol/models";
+import { defaultModelPolicy, setModelFavorite, setModelVisible } from "@corral/protocol/models";
+import type { ModelCatalog, ModelMemory } from "@corral/protocol/models";
 import { expect, test } from "vite-plus/test";
 import {
   launchModelTarget,
   launchThinkingPreference,
   projectLaunchConfigured,
+  reconcileRememberedLaunch,
   rememberedLaunchSelection,
   resolveNewTaskLaunch,
 } from "./model-memory.ts";
@@ -152,4 +154,55 @@ test("model target and thinking preference carry the complete identity", () => {
     model,
     choice: { level: "max", variant: null },
   });
+});
+
+test("reconcileRememberedLaunch replaces a removed or disabled remembered model with the first visible favorite", () => {
+  const dead: LaunchSelection = {
+    kind: "opencode",
+    profile: null,
+    model: "",
+    expectedModel: { provider: "opencode", id: "deepseek-v4.1-flash" },
+    thinking: {
+      model: { provider: "opencode", id: "deepseek-v4.1-flash" },
+      variant: { kind: "named", name: "high" },
+      remembered: true,
+    },
+  };
+  const liveCatalog: ModelCatalog = {
+    status: "ready",
+    fetchedAt: 1,
+    message: null,
+    models: [
+      { provider: "opencode-go", id: "glm-5.3-fast", name: "GLM 5.3 Fast" },
+      { provider: "opencode-go", id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash 1214" },
+    ],
+  };
+  const policy = setModelFavorite(
+    { ...defaultModelPolicy(), mode: "allow" },
+    { provider: "opencode-go", id: "deepseek-v4.1-flash" },
+    true,
+  );
+
+  // Partial or unloaded catalogs never drop a remembered model.
+  expect(reconcileRememberedLaunch(dead, { ...liveCatalog, status: "partial" }, policy, true)).toBe(
+    dead,
+  );
+  expect(reconcileRememberedLaunch(dead, liveCatalog, policy, false)).toBe(dead);
+
+  // Ready catalog without the remembered model falls back to the first visible favorite.
+  const reconciled = reconcileRememberedLaunch(dead, liveCatalog, policy, true);
+  expect(reconciled.expectedModel).toEqual({
+    provider: "opencode-go",
+    id: "deepseek-v4.1-flash",
+  });
+  expect(reconciled.thinking).toBeUndefined();
+
+  // A remembered model that exists in the catalog but was disabled also falls back.
+  const disabledPolicy = setModelVisible(
+    defaultModelPolicy(),
+    { provider: "opencode-go", id: "deepseek-v4.1-flash" },
+    false,
+  );
+  const replaced = reconcileRememberedLaunch(reconciled, liveCatalog, disabledPolicy, true);
+  expect(replaced.expectedModel).toEqual({ provider: "opencode-go", id: "glm-5.3-fast" });
 });

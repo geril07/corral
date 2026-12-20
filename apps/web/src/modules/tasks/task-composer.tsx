@@ -50,6 +50,7 @@ import {
   useDriverCapabilities,
   useModelCatalog,
   useModelMenu,
+  useModelPreferences,
 } from "../settings/index.ts";
 import {
   ComposerAttachments,
@@ -75,6 +76,8 @@ import {
   launchProblem,
   launchScope,
   launchThinkingPreference,
+  projectLaunchConfigured,
+  reconcileRememberedLaunch,
   resolveNewTaskLaunch,
   thinkingControlFor,
   type LaunchSelection,
@@ -204,7 +207,7 @@ export function TaskComposer(props: TaskComposerProps) {
     [],
   );
 
-  const agent =
+  const resolvedDefaultAgent =
     draft.agent ??
     resolveNewTaskLaunch({
       settings,
@@ -214,6 +217,13 @@ export function TaskComposer(props: TaskComposerProps) {
       acpAgents: config.acpAgents,
       memory: modelMemory.memory,
     });
+  const usingRememberedDefault =
+    draft.agent === undefined &&
+    resolvedDefaultAgent !== undefined &&
+    resolvedDefaultAgent.expectedModel !== undefined &&
+    modelMemory.memory !== null &&
+    !projectLaunchConfigured(settings, project);
+  const agent = resolvedDefaultAgent;
   const agentProblem = agent
     ? launchProblem(agent, profiles, config.agents, config.acpAgents)
     : undefined;
@@ -855,10 +865,51 @@ export function TaskComposer(props: TaskComposerProps) {
           }
         />
       )}
+      {usingRememberedDefault && (
+        <RememberedDefaultReconciler
+          selection={resolvedDefaultAgent}
+          context={draft.projectId === null ? {} : { projectId: draft.projectId }}
+          onReconcile={(next) => onDraftChange({ ...draft, agent: next })}
+        />
+      )}
       {autocomplete.menu}
       {inlineAttachments.overlays}
     </div>
   );
+}
+
+/**
+ * Only mounted when a new task is using an automatic remembered model from `modelMemory`.
+ * If that model is absent from the ready catalog or disabled in Settings, reconciles the draft
+ * onto the first visible favorite/model without adding extra catalog subscriptions otherwise.
+ */
+function RememberedDefaultReconciler({
+  selection,
+  context,
+  onReconcile,
+}: {
+  selection: LaunchSelection;
+  context: ModelContext;
+  onReconcile: (next: LaunchSelection) => void;
+}) {
+  const scope = launchScope(selection);
+  const catalog = useModelCatalog(
+    {
+      scope,
+      context,
+      ...(selection.profile?.revision === undefined
+        ? {}
+        : { expectedProfileRevision: selection.profile.revision }),
+      ...(selection.acpAgent?.id === undefined ? {} : { acpAgentId: selection.acpAgent.id }),
+    },
+    true,
+  );
+  const prefs = useModelPreferences(scope);
+  useEffect(() => {
+    const next = reconcileRememberedLaunch(selection, catalog.catalog, prefs.policy, prefs.loaded);
+    if (next !== selection) onReconcile(next);
+  }, [selection, catalog.catalog, prefs.policy, prefs.loaded, onReconcile]);
+  return null;
 }
 
 function TaskAgentButton({
