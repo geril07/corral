@@ -4,7 +4,7 @@ import { chatUnavailableReason, describeError } from "@corral/client/rpc-errors"
 import type { ActionId, ResolvedKeymap } from "@corral/client/resolve-keymap";
 import { sessionLabels } from "@corral/client/session-labels";
 import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
-import type { Session, Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
+import type { FileScope, Session, Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
 import type {
   ChatAssistantMessage,
   ChatSubagentDescriptor,
@@ -20,6 +20,7 @@ import {
   type ReactNode,
 } from "react";
 import { variantChoiceOf } from "../../common/chat-variants.ts";
+import { copyText } from "../../common/lib/clipboard.ts";
 import { ADD_SESSION_SELECTOR, requestAreaFocus } from "../../common/focus/index.ts";
 import {
   DropdownMenuItem,
@@ -45,11 +46,13 @@ import {
   type ChatTranscriptStore,
   type StagedProviderSwitch,
 } from "../chat/index.ts";
+import { FileViewer, type FileReveal, type OpenFileTarget } from "../files/index.ts";
 import {
   actionAvailability as availabilityOf,
   bindingOf,
   type ActionAvailability,
 } from "../keymap/index.ts";
+import { useAppearance, type OpenLocation } from "../settings/index.ts";
 import { describeLaunchError } from "../sessions/index.ts";
 import { TerminalView } from "../terminal/index.ts";
 import { useChatDrafts } from "./use-chat-drafts.ts";
@@ -60,11 +63,16 @@ import { stageRequests, stageSwitchWithSettle } from "./stage-switch.ts";
 import {
   activeTab,
   addTab,
+  fileTabId,
+  fileTabLabels,
+  fileTargetGroup,
+  openFileTabLayout,
   retitleTab,
   tabId,
   tabNumber,
   tabsInGroup,
   focusGroup as focusLayoutGroup,
+  type TaskTab,
   type TaskTabGroup,
 } from "./task-tabs.ts";
 import { TaskDialogs, type DialogOrigin, type DialogState } from "./task-dialogs.tsx";
@@ -186,6 +194,40 @@ export function useTaskWorkspace({
     (group: TaskTabGroup) => change((current) => focusLayoutGroup(current, group)),
     [change],
   );
+  const { appearance } = useAppearance();
+  const openLocationRef = useRef<OpenLocation>(appearance.openLocation);
+  useLayoutEffect(() => {
+    openLocationRef.current = appearance.openLocation;
+  }, [appearance.openLocation]);
+  const [fileReveals, setFileReveals] = useState<
+    { taskId: string | undefined; byTab: ReadonlyMap<string, FileReveal> } | undefined
+  >(undefined);
+  const revealCounter = useRef(0);
+  const setFileReveal = useCallback((id: string, nextReveal: FileReveal | undefined) => {
+    const ownerTask = taskIdRef.current;
+    if (ownerTask === undefined) return;
+    setFileReveals((current) => {
+      const base = current?.taskId === ownerTask ? current.byTab : undefined;
+      const byTab = new Map(base);
+      if (nextReveal === undefined) {
+        if (!byTab.has(id)) return current;
+        byTab.delete(id);
+      } else {
+        byTab.set(id, nextReveal);
+      }
+      return { taskId: ownerTask, byTab };
+    });
+  }, []);
+  const clearFileReveal = useCallback((id: string, revealId: FileReveal["revealId"]) => {
+    setFileReveals((current) => {
+      if (current === undefined || current.taskId !== taskIdRef.current) return current;
+      const existing = current.byTab.get(id);
+      if (existing?.revealId !== revealId) return current;
+      const byTab = new Map(current.byTab);
+      byTab.delete(id);
+      return { taskId: current.taskId, byTab };
+    });
+  }, []);
   const chatDrafts = useChatDrafts();
   const [stagedSwitches, setStagedSwitches] = useState<ReadonlyMap<string, StagedProviderSwitch>>(
     () => new Map(),
@@ -400,6 +442,80 @@ export function useTaskWorkspace({
     fitSize,
   });
   const { markPendingTerminal } = tabActions;
+
+  const copyFilePath = useCallback((path: string) => {
+    void copyText(path, "Path copied").then((outcome) => {
+      const failed = outcome.outcome === "refused";
+      toast.add({
+        title: outcome.message,
+        type: failed ? "error" : "success",
+        priority: failed ? "high" : "low",
+        timeout: 3000,
+      });
+    });
+  }, []);
+
+  const openFileInEditor = useCallback(
+    async (scope: FileScope, path: string) => {
+      if (task === undefined) return;
+      const owner = { id: task.id, primarySessionId: task.primarySessionId };
+      try {
+        const opened = await client.connection.api.files.openEditor({
+          scope,
+          path,
+          size: fitSize.current,
+        });
+        markPendingTerminal(opened.terminalId);
+        changeFor(owner, (current) =>
+          addTab(current, {
+            kind: "terminal",
+            terminalId: opened.terminalId,
+            group: current.focused,
+          }),
+        );
+      } catch (error) {
+        if (taskIdRef.current === owner.id) report(error);
+      }
+    },
+    [changeFor, client, markPendingTerminal, report, task],
+  );
+
+  /**
+   * Opens or focuses a `file` tab using the device's open location and Scheme X target group.
+   * Stage 2's chat links and Quick Open can call this directly.
+   */
+  const openFileTab = useCallback(
+    (path: string, options: OpenFileTarget = {}) => {
+      if (task === undefined) return;
+      const owner = { id: task.id, primarySessionId: task.primarySessionId };
+      const id = fileTabId(path, options.sessionId);
+      let targetGroup: TaskTabGroup = "main";
+      changeFor(owner, (current) => {
+        const group = fileTargetGroup(
+          current.focused,
+          openLocationRef.current,
+          options.alternate === true,
+        );
+        const existing = current.tabs.find((tab) => tabId(tab) === id);
+        targetGroup = existing !== undefined && options.alternate !== true ? existing.group : group;
+        return openFileTabLayout(current, { path, sessionId: options.sessionId }, group, {
+          moveExisting: options.alternate === true,
+        });
+      });
+      if (options.line === undefined) {
+        setFileReveal(id, undefined);
+      } else {
+        revealCounter.current += 1;
+        setFileReveal(id, {
+          line: options.line,
+          ...(options.endLine === undefined ? {} : { endLine: options.endLine }),
+          revealId: revealCounter.current,
+        });
+      }
+      if (taskIdRef.current === owner.id) focusPane(targetGroup, id);
+    },
+    [changeFor, focusPane, setFileReveal, task],
+  );
 
   // A chat link belongs to the session whose conversation wrote it: preview, read and the editor
   // use that session's launch directory, never the task's current (possibly attached) checkout.
@@ -780,6 +896,20 @@ export function useTaskWorkspace({
     Object.values(config.agents).some((agent) => agent.enabled.value) ||
     Object.values(config.acpAgents).some((agent) => agent.enabled);
   const newTerminalBinding = bindingOf(keymap, "new-terminal");
+  const fileLabels = useMemo(() => {
+    if (layout === undefined) return new Map<string, string>();
+    return fileTabLabels(
+      layout.tabs.flatMap((tab) =>
+        tab.kind === "file" && tab.path !== undefined ? [{ id: tabId(tab), path: tab.path }] : [],
+      ),
+    );
+  }, [layout]);
+  const fileTabScope = (tab: TaskTab): FileScope | undefined => {
+    if (tab.sessionId !== undefined) return { sessionId: tab.sessionId };
+    return task === undefined
+      ? undefined
+      : { taskId: task.id, workspaceRevision: task.workspaceRevision };
+  };
 
   const sessionItems = (group: TaskTabGroup): VisualTabItem[] => {
     if (layout === undefined) return [];
@@ -868,15 +998,39 @@ export function useTaskWorkspace({
           },
         ];
       }
+      const path = tab.path ?? "";
+      const label = fileLabels.get(id) ?? path;
+      const scope = fileTabScope(tab);
       return [
         {
           id,
           kind: "file" as const,
-          label: tab.path ?? "",
+          label,
+          menuLabel: `File actions for ${label}`,
+          tooltip: path,
+          filePath: path,
           number: tabNumber(layout, id),
           selected: layout.active[group] === id,
           canClose: true,
           paneId,
+          menu: (
+            <>
+              <DropdownMenuItem
+                onClick={() => {
+                  if (scope !== undefined) void openFileInEditor(scope, path);
+                }}
+              >
+                Open in editor
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => copyFilePath(path)}>Copy path</DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => tabActions.moveTo(id, group === "main" ? "companion" : "main")}
+              >
+                Move to other group
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void tabActions.close(id)}>Close</DropdownMenuItem>
+            </>
+          ),
         },
       ];
     });
@@ -979,6 +1133,30 @@ export function useTaskWorkspace({
     }
     if (selected?.kind === "terminal") {
       return terminal === undefined ? null : terminalPane(terminal, group);
+    }
+    if (selected?.kind === "file") {
+      const path = selected.path ?? "";
+      const scope = fileTabScope(selected);
+      if (scope === undefined) return null;
+      const id = tabId(selected);
+      const fileReveal =
+        fileReveals !== undefined && fileReveals.taskId === task?.id
+          ? fileReveals.byTab.get(id)
+          : undefined;
+      return (
+        <FileViewer
+          key={`${task?.id ?? ""}:${id}`}
+          client={client}
+          scope={scope}
+          path={path}
+          sessionId={selected.sessionId}
+          reveal={fileReveal}
+          onRevealShown={(revealId) => clearFileReveal(id, revealId)}
+          onOpenFile={(targetPath, options) => openFileTab(targetPath, options)}
+          onOpenEditor={(targetPath) => void openFileInEditor(scope, targetPath)}
+          onClose={() => void tabActions.close(id)}
+        />
+      );
     }
     if (selected?.kind === "subagent") {
       const parent = sessionById.get(selected.sessionId ?? "");

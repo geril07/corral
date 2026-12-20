@@ -4,12 +4,18 @@ import { DEVICE_GLOBAL_KEYS } from "../../common/storage-keys.ts";
 export const UI_SCALES = [80, 90, 100, 110, 120, 130, 140] as const;
 export const DEFAULT_UI_SCALE = 100;
 type Scale = (typeof UI_SCALES)[number];
-type TabPosition = "top" | "bottom";
+export type TabPosition = "top" | "bottom";
+export type OpenLocation = "beside" | "current";
 interface Appearance {
   scale: Scale;
   tabPosition: TabPosition;
+  openLocation: OpenLocation;
 }
-const DEFAULTS: Appearance = { scale: DEFAULT_UI_SCALE, tabPosition: "top" };
+const DEFAULTS: Appearance = {
+  scale: DEFAULT_UI_SCALE,
+  tabPosition: "top",
+  openLocation: "beside",
+};
 const STORAGE_KEY = DEVICE_GLOBAL_KEYS.appearance;
 
 function read(): Appearance {
@@ -21,6 +27,8 @@ function read(): Appearance {
         ("scale" in saved ? UI_SCALES.find((scale) => scale === saved.scale) : undefined) ??
         DEFAULTS.scale,
       tabPosition: "tabPosition" in saved && saved.tabPosition === "bottom" ? "bottom" : "top",
+      openLocation:
+        "openLocation" in saved && saved.openLocation === "current" ? "current" : "beside",
     };
   } catch {
     return DEFAULTS;
@@ -32,6 +40,7 @@ const AppearanceContext = createContext<
       appearance: Appearance;
       setScale: (scale: Scale) => void;
       setTabPosition: (position: TabPosition) => void;
+      setOpenLocation: (location: OpenLocation) => void;
     }
   | undefined
 >(undefined);
@@ -60,6 +69,8 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       setScale: (scale: Scale) => setAppearance((current) => ({ ...current, scale })),
       setTabPosition: (tabPosition: TabPosition) =>
         setAppearance((current) => ({ ...current, tabPosition })),
+      setOpenLocation: (openLocation: OpenLocation) =>
+        setAppearance((current) => ({ ...current, openLocation })),
     }),
     [appearance],
   );

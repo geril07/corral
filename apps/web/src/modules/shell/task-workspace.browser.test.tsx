@@ -1,4 +1,5 @@
 import { expectPromptValue } from "../../../test/prompt-value.ts";
+import { stubClipboard } from "../../../test/clipboard.ts";
 import { Store } from "@corral/client/store";
 import type { ChatStoreSnapshot } from "@corral/client/chat-state";
 import type { ChatItem, ChatSubagentDescriptor } from "@corral/protocol/chat";
@@ -958,6 +959,89 @@ test("the Reload agent menu item is disabled while the turn is working", async (
   await expect
     .element(menu.getByRole("menuitem", { name: "Reload agent" }))
     .toHaveAttribute("aria-disabled", "true");
+});
+
+test("file tabs disambiguate shared basenames and their menu copies, moves and closes", async () => {
+  const client = newClient();
+  await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
+  const repo = await createGitRepo("repo", [], {
+    "src/a/index.ts": "export const a = 1;\n",
+    "src/b/index.ts": "export const b = 2;\n",
+  });
+  const project = await client.connection.api.projects.add({ path: repo });
+  const task = await client.connection.api.tasks.create({
+    projectId: project.id,
+    title: "File tabs",
+    workspace: { type: "main-worktree" },
+  });
+  window.localStorage.setItem(
+    `corral.task-tabs.${task.id}`,
+    JSON.stringify({
+      version: 2,
+      tabs: [
+        { kind: "file", path: "src/a/index.ts", group: "main", order: 0 },
+        { kind: "file", path: "src/b/index.ts", group: "main", order: 1 },
+      ],
+      active: { main: "file:src/a/index.ts" },
+      focused: "main",
+      expanded: null,
+      companionWidth: 600,
+    }),
+  );
+  const clipboard = stubClipboard(async () => undefined);
+  try {
+    await renderApp(newClient(), [`/?project=${project.id}&task=${task.id}`]);
+    const tabs = sessionTabs();
+    const first = tabs.getByRole("tab", { name: "a/index.ts" });
+    await expect.element(first).toBeVisible();
+    await expect.element(tabs.getByRole("tab", { name: "b/index.ts" })).toBeVisible();
+    expect(first.element().querySelector(".visual-tab-glyph svg")?.getAttribute("class")).toContain(
+      "lucide-file-code",
+    );
+
+    await userEvent.hover(first);
+    await expect
+      .element(page.getByRole("tooltip").filter({ hasText: "src/a/index.ts" }))
+      .toBeVisible();
+
+    await userEvent.click(first, { button: "right" });
+    const menu = page.getByRole("menu", { name: "File actions for a/index.ts" });
+    await expect.element(menu).toBeVisible();
+    expect(
+      menu
+        .getByRole("menuitem")
+        .elements()
+        .map((element) => element.textContent),
+    ).toEqual(["Open in editor", "Copy path", "Move to other group", "Close"]);
+    await menu.getByRole("menuitem", { name: "Copy path" }).click();
+    await vi.waitFor(() => expect(clipboard.writeText).toHaveBeenLastCalledWith("src/a/index.ts"));
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-slot="toast-title"]')?.textContent).toBe("Path copied"),
+    );
+
+    await userEvent.click(tabs.getByRole("tab", { name: "a/index.ts" }), { button: "right" });
+    await page
+      .getByRole("menu", { name: "File actions for a/index.ts" })
+      .getByRole("menuitem", { name: "Move to other group" })
+      .click();
+    const companion = page.getByRole("tablist", { name: "Companion tabs" });
+    await expect.element(companion.getByRole("tab", { name: "a/index.ts" })).toBeVisible();
+
+    await userEvent.click(companion.getByRole("tab", { name: "a/index.ts" }), {
+      button: "right",
+    });
+    await page
+      .getByRole("menu", { name: "File actions for a/index.ts" })
+      .getByRole("menuitem", { name: "Close" })
+      .click();
+    await expect.element(companion).not.toBeInTheDocument();
+    await expect.element(page.getByRole("tab", { name: "a/index.ts" })).not.toBeInTheDocument();
+
+    // With its shared basename gone, the remaining tab drops the parent qualifier.
+    await expect.element(tabs.getByRole("tab", { name: "index.ts" })).toBeVisible();
+  } finally {
+    clipboard.restore();
+  }
 });
 
 test("a diverged reload warns and a failed reload reports beside the workspace", async () => {

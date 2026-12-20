@@ -453,8 +453,13 @@
     animation: composer-spinner var(--motion-loop-spin) linear infinite;
   }
 
+  .visual-icon-spin {
+    animation: composer-spinner var(--motion-loop-refresh) linear infinite;
+  }
+
   @media (prefers-reduced-motion: reduce) {
-    [data-slot="spinner"] {
+    [data-slot="spinner"],
+    .visual-icon-spin {
       animation: none;
     }
   }

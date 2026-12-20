@@ -12,10 +12,12 @@ import { SettingsCard, SettingsNote, SettingsRow } from "./settings-primitives.t
 
 const TAB_POSITIONS = ["top", "bottom"] as const;
 const TAB_LABELS = { top: "Top", bottom: "Bottom" } as const;
+const OPEN_LOCATIONS = ["beside", "current"] as const;
+const OPEN_LOCATION_LABELS = { beside: "Beside", current: "Current" } as const;
 
 /** Device-only presentation settings; they never touch the server-owned settings.json. */
 export function AppearanceSection() {
-  const { appearance, setScale, setTabPosition } = useAppearance();
+  const { appearance, setScale, setTabPosition, setOpenLocation } = useAppearance();
   return (
     <>
       <SettingsCard>
@@ -40,6 +42,34 @@ export function AppearanceSection() {
                     {TAB_POSITIONS.map((position) => (
                       <ComboboxItem key={position} value={position}>
                         {TAB_LABELS[position]}
+                      </ComboboxItem>
+                    ))}
+                  </ComboboxList>
+                </ComboboxContent>
+              </Combobox>
+            </div>
+          }
+        />
+        <SettingsRow
+          id="settings-appearance-open-location"
+          title="File open location"
+          control={
+            <div className="settings-select grid max-w-full">
+              <Combobox
+                items={OPEN_LOCATIONS}
+                value={appearance.openLocation}
+                onValueChange={(value) => {
+                  if (value === "beside" || value === "current") setOpenLocation(value);
+                }}
+              >
+                <ComboboxButton layout="bounded" size="default" aria-label="File open location">
+                  {OPEN_LOCATION_LABELS[appearance.openLocation]}
+                </ComboboxButton>
+                <ComboboxContent align="end" layout="anchor">
+                  <ComboboxList>
+                    {OPEN_LOCATIONS.map((location) => (
+                      <ComboboxItem key={location} value={location}>
+                        {OPEN_LOCATION_LABELS[location]}
                       </ComboboxItem>
                     ))}
                   </ComboboxList>

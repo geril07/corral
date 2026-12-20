@@ -7,6 +7,7 @@ import {
   type FileSearchOutput,
   type FileSearchScope,
   type FileTarget,
+  type FileText,
   type Project,
   type Task,
   type TerminalSize,
@@ -26,8 +27,34 @@ import {
   FileTypeUnsupportedError,
 } from "./errors.ts";
 import { resolveWorkspaceEntry, type WorkspaceEntry } from "./file-access.ts";
-import { readVerifiedBytes } from "./verified-read.ts";
+import { readVerifiedBytes, readVerifiedPrefix } from "./verified-read.ts";
 import { WorkspaceFileSearch, type WorkspaceFileSearchOptions } from "./workspace-file-search.ts";
+
+/** Full text reads stop here; `files.read` keeps its media-only preview bounds. */
+export const FILE_TEXT_MAX_BYTES = 1024 * 1024;
+/** The leading slice a binary check inspects for a NUL byte. */
+const FILE_TEXT_SNIFF_BYTES = 8 * 1024;
+
+function textLineCount(text: string): number {
+  if (text === "") return 0;
+  return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+}
+
+/** Drops a trailing incomplete UTF-8 sequence when a newline-less file was cut at a byte cap. */
+function trimTrailingIncompleteUtf8(bytes: Buffer): Buffer {
+  if (bytes.length === 0) return bytes;
+  let index = bytes.length - 1;
+  while (index >= 0 && bytes.length - 1 - index < 3 && (bytes[index]! & 0xc0) === 0x80) {
+    index -= 1;
+  }
+  if (index < 0) return bytes;
+  const lead = bytes[index]!;
+  if (lead < 0x80) return bytes;
+  const expected =
+    (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : (lead & 0xf8) === 0xf0 ? 4 : 0;
+  if (expected > 0 && bytes.length - index < expected) return bytes.subarray(0, index);
+  return bytes;
+}
 
 export interface FilesServiceOptions {
   tasks: { get(id: string): Task };
@@ -159,6 +186,45 @@ export class FilesService {
       mime: entry.mime,
       size: bytes.byteLength,
       bytes: bytes.toString("base64"),
+    };
+  }
+
+  /** One text file's preview text, bounded by `FILE_TEXT_MAX_BYTES` and cut at a line boundary. */
+  async readText(scope: FileScope, path: string): Promise<FileText> {
+    const entry = await resolveWorkspaceEntry(this.#root(scope), path);
+    if (entry.kind !== "file") throw new FileIsDirectoryError(path);
+    const prefix = await readVerifiedPrefix(entry, FILE_TEXT_MAX_BYTES);
+    const sniffEnd = Math.min(prefix.bytes.byteLength, FILE_TEXT_SNIFF_BYTES);
+    const binary = prefix.bytes.subarray(0, sniffEnd).includes(0);
+    if (binary) {
+      return {
+        path: entry.relativePath,
+        name: entry.name,
+        size: prefix.size,
+        binary: true,
+        truncated: false,
+        lineCount: 0,
+        text: null,
+        mtimeMs: prefix.mtimeMs,
+      };
+    }
+    const truncated = prefix.size > FILE_TEXT_MAX_BYTES;
+    let bytes = prefix.bytes;
+    if (truncated) {
+      const lastNewline = bytes.lastIndexOf(0x0a);
+      if (lastNewline >= 0) bytes = bytes.subarray(0, lastNewline + 1);
+      else bytes = trimTrailingIncompleteUtf8(bytes);
+    }
+    const text = bytes.toString("utf8");
+    return {
+      path: entry.relativePath,
+      name: entry.name,
+      size: prefix.size,
+      binary: false,
+      truncated,
+      lineCount: textLineCount(text),
+      text,
+      mtimeMs: prefix.mtimeMs,
     };
   }
 

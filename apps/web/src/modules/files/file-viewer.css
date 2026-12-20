@@ -1,0 +1,120 @@
+@layer components {
+  .file-viewer {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--canvas);
+  }
+
+  .file-viewer-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    min-width: 0;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .file-viewer-path {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--muted-foreground);
+  }
+
+  .file-viewer-path-label {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--foreground);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .file-viewer-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .file-viewer-banner {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--border);
+    background: var(--layer-01);
+    color: var(--muted-foreground);
+    font-size: 0.75rem;
+    line-height: 16px;
+  }
+
+  .file-viewer-banner > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .file-viewer-surface {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+  }
+
+  .file-viewer-markdown {
+    width: 100%;
+    max-width: 48rem;
+    margin: 0 auto;
+    padding: 16px 24px 24px;
+  }
+
+  .file-viewer-state {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 0;
+    padding: 24px;
+    color: var(--muted-foreground);
+    text-align: center;
+  }
+
+  .file-viewer-state-title {
+    color: var(--foreground);
+    font-size: 0.8125rem;
+    line-height: 20px;
+    font-weight: 530;
+  }
+
+  .file-viewer-state-path {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    color: var(--muted-foreground);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 16px;
+  }
+
+  .file-viewer-state-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+}

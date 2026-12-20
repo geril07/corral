@@ -588,6 +588,19 @@ test("session tab position is a select row with Top and Bottom", async () => {
   await expect.element(trigger).toHaveTextContent("Bottom");
 });
 
+test("file open location is a select row with Beside and Current", async () => {
+  const client = newClient();
+  await renderSettings(client);
+  const trigger = page.getByRole("combobox", { name: "File open location" });
+  await expect.element(trigger).toHaveTextContent("Beside");
+  await trigger.click();
+  await page.getByRole("option", { name: "Current", exact: true }).click();
+  await expect.element(trigger).toHaveTextContent("Current");
+  expect(JSON.parse(window.localStorage.getItem("corral.appearance") ?? "{}")).toMatchObject({
+    openLocation: "current",
+  });
+});
+
 test("the text scale is a slider with a value box and a conditional reset", async () => {
   const client = newClient();
   await renderSettings(client);

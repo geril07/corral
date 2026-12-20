@@ -23,6 +23,7 @@
 @import "../common/ui/toast.css";
 @import "../common/ui/palette.css";
 @import "../modules/chat/chat.css";
+@import "../modules/files/file-viewer.css";
 @import "../modules/tasks/task-composer.css";
 @import "../modules/settings/settings.css";
 @import "@fontsource-variable/inter";

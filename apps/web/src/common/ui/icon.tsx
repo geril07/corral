@@ -18,10 +18,12 @@ import {
   CircleDot,
   Clock,
   Check,
+  Code2,
   Command,
   Copy,
   CornerUpRight,
   Ellipsis,
+  ExternalLink,
   Eye,
   File,
   FileText,
@@ -67,6 +69,7 @@ import {
   UserRound,
   WifiOff,
   Wrench,
+  WrapText,
   X,
 } from "lucide-react";
 import { cn } from "../lib/cn.ts";
@@ -104,8 +107,10 @@ const ICONS = {
   // `toolGroupActionLabel`): eye for a read, square-pen for an edit, terminal for a command,
   // search for code search, wrench for anything else, hammer for a mixed group, brain for thinking.
   clock: Clock,
+  code: Code2,
   pencil: Pencil,
   edit: SquarePen,
+  external: ExternalLink,
   file: File,
   find: Search,
   folder: Folder,
@@ -153,6 +158,7 @@ const ICONS = {
   terminal: SquareTerminal,
   unsettle: ArchiveRestore,
   warn: TriangleAlert,
+  wrap: WrapText,
   "status-blocked": TriangleAlert,
   "status-error": CircleX,
   "status-working": CircleDot,
@@ -176,14 +182,22 @@ const SIZES: Readonly<Record<IconSize, string>> = {
 export function Icon({
   name,
   size = "default",
+  spin = false,
   className,
 }: {
   name: IconName;
   size?: IconSize;
+  /** A running-work indicator; the kit stylesheet owns the loop and its reduce override. */
+  spin?: boolean | undefined;
   className?: string;
 }) {
   const Glyph = ICONS[name];
-  return <Glyph aria-hidden className={cn("shrink-0", SIZES[size], className)} />;
+  return (
+    <Glyph
+      aria-hidden
+      className={cn("shrink-0", SIZES[size], spin && "visual-icon-spin", className)}
+    />
+  );
 }
 
 /**

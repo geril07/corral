@@ -19,6 +19,7 @@ export const SERVER_FEATURES: readonly string[] = [
   "tasks.attachments.v1",
   "sessions.import.v1",
   "files.search.v1",
+  "files.readText.v1",
   COMPOSER_COMMANDS,
   COMPOSER_INLINE_ATTACHMENTS,
 ];

@@ -88,6 +88,7 @@ test("server.info reports the server identity and the owner principal", async ()
     "tasks.attachments.v1",
     "sessions.import.v1",
     "files.search.v1",
+    "files.readText.v1",
     "composer.commands.v1",
     "composer.inlineAttachments.v1",
   ]);

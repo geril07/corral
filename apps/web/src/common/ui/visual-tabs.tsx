@@ -29,6 +29,7 @@ import { AgentIcon } from "./agent-icon.tsx";
 import { Hint, HintGroup } from "./hint.tsx";
 import { useTruncatedText } from "./truncated-text.tsx";
 import { focusAreaProps } from "../focus/index.ts";
+import { FileTypeIcon } from "./file-type-icon.tsx";
 import { Icon, type IconName } from "./icon.tsx";
 import { RowMenu } from "./row-menu.tsx";
 import { VisualResizeHandle } from "./visual-shell.tsx";
@@ -50,6 +51,10 @@ export interface VisualTabItem {
   canClose: boolean;
   /** The whole label, when the label clips. */
   title?: string | undefined;
+  /** An always-available tooltip, such as a file tab's full workspace-relative path. */
+  tooltip?: string | undefined;
+  /** The file whose `FileTypeIcon` a file tab draws. */
+  filePath?: string | undefined;
   /** The pane this tab controls; both groups use one pane per group. */
   paneId: string;
   /** Secondary actions for a session tab; rendered by the owning module. */
@@ -258,13 +263,19 @@ export function VisualWorkspaceGroups({
   );
 }
 
-const GLYPH: Readonly<Record<Exclude<VisualTabKind, "session">, IconName>> = {
-  file: "file",
+const GLYPH: Readonly<Record<Exclude<VisualTabKind, "session" | "file">, IconName>> = {
   terminal: "terminal",
   draft: "task",
 };
 
 function TabGlyph({ item }: { item: VisualTabItem }) {
+  if (item.kind === "file") {
+    return item.filePath === undefined ? (
+      <Icon name="file" />
+    ) : (
+      <FileTypeIcon path={item.filePath} size="chrome" />
+    );
+  }
   if (item.kind !== "session") return <Icon name={GLYPH[item.kind]} />;
   return item.agentKind === undefined ? (
     <Icon name="terminal" />
@@ -282,11 +293,13 @@ function TabButton({
   onSelect: (id: string) => void;
   onStep: (id: string, step: "next" | "previous" | "first" | "last") => void;
 }) {
-  // Only a label the strip had to clip earns a hint: a full one would just repeat itself.
+  // Only a label the strip had to clip earns a hint: a full one would just repeat itself. A caller
+  // that has a fuller identity (a file's relative path) supplies a tooltip for every state.
   const { observe, clipped } = useTruncatedText(item.label);
   const label = item.title ?? item.label;
+  const hint = item.tooltip ?? (clipped ? label : "");
   return (
-    <Hint content={clipped ? label : ""} side="bottom">
+    <Hint content={hint} side="bottom">
       <button
         type="button"
         role="tab"

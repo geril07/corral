@@ -128,6 +128,7 @@ export async function resolveWorkspaceEntry(
     throw new FileUnreadableError(requested);
   }
   const directory = info.isDirectory();
+  if (!directory && !info.isFile()) throw new FileUnreadableError(requested);
   const name = relativePath === "" ? basename(base) : (relativePath.split("/").pop() ?? base);
   const media = directory ? undefined : mediaOf(name);
   return {

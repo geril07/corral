@@ -83,6 +83,7 @@ export {
 } from "./popover.tsx";
 export { Markdown, type MarkdownAnchorProps, type MarkdownLinks } from "./streamdown.tsx";
 export { DiffView, FileView } from "./diff-view.tsx";
+export { FileSource, type FileRevealTarget } from "./file-source.tsx";
 export { Kbd } from "./kbd.tsx";
 export { ContentLane, MeasuredBox, VirtualWindow } from "./layout.tsx";
 export { RowMenu } from "./row-menu.tsx";

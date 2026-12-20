@@ -5,7 +5,11 @@ import {
   activeTab,
   closeTab,
   defaultLayout,
+  fileTabId,
+  fileTabLabels,
+  fileTargetGroup,
   moveTab,
+  openFileTabLayout,
   parseLayout,
   reconcileLayout,
   selectTab,
@@ -431,6 +435,75 @@ describe("the device-local record", () => {
       expanded: null,
       companionWidth: 600,
     });
+  });
+});
+
+describe("file tabs", () => {
+  test("the default file tab id stays path-only, while a differing session adds its scope", () => {
+    expect(fileTabId("src/a.ts")).toBe("file:src/a.ts");
+    expect(fileTabId("src/a.ts", "s1")).toBe("file:s1:src/a.ts");
+    expect(tabId({ kind: "file", path: "src/a.ts", group: "main" })).toBe("file:src/a.ts");
+    expect(tabId({ kind: "file", path: "src/a.ts", sessionId: "s1", group: "main" })).toBe(
+      "file:s1:src/a.ts",
+    );
+  });
+
+  test("the open location picks beside or current and its alternate flips it", () => {
+    expect(fileTargetGroup("main", "beside", false)).toBe("companion");
+    expect(fileTargetGroup("companion", "beside", false)).toBe("main");
+    expect(fileTargetGroup("main", "current", false)).toBe("main");
+    expect(fileTargetGroup("companion", "current", false)).toBe("companion");
+    expect(fileTargetGroup("main", "beside", true)).toBe("main");
+    expect(fileTargetGroup("companion", "beside", true)).toBe("companion");
+    expect(fileTargetGroup("main", "current", true)).toBe("companion");
+    expect(fileTargetGroup("companion", "current", true)).toBe("main");
+  });
+
+  test("opening a file tab reuses an existing view and moves it only for an alternate target", () => {
+    let l = openFileTabLayout(layout(), { path: "src/a.ts" }, "companion");
+    expect(ids(l)).toContain("file:src/a.ts");
+    expect(l.active.companion).toBe("file:src/a.ts");
+
+    const reopened = openFileTabLayout(l, { path: "src/a.ts" }, "main");
+    expect(ids(reopened)).toEqual(ids(l));
+    expect(reopened.active.companion).toBe("file:src/a.ts");
+
+    const moved = openFileTabLayout(l, { path: "src/a.ts" }, "main", { moveExisting: true });
+    expect(tabsInGroup(moved, "main").map(tabId)).toContain("file:src/a.ts");
+    expect(tabsInGroup(moved, "companion")).toEqual([]);
+    expect(moved.active.main).toBe("file:src/a.ts");
+
+    // The same path in another session's scope is its own view.
+    l = openFileTabLayout(l, { path: "src/a.ts", sessionId: "s2" }, "companion");
+    expect(tabsInGroup(l, "companion").map(tabId)).toEqual(["file:src/a.ts", "file:s2:src/a.ts"]);
+    expect(parseLayout(serializeLayout(l))).toEqual(l);
+
+    // Reconcile drops session-scoped file tabs whose session disappeared while keeping task-scoped ones.
+    const pruned = reconcileLayout(l, task("s1"), [SESSIONS[1]!]);
+    expect(tabsInGroup(pruned, "companion").map(tabId)).toEqual(["file:src/a.ts"]);
+  });
+
+  test("labels disambiguate a shared basename with the minimal distinguishing parent segments", () => {
+    const labels = fileTabLabels([
+      { id: "a", path: "src/a/index.ts" },
+      { id: "b", path: "src/b/index.ts" },
+      { id: "c", path: "src/a/util.ts" },
+      { id: "d", path: "src/unique.ts" },
+    ]);
+    expect(labels.get("a")).toBe("a/index.ts");
+    expect(labels.get("b")).toBe("b/index.ts");
+    expect(labels.get("c")).toBe("util.ts");
+    expect(labels.get("d")).toBe("unique.ts");
+
+    // Sharing the immediate parent needs one more segment; a root file cannot add one.
+    const nested = fileTabLabels([
+      { id: "x", path: "a/x/index.ts" },
+      { id: "y", path: "b/x/index.ts" },
+      { id: "r", path: "index.ts" },
+    ]);
+    expect(nested.get("x")).toBe("a/x/index.ts");
+    expect(nested.get("y")).toBe("b/x/index.ts");
+    expect(nested.get("r")).toBe("index.ts");
   });
 });
 

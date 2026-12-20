@@ -1081,6 +1081,24 @@ export const FileBytes = z.object({
 });
 export type FileBytes = z.infer<typeof FileBytes>;
 
+/** One workspace text file, read-only: the full text up to the server's cap, or why it is not text. */
+export const FileText = z.object({
+  path: z.string(),
+  name: z.string(),
+  /** The file's size in bytes on disk, not the truncated preview length. */
+  size: z.number().int().nonnegative(),
+  /** A NUL byte appeared in the first 8 KiB. */
+  binary: z.boolean(),
+  /** The file is larger than the preview cap and `text` stops at a line boundary. */
+  truncated: z.boolean(),
+  /** Lines in the returned text; `0` for an empty file or a binary file. */
+  lineCount: z.number().int().nonnegative(),
+  /** `null` when binary. */
+  text: z.string().nullable(),
+  mtimeMs: z.number(),
+});
+export type FileText = z.infer<typeof FileText>;
+
 const terminalNotFound = { NOT_FOUND: { data: z.object({ id: TerminalId }) } };
 const projectNotFound = { PROJECT_NOT_FOUND: { data: z.object({ id: ProjectId }) } };
 const taskNotFound = { TASK_NOT_FOUND: { data: z.object({ id: TaskId }) } };
@@ -2087,6 +2105,21 @@ export const contract = {
       })
       .input(z.object({ scope: FileScope, path: z.string().min(1) }))
       .output(FileBytes),
+    /**
+     * Reads a workspace file as text for the in-app viewer. Caps the returned text at 1 MiB and
+     * cuts cleanly at a line boundary; a NUL byte in the first 8 KiB marks the file binary.
+     * `files.read` stays media-only so its callers and wire bounds do not change.
+     */
+    readText: authenticated
+      .errors({
+        ...taskNotFound,
+        ...sessionNotFound,
+        ...workspaceChanged,
+        ...badRequest,
+        ...fileErrors,
+      })
+      .input(z.object({ scope: FileScope, path: z.string().min(1) }))
+      .output(FileText),
     /**
      * Opens a workspace file in the user's editor: `editor.command`, else `$VISUAL`, else
      * `$EDITOR`, run as a terminal in the file's source workspace (a terminal editor needs a PTY). A

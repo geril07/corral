@@ -37,11 +37,108 @@ export interface TaskTabLayout {
   companionWidth: number;
 }
 
+export type FileOpenLocation = "beside" | "current";
+
+/** The canonical id of a file tab; the session scope joins the id only when it differs. */
+export function fileTabId(path: string, sessionId?: string): string {
+  return sessionId === undefined || sessionId === "" ? `file:${path}` : `file:${sessionId}:${path}`;
+}
+
 export function tabId(tab: TaskTab): string {
   if (tab.kind === "session") return `session:${tab.sessionId ?? ""}`;
   if (tab.kind === "terminal") return `terminal:${tab.terminalId ?? ""}`;
   if (tab.kind === "subagent") return `subagent:${tab.sessionId ?? ""}:${tab.subagentId ?? ""}`;
-  return `file:${tab.path ?? ""}`;
+  return fileTabId(tab.path ?? "", tab.kind === "file" ? tab.sessionId : undefined);
+}
+
+/**
+ * Where a workspace file target opens: `beside` puts it in the other group, `current` in the
+ * focused group; an alternate click picks the opposite of the configured location.
+ */
+export function fileTargetGroup(
+  focused: TaskTabGroup,
+  openLocation: FileOpenLocation,
+  alternate: boolean,
+): TaskTabGroup {
+  const other: TaskTabGroup = focused === "main" ? "companion" : "main";
+  const preferred: TaskTabGroup = openLocation === "beside" ? other : focused;
+  if (!alternate) return preferred;
+  return preferred === "main" ? "companion" : "main";
+}
+
+/**
+ * Opens a file tab once per canonical path and scope. An existing tab is focused where it lives;
+ * an explicit alternate target moves it into that group instead of duplicating it.
+ */
+export function openFileTabLayout(
+  layout: TaskTabLayout,
+  file: { path: string; sessionId?: string | undefined },
+  group: TaskTabGroup,
+  options: { moveExisting?: boolean } = {},
+): TaskTabLayout {
+  const candidate: TaskTab = {
+    kind: "file",
+    path: file.path,
+    ...(file.sessionId === undefined || file.sessionId === "" ? {} : { sessionId: file.sessionId }),
+    group,
+  };
+  const id = tabId(candidate);
+  const existing = layout.tabs.find((tab) => tabId(tab) === id);
+  if (existing === undefined) return addTab(layout, candidate);
+  if (options.moveExisting === true && existing.group !== group) return moveTab(layout, id, group);
+  return selectTab(layout, id);
+}
+
+/**
+ * The strip labels of a task's file tabs: each tab's basename, or as many trailing path segments
+ * as needed to tell apart tabs that share a basename (`a/index.ts`, `b/index.ts`).
+ */
+export function fileTabLabels(
+  tabs: readonly { id: string; path: string }[],
+): ReadonlyMap<string, string> {
+  const byBasename = new Map<string, { id: string; segments: string[] }[]>();
+  for (const tab of tabs) {
+    const segments = tab.path.split("/");
+    const basename = segments[segments.length - 1] ?? tab.path;
+    const bucket = byBasename.get(basename) ?? [];
+    bucket.push({ id: tab.id, segments });
+    byBasename.set(basename, bucket);
+  }
+  const labels = new Map<string, string>();
+  for (const [basename, bucket] of byBasename) {
+    if (bucket.length === 1) {
+      labels.set(bucket[0]!.id, basename);
+      continue;
+    }
+    const depths = new Map(bucket.map((entry) => [entry.id, 0]));
+    for (let guard = 0; guard < 32; guard += 1) {
+      const byLabel = new Map<string, { id: string; segments: string[] }[]>();
+      for (const entry of bucket) {
+        const depth = Math.min(depths.get(entry.id) ?? 0, entry.segments.length - 1);
+        const label = entry.segments.slice(entry.segments.length - 1 - depth).join("/");
+        const group = byLabel.get(label) ?? [];
+        group.push(entry);
+        byLabel.set(label, group);
+      }
+      let deepened = false;
+      for (const group of byLabel.values()) {
+        if (group.length < 2) continue;
+        for (const entry of group) {
+          const depth = depths.get(entry.id) ?? 0;
+          if (depth < entry.segments.length - 1) {
+            depths.set(entry.id, depth + 1);
+            deepened = true;
+          }
+        }
+      }
+      if (!deepened) break;
+    }
+    for (const entry of bucket) {
+      const depth = Math.min(depths.get(entry.id) ?? 0, entry.segments.length - 1);
+      labels.set(entry.id, entry.segments.slice(entry.segments.length - 1 - depth).join("/"));
+    }
+  }
+  return labels;
 }
 
 export function tabsInGroup(
@@ -141,6 +238,7 @@ function hasBackingEntity(
 ): boolean {
   if (tab.kind === "subagent") return tab.sessionId !== undefined && sessions.has(tab.sessionId);
   if (tab.kind === "session") return tab.sessionId !== undefined && sessions.has(tab.sessionId);
+  if (tab.kind === "file" && tab.sessionId !== undefined) return sessions.has(tab.sessionId);
   if (tab.kind === "terminal") {
     if (tab.terminalId === undefined) return false;
     if (!terminalsLoaded) return true;
@@ -529,6 +627,12 @@ function readStoredTab(value: unknown): ReadTab | undefined {
   const agentKind = AgentKind.safeParse(record["agentKind"]);
   if (kind === "session" && (typeof sessionId !== "string" || sessionId === "")) return undefined;
   if (kind === "file" && (typeof path !== "string" || path === "")) return undefined;
+  if (
+    kind === "file" &&
+    sessionId !== undefined &&
+    (typeof sessionId !== "string" || sessionId === "")
+  )
+    return undefined;
   if (kind === "terminal" && (typeof terminalId !== "string" || terminalId === ""))
     return undefined;
   if (
@@ -543,7 +647,7 @@ function readStoredTab(value: unknown): ReadTab | undefined {
     tab: {
       kind,
       group,
-      ...(typeof sessionId === "string" ? { sessionId } : {}),
+      ...(typeof sessionId === "string" && sessionId !== "" ? { sessionId } : {}),
       ...(typeof path === "string" ? { path } : {}),
       ...(typeof terminalId === "string" ? { terminalId } : {}),
       ...(typeof subagentId === "string" ? { subagentId } : {}),

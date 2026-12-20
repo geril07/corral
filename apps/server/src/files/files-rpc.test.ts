@@ -363,6 +363,157 @@ test("search falls back to a bounded walk for a non-git scratch workspace", asyn
   expect(result.truncated).toBe(false);
 });
 
+test("readText reads a workspace text file, reports lines, and handles an empty file", async () => {
+  const { api, task } = await localTask();
+  const scope = { taskId: task.id, workspaceRevision: 0 };
+  const text = await api.files.readText({ scope, path: "src/app.ts" });
+  expect(text).toMatchObject({
+    path: "src/app.ts",
+    name: "app.ts",
+    size: "const answer = 42;\n".length,
+    binary: false,
+    truncated: false,
+    lineCount: 1,
+    text: "const answer = 42;\n",
+  });
+  expect(text.mtimeMs).toBeGreaterThan(0);
+});
+
+test("readText returns an empty text for an empty file and zero lines", async () => {
+  const { api, repo, task } = await localTask();
+  writeFileSync(join(repo, "empty.txt"), "");
+  const text = await api.files.readText({
+    scope: { taskId: task.id, workspaceRevision: 0 },
+    path: "empty.txt",
+  });
+  expect(text).toMatchObject({
+    path: "empty.txt",
+    name: "empty.txt",
+    size: 0,
+    binary: false,
+    truncated: false,
+    lineCount: 0,
+    text: "",
+  });
+});
+
+test("readText marks a binary file from a NUL byte in its first 8 KiB", async () => {
+  const { api, repo, task } = await localTask();
+  writeFileSync(join(repo, "blob.bin"), Buffer.from([0x41, 0x00, 0x42]));
+  const binary = await api.files.readText({
+    scope: { taskId: task.id, workspaceRevision: 0 },
+    path: "blob.bin",
+  });
+  expect(binary).toMatchObject({
+    path: "blob.bin",
+    name: "blob.bin",
+    size: 3,
+    binary: true,
+    truncated: false,
+    lineCount: 0,
+    text: null,
+  });
+
+  // A NUL after the sniff window is text, not binary.
+  const late = Buffer.alloc(9000, 0x61);
+  late[9000 - 1] = 0x00;
+  writeFileSync(join(repo, "late.txt"), late);
+  const text = await api.files.readText({
+    scope: { taskId: task.id, workspaceRevision: 0 },
+    path: "late.txt",
+  });
+  expect(text).toMatchObject({ binary: false, truncated: false, lineCount: 1 });
+  expect(text.text).toHaveLength(9000);
+});
+
+test("readText truncates a file over 1 MiB at a clean line boundary and keeps the full size", async () => {
+  const { api, repo, task } = await localTask();
+  const line = `${"x".repeat(95)}\n`;
+  const original = line.repeat(12000);
+  writeFileSync(join(repo, "big.txt"), original);
+  const text = await api.files.readText({
+    scope: { taskId: task.id, workspaceRevision: 0 },
+    path: "big.txt",
+  });
+  expect(text).toMatchObject({
+    path: "big.txt",
+    name: "big.txt",
+    size: original.length,
+    binary: false,
+    truncated: true,
+  });
+  expect(text.text).not.toBeNull();
+  const returned = text.text ?? "";
+  expect(new TextEncoder().encode(returned).byteLength).toBeLessThanOrEqual(1024 * 1024);
+  expect(returned.length).toBe(10922 * 96);
+  expect(returned.endsWith("\n")).toBe(true);
+  expect(original.startsWith(returned)).toBe(true);
+  expect(text.lineCount).toBe(10922);
+});
+
+test("readText refuses missing paths, outside paths and escaping symlinks", async () => {
+  const { api, repo, task } = await localTask();
+  const scope = { taskId: task.id, workspaceRevision: 0 };
+  await expect(api.files.readText({ scope, path: "src/missing.ts" })).rejects.toMatchObject({
+    code: "FILE_NOT_FOUND",
+    data: { path: "src/missing.ts" },
+  });
+  await expect(api.files.readText({ scope, path: "../outside.txt" })).rejects.toMatchObject({
+    code: "FILE_OUTSIDE_WORKSPACE",
+    data: { path: "../outside.txt" },
+  });
+  await expect(api.files.readText({ scope, path: "/etc/hostname" })).rejects.toMatchObject({
+    code: "FILE_OUTSIDE_WORKSPACE",
+  });
+
+  const outside = join(server.scratchDir, "read-text-secret.txt");
+  writeFileSync(outside, "secret\n");
+  symlinkSync(outside, join(repo, "escape-text.txt"));
+  await expect(api.files.readText({ scope, path: "escape-text.txt" })).rejects.toMatchObject({
+    code: "FILE_OUTSIDE_WORKSPACE",
+    data: { path: "escape-text.txt" },
+  });
+  await expect(api.files.readText({ scope, path: "src" })).rejects.toMatchObject({
+    code: "FILE_IS_DIRECTORY",
+  });
+});
+
+test("readText works for session scopes, refuses a stale task revision and an unknown session", async () => {
+  const { api, task } = await localTask();
+  const session = await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE });
+  const bySession = await api.files.readText({
+    scope: { sessionId: session.id },
+    path: "src/app.ts",
+  });
+  expect(bySession).toMatchObject({ path: "src/app.ts", text: "const answer = 42;\n" });
+
+  await expect(
+    api.files.readText({
+      scope: { taskId: task.id, workspaceRevision: task.workspaceRevision + 1 },
+      path: "src/app.ts",
+    }),
+  ).rejects.toMatchObject({ code: "WORKSPACE_CHANGED" });
+  await expect(
+    api.files.readText({ scope: { sessionId: "missing-session" }, path: "src/app.ts" }),
+  ).rejects.toMatchObject({ code: "SESSION_NOT_FOUND" });
+});
+
+test("readText trims a split multi-byte UTF-8 character at the 1 MiB cap when there is no newline", async () => {
+  const { api, repo, task } = await localTask();
+  const scope = { taskId: task.id, workspaceRevision: task.workspaceRevision };
+  // Place a 3-byte UTF-8 character (`€` = E2 82 AC) so it straddles the 1 MiB boundary.
+  const lead = Buffer.alloc(1024 * 1024 - 1, 0x61);
+  const full = Buffer.concat([lead, Buffer.from("€tail", "utf8")]);
+  writeFileSync(join(repo, "single-line-utf8.txt"), full);
+
+  const result = await api.files.readText({ scope, path: "single-line-utf8.txt" });
+  expect(result.truncated).toBe(true);
+  expect(result.binary).toBe(false);
+  expect(result.size).toBe(full.byteLength);
+  expect(result.text).toBe("a".repeat(1024 * 1024 - 1));
+  expect(result.text?.includes("\uFFFD")).toBe(false);
+});
+
 test("an invalid editor.command drops only itself and is reported", async () => {
   const { api, task } = await localTask();
   const state = await configure(

@@ -17,6 +17,8 @@ export interface IconButtonProps extends Omit<
   size?: ComponentProps<typeof Button>["size"] | "chrome";
   shortcut?: TooltipShortcut | undefined;
   disabledReason?: string | undefined;
+  /** Turns the glyph while this control's work runs. */
+  spin?: boolean | undefined;
 }
 
 export function IconButton({
@@ -30,6 +32,7 @@ export function IconButton({
   disabledReason,
   disabled,
   focusableWhenDisabled,
+  spin,
   ...props
 }: IconButtonProps) {
   const unavailable = disabledReason !== undefined;
@@ -44,7 +47,7 @@ export function IconButton({
       focusableWhenDisabled={unavailable || focusableWhenDisabled}
       {...props}
     >
-      <Icon name={icon} />
+      <Icon name={icon} spin={spin} />
     </ButtonPrimitive>
   );
   return size === "chrome" || unavailable || shortcut !== undefined ? (
