@@ -65,8 +65,14 @@ export function parseOpenCodeModelCatalog(
     if (provider === undefined || id === undefined) continue;
     if (entry["enabled"] === false) continue;
     const name = stringField(entry, "name");
-    const parsedVariants = OpenCodeVariantNames.safeParse(entry["variants"]);
-    const variants = parsedVariants.success ? parsedVariants.data : undefined;
+    let variants: string[] | undefined;
+    if (entry["variants"] !== undefined) {
+      const parsedVariants = OpenCodeVariantNames.safeParse(entry["variants"]);
+      if (!parsedVariants.success) {
+        throw new Error(`malformed variants for opencode model ${provider}/${id}`);
+      }
+      variants = parsedVariants.data;
+    }
     models.push(
       withProviderName(
         {

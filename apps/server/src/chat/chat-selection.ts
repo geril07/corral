@@ -353,8 +353,9 @@ export class ChatSelectionManager {
       // An absent choice is not a request to reset the agent's current setting.
       if (level === null) return;
       // A remembered level the model no longer offers is skipped on a model-only switch instead of
-      // failing the switch; an explicit level choice still runs against the driver.
-      if (!options.strict && this.levelOffer(driver, selection.model, level) === "removed") return;
+      // failing the switch; explicit level choices and turn dispatches stay strict.
+      if (options.strict === false && this.levelOffer(driver, selection.model, level) === "removed")
+        return;
       try {
         if (driver.closed)
           throw new ChatUnavailableError("the chat frontend was stopped", "exited");
