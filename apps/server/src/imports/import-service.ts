@@ -708,11 +708,7 @@ export class ImportService {
     attempt: { task: Task; session: Session; runId: string | null },
     main: string,
   ): Promise<ImportSessionOutput> {
-    await this.#assertAvailable(
-      attempt.session.kind as AgentKind,
-      attempt.task.workspacePath,
-      main,
-    );
+    await this.#assertAvailable(attempt.session.kind, attempt.task.workspacePath, main);
     this.#sessionService.publishImport(attempt.session.id, false);
     this.#taskService.publishImport(attempt.task.id, false);
     this.#sessionService.notifyChange();
