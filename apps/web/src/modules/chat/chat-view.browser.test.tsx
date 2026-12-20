@@ -4305,3 +4305,58 @@ test("closing the tab and coming back preserves offsetWithinRow inside a tall ro
   });
   await second.unmount();
 });
+
+test("re-arms follow and clears scroll-to-end when collapsing content brings the end back into view", async () => {
+  const longWork: ChatItem[] = [
+    { kind: "user-message", id: "u-1", text: "12312" },
+    ...Array.from({ length: 40 }, (_, i): ChatItem => ({
+      kind: "tool-call",
+      id: `tc-${i}`,
+      name: "bash",
+      arguments: `{"command":"echo step ${i}"}`,
+      status: "done",
+      output: `step ${i}`,
+      diff: null,
+    })),
+    { kind: "assistant-message", id: "a-1", text: "Done.", streaming: false },
+  ];
+  const chat = await renderChat(
+    recorded([], {
+      items: longWork,
+      state: { ...IDLE_CHAT, turn: "settled", turnStartedAt: 1_000, turnEndedAt: 4_000 },
+    }),
+  );
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
+
+  // Expand the turn fold so the transcript overflows the viewport, then scroll up.
+  const fold = page.getByRole("button", { name: /^Worked for 3s/ });
+  await fold.click();
+  const scroller = await vi.waitFor(() => scrollNode());
+  await userEvent.wheel(page.getByTestId("chat-timeline"), { delta: { y: -800 } });
+  await vi.waitFor(() => expect(atEnd(scroller)).toBe(false));
+  await expect.element(page.getByRole("button", { name: "Scroll to end" })).toBeVisible();
+
+  // Collapsing the fold shrinks the transcript so the entire conversation fits in view.
+  await fold.click();
+  await vi.waitFor(() => expect(atEnd(scroller)).toBe(true));
+  await vi.waitFor(() =>
+    expect(page.getByRole("button", { name: /^Scroll to end/ }).elements()).toHaveLength(0),
+  );
+
+  // Subsequent messages arrive with follow re-armed, so no stale `N new` pill appears.
+  chat.script.push({
+    type: "event",
+    sequence: 1,
+    event: { type: "item", item: { kind: "user-message", id: "u-2", text: "321" } },
+  });
+  chat.script.push({
+    type: "event",
+    sequence: 2,
+    event: {
+      type: "item",
+      item: { kind: "assistant-message", id: "a-2", text: "Still works.", streaming: false },
+    },
+  });
+  await vi.waitFor(() => expect(chat.script.store.getSnapshot().sequence).toBe(2));
+  expect(page.getByRole("button", { name: /^Scroll to end/ }).elements()).toHaveLength(0);
+});

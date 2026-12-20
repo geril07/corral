@@ -404,12 +404,23 @@ export function ChatTimeline({
           reportScrollbar();
           const wasAtEnd = node.scrollTop + viewportHeight >= node.scrollHeight - 2;
           viewportHeight = node.clientHeight;
-          if (!wasAtEnd || disclosureRef.current) continue;
+          if (disclosureRef.current) continue;
+          if (!wasAtEnd) {
+            // A taller viewport can bring the end back into view without firing a scroll event.
+            if (!followRef.current && atEnd(node)) setFollowing(true);
+            continue;
+          }
           followRef.current = true;
           setFollowing(true);
           pin();
         } else if (entry.target === content) {
-          if (!followRef.current || disclosureRef.current) continue;
+          if (disclosureRef.current) continue;
+          if (!followRef.current) {
+            // Shrinking content (such as a turn folding or estimated row sizes settling) can leave
+            // the whole transcript in view without a scroll event; re-arm so the away pill clears.
+            if (atEnd(node)) setFollowing(true);
+            continue;
+          }
           pin();
         }
       }
