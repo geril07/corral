@@ -273,3 +273,43 @@ test("message tokens become the context reading against the catalogued model win
   ]);
   expect(timeline.state.context).toEqual({ usedTokens: 15, maxTokens: null });
 });
+
+test("repeated execution failures append an error under each user message without duplicating on reconnect", () => {
+  const timeline = new ChatTimeline();
+  const view = new OpenCodeProjection(timeline, { now: () => 1_000, dialogTimeoutMs: 60_000 });
+
+  view.userMessage("hi", "msg_u1");
+  view.applyEvent({
+    id: "evt_1",
+    type: "session.execution.failed",
+    data: { error: { message: "Model unavailable: opencode/deepseek-v4.1-flash" } },
+  });
+  view.userMessage("да да", "msg_u2");
+  view.applyEvent({
+    id: "evt_2",
+    type: "session.execution.failed",
+    data: { error: { message: "Model unavailable: opencode/deepseek-v4.1-flash" } },
+  });
+
+  // Reconnect hydration with a failed idle marker does not duplicate the tail error.
+  view.loadHistory([
+    {
+      id: "idle_2",
+      type: "idle",
+      outcome: "failed",
+      error: { message: "Model unavailable: opencode/deepseek-v4.1-flash" },
+    },
+  ]);
+
+  expect(
+    timeline.snapshot().items.map(({ item }) => ({
+      kind: item.kind,
+      text: "text" in item ? item.text : undefined,
+    })),
+  ).toEqual([
+    { kind: "user-message", text: "hi" },
+    { kind: "error", text: "Model unavailable: opencode/deepseek-v4.1-flash" },
+    { kind: "user-message", text: "да да" },
+    { kind: "error", text: "Model unavailable: opencode/deepseek-v4.1-flash" },
+  ]);
+});

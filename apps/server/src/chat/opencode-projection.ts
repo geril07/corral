@@ -129,6 +129,8 @@ export class OpenCodeProjection {
   readonly #messageModels = new Map<string, ChatModelRef>();
   /** Each catalogued model's context window, keyed `provider/id`; empty until the driver loads it. */
   #modelWindows = new Map<string, number>();
+  /** Monotonic suffix for error events that carry neither an event id nor a message id. */
+  #nextErrorSeq = 0;
 
   constructor(timeline: ChatTimeline, options: OpenCodeProjectionOptions) {
     this.#timeline = timeline;
@@ -206,7 +208,7 @@ export class OpenCodeProjection {
           break;
         case "idle":
           // Earlier turns' idle markers must not close the live interval on reconnect.
-          if (!options.running) this.#loadIdle(record);
+          if (!options.running) this.#loadIdle(id, record);
           break;
         default:
           break;
@@ -311,7 +313,13 @@ export class OpenCodeProjection {
         break;
       case "session.execution.failed": {
         const message = errorMessage(data["error"]) ?? "the turn failed";
-        this.#timeline.put({ kind: "error", id: "error:last", text: message });
+        this.#putError(
+          event.id !== undefined
+            ? `error:event:${event.id}`
+            : `error:execution:${(this.#nextErrorSeq += 1)}`,
+          message,
+          options.replay === true,
+        );
         this.#timeline.setState({ turn: "error" }, options);
         actions.push({ type: "status", state: "error", message });
         break;
@@ -320,11 +328,15 @@ export class OpenCodeProjection {
         const message = errorMessage(data["error"]) ?? "the turn failed";
         const messageId = stringOf(data["assistantMessageID"]);
         this.#recordUsage(data["tokens"], this.#timeline.state.model);
-        this.#timeline.put({
-          kind: "error",
-          id: messageId === undefined ? "error:last" : `error:${messageId}`,
-          text: message,
-        });
+        this.#putError(
+          messageId !== undefined
+            ? `error:${messageId}`
+            : event.id !== undefined
+              ? `error:event:${event.id}`
+              : `error:step:${(this.#nextErrorSeq += 1)}`,
+          message,
+          options.replay === true,
+        );
         actions.push({ type: "status", state: "error", message });
         break;
       }
@@ -500,15 +512,19 @@ export class OpenCodeProjection {
     }
   }
 
-  #loadIdle(message: Record<string, unknown>): void {
+  #putError(id: string, text: string, deduplicateTail: boolean): void {
+    if (deduplicateTail) {
+      const tail = this.#timeline.snapshot().items.at(-1)?.item;
+      if (tail?.kind === "error" && tail.text === text) return;
+    }
+    this.#timeline.put({ kind: "error", id, text });
+  }
+
+  #loadIdle(id: string, message: Record<string, unknown>): void {
     const outcome = stringOf(message["outcome"]);
     if (outcome === "failed") {
       const error = asRecord(message["error"]);
-      this.#timeline.put({
-        kind: "error",
-        id: "error:last",
-        text: stringOf(error?.["message"]) ?? "the turn failed",
-      });
+      this.#putError(`error:idle:${id}`, stringOf(error?.["message"]) ?? "the turn failed", true);
       this.#timeline.setState({ turn: "error" }, { replay: true });
       return;
     }
