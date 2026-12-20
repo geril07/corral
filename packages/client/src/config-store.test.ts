@@ -54,7 +54,6 @@ test("starts with the defaults, before the server has sent the config and withou
   // this build can show it as chat.
   expect(client.config.getSnapshot().agents.map((agent) => agent.kind)).toEqual([
     "claude",
-    "codex",
     "pi",
     "opencode",
     "antigravity",

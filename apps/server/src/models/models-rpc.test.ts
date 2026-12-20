@@ -7,7 +7,7 @@ import { useServer, within } from "../../test/server-fixture.ts";
 import { useFakeAgents } from "../../test/fake-agents.ts";
 import { DEFAULT_MODELS, FakeClaudeSdk } from "../../test/fake-agents/fake-claude-sdk.ts";
 import { addProject } from "../../test/project-fixture.ts";
-import { processExists, sessionsOf } from "../../test/session-helpers.ts";
+import { processExists } from "../../test/session-helpers.ts";
 import { SqliteChatChoices } from "../chat/sqlite-chat-choices.ts";
 import type { ChatChoiceScope } from "../chat/chat-choices.ts";
 import { openDatabase } from "../storage/database.ts";
@@ -19,7 +19,6 @@ const server = useServer({
 });
 const agents = useFakeAgents();
 const scope = { kind: "pi" as const, profileId: null };
-const codexScope = (profileId: string) => ({ kind: "codex" as const, profileId });
 
 /** Seeds a row the way a live agent's read-back would, for tests about shared reads, not writes. */
 function seedConfirmedMemory(
@@ -513,87 +512,6 @@ test("shutdown stops an unanswered metadata process and releases its native clai
   await server.restart();
   await pending;
   expect(processExists(launch.pid)).toBe(false);
-});
-
-test("Codex catalog discovery uses a separate metadata server without creating a session", async () => {
-  const { project } = await addProject(server, "codex catalog");
-  const api = await server.rpc();
-  const catalog = await api.models.catalog({
-    scope: { kind: "codex", profileId: null },
-    context: { projectId: project.id },
-  });
-  expect(catalog.status).toBe("ready");
-  expect(catalog.models).toContainEqual({
-    provider: "stub",
-    id: "stub-model",
-    name: "Stub Model",
-    reasoningLevels: ["low", "medium", "high"],
-  });
-  const launches = await agents.launches();
-  expect(launches).toHaveLength(1);
-  expect(launches[0]?.argv).toEqual(["app-server"]);
-  expect(launches[0]?.cwd).toBe(project.path);
-  expect(await sessionsOf(api)).toEqual([]);
-});
-
-test("Codex discovery names the implicit OpenAI provider when native config omits it", async () => {
-  vi.stubEnv("FAKE_CODEX_DEFAULT_PROVIDER", "1");
-  const { project } = await addProject(server, "codex default provider");
-  const api = await server.rpc();
-  const catalog = await api.models.catalog({
-    scope: { kind: "codex", profileId: null },
-    context: { projectId: project.id },
-  });
-  expect(catalog.status).toBe("ready");
-  expect(catalog.models[0]?.provider).toBe("openai");
-});
-
-test("Codex discovery remains isolated by profile", async () => {
-  const { project } = await addProject(server, "codex profiles");
-  vi.stubEnv("CODEX_PROFILE_ONE", "codex-one-secret");
-  vi.stubEnv("CODEX_PROFILE_TWO", "codex-two-secret");
-  vi.stubEnv("FAKE_AGENT_LOG_ENV", "DISCOVERY_ACCOUNT");
-  await mkdir(server.configDir, { recursive: true });
-  await writeFile(
-    join(server.configDir, "settings.json"),
-    JSON.stringify({
-      profiles: {
-        one: {
-          name: "One",
-          agent: "codex",
-          env: [{ targetName: "DISCOVERY_ACCOUNT", fromEnv: "CODEX_PROFILE_ONE" }],
-        },
-        two: {
-          name: "Two",
-          agent: "codex",
-          env: [{ targetName: "DISCOVERY_ACCOUNT", fromEnv: "CODEX_PROFILE_TWO" }],
-        },
-      },
-    }),
-  );
-  const api = await server.rpc();
-  await within(
-    (async () => {
-      for await (const state of await api.config.watch()) if (state.profiles.length === 2) return;
-      throw new Error("config watch ended");
-    })(),
-    "Codex profiles",
-  );
-  const input = (profileId: string) => ({
-    scope: codexScope(profileId),
-    context: { projectId: project.id },
-  });
-  const catalogs = await Promise.all([
-    api.models.catalog(input("one")),
-    api.models.catalog(input("two")),
-  ]);
-  expect(catalogs.map((catalog) => catalog.status)).toEqual(["ready", "ready"]);
-  expect(JSON.stringify(catalogs)).not.toContain("-secret");
-  expect(
-    (await agents.launches())
-      .map((launch) => launch.envSentinels["DISCOVERY_ACCOUNT"])
-      .toSorted((a, b) => (a ?? "").localeCompare(b ?? "")),
-  ).toEqual(["codex-one-secret", "codex-two-secret"]);
 });
 
 test("a Claude metadata read and removed-profile or missing-context reads never spawn a process", async () => {

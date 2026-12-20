@@ -46,12 +46,7 @@ test("a Claude profile with a model and environment references is a safe descrip
   expect(parsed.revision).toMatch(/^[0-9a-f]{12}$/);
 });
 
-test("each supported model/provider pair is accepted; opencode is env-only", () => {
-  const codex = onlyProfile(
-    profile({ name: "Codex", agent: "codex", model: "gpt-5-codex", provider: "openai" }),
-  );
-  expect(codex).toMatchObject({ model: "gpt-5-codex", provider: "openai" });
-
+test("each supported model/provider pair is accepted; opencode and antigravity are env-only", () => {
   const pi = onlyProfile(
     profile({
       name: "pi",
@@ -191,7 +186,7 @@ const wholeProfileFailures: [name: string, body: Record<string, unknown>, messag
   ],
   [
     "a bad provider",
-    { name: "P", agent: "codex", provider: "not a provider" },
+    { name: "P", agent: "pi", model: "pi-model", provider: "not a provider" },
     "valid native provider id",
   ],
   ["a non-array env", { name: "P", agent: "claude", env: "TOKEN" }, "env must be an array"],

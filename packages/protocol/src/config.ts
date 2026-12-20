@@ -47,13 +47,12 @@ import { authenticated } from "./auth.ts";
  * through `agents.<kind>`; `acp` runs a local executable declared under `acpAgents.<id>` over the
  * Agent Client Protocol, so `acpAgentId` names which entry a task or session uses.
  */
-export const AgentKind = z.enum(["claude", "codex", "pi", "opencode", "antigravity", "acp"]);
+export const AgentKind = z.enum(["claude", "pi", "opencode", "antigravity", "acp"]);
 export type AgentKind = z.infer<typeof AgentKind>;
 
 /** The kinds with a built-in CLI: each has an `agents.<kind>` row and can be a profile's agent. */
 export const BUILTIN_AGENT_KINDS = [
   "claude",
-  "codex",
   "pi",
   "opencode",
   "antigravity",
@@ -72,7 +71,6 @@ export interface AgentLaunchCapability {
 
 export const AGENT_LAUNCH_CAPABILITY = {
   claude: { model: true, provider: false, providerRequiresModel: false },
-  codex: { model: true, provider: true, providerRequiresModel: false },
   pi: { model: true, provider: true, providerRequiresModel: true },
   opencode: { model: false, provider: false, providerRequiresModel: false },
   // Antigravity chooses its model on the ACP session, not on the launch command.
@@ -404,7 +402,6 @@ function builtinAgent(command: string): AgentSetting {
 export function defaultAgentSettings(): Record<AgentKind, AgentSetting> {
   return {
     claude: builtinAgent("claude"),
-    codex: builtinAgent("codex"),
     pi: builtinAgent("pi"),
     opencode: builtinAgent("opencode"),
     antigravity: builtinAgent("agy"),

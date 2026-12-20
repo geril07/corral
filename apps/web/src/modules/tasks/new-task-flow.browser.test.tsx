@@ -131,24 +131,12 @@ test("a new Claude task offers its discovered model and effort before the first 
   expect(client.sessions.getSnapshot().sessions).toHaveLength(sessionsBefore);
 });
 
-test("the structured chat picker excludes a terminal-only agent", async () => {
-  const { client, project } = await appWithProject(newClient());
-  await vi.waitFor(() => expect(client.chatCapabilities.getSnapshot().loaded).toBe(true));
-  await openDraft(project.name);
-  await picker(/^Agent /).click();
-  const models = page.getByRole("dialog", { name: "Agent and model" });
-  await expect.element(models.getByRole("radio", { name: "Pi", exact: true })).toBeVisible();
-  // Codex runs only in the terminal; its separate creation surface owns that choice.
-  expect(models.getByRole("radio", { name: "Codex", exact: true }).elements()).toHaveLength(0);
-  expect(models.getByText("Terminal only").elements()).toHaveLength(0);
-});
-
 test("each project's own defaults prefill the composer and name the agent the task starts", async () => {
   const { client, repo, project } = await appWithProject(newClient());
 
   // A global default and an override for this project: the composer renders what A0 resolved.
   await writeConfig({
-    tasks: { agent: "codex", workspace: "new-worktree" },
+    tasks: { agent: "opencode", workspace: "new-worktree" },
     projects: { [repo]: { agent: "pi" } },
   });
   await vi.waitFor(() =>

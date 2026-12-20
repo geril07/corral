@@ -43,7 +43,7 @@ function sourced<T>(value: T) {
 }
 
 const AGENTS = Object.fromEntries(
-  ["claude", "codex", "pi", "opencode", "antigravity", "acp", "shell"].map((kind) => [
+  ["claude", "pi", "opencode", "antigravity", "acp", "shell"].map((kind) => [
     kind,
     { enabled: sourced(true), command: sourced(kind) },
   ]),
@@ -446,7 +446,9 @@ test("the existing-chat rail omits agents without a structured chat driver", asy
   const dialog = page.getByRole("dialog", { name: "Chat model" });
   await expect.element(dialog).toBeVisible();
   await expect.element(dialog.getByRole("radio", { name: "Pi", exact: true })).toBeVisible();
-  expect(dialog.getByRole("radio", { name: "Codex", exact: true }).elements()).toHaveLength(0);
+  expect(dialog.getByRole("radio", { name: "Antigravity", exact: true }).elements()).toHaveLength(
+    0,
+  );
   expect(dialog.getByRole("radio", { name: "Claude", exact: true }).elements()).toHaveLength(0);
 });
 

@@ -106,7 +106,7 @@ test("a disabled agent is refused and never launched", async () => {
   expect((await agents.launches()).filter((launch) => launch.agent === "claude")).toHaveLength(0);
 });
 
-test("a task always opens as chat, and an agent without a driver never becomes one", async () => {
+test("a task always opens as chat", async () => {
   const { project } = await addProject(server);
   const api = await server.rpc();
 
@@ -120,18 +120,6 @@ test("a task always opens as chat, and an agent without a driver never becomes o
   expect(chatSession).toMatchObject({ kind: "pi", state: "running" });
   const [chatLaunch] = await launchesOf(agents, "pi", 1);
   expect(chatLaunch?.argv).toContain("rpc");
-
-  // Codex has no chat driver in this build, so it has no surface left to open a task on: the
-  // create is refused before a task row exists.
-  await expect(
-    api.tasks.create({
-      projectId: project.id,
-      prompt: "Say hello too",
-      agent: { kind: "codex" },
-      workspace: { type: "main-worktree" },
-    }),
-  ).rejects.toMatchObject({ code: "AGENT_CHAT_UNSUPPORTED", data: { kind: "codex" } });
-  expect((await api.tasks.watch().then((updates) => updates.next())).value).toHaveLength(1);
 });
 test("the model and level lists come from the fake pi and a switch reaches it", async () => {
   // A choice applies to the next turn; settle the task's first turn so these are not deferred.

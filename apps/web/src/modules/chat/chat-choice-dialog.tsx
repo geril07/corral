@@ -486,8 +486,7 @@ export function ChatChoiceDialog({
     [currentKey, variantsSupported],
   );
   const supportsLevelsForTarget = useCallback(
-    (target: PickerTarget) =>
-      target.key === currentKey ? levelsSupported : target.option.kind !== "codex",
+    (target: PickerTarget) => (target.key === currentKey ? levelsSupported : true),
     [currentKey, levelsSupported],
   );
   const choiceOfFor = useCallback(

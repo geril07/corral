@@ -36,8 +36,8 @@ export const test = base.extend<Fixtures>({
           args: [path.join(import.meta.dirname, ".."), `--user-data-dir=${stateDir}/electron`],
           // A plain sh keeps the prompt of terminals created without a command predictable. The
           // fake agents (apps/server/test/fake-agents) come first on PATH so that no test can start
-          // a real agent, and CODEX_HOME, CLAUDE_CONFIG_DIR and OPENCODE_CONFIG_DIR keep the real ~/.codex,
-          // ~/.claude and ~/.config/opencode out of reach. A blank OPENCODE_CONFIG_CONTENT hides a developer's own
+          // a real agent, and CLAUDE_CONFIG_DIR and OPENCODE_CONFIG_DIR keep the real ~/.claude and
+          // ~/.config/opencode out of reach. A blank OPENCODE_CONFIG_CONTENT hides a developer's own
           // inline config, which would stop the server from loading its status plugin.
           env: {
             ...process.env,
@@ -47,7 +47,6 @@ export const test = base.extend<Fixtures>({
             CORRAL_PREWARM_MODEL_CATALOG: "0",
             SHELL: "/bin/sh",
             PATH: `${issueBin}${path.delimiter}${FAKE_AGENTS_BIN}${path.delimiter}${process.env["PATH"] ?? ""}`,
-            CODEX_HOME: `${stateDir}/codex`,
             CLAUDE_CONFIG_DIR: `${stateDir}/claude`,
             OPENCODE_CONFIG_DIR: `${stateDir}/opencode`,
             OPENCODE_CONFIG_CONTENT: "",

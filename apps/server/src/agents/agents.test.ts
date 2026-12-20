@@ -12,18 +12,15 @@ test("each agent starts and resumes with the flags its --help documents", () => 
   expect(AGENTS.pi.resumeArgs(id)).toEqual(["--session-id", id]);
   expect(AGENTS.opencode.startArgs(id)).toEqual(["--session", id]);
   expect(AGENTS.opencode.resumeArgs(id)).toEqual(["--session", id]);
-  expect(AGENTS.codex.startArgs(null)).toEqual([]);
-  expect(AGENTS.codex.resumeArgs(id)).toEqual(["resume", id]);
   // The ACP id is the agent's, and a plain terminal has no id to name.
   expect(AGENTS.antigravity.startArgs(null)).toEqual([]);
   expect(AGENTS.antigravity.resumeArgs(id)).toEqual([]);
 });
 
-test("the ids we choose have the shape each agent accepts; Codex gets none", () => {
+test("the ids we choose have the shape each agent accepts; an agent that owns its id gets none", () => {
   expect(AGENTS.claude.newSessionId()).toMatch(UUID);
   expect(AGENTS.pi.newSessionId()).toMatch(UUID);
   expect(AGENTS.opencode.newSessionId()).toMatch(/^ses_[0-9A-Za-z]{26}$/);
-  expect(AGENTS.codex.newSessionId()).toBeNull();
   // ACP assigns the id in `session/new`; the driver records it after the launch.
   expect(AGENTS.antigravity.newSessionId()).toBeNull();
   expect(AGENTS.acp.newSessionId()).toBeNull();
@@ -33,13 +30,12 @@ test("each agent passes the initial prompt as one argument that reads as a promp
   const plain = "fix the failing test";
   const awkward = `-restore the "old" table\nand say why`;
   // The word the prompt starts with decides: a flag-shaped word, or the name of one of the agent's
-  // own subcommands (`claude mcp`, `codex review`). `-- update` is the literal the review probed.
+  // own subcommands (`claude mcp`). `-- update` is the literal the review probed.
   const cases: [prompt: string, argv: Record<AgentKind, string[]>][] = [
     [
       plain,
       {
         claude: [` ${plain}`],
-        codex: ["--", plain],
         pi: [plain],
         opencode: ["--prompt", plain],
         antigravity: [plain],
@@ -50,7 +46,6 @@ test("each agent passes the initial prompt as one argument that reads as a promp
       awkward,
       {
         claude: [` ${awkward}`],
-        codex: ["--", awkward],
         pi: ["--", awkward],
         opencode: [`--prompt=${awkward}`],
         antigravity: ["--", awkward],
@@ -61,7 +56,6 @@ test("each agent passes the initial prompt as one argument that reads as a promp
       "review the diff",
       {
         claude: [" review the diff"],
-        codex: ["--", "review the diff"],
         pi: ["review the diff"],
         opencode: ["--prompt", "review the diff"],
         antigravity: ["review the diff"],
@@ -72,7 +66,6 @@ test("each agent passes the initial prompt as one argument that reads as a promp
       "mcp",
       {
         claude: [" mcp"],
-        codex: ["--", "mcp"],
         pi: ["mcp"],
         opencode: ["--prompt", "mcp"],
         antigravity: ["mcp"],
@@ -83,7 +76,6 @@ test("each agent passes the initial prompt as one argument that reads as a promp
       " -- update",
       {
         claude: ["  -- update"],
-        codex: ["--", " -- update"],
         pi: [" -- update"],
         opencode: ["--prompt", " -- update"],
         antigravity: [" -- update"],
@@ -94,7 +86,6 @@ test("each agent passes the initial prompt as one argument that reads as a promp
       "-- update",
       {
         claude: [" -- update"],
-        codex: ["--", "-- update"],
         pi: ["--", "-- update"],
         opencode: ["--prompt=-- update"],
         antigravity: ["--", "-- update"],
@@ -103,8 +94,8 @@ test("each agent passes the initial prompt as one argument that reads as a promp
     ],
   ];
 
-  // Codex always gets `--`, where clap reads every later word as the positional. Claude Code always
-  // gets a leading space: its `--` still leaves the word as the first operand, which it dispatches.
+  // Claude Code always gets a leading space: its `--` still leaves the word as the first operand,
+  // which it dispatches.
   for (const [prompt, argv] of cases) {
     for (const kind of AgentKind.options)
       expect(AGENTS[kind].promptArgs(prompt)).toEqual(argv[kind]);

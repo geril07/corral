@@ -591,7 +591,7 @@ test("keyboard focus opens metadata, Escape closes it, and a host with no action
     "refactor/session-reconnect-handshake",
   );
   expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
-    "codex · openai/gpt-5-codex",
+    "pi · openrouter/anthropic/claude-sonnet-4",
   );
 
   await userEvent.keyboard("{Escape}");

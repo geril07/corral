@@ -13,7 +13,6 @@ import {
   writerPath,
 } from "../chat/writer-claim.ts";
 import { pi } from "../agents/pi.ts";
-import { readCodexCatalog } from "./codex-discovery.ts";
 import { readClaudeCatalog } from "./claude-discovery.ts";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
 
@@ -45,7 +44,6 @@ const STABLE_CATALOG_ENV_KEYS = [
   "OPENCODE_CONFIG_DIR",
   "OPENCODE_CONFIG_CONTENT",
   "CLAUDE_CONFIG_DIR",
-  "CODEX_HOME",
   "PI_CODING_AGENT_DIR",
 ] as const;
 
@@ -70,7 +68,6 @@ export async function readNativeCatalog(
   claudeSdk?: ClaudeSdk,
   openCodeServers?: OpenCodeServers,
 ): Promise<NativeCatalog> {
-  if (launch.kind === "codex") return readCodexCatalog(launch, active);
   if (launch.kind === "claude") return readClaudeCatalog(launch, active, claudeSdk);
   if (launch.kind === "antigravity") {
     const path = writerPath(launch.recordDir, "antigravity");

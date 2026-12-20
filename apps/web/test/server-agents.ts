@@ -6,16 +6,14 @@ import { openDatabase } from "../../server/src/storage/database.ts";
 const FAKE_BIN = join(import.meta.dirname, "../../server/test/fake-agents/bin");
 
 /**
- * Puts the fake agents first on the server's `PATH` and gives Codex and Claude Code private config directories, so
- * that no test can start a real agent or touch `~/.codex` or `~/.claude`. The server runs in this process.
+ * Puts the fake agents first on the server's `PATH` and gives Claude Code private config directories, so
+ * that no test can start a real agent or touch `~/.claude`. The server runs in this process.
  */
 export function useFakeAgents() {
   const root = testRunSubdir("agents");
-  mkdirSync(join(root, "codex"), { recursive: true });
   mkdirSync(join(root, "claude"), { recursive: true });
   mkdirSync(join(root, "opencode"), { recursive: true });
   process.env["PATH"] = `${FAKE_BIN}${delimiter}${process.env["PATH"] ?? ""}`;
-  process.env["CODEX_HOME"] = join(root, "codex");
   process.env["CLAUDE_CONFIG_DIR"] = join(root, "claude");
   process.env["OPENCODE_CONFIG_DIR"] = join(root, "opencode");
   process.env["OPENCODE_CONFIG_CONTENT"] = "";
@@ -24,7 +22,6 @@ export function useFakeAgents() {
   process.env["FAKE_OPENCODE_LOG"] = join(root, "opencode-server.jsonl");
   process.env["FAKE_OPENCODE_STATE"] = join(root, "opencode-state");
   process.env["FAKE_PI_RPC_HOME"] = join(root, "pi-rpc");
-  process.env["FAKE_CODEX_ROLLOUT"] = "eager";
 }
 
 export function agentLaunches(): unknown[] {

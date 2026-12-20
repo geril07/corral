@@ -56,11 +56,11 @@ test("the picker hides a model field exactly where the shared capability table d
 test("an empty field is no override; spaces alone are not a model", () => {
   expect(modelOverride("")).toBeUndefined();
   expect(modelOverride("   ")).toBeUndefined();
-  expect(modelOverride("  gpt-5-codex ")).toBe("gpt-5-codex");
+  expect(modelOverride("  gpt-5 ")).toBe("gpt-5");
 });
 
 test("the documented native model shape is accepted and a chat name is not", () => {
-  for (const valid of ["claude-sonnet-4-5", "anthropic/claude-sonnet-4:high", "gpt-5-codex", "a"])
+  for (const valid of ["claude-sonnet-4-5", "anthropic/claude-sonnet-4:high", "gpt-5", "a"])
     expect(modelProblem("pi", valid)).toBeUndefined();
   expect(modelProblem("claude", "claude sonnet")).toContain("native model id");
   expect(modelProblem("claude", "/leading")).toContain("native model id");
@@ -70,7 +70,7 @@ test("the documented native model shape is accepted and a chat name is not", () 
 test("configured profiles win, model overrides stay explicit and payloads pin the displayed revision", () => {
   const settings = {
     ...config.tasks,
-    agent: { value: "codex" as const, source: "global" as const },
+    agent: { value: "opencode" as const, source: "global" as const },
     profile: { value: "gateway", source: "global" as const },
   };
   const selection = defaultLaunch(settings, [gateway], config.agents)!;
@@ -111,7 +111,7 @@ test("chat support is the detailed answer, else the config fact, and unlisted st
   expect(chatSupportFor("pi", [], availability, false)).toBe("supported");
   expect(chatSupportFor("claude", [], availability, false)).toBe("unsupported");
   // No entry is not "terminal only": a failed lookup must keep the choice open.
-  expect(chatSupportFor("codex", [], availability, false)).toBe("unknown");
+  expect(chatSupportFor("opencode", [], availability, false)).toBe("unknown");
   // An answered `chat.capabilities` is authoritative over the snapshot's own copy.
   expect(chatSupportFor("pi", [], availability, true)).toBe("unsupported");
   expect(chatSupportFor("pi", ["pi"], availability, true)).toBe("supported");
@@ -141,7 +141,6 @@ test("without a usable default profile the configured agent wins, then the first
 test("native agents precede profiles, and disabled tools cannot be selected through a profile", () => {
   expect(launchOptions([gateway], config.agents).map(launchKey)).toEqual([
     "native:claude",
-    "native:codex",
     "native:pi",
     "native:opencode",
     "native:antigravity",
@@ -337,7 +336,6 @@ test("a configured ACP agent is its own option, named by its label", () => {
 
   expect(options.map(launchKey)).toEqual([
     "native:claude",
-    "native:codex",
     "native:pi",
     "native:opencode",
     "native:antigravity",
@@ -359,12 +357,5 @@ test("a configured ACP agent is its own option, named by its label", () => {
 
 test("a native launch is named by its brand, not the protocol kind", () => {
   const options = launchOptions([gateway], config.agents, {});
-  expect(options.map(launchName)).toEqual([
-    "Claude",
-    "Codex",
-    "Pi",
-    "OpenCode",
-    "Antigravity",
-    "Gateway",
-  ]);
+  expect(options.map(launchName)).toEqual(["Claude", "Pi", "OpenCode", "Antigravity", "Gateway"]);
 });

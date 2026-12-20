@@ -29,7 +29,6 @@ async function help(command: string, ...args: string[]): Promise<string> {
       XDG_DATA_HOME: join(sandbox, "data"),
       XDG_STATE_HOME: join(sandbox, "state"),
       XDG_CACHE_HOME: join(sandbox, "cache"),
-      CODEX_HOME: join(sandbox, "codex"),
       CLAUDE_CONFIG_DIR: join(sandbox, "claude"),
       PI_CODING_AGENT_DIR: join(sandbox, "pi"),
     },
@@ -92,24 +91,6 @@ test.skipIf(!installed("opencode"))(
     expect(await help("opencode")).toMatch(
       /--session, -s string\s+Session ID to continue, or to create if it does not exist/,
     );
-  },
-);
-
-test.skipIf(!installed("codex"))(
-  "codex has no flag for choosing an id, and resumes with `codex resume <id>`",
-  async () => {
-    expect(await help("codex")).not.toMatch(/--session-id/);
-    expect(await help("codex", "resume")).toMatch(/Usage: codex resume \[OPTIONS\] \[SESSION_ID\]/);
-  },
-);
-
-test.skipIf(!installed("codex"))(
-  "codex takes -m and -c model_provider=… both at start and on resume",
-  async () => {
-    for (const text of [await help("codex"), await help("codex", "resume")]) {
-      expect(text).toMatch(/-m, --model <MODEL>/);
-      expect(text).toMatch(/-c, --config <key=value>/);
-    }
   },
 );
 

@@ -20,7 +20,12 @@ const CONFIG = {
       model: "claude-sonnet-4-5",
       env: [{ targetName: "ANTHROPIC_AUTH_TOKEN", fromEnv: "CLAUDE_SERVER_TOKEN" }],
     },
-    "codex-work": { name: "Codex work", agent: "codex", model: "gpt-5-codex", provider: "openai" },
+    "pi-work": {
+      name: "Pi work",
+      agent: "pi",
+      model: "anthropic/claude-sonnet-4",
+      provider: "anthropic",
+    },
     "opencode-team": {
       name: "OpenCode team",
       agent: "opencode",
@@ -140,7 +145,7 @@ test("the settings surface shows effective keys and profiles with reference name
     .element(providersNav().getByRole("button", { name: "Claude gateway", exact: true }))
     .toBeVisible();
   await expect
-    .element(providersNav().getByRole("button", { name: "Codex work", exact: true }))
+    .element(providersNav().getByRole("button", { name: "Pi work", exact: true }))
     .toBeVisible();
   await expect
     .element(providersNav().getByRole("button", { name: "OpenCode team", exact: true }))
@@ -276,9 +281,6 @@ test("the Providers section names each agent, its command, and its status", asyn
   await expect
     .element(providersNav().getByRole("switch", { name: "Enable Claude", exact: true }))
     .not.toBeChecked();
-  // This build ships no chat driver for codex, so Settings reports it as Unavailable.
-  await providersNav().getByRole("button", { name: "Codex", exact: true }).click();
-  await expect.element(providers).toMatchTextContent("Unavailable");
 
   await writeConfig(null);
   await vi.waitFor(() =>

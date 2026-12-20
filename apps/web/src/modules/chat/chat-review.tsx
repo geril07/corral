@@ -123,7 +123,7 @@ const LAUNCH_ERROR_SESSION: Session = {
 const UNRESUMABLE_SESSION: Session = {
   ...STOPPED_SESSION,
   id: "unresumable-session",
-  kind: "codex",
+  kind: "pi",
   state: "unresumable",
 };
 
@@ -1622,7 +1622,7 @@ function ReviewScene({ fixture }: { fixture: Fixture }) {
       )}
       {view.unresumable === true ? (
         <div className="flex min-h-0 flex-1 items-start justify-center p-6">
-          <StoppedSession session={UNRESUMABLE_SESSION} label="codex" onRestart={() => undefined} />
+          <StoppedSession session={UNRESUMABLE_SESSION} label="pi" onRestart={() => undefined} />
         </div>
       ) : view.subagentTab !== undefined ? (
         <div className="min-h-0 flex-1">

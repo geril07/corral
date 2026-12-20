@@ -102,7 +102,6 @@ function disableAgents(stateDir: string) {
   writeConfig(stateDir, {
     agents: {
       claude: { enabled: false },
-      codex: { enabled: false },
       opencode: { enabled: false },
       pi: { enabled: false },
       antigravity: { enabled: false },

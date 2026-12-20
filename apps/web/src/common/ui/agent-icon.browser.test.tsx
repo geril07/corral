@@ -2,7 +2,7 @@ import { expect, test } from "vite-plus/test";
 import { render } from "vitest-browser-react";
 import { AgentIcon } from "./agent-icon.tsx";
 
-const KINDS = ["codex", "claude", "pi", "opencode", "antigravity", "acp"] as const;
+const KINDS = ["claude", "pi", "opencode", "antigravity", "acp"] as const;
 
 test("every agent kind draws art rather than a neutral glyph", async () => {
   const screen = await render(

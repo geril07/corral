@@ -5,7 +5,7 @@ import {
   type AgentLaunchCapability,
 } from "@corral/protocol/config";
 
-/** A native provider id. Codex receives it in `-c model_provider=…`, so no TOML punctuation. */
+/** A native provider id, passed as one launch argv value. */
 export const PROVIDER_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export interface LaunchChoice {
@@ -32,8 +32,6 @@ export function modelIdProblem(model: string): string | undefined {
  * claim a choice the agent would silently ignore.
  *
  * - Claude Code has `--model` and no provider flag; a gateway is routed by environment variables.
- * - Codex has `--model` and `-c model_provider=<native id>`; `-p/--profile` would layer a user
- *   config file and is never used.
  * - pi has `--provider` together with `--model`, and its model id may carry `provider/id` and
  *   `:thinking`.
  * - OpenCode 2.1.4 has no model or provider flag on its root TUI command; a profile is env-only.

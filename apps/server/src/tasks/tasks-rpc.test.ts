@@ -706,7 +706,7 @@ test("removing a worktree task closes its session and the loose terminals in tha
 });
 
 /** Writes `agents.<kind>.command` and waits until the running server has read the file. */
-async function writeAgentCommand(kind: "codex" | "opencode", command: string): Promise<void> {
+async function writeAgentCommand(kind: "opencode", command: string): Promise<void> {
   mkdirSync(server.configDir, { recursive: true });
   writeFileSync(
     join(server.configDir, "settings.json"),

@@ -195,7 +195,7 @@ test("OpenCode's missing model capability is refused by the server, not simulate
       taskId: task.id,
       kind: "opencode",
       size: { cols: 80, rows: 24 },
-      model: "gpt-5-codex",
+      model: "gpt-5",
     })
     .catch((thrown: unknown) => thrown);
 

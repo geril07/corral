@@ -35,7 +35,7 @@ const config = () =>
         enabled: false,
         env: [
           { targetName: "TOKEN", secretRef: "second" },
-          { targetName: "CODEX_HOME", fromEnv: "ROOT" },
+          { targetName: "GEMINI_HOME", fromEnv: "ROOT" },
           { targetName: "PLAIN", fromEnv: "PLAIN" },
         ],
       },
@@ -66,7 +66,7 @@ test("private instances resolve separately and edits update the public revision"
     expect(initial.profiles[1]?.enabled).toBe(false);
     const source = {
       SOURCE: "reference",
-      ROOT: "~/codex",
+      ROOT: "~/gemini",
       PLAIN: "~/unchanged",
     };
     expect(watcher.resolveInstance("one", source, "/server-home")).toMatchObject({
@@ -78,7 +78,7 @@ test("private instances resolve separately and edits update the public revision"
       command: "/default/pi",
       args: ["--quiet"],
       enabled: false,
-      env: { TOKEN: "second-secret", CODEX_HOME: "/server-home/codex", PLAIN: "~/unchanged" },
+      env: { TOKEN: "second-secret", GEMINI_HOME: "/server-home/gemini", PLAIN: "~/unchanged" },
     });
     expect(source.PLAIN).toBe("~/unchanged");
     expect(() => watcher.resolveInstance("one", {}, "/server-home")).toThrow("SOURCE");

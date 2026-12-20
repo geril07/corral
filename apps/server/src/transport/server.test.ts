@@ -308,7 +308,6 @@ test("prewarmModelCatalog warms enabled found agents after listen without blocki
     const settings = {
       agents: {
         claude: { enabled: false },
-        codex: { enabled: false },
         opencode: { enabled: false },
         antigravity: { enabled: false },
         pi: { enabled: true, command: wrapper },
@@ -355,7 +354,6 @@ test("prewarmModelCatalog() does not spawn a probe after close", async () => {
       JSON.stringify({
         agents: {
           claude: { enabled: false },
-          codex: { enabled: false },
           opencode: { enabled: false },
           antigravity: { enabled: false },
           pi: { enabled: true, command: wrapper },

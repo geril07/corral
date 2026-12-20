@@ -66,11 +66,7 @@ test("a profile is a tasks default too, and the agent stays as the fallback it o
 });
 
 const rejectedTasks: [value: unknown, path: string, message: string][] = [
-  [
-    { tasks: { agent: "grok" } },
-    "tasks.agent",
-    "must be one of claude, codex, pi, opencode, antigravity",
-  ],
+  [{ tasks: { agent: "grok" } }, "tasks.agent", "must be one of claude, pi, opencode, antigravity"],
   [{ tasks: { profile: "missing" } }, "tasks.profile", 'no valid profile with id "missing"'],
   [{ tasks: { model: "not a model!" } }, "tasks.model", "not a valid native model id"],
   [
@@ -167,7 +163,7 @@ test("the profile's agent decides both the agent and the model check", () => {
 test("a project's agent that contradicts its profile is reported there too", () => {
   const { config, problems } = parse({
     ...PROFILE,
-    projects: { [REPO]: { profile: "gateway", agent: "codex" } },
+    projects: { [REPO]: { profile: "gateway", agent: "opencode" } },
   });
 
   expect(config.projects[REPO]?.agent).toEqual({ value: null, source: "default" });
@@ -176,7 +172,7 @@ test("a project's agent that contradicts its profile is reported there too", () 
     {
       severity: "error",
       path: `projects."${REPO}".agent`,
-      message: 'the profile "gateway" launches claude, not codex',
+      message: 'the profile "gateway" launches claude, not opencode',
     },
   ]);
 });
@@ -247,7 +243,7 @@ test("a naming profile that launches opencode is refused, since it cannot save n
 test("a naming agent that contradicts its profile is reported and dropped", () => {
   const { config, problems } = parse({
     ...PROFILE,
-    naming: { profile: "gateway", agent: "codex" },
+    naming: { profile: "gateway", agent: "pi" },
   });
 
   expect(config.naming.agent).toEqual({ value: null, source: "default" });
@@ -256,7 +252,7 @@ test("a naming agent that contradicts its profile is reported and dropped", () =
     {
       severity: "error",
       path: "naming.agent",
-      message: 'the profile "gateway" launches claude, not codex',
+      message: 'the profile "gateway" launches claude, not pi',
     },
   ]);
 });
@@ -390,7 +386,7 @@ test("an invalid naming agent is reported instead of an orphaned model", () => {
     {
       severity: "error",
       path: "naming.agent",
-      message: "must be one of claude, codex, pi, opencode, antigravity",
+      message: "must be one of claude, pi, opencode, antigravity",
     },
   ]);
 });
@@ -444,11 +440,11 @@ test("one project's override does not leak into another project or the global de
 test("a project's invalid entry drops only that entry", () => {
   const { config, problems } = parse({
     tasks: { agent: "pi" },
-    projects: { [REPO]: { workspace: "somewhere", model: "gpt-5-codex" } },
+    projects: { [REPO]: { workspace: "somewhere", model: "gpt-5" } },
   });
 
   expect(config.projects[REPO]?.workspace).toEqual({ value: "main-worktree", source: "default" });
-  expect(config.projects[REPO]?.model).toEqual({ value: "gpt-5-codex", source: "project" });
+  expect(config.projects[REPO]?.model).toEqual({ value: "gpt-5", source: "project" });
   expect(config.projects[REPO]?.agent).toEqual({ value: "pi", source: "global" });
   expect(problems).toEqual([
     {
@@ -461,17 +457,17 @@ test("a project's invalid entry drops only that entry", () => {
 
 const rejectedProjects: [value: unknown, path: string, message: string][] = [
   [
-    { projects: { "repos/app": { agent: "codex" } } },
+    { projects: { "repos/app": { agent: "pi" } } },
     'projects."repos/app"',
     "must be an absolute repository path",
   ],
   [
-    { projects: { "/repos/app/": { agent: "codex" } } },
+    { projects: { "/repos/app/": { agent: "pi" } } },
     'projects."/repos/app/"',
     "must match the added path exactly",
   ],
   [
-    { projects: { "/repos/../app": { agent: "codex" } } },
+    { projects: { "/repos/../app": { agent: "pi" } } },
     'projects."/repos/../app"',
     "must match the added path exactly",
   ],
@@ -495,7 +491,7 @@ test("a project path that exists but cannot be resolved is a problem, not a lite
     symlinkSync(join(dir, "other"), loop);
     symlinkSync(loop, join(dir, "other"));
 
-    const { config, problems } = parse({ projects: { [loop]: { agent: "codex" } } });
+    const { config, problems } = parse({ projects: { [loop]: { agent: "pi" } } });
 
     expect(config.projects).toEqual({});
     expect(problems).toHaveLength(1);

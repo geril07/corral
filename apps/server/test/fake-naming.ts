@@ -15,8 +15,8 @@ export interface NamingRunLog {
 
 /**
  * Puts the fake naming CLIs on `PATH` and narrows `PATH` to what a naming test needs: the fakes,
- * the running Node, and a directory holding only `git`. The machine's real `claude`, `pi`, `codex`
- * and `opencode` are reachable from the normal `PATH`; a naming test must never start one (it
+ * the running Node, and a directory holding only `git`. The machine's real `claude`, `pi` and
+ * `opencode` are reachable from the normal `PATH`; a naming test must never start one (it
  * would be a paid call against the user's own account). The naming code reads `process.env` when
  * it runs, so this works with `useServer()` in any order.
  */

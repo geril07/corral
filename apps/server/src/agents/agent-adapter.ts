@@ -2,7 +2,7 @@
 export interface AgentAdapter {
   /** Looked up on the server's `PATH`. */
   command: string;
-  /** The id a new conversation is started with; `null` for an agent that picks its own (Codex). */
+  /** The id a new conversation is started with; `null` for an agent that picks its own. */
   newSessionId(): string | null;
   /** The agent-native flags for the model/provider a profile or the user chose; `[]` when neither is set. */
   launchArgs(model: string | null, provider: string | null): string[];

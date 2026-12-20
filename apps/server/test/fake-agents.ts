@@ -6,12 +6,10 @@ import { afterEach, beforeEach, vi } from "vite-plus/test";
 export const FAKE_BIN = join(import.meta.dirname, "fake-agents", "bin");
 
 export interface Launch {
-  agent: "claude" | "codex" | "pi" | "opencode" | "antigravity";
+  agent: "claude" | "pi" | "opencode" | "antigravity";
   argv: string[];
   cwd: string;
   pid: number;
-  /** The conversation id the fake codex writes its rollout under, when it started a conversation. */
-  rolloutId?: string;
   env: {
     CORRAL_SESSION_ID?: string;
     CORRAL_TASK_ID?: string;
@@ -30,9 +28,9 @@ export interface Launch {
 }
 
 /**
- * Puts the fake agents (`fake-agents/`) first on `PATH` for the test and points `CODEX_HOME`,
+ * Puts the fake agents (`fake-agents/`) first on `PATH` for the test and points
  * `CLAUDE_CONFIG_DIR` and `OPENCODE_CONFIG_DIR` at temporary directories, so nothing reaches the
- * real CLIs, `~/.codex`, `~/.claude` or `~/.config/opencode`. A developer's own inline OpenCode
+ * real CLIs, `~/.claude` or `~/.config/opencode`. A developer's own inline OpenCode
  * config is blanked, or the server would (rightly) not inject the status plugin. The server
  * reads the environment when it launches a session, so this works with `useServer()` in any order.
  */
@@ -47,7 +45,6 @@ export function useFakeAgents() {
     pasteLog = join(root, "pastes.jsonl");
     vi.stubEnv("FAKE_AGENT_PASTE_LOG", pasteLog);
     vi.stubEnv("PATH", `${FAKE_BIN}${delimiter}${process.env["PATH"] ?? ""}`);
-    vi.stubEnv("CODEX_HOME", join(root, "codex"));
     vi.stubEnv("CLAUDE_CONFIG_DIR", join(root, "claude"));
     vi.stubEnv("OPENCODE_CONFIG_DIR", join(root, "opencode"));
     vi.stubEnv("OPENCODE_CONFIG_CONTENT", "");
@@ -77,7 +74,6 @@ export function useFakeAgents() {
     vi.stubEnv("FAKE_PI_RPC_HOME", join(root, "pi-rpc"));
     // The fake agy's ACP frames, so a chat test can see the handshake and MCP wiring.
     vi.stubEnv("FAKE_ACP_LOG", join(root, "acp.jsonl"));
-    vi.stubEnv("FAKE_CODEX_ROLLOUT", "eager");
     vi.stubEnv("FAKE_CLAUDE_TRANSCRIPT", "lazy");
   });
   afterEach(async () => {
@@ -88,10 +84,6 @@ export function useFakeAgents() {
   });
 
   return {
-    /** What `CODEX_HOME` is for the server under test. */
-    get codexHome() {
-      return join(root, "codex");
-    },
     /** What `CLAUDE_CONFIG_DIR` is for the server under test. */
     get claudeConfigDir() {
       return join(root, "claude");

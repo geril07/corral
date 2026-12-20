@@ -20,7 +20,7 @@ test("an empty file offers every agent and launches each by its own name", () =>
 
   expect(problems).toEqual([]);
   expect(config.agents).toEqual(defaultClientConfig(DATA_DIR).agents);
-  expect(config.agents.pi).toEqual({
+  expect(config.agents.pi).toMatchObject({
     enabled: { value: true, source: "default" },
     command: { value: "pi", source: "default" },
   });
@@ -30,25 +30,25 @@ test("agents.<kind> sets enabled and command, each with the global source", () =
   const { config, problems } = parse({
     agents: {
       pi: { enabled: false, command: "/opt/pi/bin/pi" },
-      codex: { enabled: true },
+      antigravity: { enabled: true },
     },
   });
 
   expect(problems).toEqual([]);
-  expect(config.agents.pi).toEqual({
+  expect(config.agents.pi).toMatchObject({
     enabled: { value: false, source: "global" },
     command: { value: "/opt/pi/bin/pi", source: "global" },
   });
-  expect(config.agents.codex).toEqual({
+  expect(config.agents.antigravity).toMatchObject({
     enabled: { value: true, source: "global" },
-    command: { value: "codex", source: "default" },
+    command: { value: "agy", source: "default" },
   });
   expect(config.agents.claude).toEqual(defaultClientConfig(DATA_DIR).agents.claude);
 });
 
 test("an invalid agent entry drops only itself, not the other key beside it", () => {
   const relative = parse({ agents: { pi: { command: "bin/pi", enabled: false } } });
-  expect(relative.config.agents.pi).toEqual({
+  expect(relative.config.agents.pi).toMatchObject({
     enabled: { value: false, source: "global" },
     command: { value: "pi", source: "default" },
   });
@@ -60,12 +60,12 @@ test("an invalid agent entry drops only itself, not the other key beside it", ()
     },
   ]);
 
-  const wrongType = parse({ agents: { codex: { enabled: "no" } } });
-  expect(wrongType.config.agents.codex.enabled).toEqual({ value: true, source: "default" });
+  const wrongType = parse({ agents: { antigravity: { enabled: "no" } } });
+  expect(wrongType.config.agents.antigravity.enabled).toEqual({ value: true, source: "default" });
   expect(wrongType.problems).toEqual([
     {
       severity: "error",
-      path: "agents.codex.enabled",
+      path: "agents.antigravity.enabled",
       message: "expected true or false, got a string",
     },
   ]);
@@ -117,31 +117,31 @@ test("a resolved agent with a chat driver raises no problem", () => {
 });
 
 test("an agent without a chat driver is reported where the tasks table set it", () => {
-  const { config, problems } = parse({ tasks: { agent: "codex" } }, (kind) => {
-    return kind !== "codex";
+  const { config, problems } = parse({ tasks: { agent: "pi" } }, (kind) => {
+    return kind !== "pi";
   });
 
-  expect(config.tasks.agent).toEqual({ value: "codex", source: "global" });
+  expect(config.tasks.agent).toEqual({ value: "pi", source: "global" });
   expect(problems).toEqual([
     {
       severity: "error",
       path: "tasks.agent",
-      message: "the codex agent has no chat driver, so it cannot run a task",
+      message: "the pi agent has no chat driver, so it cannot run a task",
     },
   ]);
 });
 
 test("a project whose own agent cannot show chat reports it there", () => {
   const { problems } = parse(
-    { tasks: { agent: "pi" }, projects: { [REPO]: { agent: "codex" } } },
-    (kind) => kind !== "codex",
+    { tasks: { agent: "pi" }, projects: { [REPO]: { agent: "antigravity" } } },
+    (kind) => kind !== "antigravity",
   );
 
   expect(problems).toEqual([
     {
       severity: "error",
       path: `projects."${REPO}"`,
-      message: "the codex agent has no chat driver, so it cannot run a task",
+      message: "the antigravity agent has no chat driver, so it cannot run a task",
     },
   ]);
 });
@@ -149,10 +149,10 @@ test("a project whose own agent cannot show chat reports it there", () => {
 test("a project that inherits an unusable agent is covered by the tasks problem once", () => {
   const { problems } = parse(
     {
-      tasks: { agent: "codex" },
+      tasks: { agent: "pi" },
       projects: { [REPO]: { workspace: "main-worktree" } },
     },
-    (kind) => kind !== "codex",
+    (kind) => kind !== "pi",
   );
 
   expect(problems).toHaveLength(1);

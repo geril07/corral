@@ -1,10 +1,10 @@
-// A stand-in for the claude, codex, pi and opencode CLIs: `bin/<name>` runs this with the name.
+// A stand-in for the claude, pi, opencode and agy CLIs: `bin/<name>` runs this with the name.
 //
 // - appends one JSON line per launch (arguments, working directory, CORRAL_* environment) to
 //   the file named by $FAKE_AGENT_LOG;
 // - prints `fake <name> ready`, then reads lines from stdin: `exit [code]` exits, anything
 //   else is answered with `fake <name> got: <line>`;
-// - `osc <body>` prints the OSC 7501 report `body` at once, as Codex does; `probe <body>` prints the
+// - `osc <body>` prints the OSC 7501 report `body` at once; `probe <body>` prints the
 //   `?` probe, waits for the terminal's reply, prints `fake <name> probe answered` and then the
 //   report `body`, as Claude Code and pi do; `post <json>` POSTs `json` to $CORRAL_STATUS_URL with
 //   $CORRAL_STATUS_TOKEN and prints `fake <name> posted <status>`, as the OpenCode plugin does;
@@ -19,14 +19,10 @@
 //   without a transcript prints the real message and exits 1. A `--session-id <id>` conversation
 //   gets its transcript in $CLAUDE_CONFIG_DIR/projects at the first line that is not a command
 //   (`lazy`, the default) or at start (`eager`), per $FAKE_CLAUDE_TRANSCRIPT;
-// - the fake codex, when it starts a new conversation, writes a rollout file into
-//   $CODEX_HOME/sessions as the real one does, per $FAKE_CODEX_ROLLOUT: `eager` (the default)
-//   at start, `lazy` on the first line that is not a command, `never` not at all.
 // - the fake pi, in either mode, records its pid per `--session-id` under $FAKE_PI_RPC_HOME and,
 //   when a frontend of the same session id is still alive at its start, writes `<id>.overlap.json`.
 //   A test asserts that file never appears: it is the boundary check that "one frontend at a time"
 //   holds, not just the aftermath of the launch journal.
-import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
@@ -37,51 +33,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { claudeTranscriptExists, writeClaudeTranscript } from "../claude-transcripts.ts";
-import { writeRollout } from "../rollouts.ts";
-import { isRecord } from "../json.ts";
 import { runFakeOpenCodeServer } from "./fake-opencode-server.ts";
 import { piRpcHome, startFakePiRpc } from "./fake-pi-rpc.ts";
-
-const FAKE_CODEX_MODELS = [
-  {
-    id: "stub-model",
-    model: "stub-model",
-    displayName: "Stub Model",
-    hidden: false,
-    supportedReasoningEfforts: [
-      { reasoningEffort: "low", description: "" },
-      { reasoningEffort: "medium", description: "" },
-      { reasoningEffort: "high", description: "" },
-    ],
-  },
-  {
-    id: "stub-two",
-    model: "stub-two",
-    displayName: "Stub Two",
-    hidden: false,
-    supportedReasoningEfforts: [
-      { reasoningEffort: "low", description: "" },
-      { reasoningEffort: "high", description: "" },
-    ],
-  },
-  {
-    id: "stub-three",
-    model: "stub-three",
-    displayName: "Stub Three",
-    hidden: false,
-    supportedReasoningEfforts: [
-      { reasoningEffort: "off", description: "" },
-      { reasoningEffort: "medium", description: "" },
-    ],
-  },
-  {
-    id: "stub-plain",
-    model: "stub-plain",
-    displayName: "Stub Plain",
-    hidden: false,
-    supportedReasoningEfforts: [],
-  },
-];
 
 const [name, ...argv] = process.argv.slice(2);
 
@@ -92,22 +45,11 @@ if (name === "claude" && argv.includes("--version")) {
   console.log(`${process.env["FAKE_CLAUDE_VERSION"] ?? "2.1.316"} (Claude Code)`);
   process.exit(0);
 }
-// The version gate reads this before anything else; it needs no Codex home. Exactly the two-word
-// form, so a prompt that happens to contain "--version" after `--` still runs the TUI.
-if (name === "codex" && argv[0] === "--version") {
-  console.log(`codex-cli ${process.env["FAKE_CODEX_VERSION"] ?? "0.166.0"}`);
-  process.exit(0);
-}
-const codexHome = process.env["CODEX_HOME"];
 
 // One frontend per pi session id, checked at the boundary: the driver has its own writer record,
 // and this is what lets a test see a second frontend that started too early.
 const piSessionId = name === "pi" ? argumentValue(argv, "--session-id") : undefined;
 if (piSessionId !== undefined) notePiFrontend(piSessionId);
-if (name === "codex" && !codexHome) {
-  console.error("fake codex: refusing to run without CODEX_HOME, it would use the real ~/.codex");
-  process.exit(99);
-}
 
 const claudeConfigDir = process.env["CLAUDE_CONFIG_DIR"];
 if (name === "claude" && !claudeConfigDir) {
@@ -126,11 +68,6 @@ if (claudeFlag === "--resume" && claudeId && !claudeTranscriptExists(claudeConfi
   process.exit(1);
 }
 
-// `codex app-server` is a server, not a conversation: it writes no rollout of its own.
-const startsConversation = name === "codex" && !argv.includes("resume") && argv[0] !== "app-server";
-const rolloutMode = process.env["FAKE_CODEX_ROLLOUT"] ?? "eager";
-const rolloutId = startsConversation ? randomUUID() : undefined;
-
 // What the real OpenCode would load from the inline config the server hands it.
 function openCodePlugin(): { configContent: string; pluginDir?: string; pluginPresent: boolean } {
   const configContent = process.env["OPENCODE_CONFIG_CONTENT"] ?? "";
@@ -142,13 +79,6 @@ function openCodePlugin(): { configContent: string; pluginDir?: string; pluginPr
     // Not JSON: nothing is loaded.
   }
   return { configContent, pluginPresent: false };
-}
-
-/** The subcommand, past Codex's global `-c key=value` overrides. */
-function subcommandOf(args: readonly string[]): string | undefined {
-  let index = 0;
-  while (args[index] === "-c") index += 2;
-  return args[index];
 }
 
 const logFile = process.env["FAKE_AGENT_LOG"];
@@ -163,7 +93,6 @@ if (logFile) {
     argv,
     cwd: process.cwd(),
     pid: process.pid,
-    rolloutId,
     env: {
       CORRAL_SESSION_ID: process.env["CORRAL_SESSION_ID"],
       CORRAL_TASK_ID: process.env["CORRAL_TASK_ID"],
@@ -179,44 +108,6 @@ if (logFile) {
     opencode: name === "opencode" ? openCodePlugin() : undefined,
   };
   appendFileSync(logFile, `${JSON.stringify(launch)}\n`);
-}
-
-// `codex app-server` without `--listen`: the JSON-RPC metadata surface model discovery reads. It
-// is not a conversation and writes no rollout; it stays until stdin closes.
-if (name === "codex" && subcommandOf(argv) === "app-server") {
-  const { createInterface } = await import("node:readline");
-  const input = createInterface({ input: process.stdin });
-  input.on("line", (line) => {
-    const frame: unknown = JSON.parse(line);
-    if (!isRecord(frame) || typeof frame["id"] !== "number") return;
-    if (
-      frame["method"] === "model/list" &&
-      process.env["CODEX_HOME"] !== undefined &&
-      existsSync(join(process.env["CODEX_HOME"], "catalog-error"))
-    ) {
-      process.stdout.write(JSON.stringify({ id: frame["id"], error: {} }) + "\n");
-      return;
-    }
-    const result =
-      frame["method"] === "initialize"
-        ? {}
-        : frame["method"] === "config/read"
-          ? {
-              config: {
-                model_provider: process.env["FAKE_CODEX_DEFAULT_PROVIDER"] === "1" ? null : "stub",
-              },
-            }
-          : frame["method"] === "model/list"
-            ? { data: FAKE_CODEX_MODELS, nextCursor: null }
-            : undefined;
-    process.stdout.write(
-      JSON.stringify(
-        result === undefined ? { id: frame["id"], error: {} } : { id: frame["id"], result },
-      ) + "\n",
-    );
-  });
-  await new Promise<void>((resolve) => input.once("close", resolve));
-  process.exit(0);
 }
 
 // `opencode serve`: the v2 API the chat driver speaks. It stays in this process until it is
@@ -287,14 +178,6 @@ async function openCodeTuiInput(line: string): Promise<void> {
   await response.body?.cancel();
   logLine(`fake opencode accepted ${line}: ${response.status}`);
 }
-
-let rolloutWritten = false;
-function writeRolloutOnce(): void {
-  if (rolloutWritten || rolloutId === undefined || codexHome === undefined) return;
-  rolloutWritten = true;
-  writeRollout(codexHome, { id: rolloutId, cwd: process.cwd() });
-}
-if (rolloutMode === "eager") writeRolloutOnce();
 
 const transcriptMode = process.env["FAKE_CLAUDE_TRANSCRIPT"] ?? "lazy";
 function writeTranscriptOnce(): void {
@@ -580,7 +463,6 @@ function startTuiFake(): void {
       void openCodeTuiInput(line).catch(() => logLine(`fake opencode failed ${line}`));
       return;
     }
-    if (rolloutMode === "lazy") writeRolloutOnce();
     if (transcriptMode === "lazy") writeTranscriptOnce();
     if (attachedSession !== undefined && line !== "") {
       lastEcho = `fake ${name} got: ${line.replace(/[\r\n]+/g, " ")}`;

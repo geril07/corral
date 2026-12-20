@@ -32,9 +32,8 @@ test("fromEnv and secretRef entries both resolve, expand native roots, and colle
     { targetName: "PLAIN", fromEnv: "SOURCE_PLAIN" },
     { targetName: "TOKEN", secretRef: "work-token" },
     { targetName: "CLAUDE_CONFIG_DIR", fromEnv: "SOURCE_ROOT" },
-    { targetName: "CODEX_HOME", secretRef: "codex-root" },
     { targetName: "PI_CODING_AGENT_DIR", fromEnv: "PI_ROOT" },
-    { targetName: "GEMINI_HOME", fromEnv: "GEMINI_ROOT" },
+    { targetName: "GEMINI_HOME", secretRef: "gemini-root" },
   ] as const;
 
   const resolved = resolveLaunchEnv(
@@ -43,9 +42,8 @@ test("fromEnv and secretRef entries both resolve, expand native roots, and colle
       SOURCE_PLAIN: "plain-value",
       SOURCE_ROOT: "~/claude",
       PI_ROOT: "~/pi",
-      GEMINI_ROOT: "~/gemini-work",
     },
-    store({ "work-token": "secret-value", "codex-root": "~" }),
+    store({ "work-token": "secret-value", "gemini-root": "~" }),
     "profile",
     HOME,
   );
@@ -54,17 +52,15 @@ test("fromEnv and secretRef entries both resolve, expand native roots, and colle
     PLAIN: "plain-value",
     TOKEN: "secret-value",
     CLAUDE_CONFIG_DIR: `${HOME}/claude`,
-    CODEX_HOME: HOME,
     PI_CODING_AGENT_DIR: `${HOME}/pi`,
-    GEMINI_HOME: `${HOME}/gemini-work`,
+    GEMINI_HOME: HOME,
   });
   expect(resolved.sensitiveValues).toEqual([
     "plain-value",
     "secret-value",
     `${HOME}/claude`,
-    HOME,
     `${HOME}/pi`,
-    `${HOME}/gemini-work`,
+    HOME,
   ]);
 });
 

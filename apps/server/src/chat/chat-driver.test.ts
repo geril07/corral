@@ -1631,18 +1631,18 @@ test("a model change completing after the frontend stops cannot append to its cl
 });
 
 test("the registry refuses an agent kind this build has no driver for", async () => {
-  const harness = echoRegistry();
-  const chat = chatService(harness);
+  const started: EchoDriver[] = [];
+  const registry: ChatDriverRegistry = { ...CHAT_DRIVER_REGISTRY };
+  delete registry.antigravity;
+  const chat = chatService({ registry, started });
   try {
-    // `codex` is an agent kind this build has no driver for: the refusal names it, nothing is
-    // claimed.
-    await expect(chat.launch(request("echo-2", "codex"))).rejects.toThrow(ChatLaunchError);
-    await expect(chat.launch(request("echo-2", "codex"))).rejects.toThrow(
-      "the codex agent has no chat driver in this build",
+    // A registry without a driver for `antigravity`: the refusal names it, nothing is claimed.
+    await expect(chat.launch(request("echo-2", "antigravity"))).rejects.toThrow(ChatLaunchError);
+    await expect(chat.launch(request("echo-2", "antigravity"))).rejects.toThrow(
+      "the antigravity agent has no chat driver in this build",
     );
-    expect(harness.started).toHaveLength(0);
-    // The build's own registry ships claude, pi, opencode, antigravity and acp; the seam added
-    // claude.
+    expect(started).toHaveLength(0);
+    // The build's own registry ships claude, pi, opencode, antigravity and acp.
     expect(recordsOf(chatService().capabilities())).toEqual([
       "claude:steer,followUp,approvals,modelSwitch,reasoningLevels,attachments,slashCommands,skills",
       "pi:steer,followUp,approvals,modelSwitch,reasoningLevels,attachments,slashCommands,skills",

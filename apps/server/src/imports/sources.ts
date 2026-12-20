@@ -84,19 +84,13 @@ export function storeIdentity(
   const name =
     context.kind === "claude"
       ? "CLAUDE_CONFIG_DIR"
-      : context.kind === "codex"
-        ? "CODEX_HOME"
-        : context.kind === "pi"
-          ? "PI_CODING_AGENT_DIR"
-          : undefined;
+      : context.kind === "pi"
+        ? "PI_CODING_AGENT_DIR"
+        : undefined;
   if (name !== undefined) {
     const configured = context.env[name];
     const fallback =
-      context.kind === "claude"
-        ? join(homedir(), ".claude")
-        : context.kind === "codex"
-          ? join(homedir(), ".codex")
-          : join(homedir(), ".pi", "agent");
+      context.kind === "claude" ? join(homedir(), ".claude") : join(homedir(), ".pi", "agent");
     hash.update("\0").update(configured === undefined || configured === "" ? fallback : configured);
     return hash.digest("hex");
   }
@@ -143,13 +137,7 @@ function shortId(id: string): string {
 }
 
 function nativeName(kind: AgentKind): string {
-  return kind === "claude"
-    ? "Claude"
-    : kind === "codex"
-      ? "Codex"
-      : kind === "opencode"
-        ? "OpenCode"
-        : kind;
+  return kind === "claude" ? "Claude" : kind === "opencode" ? "OpenCode" : kind;
 }
 
 /**
@@ -419,11 +407,6 @@ export async function discoverSource(context: SourceContext): Promise<SourceDisc
         return await discoverClaude(context);
       case "pi":
         return await discoverPi(context);
-      case "codex":
-        throw new ImportUnsupportedError(
-          "codex",
-          "a Codex conversation cannot become a task: the codex agent has no chat driver",
-        );
       case "opencode":
         return await discoverOpenCode(context);
       case "antigravity":

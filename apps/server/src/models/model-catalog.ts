@@ -24,11 +24,10 @@ const ERROR_BACKOFF_MS = 30_000;
 const MAX_PER_KIND_CONCURRENCY = 2;
 const MAX_GLOBAL_CONCURRENCY = 6;
 const MAX_QUEUE_LENGTH = 24;
-const PREWARM_KINDS = ["claude", "codex", "pi", "opencode", "antigravity"] as const;
+const PREWARM_KINDS = ["claude", "pi", "opencode", "antigravity"] as const;
 /** Claude initialization can take longer than a lightweight pi or OpenCode metadata run. */
 const DEFAULT_TIMEOUT_MS: Readonly<Record<string, number>> = {
   claude: 25_000,
-  codex: 15_000,
   pi: 8_000,
   opencode: 8_000,
   antigravity: 15_000,
@@ -107,7 +106,6 @@ export class ModelCatalogService {
     if (
       input.scope.kind !== "pi" &&
       input.scope.kind !== "opencode" &&
-      input.scope.kind !== "codex" &&
       input.scope.kind !== "claude" &&
       input.scope.kind !== "antigravity"
     )

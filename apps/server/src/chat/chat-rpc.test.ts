@@ -922,24 +922,8 @@ test("removing a chat session removes its persisted timeline and attachment file
   }
 });
 
-test("chat refuses a shell, a stopped session and an unknown id, and an agent without a driver is refused", async () => {
-  const { api, task } = await chatTask();
-  const emptyTask = await api.tasks.create({
-    projectId: task.projectId,
-    title: "View check",
-    workspace: { type: "main-worktree" },
-  });
-  // An agent this build has no chat driver for has no other surface, so it never starts.
-  await expect(
-    api.sessions.start({
-      taskId: emptyTask.id,
-      kind: "codex",
-      size: SIZE,
-    }),
-  ).rejects.toMatchObject({
-    code: "AGENT_CHAT_UNSUPPORTED",
-    data: { kind: "codex" },
-  });
+test("chat refuses a shell, a stopped session and an unknown id", async () => {
+  const { api } = await chatTask();
 
   await expect(firstMessage(api.chat.watch({ sessionId: "nope" }))).rejects.toMatchObject({
     code: "SESSION_NOT_FOUND",

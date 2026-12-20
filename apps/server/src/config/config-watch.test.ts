@@ -53,7 +53,7 @@ const availability = () =>
     .map((kind) => ({
       kind,
       found: true,
-      chatDriver: kind !== "codex",
+      chatDriver: true,
     }));
 
 /** Subscribes and consumes the state the server yields on subscription. */

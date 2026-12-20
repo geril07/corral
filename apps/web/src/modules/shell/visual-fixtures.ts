@@ -76,7 +76,7 @@ export const VISUAL_REVIEW_ROWS: readonly VisualTaskRow[] = [
     metadata: {
       project: "orbit",
       branch: "refactor/session-reconnect-handshake",
-      agent: { kind: "codex", provider: "openai", model: "gpt-5-codex" },
+      agent: { kind: "pi", provider: "openrouter", model: "anthropic/claude-sonnet-4" },
     },
   },
   {
@@ -106,7 +106,7 @@ export const VISUAL_REVIEW_ROWS: readonly VisualTaskRow[] = [
     metadata: {
       project: "orbit",
       branch: "chore/workspace-cache",
-      agent: { kind: "codex" },
+      agent: { kind: "claude" },
     },
   },
   {
@@ -160,7 +160,7 @@ export const VISUAL_REVIEW_SETTLED_ROWS: readonly VisualTaskRow[] = [
     metadata: {
       project: "atlas",
       branch: "docs/release-notes",
-      agent: { kind: "codex" },
+      agent: { kind: "opencode" },
     },
   },
 ];

@@ -43,8 +43,6 @@ function sourceOf(selection: LaunchSelection): ImportSource {
   if (selection.acpAgent) return { kind: "acp", acpAgentId: selection.acpAgent.id };
   const kind = selection.kind;
   if (kind === "acp") throw new Error("an ACP source names its configured entry");
-  if (kind === "codex")
-    throw new Error("codex has no chat driver in this build, so it cannot be imported");
   return selection.profile ? { kind, profileId: selection.profile.id } : { kind };
 }
 

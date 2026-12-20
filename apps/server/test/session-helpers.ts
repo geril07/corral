@@ -14,14 +14,9 @@ export async function sessionsOf(api: Api): Promise<Session[]> {
   return z.array(Session).parse(first.value);
 }
 
-/**
- * The subcommand a launch names, past `codex`'s global `-c key=value` overrides. An agent's own
- * server (`opencode serve`, `codex app-server`) is not a frontend launch.
- */
+/** An agent's own server (`opencode serve`) is not a frontend launch. */
 function isFrontend(launch: Launch): boolean {
-  let index = 0;
-  while (launch.argv[index] === "-c") index += 2;
-  return launch.argv[index] !== "serve" && launch.argv[index] !== "app-server";
+  return launch.argv[0] !== "serve";
 }
 
 /** The agent argv without Corral's MCP config pairs, for assertions about the agent's own flags. */

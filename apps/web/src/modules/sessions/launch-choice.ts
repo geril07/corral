@@ -245,7 +245,6 @@ export function configuredDefaultRow(
 /** The label a built-in agent shows; the raw kind is a protocol value, not a name. */
 const AGENT_LABELS = {
   claude: "Claude",
-  codex: "Codex",
   pi: "Pi",
   opencode: "OpenCode",
   antigravity: "Antigravity",

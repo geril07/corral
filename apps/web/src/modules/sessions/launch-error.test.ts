@@ -9,8 +9,8 @@ test("each typed launch refusal becomes a sentence with names, never values", ()
     'The profile "gone" is no longer in the config file. Choose an agent or another profile.',
   );
   expect(
-    describeLaunchError(defined("LAUNCH_PROFILE_KIND_MISMATCH", { id: "p", kind: "codex" })),
-  ).toContain("does not start a codex session");
+    describeLaunchError(defined("LAUNCH_PROFILE_KIND_MISMATCH", { id: "p", kind: "pi" })),
+  ).toContain("does not start a pi session");
   expect(describeLaunchError(defined("LAUNCH_MODEL_UNSUPPORTED", { kind: "opencode" }))).toBe(
     "opencode has no model choice at launch.",
   );
@@ -43,8 +43,8 @@ test("each typed launch refusal becomes a sentence with names, never values", ()
 });
 
 test("an agent without a chat driver is named as such", () => {
-  expect(describeLaunchError(defined("AGENT_CHAT_UNSUPPORTED", { kind: "codex" }))).toBe(
-    "The codex agent has no chat driver in this build.",
+  expect(describeLaunchError(defined("AGENT_CHAT_UNSUPPORTED", { kind: "pi" }))).toBe(
+    "The pi agent has no chat driver in this build.",
   );
 });
 

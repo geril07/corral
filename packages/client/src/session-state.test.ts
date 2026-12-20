@@ -2,7 +2,7 @@ import { expect, test } from "vite-plus/test";
 import { AGENTS, describeSessionState } from "./session-state.ts";
 
 test("agents are listed in the order the picker numbers them", () => {
-  expect(AGENTS).toEqual(["claude", "codex", "pi", "opencode", "antigravity", "acp"]);
+  expect(AGENTS).toEqual(["claude", "pi", "opencode", "antigravity", "acp"]);
 });
 
 test("a running session has nothing to say", () => {
@@ -89,7 +89,7 @@ test("a kept first turn is failed even when the in-memory launch error is gone",
 
 test("an unresumable session offers a new conversation and says why", () => {
   expect(
-    describeSessionState({ kind: "codex", state: "unresumable", status: null, launchError: null }),
+    describeSessionState({ kind: "pi", state: "unresumable", status: null, launchError: null }),
   ).toEqual({
     badge: "unresumable",
     action: "Start a new conversation",

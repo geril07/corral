@@ -22,8 +22,8 @@ const project: Project = {
 };
 const config: ClientConfig = defaultClientConfig("/tmp/corral");
 const availability: AgentAvailability[] = (
-  ["claude", "opencode", "pi", "antigravity", "codex", "acp"] as const
-).map((kind) => ({ kind, found: true, chatDriver: kind !== "codex" }));
+  ["claude", "opencode", "pi", "antigravity", "acp"] as const
+).map((kind) => ({ kind, found: true, chatDriver: true }));
 
 const dialog = () => page.getByRole("dialog", { name: "Import session" });
 const search = () => dialog().getByRole("searchbox", { name: "Search conversations" });
@@ -232,14 +232,21 @@ test("importing shows progress on the row and a second click does not submit twi
   expect(onClose).toHaveBeenCalledOnce();
 });
 
-test("the rail offers no codex source: its import would open a terminal, not a task", async () => {
+test("the rail offers no source whose agent has no structured chat driver", async () => {
   const { client } = stub(async () => ({
     candidates: [],
     nextCursor: null,
     truncated: false,
   }));
-  await render(<ImportSessionDialog {...props(client)} />);
-  await expect.element(dialog().getByRole("radio", { name: /Codex/ })).not.toBeInTheDocument();
+  const noDriver = availability.map((entry): AgentAvailability =>
+    entry.kind === "antigravity"
+      ? { kind: entry.kind, found: entry.found, chatDriver: false }
+      : entry,
+  );
+  await render(<ImportSessionDialog {...{ ...props(client), agentAvailability: noDriver }} />);
+  await expect
+    .element(dialog().getByRole("radio", { name: /Antigravity/ }))
+    .not.toBeInTheDocument();
 });
 
 test("Escape closes back to the opener", async () => {

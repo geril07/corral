@@ -31,7 +31,7 @@ const NO_FILES: ChatFiles = {
 };
 
 const AGENTS = Object.fromEntries(
-  ["claude", "codex", "pi", "opencode", "antigravity", "acp", "shell"].map((kind) => [
+  ["claude", "pi", "opencode", "antigravity", "acp", "shell"].map((kind) => [
     kind,
     { enabled: { value: true, source: "default" }, command: { value: kind, source: "default" } },
   ]),

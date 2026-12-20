@@ -306,7 +306,10 @@ test("a main-worktree create returns before a slow naming run finishes", async (
 });
 
 test("a missing naming executable keeps the seed instead of failing the task", async () => {
-  await configure({ naming: { agent: "codex", timeoutSeconds: 1 } });
+  await configure({
+    agents: { claude: { command: "/nonexistent/claude" } },
+    naming: { agent: "claude", timeoutSeconds: 1 },
+  });
   const warn = captureWarnings();
 
   const task = await createWorktreeTask("Fix the login bug");
@@ -316,7 +319,7 @@ test("a missing naming executable keeps the seed instead of failing the task", a
     titleSource: "seed",
     branch: "fix-the-login-bug",
   });
-  expect(warn).toHaveBeenCalledWith(expect.stringContaining("no executable codex"));
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("no executable /nonexistent/claude"));
   expect(await fake.runs()).toEqual([]);
 });
 

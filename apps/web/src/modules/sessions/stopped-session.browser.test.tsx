@@ -91,10 +91,10 @@ test("a status-only error still names its reason in the pane", async () => {
 
 test("an unresumable session keeps the new-conversation button without the note", async () => {
   await render(
-    <StoppedSession session={session("unresumable", "codex")} onRestart={() => undefined} />,
+    <StoppedSession session={session("unresumable", "pi")} onRestart={() => undefined} />,
   );
 
-  await expect.element(pane("unresumable")).toMatchTextContent("codex · unresumable");
+  await expect.element(pane("unresumable")).toMatchTextContent("pi · unresumable");
   await expect.element(pane("unresumable")).not.toMatchTextContent("will start a new conversation");
   await expect
     .element(pane("unresumable").getByRole("button", { name: "Start a new conversation" }))

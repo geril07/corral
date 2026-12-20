@@ -54,11 +54,11 @@ const emptyStores = { get: () => undefined };
 
 function makeState(options: {
   profiles?: LaunchProfile[];
-  enabled?: Partial<Record<"claude" | "codex" | "pi" | "opencode" | "antigravity", boolean>>;
-  found?: Partial<Record<"claude" | "codex" | "pi" | "opencode" | "antigravity", boolean>>;
+  enabled?: Partial<Record<"claude" | "pi" | "opencode" | "antigravity", boolean>>;
+  found?: Partial<Record<"claude" | "pi" | "opencode" | "antigravity", boolean>>;
 }): ConfigState {
   const config = defaultClientConfig("");
-  for (const kind of ["claude", "codex", "pi", "opencode", "antigravity"] as const) {
+  for (const kind of ["claude", "pi", "opencode", "antigravity"] as const) {
     const enabled = options.enabled?.[kind];
     if (enabled !== undefined) {
       config.agents[kind].enabled = {
@@ -73,7 +73,7 @@ function makeState(options: {
     revision: "rev",
     config,
     profiles: options.profiles ?? [],
-    agents: (["claude", "codex", "pi", "opencode", "antigravity"] as const).map((kind) => ({
+    agents: (["claude", "pi", "opencode", "antigravity"] as const).map((kind) => ({
       kind,
       found: options.found?.[kind] ?? true,
       chatDriver: true,
@@ -259,14 +259,12 @@ test("prewarm probes enabled and found default and profile scopes and shares cac
         profiles,
         enabled: {
           claude: true,
-          codex: false,
           pi: true,
           opencode: false,
           antigravity: false,
         },
         found: {
           claude: true,
-          codex: true,
           pi: false,
           opencode: true,
           antigravity: true,

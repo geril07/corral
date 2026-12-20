@@ -52,7 +52,6 @@ import {
 
 const AGENT_NAMES = {
   claude: "Claude",
-  codex: "Codex",
   pi: "Pi",
   opencode: "OpenCode",
   antigravity: "Antigravity",

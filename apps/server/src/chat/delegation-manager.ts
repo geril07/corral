@@ -951,10 +951,7 @@ export class DelegationManager {
 
     // Depth = 1: child MCP token is scoped to this child and NEVER receives delegation tools.
     const toolKey =
-      run.kind === "claude" ||
-      run.kind === "codex" ||
-      run.kind === "antigravity" ||
-      run.kind === "acp"
+      run.kind === "claude" || run.kind === "antigravity" || run.kind === "acp"
         ? `${run.sessionId}:subagent:${run.subagentId}`
         : null;
     if (toolKey !== null && this.#tools !== undefined) {
