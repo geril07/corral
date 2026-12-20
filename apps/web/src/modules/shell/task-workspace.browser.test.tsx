@@ -102,7 +102,7 @@ test("a task opens with its primary agent first and a shell beside it, in one st
   const screen = await open(seeded);
 
   await expect.element(sessionTabs()).toBeVisible();
-  await expect.element(sessionTab(/^pi/)).toHaveAttribute("aria-selected", "true");
+  await expect.element(sessionTab(/^Chat/)).toHaveAttribute("aria-selected", "true");
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
   // The working area names its task above the strip.
   await expect.element(page.getByRole("heading", { name: "Alpha" })).toBeVisible();
@@ -110,11 +110,11 @@ test("a task opens with its primary agent first and a shell beside it, in one st
     .getByRole("tab")
     .elements()
     .map((element) => element.textContent ?? "");
-  expect(names[0]).toContain("pi");
+  expect(names[0]).toContain("Chat");
   expect(names[1]).toContain("shell");
   // The primary session is a role: its tab has no close control.
-  const primaryTab = sessionTab(/^pi/).element().closest(".visual-tab");
-  expect(primaryTab?.querySelector('[aria-label="Close pi tab"]')).toBeNull();
+  const primaryTab = sessionTab(/^Chat/).element().closest(".visual-tab");
+  expect(primaryTab?.querySelector('[aria-label="Close Chat tab"]')).toBeNull();
   // The add control follows the last tab inside the scroller.
   const scroller = screen.container.querySelector<HTMLElement>(".visual-tab-scroll")!;
   const add = page.getByRole("button", { name: "Add session" }).element();
@@ -133,7 +133,7 @@ test("a task opens with its primary agent first and a shell beside it, in one st
 test("the plus opens a shell next to the primary and a native agent can run in it", async () => {
   const seeded = await seedPrimary();
   await open(seeded);
-  await expect.element(sessionTab(/^pi/)).toBeVisible();
+  await expect.element(sessionTab(/^Chat/)).toBeVisible();
 
   await page.getByRole("button", { name: "Add session" }).click();
   await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
@@ -433,7 +433,7 @@ test("the primary tab refuses close but can move to the other group without reop
   const appClient = newClient();
   const openChatSpy = vi.spyOn(appClient, "openChat");
   await renderApp(appClient, [seeded.href]);
-  await userEvent.click(sessionTab(/^pi/));
+  await userEvent.click(sessionTab(/^Chat/));
 
   await prefixThen("q");
   await expect
@@ -442,7 +442,7 @@ test("the primary tab refuses close but can move to the other group without reop
 
   openChatSpy.mockClear();
   await prefixShifted("o");
-  await expect.element(companionTabs().getByRole("tab", { name: /^pi/ })).toBeVisible();
+  await expect.element(companionTabs().getByRole("tab", { name: /^Chat/ })).toBeVisible();
   await expect.element(sessionTab(/^shell/)).toBeVisible();
   expect(openChatSpy).not.toHaveBeenCalled();
 
@@ -465,7 +465,7 @@ test("group changes and reload preserve the draft, split and a running shell", a
 
   // The non-closable agent can move; the running shell is left in the first group.
   await prefixShifted("o");
-  await expect.element(companionTabs().getByRole("tab", { name: /^pi/ })).toBeVisible();
+  await expect.element(companionTabs().getByRole("tab", { name: /^Chat/ })).toBeVisible();
   await expectPromptValue(draft, "A draft that stays");
   await userEvent.click(sessionTab(/^shell/));
   await userEvent.keyboard("CORRAL_KEEP=alive{Enter}");
@@ -490,7 +490,7 @@ test("group changes and reload preserve the draft, split and a running shell", a
   await expect.element(companionShells()).toHaveLength(1);
   await prefixThen("c");
   await expect.element(companionShells()).toHaveLength(2);
-  await userEvent.click(companionTabs().getByRole("tab", { name: /^pi/ }));
+  await userEvent.click(companionTabs().getByRole("tab", { name: /^Chat/ }));
   await expectPromptValue(draft, "A draft that stays");
   await prefixShifted("b");
   await expect.element(sessionTabs()).not.toBeInTheDocument();
@@ -498,13 +498,13 @@ test("group changes and reload preserve the draft, split and a running shell", a
   await page.getByRole("button", { name: /Beta/ }).click();
   await expect.element(page.getByRole("heading", { name: "Beta" })).toBeVisible();
   await page.getByRole("button", { name: /Alpha/ }).click();
-  await expect.element(companionTabs().getByRole("tab", { name: /^pi/ })).toBeVisible();
+  await expect.element(companionTabs().getByRole("tab", { name: /^Chat/ })).toBeVisible();
   await expect.element(sessionTabs()).not.toBeInTheDocument();
   await expectPromptValue(draft, "A draft that stays");
 
   await screen.unmount();
   await open(seeded);
-  await expect.element(companionTabs().getByRole("tab", { name: /^pi/ })).toBeVisible();
+  await expect.element(companionTabs().getByRole("tab", { name: /^Chat/ })).toBeVisible();
   await expect.element(sessionTabs()).not.toBeInTheDocument();
   await expectPromptValue(draft, "A draft that stays");
   await prefixShifted("w");
@@ -576,7 +576,7 @@ test("a terminal created in a group stays there when its watch update arrives af
             .terminals.filter((item) => item.taskId === seeded.task.id).length,
       )
       .toBe(2);
-    sessionTab(/^pi/).element().focus();
+    sessionTab(/^Chat/).element().focus();
     hold = false;
     for (const notify of notifications) notify();
     await expect.element(companionTabs().getByRole("tab", { name: /^shell$/ })).toHaveLength(2);
@@ -614,7 +614,7 @@ test("the layout stored for this task and device is restored on open", async () 
   await expect
     .element(companionTabs().getByRole("tab", { name: /^shell/ }))
     .toHaveAttribute("aria-selected", "true");
-  await expect.element(sessionTab(/^pi/)).toHaveAttribute("aria-selected", "true");
+  await expect.element(sessionTab(/^Chat/)).toHaveAttribute("aria-selected", "true");
   // A dialog opened from a companion tab returns there, not to the main group's composer.
   await companionTabs()
     .getByRole("tab", { name: /^shell/ })
@@ -653,7 +653,7 @@ test("a stored layout that still carries closed-tab history and seenSessions ope
   );
 
   await open(seeded);
-  await expect.element(sessionTab(/^pi/)).toBeVisible();
+  await expect.element(sessionTab(/^Chat/)).toBeVisible();
   // Legacy closed history and removed shell session tabs are dropped, while live task terminals
   // are still discovered on open without seenSessions.
   await expect.element(sessionTab(/^shell/)).toBeVisible();
@@ -679,8 +679,8 @@ test("a stored layout that still carries a changes tab opens without it", async 
   );
 
   await open(seeded);
-  await expect.element(sessionTab(/^pi/)).toBeVisible();
-  await expect.element(sessionTab(/^pi/)).toHaveAttribute("aria-selected", "true");
+  await expect.element(sessionTab(/^Chat/)).toBeVisible();
+  await expect.element(sessionTab(/^Chat/)).toHaveAttribute("aria-selected", "true");
   // The removed view is not read back, and the empty half it occupied stays shut.
   await expect.element(page.getByRole("tab", { name: "Changes" })).not.toBeInTheDocument();
   await expect.element(companionTabs()).not.toBeInTheDocument();
@@ -694,7 +694,7 @@ test("number, step, focus and move keys reach both groups", async () => {
   await prefixThen("2");
   await expect.element(sessionTab(/^shell/)).toHaveAttribute("aria-selected", "true");
   await prefixThen("p");
-  await expect.element(sessionTab(/^pi/)).toHaveAttribute("aria-selected", "true");
+  await expect.element(sessionTab(/^Chat/)).toHaveAttribute("aria-selected", "true");
   await prefixThen("n");
   await expect.element(sessionTab(/^shell/)).toHaveAttribute("aria-selected", "true");
 
@@ -703,7 +703,7 @@ test("number, step, focus and move keys reach both groups", async () => {
   await expect
     .element(companionTabs().getByRole("tab", { name: /^shell/ }))
     .toHaveAttribute("aria-selected", "true");
-  await expect.element(sessionTab(/^pi/)).toHaveAttribute("aria-selected", "true");
+  await expect.element(sessionTab(/^Chat/)).toHaveAttribute("aria-selected", "true");
 
   await prefixShifted("w");
   await expect
@@ -713,7 +713,7 @@ test("number, step, focus and move keys reach both groups", async () => {
   await expect.element(companionTabs()).not.toBeInTheDocument();
 
   // With the companion shut, the main group is still whole.
-  await expect.element(sessionTab(/^pi/)).toHaveAttribute("aria-selected", "true");
+  await expect.element(sessionTab(/^Chat/)).toHaveAttribute("aria-selected", "true");
 });
 
 test("the splitter stores the width the frame can show in both directions", async () => {
@@ -766,7 +766,7 @@ test("the splitter stores the width the frame can show in both directions", asyn
   window.localStorage.setItem("corral.visual-sidebar-width", "320");
 });
 
-test("a bottom strip replaces the chrome row instead of leaving an empty band", async () => {
+test("a bottom strip replaces the chrome row and opens its tab menu upward", async () => {
   window.localStorage.setItem(
     "corral.appearance",
     JSON.stringify({ scale: 100, tabPosition: "bottom" }),
@@ -790,6 +790,16 @@ test("a bottom strip replaces the chrome row instead of leaving an empty band", 
       );
     }),
   ).toBe(true);
+  const chatTab = sessionTab(/^Chat/);
+  const chatTabElement = chatTab.element();
+  await userEvent.click(chatTab, { button: "right" });
+  const menu = page.getByRole("menu", { name: "Session actions for Chat" });
+  await expect.element(menu).toBeVisible();
+  expect(menu.element().getBoundingClientRect().top).toBeLessThan(
+    chatTabElement.getBoundingClientRect().top,
+  );
+  await userEvent.keyboard("{Escape}");
+  await expect.element(menu).not.toBeInTheDocument();
   window.localStorage.removeItem("corral.appearance");
 });
 
@@ -891,7 +901,7 @@ test("a subagent row opens its conversation as a focused, read-only tab", async 
   await closeSessionTab(sessionTab(/Earlier check/));
   await expect.element(sessionTab(/Earlier check/)).not.toBeInTheDocument();
   // Closing the tab returns to the strip's neighbouring tab; the parent is one click away.
-  await userEvent.click(sessionTab(/^pi/));
+  await userEvent.click(sessionTab(/^Chat/));
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
 });
 
@@ -899,10 +909,10 @@ test("the session menu reloads a chat agent and leaves no notice when nothing di
   const seeded = await seed();
   await seeded.client.connection.api.sessions.stop({ id: seeded.primary.id });
   await open(seeded);
-  await expect.element(sessionTab(/^pi/)).toBeVisible();
+  await expect.element(sessionTab(/^Chat/)).toBeVisible();
 
-  await userEvent.click(sessionTab(/^pi/), { button: "right" });
-  const menu = page.getByRole("menu", { name: /Session actions for pi/ });
+  await userEvent.click(sessionTab(/^Chat/), { button: "right" });
+  const menu = page.getByRole("menu", { name: /Session actions for Chat/ });
   await expect.element(menu).toBeVisible();
   await menu.getByRole("menuitem", { name: "Reload agent" }).click();
 
@@ -922,7 +932,7 @@ test("the session menu reloads a chat agent and leaves no notice when nothing di
 test("the Reload agent palette row is disabled while the turn is working", async () => {
   const seeded = await seed();
   await open(seeded);
-  await expect.element(sessionTab(/^pi/)).toBeVisible();
+  await expect.element(sessionTab(/^Chat/)).toBeVisible();
 
   await prefixThen(" ");
   await userEvent.keyboard("reload agent");
@@ -940,10 +950,10 @@ test("the Reload agent palette row is disabled while the turn is working", async
 test("the Reload agent menu item is disabled while the turn is working", async () => {
   const seeded = await seed();
   await open(seeded);
-  await expect.element(sessionTab(/^pi/)).toBeVisible();
+  await expect.element(sessionTab(/^Chat/)).toBeVisible();
 
-  await userEvent.click(sessionTab(/^pi/), { button: "right" });
-  const menu = page.getByRole("menu", { name: /Session actions for pi/ });
+  await userEvent.click(sessionTab(/^Chat/), { button: "right" });
+  const menu = page.getByRole("menu", { name: /Session actions for Chat/ });
   await expect.element(menu).toBeVisible();
   await expect
     .element(menu.getByRole("menuitem", { name: "Reload agent" }))
@@ -981,10 +991,10 @@ test("a diverged reload warns and a failed reload reports beside the workspace",
   });
   const screen = await renderApp(client, [seeded.href]);
   try {
-    await expect.element(sessionTab(/^pi/)).toBeVisible();
+    await expect.element(sessionTab(/^Chat/)).toBeVisible();
     const reload = async () => {
-      await userEvent.click(sessionTab(/^pi/), { button: "right" });
-      const menu = page.getByRole("menu", { name: /Session actions for pi/ });
+      await userEvent.click(sessionTab(/^Chat/), { button: "right" });
+      const menu = page.getByRole("menu", { name: /Session actions for Chat/ });
       await expect.element(menu).toBeVisible();
       await menu.getByRole("menuitem", { name: "Reload agent" }).click();
     };

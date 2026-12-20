@@ -112,7 +112,6 @@ export {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "./dropdown-menu.tsx";
-export { StatusGlyph, type StatusGlyphSize } from "./status-glyph.tsx";
 export { TextShimmer } from "./text-shimmer.tsx";
 export { useTruncatedText } from "./truncated-text.tsx";
 export {

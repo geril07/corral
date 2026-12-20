@@ -3,22 +3,12 @@ import type { Session } from "@corral/protocol/rpc";
 
 /**
  * What the sidebar and the tab strip call each session of one task: the name the user gave it,
- * or its natural one — a configured ACP agent's label, else its kind (`claude`, `pi`). Copies
- * of one kind share that natural label; the strip's numbered badge and their position tell them
- * apart, so the label never carries an index. `acpLabels` maps `acpAgents` ids to their labels;
- * a missing entry falls back to the kind rather than inventing a name.
+ * or `"Chat"`. The agent kind stays on the tab's provider icon rather than its label.
  */
-export function sessionLabels(
-  sessions: readonly Session[],
-  acpLabels?: ReadonlyMap<string, string>,
-): ReadonlyMap<string, string> {
+export function sessionLabels(sessions: readonly Session[]): ReadonlyMap<string, string> {
   const labels = new Map<string, string>();
   for (const session of sessions) {
-    const acpLabel =
-      session.kind === "acp" && session.acpAgentId != null
-        ? acpLabels?.get(session.acpAgentId)
-        : undefined;
-    labels.set(session.id, normalizeLabel(session.label) ?? acpLabel ?? session.kind);
+    labels.set(session.id, normalizeLabel(session.label) ?? "Chat");
   }
   return labels;
 }

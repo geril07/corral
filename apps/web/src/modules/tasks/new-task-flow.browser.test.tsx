@@ -57,7 +57,7 @@ test("a prompt typed into the composer creates the task and its agent works on i
 
   // The task is there at once under the server's seed title, its primary agent already working.
   await expect.element(card("Explain the build")).toHaveAttribute("aria-current", "true");
-  await expect.element(sessionTab("pi")).toHaveAttribute("aria-selected", "true");
+  await expect.element(sessionTab("Chat")).toHaveAttribute("aria-selected", "true");
   // No shell starts on its own.
   await expect.element(shellTabs()).toHaveLength(0);
   const task = client.tasks.getSnapshot().tasks[0]!;
@@ -180,8 +180,8 @@ test("a project's default agent opens the new task as chat", async () => {
   await userEvent.click(promptField());
   await userEvent.keyboard("Chat from the composer{Enter}");
 
-  // The primary session opens as chat: pi's tab, the chat lane, and no terminal for it.
-  await expect.element(sessionTab(/^pi/)).toHaveAttribute("aria-selected", "true");
+  // The primary session opens as chat: the Chat tab, the chat lane, and no terminal for it.
+  await expect.element(sessionTab(/^Chat/)).toHaveAttribute("aria-selected", "true");
   await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
   await expect.element(page.getByRole("textbox", { name: "Message" })).toBeVisible();
   await vi.waitFor(async () => {
@@ -669,13 +669,13 @@ test("a first launch that fails before dispatch keeps the file and offers Retry 
       client.tasks.getSnapshot().tasks.filter((candidate) => candidate.title === "notes.txt"),
     ).toHaveLength(1);
     await expect.element(page.getByRole("button", { name: "Retry first message" })).toBeVisible();
-    sessionTab(/^pi/)
+    sessionTab(/^Chat/)
       .element()
       .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
-    const menu = page.getByRole("menu", { name: /Session actions for pi/ });
+    const menu = page.getByRole("menu", { name: /Session actions for Chat/ });
     await expect.element(menu.getByRole("menuitem", { name: /^Rename/ })).toBeVisible();
     await expect
-      .element(menu.getByRole("menuitem", { name: /Restart pi/ }))
+      .element(menu.getByRole("menuitem", { name: /Restart Chat/ }))
       .not.toBeInTheDocument();
     await expect
       .element(menu.getByRole("menuitem", { name: "Reload agent" }))

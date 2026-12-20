@@ -4,10 +4,19 @@ import { VISUAL_SURFACE_CLASS } from "./floating-surface.ts";
 import { Hint } from "./hint.tsx";
 
 /** The popup of a row's secondary actions, shared by RowMenu and a row that owns its own trigger. */
-export function RowMenuPopup({ label, children }: { label: string; children: ReactNode }) {
+export function RowMenuPopup({
+  label,
+  side = "bottom",
+  children,
+}: {
+  label: string;
+  /** A menu opened from a strip at the bottom of the pane opens upward instead of over it. */
+  side?: "top" | "bottom";
+  children: ReactNode;
+}) {
   return (
     <ContextMenu.Portal>
-      <ContextMenu.Positioner className="isolate z-50 outline-none" sideOffset={4}>
+      <ContextMenu.Positioner className="isolate z-50 outline-none" side={side} sideOffset={4}>
         <ContextMenu.Popup aria-label={label} className={VISUAL_SURFACE_CLASS}>
           {children}
         </ContextMenu.Popup>
@@ -21,11 +30,13 @@ export function RowMenu({
   trigger,
   label,
   hint,
+  side = "bottom",
   children,
 }: {
   trigger: ReactElement;
   label: string;
   hint?: ReactNode;
+  side?: "top" | "bottom";
   children: ReactNode;
 }) {
   const target = <ContextMenu.Trigger render={trigger} />;
@@ -34,7 +45,9 @@ export function RowMenu({
       {/* A hint-less row keeps its own tooltips: an empty provider around the trigger would take
           the hover first and the trigger's nested hint would never open. */}
       {hint === undefined ? target : <Hint content={hint}>{target}</Hint>}
-      <RowMenuPopup label={label}>{children}</RowMenuPopup>
+      <RowMenuPopup label={label} side={side}>
+        {children}
+      </RowMenuPopup>
     </ContextMenu.Root>
   );
 }

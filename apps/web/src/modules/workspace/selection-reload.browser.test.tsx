@@ -46,13 +46,13 @@ test("a fresh client restores a selected non-first agent session", async () => {
   const { href } = await seed("claude");
   const first = await renderApp(newClient(), [href]);
   const transcript = () => page.getByRole("log", { name: "Chat transcript" });
-  await tab(/^claude/).click();
-  await expect.element(tab(/^claude/)).toHaveAttribute("aria-selected", "true");
+  await tab(/^Chat/).click();
+  await expect.element(tab(/^Chat/)).toHaveAttribute("aria-selected", "true");
   await expect.element(transcript()).toBeVisible();
   await first.unmount();
 
   await renderApp(newClient(), [href]);
-  await expect.element(tab(/^claude/)).toHaveAttribute("aria-selected", "true");
+  await expect.element(tab(/^Chat/)).toHaveAttribute("aria-selected", "true");
   await expect.element(tab(/^shell/)).not.toHaveAttribute("aria-selected", "true");
   await expect.element(transcript()).toBeVisible();
 });

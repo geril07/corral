@@ -1,4 +1,3 @@
-import { describeStatus, sessionStatus } from "@corral/client/agent-status";
 import type { CorralClient } from "@corral/client/corral-client";
 import { describeSessionState } from "@corral/client/session-state";
 import { chatUnavailableReason, describeError } from "@corral/client/rpc-errors";
@@ -257,14 +256,7 @@ export function useTaskWorkspace({
     () => new Map(terminals.map((terminal) => [terminal.id, terminal])),
     [terminals],
   );
-  const labels = useMemo(
-    () =>
-      sessionLabels(
-        ofTask,
-        new Map(Object.entries(config.acpAgents).map(([id, agent]) => [id, agent.label] as const)),
-      ),
-    [config.acpAgents, ofTask],
-  );
+  const labels = useMemo(() => sessionLabels(ofTask), [ofTask]);
   const mainTab = layout === undefined ? undefined : activeTab(layout, "main");
   const companionTab = layout === undefined ? undefined : activeTab(layout, "companion");
   const mainSession =
@@ -496,7 +488,7 @@ export function useTaskWorkspace({
 
   const sourceLabel = useCallback(
     (session: Session) =>
-      [task?.title, labels.get(session.id) ?? session.kind].filter(Boolean).join(" · "),
+      [task?.title, labels.get(session.id) ?? "Chat"].filter(Boolean).join(" · "),
     [task?.title, labels],
   );
   const reloadSession = useCallback(
@@ -716,7 +708,7 @@ export function useTaskWorkspace({
         target: {
           type: "session",
           id: session.id,
-          name: labels.get(session.id) ?? session.kind,
+          name: labels.get(session.id) ?? "Chat",
           value: session.label ?? "",
         },
         origin,
@@ -798,31 +790,17 @@ export function useTaskWorkspace({
         const session = sessionById.get(tab.sessionId ?? "");
         if (session === undefined) return [];
         const described = describeSessionState(session);
-        const status = sessionStatus(session);
-        const shown =
-          described.badge === "failed" || session.state === "unresumable"
-            ? {
-                state: "error" as const,
-                updatedAt: status?.updatedAt ?? session.createdAt,
-                ...(status?.message === undefined ? {} : { message: status.message }),
-              }
-            : status;
-        const label = labels.get(session.id) ?? session.kind;
-        const badge = described.badge === undefined ? undefined : described.badge;
-        const stateWord = badge ?? (shown === undefined ? undefined : describeStatus(shown));
+        const label = labels.get(session.id) ?? "Chat";
         return [
           {
             id,
             kind: "session" as const,
             label,
-            ariaLabel: [label, stateWord].filter(Boolean).join(" "),
             menuLabel: `Session actions for ${label}`,
             number: tabNumber(layout, id),
             agentKind: session.kind,
-            status: shown,
             selected: layout.active[group] === id,
             canClose: session.id !== task?.primarySessionId,
-            title: [label, described.badge, status?.message].filter(Boolean).join(" · "),
             paneId,
             menu: (
               <>

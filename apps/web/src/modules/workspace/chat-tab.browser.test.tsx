@@ -30,6 +30,7 @@ import { workingChat } from "../../../test/recorded-chat.ts";
 const { newClient } = realServerClients();
 const openSeededTask = (title: string) =>
   page.getByRole("button", { name: new RegExp(title) }).click();
+const chatTabs = () => page.getByRole("tab", { name: /^Chat/ });
 
 async function appWithProject(client: CorralClient) {
   await expect.poll(() => client.connection.state.getSnapshot().status).toBe("connected");
@@ -248,9 +249,7 @@ test("a chat session renders its tab and lane, and prefix . reaches chat.abort",
     await expect.element(page.getByRole("log", { name: "Chat transcript" })).toBeVisible();
     const composer = page.getByRole("textbox", { name: "Message" });
     await expect.element(composer).toBeVisible();
-    await expect
-      .element(page.getByRole("tab", { name: /^pi/ }))
-      .toHaveAttribute("aria-selected", "true");
+    await expect.element(chatTabs().first()).toHaveAttribute("aria-selected", "true");
 
     await composer.fill("Unsent pi draft");
     sessions.set({
@@ -266,14 +265,14 @@ test("a chat session renders its tab and lane, and prefix . reaches chat.abort",
         },
       ],
     });
-    await page.getByRole("tab", { name: /^claude/ }).click();
+    await chatTabs().nth(1).click();
     await expectPromptValue(composer, "");
     await composer.fill("Unsent claude draft");
-    await page.getByRole("tab", { name: /^pi/ }).click();
+    await chatTabs().first().click();
     await expectPromptValue(composer, "Unsent pi draft");
-    await page.getByRole("tab", { name: /^claude/ }).click();
+    await chatTabs().nth(1).click();
     await expectPromptValue(composer, "Unsent claude draft");
-    await page.getByRole("tab", { name: /^pi/ }).click();
+    await chatTabs().first().click();
     await expectPromptValue(composer, "Unsent pi draft");
 
     // `prefix .` runs the action's `chat.abort` with the selected session. The pending state
@@ -383,9 +382,7 @@ test("OpenCode steers with Enter and queues with Ctrl+Enter, like pi", async () 
     sessions.set({ loaded: true, sessions: [openCodeSession, piSession] });
 
     await openSeededTask("Follow-up mode");
-    await expect
-      .element(page.getByRole("tab", { name: /^opencode/ }))
-      .toHaveAttribute("aria-selected", "true");
+    await expect.element(chatTabs().first()).toHaveAttribute("aria-selected", "true");
     const composer = page.getByRole("textbox", { name: "Message" });
 
     // Plain Enter steers the active OpenCode turn.
@@ -409,7 +406,7 @@ test("OpenCode steers with Enter and queues with Ctrl+Enter, like pi", async () 
         mode: "follow-up",
       }),
     );
-    await page.getByRole("tab", { name: /^pi/ }).click();
+    await chatTabs().nth(1).click();
     await composer.fill("Queue for pi");
     await userEvent.keyboard("{Control>}{Enter}{/Control}");
     await vi.waitFor(() =>

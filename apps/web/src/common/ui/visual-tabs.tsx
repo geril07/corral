@@ -1,4 +1,4 @@
-import type { AgentStatus, Session } from "@corral/protocol/rpc";
+import type { Session } from "@corral/protocol/rpc";
 import {
   DndContext,
   DragOverlay,
@@ -31,28 +31,24 @@ import { useTruncatedText } from "./truncated-text.tsx";
 import { focusAreaProps } from "../focus/index.ts";
 import { Icon, type IconName } from "./icon.tsx";
 import { RowMenu } from "./row-menu.tsx";
-import { StatusGlyph } from "./status-glyph.tsx";
 import { VisualResizeHandle } from "./visual-shell.tsx";
 
-/** The tab's kind decides its glyph and whether it carries a number or status. */
+/** The tab's kind decides its glyph and whether it carries a number. */
 export type VisualTabKind = "session" | "file" | "terminal" | "draft";
 
 export interface VisualTabItem {
   id: string;
   kind: VisualTabKind;
   label: string;
-  /** The state-bearing accessible name; the visible label stays short. */
-  ariaLabel?: string | undefined;
   /** The context-menu name, e.g. `Session actions for shell`. */
   menuLabel?: string | undefined;
   /** Session and draft tabs carry 1–9 inside their group; file and terminal tabs carry none. */
   number?: number | undefined;
   agentKind?: Session["kind"] | undefined;
-  status?: AgentStatus | undefined;
   selected: boolean;
   /** The primary session is not a closable view; files, terminals and drafts are. */
   canClose: boolean;
-  /** The whole label and the session's state, when the label clips. */
+  /** The whole label, when the label clips. */
   title?: string | undefined;
   /** The pane this tab controls; both groups use one pane per group. */
   paneId: string;
@@ -270,9 +266,6 @@ const GLYPH: Readonly<Record<Exclude<VisualTabKind, "session">, IconName>> = {
 
 function TabGlyph({ item }: { item: VisualTabItem }) {
   if (item.kind !== "session") return <Icon name={GLYPH[item.kind]} />;
-  const state = item.status?.state;
-  if (state === "working" || state === "blocked" || state === "error" || state === "done")
-    return <StatusGlyph state={state} size="default" />;
   return item.agentKind === undefined ? (
     <Icon name="terminal" />
   ) : (
@@ -299,7 +292,7 @@ function TabButton({
         role="tab"
         id={`tab-${item.id}`}
         className="visual-tab-main"
-        aria-label={item.ariaLabel ?? item.label}
+        aria-label={item.label}
         aria-selected={item.selected}
         aria-controls={item.paneId}
         tabIndex={item.selected ? 0 : -1}
@@ -391,6 +384,7 @@ export function VisualTabStrip({
   // oxlint-disable-next-line react/exhaustive-effect-dependencies -- item changes are the trigger
   useEffect(() => measure(), [items, measure]);
 
+  const menuSide = position === "bottom" ? "top" : "bottom";
   const selectedId = items.find((item) => item.selected)?.id;
   useEffect(() => {
     if (selectedId === undefined) return;
@@ -439,7 +433,13 @@ export function VisualTabStrip({
                     className="visual-tab"
                     data-selected={item.selected ? "true" : undefined}
                   >
-                    <TabCell item={item} onSelect={onSelect} onClose={onClose} onStep={step} />
+                    <TabCell
+                      item={item}
+                      menuSide={menuSide}
+                      onSelect={onSelect}
+                      onClose={onClose}
+                      onStep={step}
+                    />
                   </div>
                 ))
               ) : (
@@ -451,6 +451,7 @@ export function VisualTabStrip({
                     <SortableTabCell
                       key={item.id}
                       item={item}
+                      menuSide={menuSide}
                       group={dragGroup}
                       onSelect={onSelect}
                       onClose={onClose}
@@ -485,12 +486,13 @@ export function VisualTabStrip({
 
 interface TabCellProps {
   item: VisualTabItem;
+  menuSide: "top" | "bottom";
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onStep: (id: string, step: "next" | "previous" | "first" | "last") => void;
 }
 
-function TabCell({ item, onSelect, onClose, onStep }: TabCellProps) {
+function TabCell({ item, menuSide, onSelect, onClose, onStep }: TabCellProps) {
   return (
     <>
       {item.menu === undefined ? (
@@ -498,6 +500,7 @@ function TabCell({ item, onSelect, onClose, onStep }: TabCellProps) {
       ) : (
         <RowMenu
           label={item.menuLabel ?? item.label}
+          side={menuSide}
           trigger={
             <span className="visual-tab-trigger">
               <TabButton item={item} onSelect={onSelect} onStep={onStep} />

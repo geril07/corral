@@ -15,9 +15,8 @@ import {
 const { newClient } = realServerClients();
 
 const transcript = () => page.getByRole("log", { name: "Chat transcript" });
-/** The session tab's accessible name includes the lifecycle badge or the reported agent status. */
-const sessionButton = (kind: string, state?: string) =>
-  sessionTabs().getByRole("tab", { name: state ? `${kind} ${state}` : new RegExp(`^${kind}$`) });
+/** The chat session's tab; agent identity is its icon, not its label or accessible name. */
+const sessionButton = () => sessionTabs().getByRole("tab", { name: "Chat" });
 
 function sessionOf(client: CorralClient, kind: string) {
   const session = client.sessions.getSnapshot().sessions.find((each) => each.kind === kind);
@@ -37,8 +36,8 @@ async function openAgent(client: CorralClient, task: Task, kind: AgentKind) {
     kind,
     size: { cols: 80, rows: 24 },
   });
-  await sessionButton(kind).click();
-  await expect.element(sessionButton(kind)).toHaveAttribute("aria-selected", "true");
+  await sessionButton().click();
+  await expect.element(sessionButton()).toHaveAttribute("aria-selected", "true");
   await expect.element(transcript()).toBeVisible();
   return session;
 }
@@ -62,11 +61,12 @@ test("a stopped chat session restarts from prefix r and resumes its conversation
   const { id, agentSessionId } = await openAgent(client, task, "claude");
 
   await client.connection.api.sessions.stop({ id });
-  await expect.element(sessionButton("claude", "stopped")).toBeVisible();
-  expect(sessionOf(client, "claude")).toMatchObject({ state: "stopped" });
+  await vi.waitFor(() => expect(sessionOf(client, "claude").state).toBe("stopped"));
+  await expect.element(sessionButton()).toBeVisible();
+  await expect.element(sessionButton()).toHaveAccessibleName("Chat");
 
   await prefixThen("r");
-  await expect.element(sessionButton("claude")).toHaveAttribute("aria-selected", "true");
+  await expect.element(sessionButton()).toHaveAttribute("aria-selected", "true");
   await expect.element(transcript()).toBeVisible();
   await vi.waitFor(() => expect(sessionOf(client, "claude").state).toBe("running"));
 
@@ -83,8 +83,8 @@ test("prefix d shelves the task while its agent keeps running, and pressing it a
 
   await prefixThen("d");
   await expect.element(page.getByRole("button", { name: "Settled (1)" })).toBeVisible();
-  // Settle never stops a session: the tab keeps no state word and the chat stays mounted.
-  await expect.element(sessionButton("claude")).toBeVisible();
+  // Settle never stops a session: the tab stays and the chat stays mounted.
+  await expect.element(sessionButton()).toBeVisible();
   await expect.element(transcript()).toBeVisible();
   expect(sessionOf(client, "claude")).toMatchObject({ state: "running" });
 
@@ -138,14 +138,14 @@ test("prefix n and p cycle through the task's shells and agent", async () => {
   await prefixThen("n");
   await expect.element(shellTabs().first()).toHaveAttribute("aria-selected", "true");
   await prefixThen("p");
-  await expect.element(sessionButton("claude")).toHaveAttribute("aria-selected", "true");
+  await expect.element(sessionButton()).toHaveAttribute("aria-selected", "true");
   await prefixThen("c");
   await expect.element(shellTabs()).toHaveLength(2);
   await expect.element(shellTabs().nth(1)).toHaveAttribute("aria-selected", "true");
   await prefixThen("p");
   await expect.element(shellTabs().first()).toHaveAttribute("aria-selected", "true");
   await prefixThen("p");
-  await expect.element(sessionButton("claude")).toHaveAttribute("aria-selected", "true");
+  await expect.element(sessionButton()).toHaveAttribute("aria-selected", "true");
   await expect.element(transcript()).toBeVisible();
   await expect.element(page.getByRole("textbox", { name: "Message" })).toHaveFocus();
 });
@@ -167,7 +167,7 @@ test("retired chords do nothing; closing a saved agent stops it without deleting
   ).toHaveLength(1);
 
   await prefixThen("q");
-  await expect.element(sessionButton("claude")).not.toBeInTheDocument();
+  await expect.element(sessionButton()).not.toBeInTheDocument();
   await expect
     .poll(() => sessionOf(client, "claude"))
     .toMatchObject({ state: "stopped", agentSessionId });
