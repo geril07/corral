@@ -70,8 +70,9 @@ export class OpenCodeServers {
   #running: RunningServer | undefined;
   #starting: Promise<RunningServer> | undefined;
   #stopping: Promise<void> | undefined;
-  /** The launch environment the live server was started with; a second store is refused. */
+  /** The launch environment and executable the live server was started with. */
   #identity: string | undefined;
+  #command: string | undefined;
 
   constructor(options: OpenCodeServersOptions) {
     this.#recordPath = writerPath(`${options.dataDir}/chat`, RECORD_NAME);
@@ -90,6 +91,12 @@ export class OpenCodeServers {
     return this.#owners.size;
   }
 
+  /** Whether a metadata probe for `launch` can share this pool without colliding with another store or binary. */
+  canReuse(launch: Pick<OpenCodeServerLaunch, "command" | "env">): boolean {
+    if (this.#identity === undefined) return true;
+    return this.#identity === openCodeStoreIdentity(launch.env) && this.#command === launch.command;
+  }
+
   /**
    * Registers one client and returns the address, starting the server if this is the first one.
    * A client that never releases keeps the server alive; releasing an unknown owner is a no-op
@@ -104,6 +111,7 @@ export class OpenCodeServers {
     }
     const running = await this.#ensure(launch);
     this.#identity ??= identity;
+    this.#command ??= launch.command;
     if (this.#running === running) {
       this.#owners.set(owner, launch.onExit === undefined ? {} : { onExit: launch.onExit });
     }
@@ -239,6 +247,7 @@ export class OpenCodeServers {
     if (this.#running !== running) return;
     this.#running = undefined;
     this.#identity = undefined;
+    this.#command = undefined;
     releaseWriter(this.#recordPath);
     const attachments = [...this.#owners.values()];
     this.#owners.clear();

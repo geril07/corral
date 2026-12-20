@@ -7,13 +7,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
+import type { OpenCodeServers } from "../chat/opencode-server.ts";
 import { instanceArgsProblem } from "../agents/instance-args.ts";
 import { MissingSecretRefError } from "../agents/launch-env.ts";
 import type { ConfigWatcher } from "../config/config-watcher.ts";
 import type { ProjectStore } from "../projects/project-store.ts";
 import type { TaskStore } from "../tasks/task-store.ts";
 import { releasePreviousWriter } from "../chat/writer-claim.ts";
-import { readNativeCatalog, type CatalogLaunch } from "./native-catalog.ts";
+import { catalogEnvFingerprint, readNativeCatalog, type CatalogLaunch } from "./native-catalog.ts";
 
 /** A list this recent is used without another native start; a manual refresh bypasses it. */
 const TTL_MS = 5 * 60_000;
@@ -46,6 +47,7 @@ export class ModelCatalogService {
   readonly #cacheDir: string;
   readonly #timeoutMs: number | undefined;
   readonly #claudeSdk: ClaudeSdk | undefined;
+  readonly #openCodeServers: OpenCodeServers | undefined;
   readonly #cache = new Map<string, CachedCatalog>();
   readonly #inflight = new Map<string, Promise<ModelCatalog>>();
   readonly #active = new Set<() => Promise<void>>();
@@ -61,6 +63,7 @@ export class ModelCatalogService {
     dataDir: string;
     timeoutMs?: number;
     claudeSdk?: ClaudeSdk;
+    openCodeServers?: OpenCodeServers;
   }) {
     this.#config = options.config;
     this.#projects = options.projects;
@@ -71,6 +74,7 @@ export class ModelCatalogService {
     mkdirSync(this.#cacheDir, { recursive: true });
     this.#timeoutMs = options.timeoutMs;
     this.#claudeSdk = options.claudeSdk;
+    this.#openCodeServers = options.openCodeServers;
     // A crashed server may leave native extension helpers. Records fence every later probe too.
     const paths = existsSync(this.#dir) ? readdirSync(this.#dir, { recursive: true }) : [];
     this.#recovery = Promise.all(
@@ -139,7 +143,7 @@ export class ModelCatalogService {
       const resolvedAgent =
         profile === undefined ? this.#config.resolveAgent?.(input.scope.kind) : undefined;
       args = instance?.args ??
-        resolvedAgent?.args ?? [...state.config.agents[input.scope.kind].args.value];
+        resolvedAgent?.args ?? [...(state.config.agents[input.scope.kind].args?.value ?? [])];
       const problem = instanceArgsProblem(input.scope.kind, args);
       if (problem !== undefined) return { ...EMPTY, message: problem };
       command =
@@ -160,6 +164,11 @@ export class ModelCatalogService {
             : "The profile's environment references could not be resolved. Check the server configuration.",
       };
     }
+    const configuredEnvNames = [
+      ...(state.config.agentEnv ?? []).map((entry) => entry.targetName),
+      ...(state.config.agents[input.scope.kind].env?.value ?? []).map((entry) => entry.targetName),
+      ...(profile?.env ?? []).map((entry) => entry.targetName),
+    ];
     // Model inventory is provider/profile-scoped rather than workspace-scoped, so startup prewarm
     // and disk cache entries are reused across projects, tasks and worktrees.
     const key = createHash("sha256")
@@ -169,7 +178,7 @@ export class ModelCatalogService {
           profile?.revision,
           command,
           args,
-          Object.entries(env).toSorted(([a], [b]) => a.localeCompare(b)),
+          catalogEnvFingerprint(env, configuredEnvNames),
         ]),
       )
       .digest("hex");
@@ -295,7 +304,12 @@ export class ModelCatalogService {
         );
       }
       if (this.#closed) throw new Error("shutting down");
-      const result = await readNativeCatalog(launch, this.#active, this.#claudeSdk);
+      const result = await readNativeCatalog(
+        launch,
+        this.#active,
+        this.#claudeSdk,
+        this.#openCodeServers,
+      );
       const secrets = launch.sensitiveValues.toSorted((a, b) => b.length - a.length);
       const safeModels = result.models
         .filter(

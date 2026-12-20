@@ -280,6 +280,7 @@ export function startServer(options: {
     projects: projectStore,
     tasks: taskStore,
     dataDir,
+    openCodeServers,
     ...(options.modelCatalogTimeoutMs === undefined
       ? {}
       : { timeoutMs: options.modelCatalogTimeoutMs }),
@@ -290,6 +291,7 @@ export function startServer(options: {
     projects: projectStore,
     tasks: taskStore,
     dataDir,
+    openCodeServers,
     ...(options.commandCatalogTimeoutMs === undefined
       ? {}
       : { timeoutMs: options.commandCatalogTimeoutMs }),

@@ -11,13 +11,14 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
+import type { OpenCodeServers } from "../chat/opencode-server.ts";
 import { releasePreviousWriter } from "../chat/writer-claim.ts";
 import { instanceArgsProblem } from "../agents/instance-args.ts";
 import { MissingSecretRefError } from "../agents/launch-env.ts";
 import type { ConfigWatcher } from "../config/config-watcher.ts";
 import type { ProjectStore } from "../projects/project-store.ts";
 import type { TaskStore } from "../tasks/task-store.ts";
-import type { CatalogLaunch } from "./native-catalog.ts";
+import { catalogEnvFingerprint, type CatalogLaunch } from "./native-catalog.ts";
 import { readNativeCommandsCatalog } from "./native-commands-catalog.ts";
 
 const TTL_MS = 5 * 60_000;
@@ -96,6 +97,7 @@ export class CommandCatalogService {
   readonly #cacheDir: string;
   readonly #timeoutMs: number | undefined;
   readonly #claudeSdk: ClaudeSdk | undefined;
+  readonly #openCodeServers: OpenCodeServers | undefined;
   readonly #cache = new Map<string, CachedCatalog>();
   readonly #inflight = new Map<string, Promise<CommandsCatalog>>();
   readonly #active = new Set<() => Promise<void>>();
@@ -111,6 +113,7 @@ export class CommandCatalogService {
     dataDir: string;
     timeoutMs?: number;
     claudeSdk?: ClaudeSdk;
+    openCodeServers?: OpenCodeServers;
   }) {
     this.#config = options.config;
     this.#projects = options.projects;
@@ -120,6 +123,7 @@ export class CommandCatalogService {
     mkdirSync(this.#cacheDir, { recursive: true });
     this.#timeoutMs = options.timeoutMs;
     this.#claudeSdk = options.claudeSdk;
+    this.#openCodeServers = options.openCodeServers;
     const paths = existsSync(this.#dir) ? readdirSync(this.#dir, { recursive: true }) : [];
     this.#recovery = Promise.all(
       paths
@@ -189,7 +193,7 @@ export class CommandCatalogService {
       const resolvedAgent =
         profile === undefined ? this.#config.resolveAgent?.(input.scope.kind) : undefined;
       args = instance?.args ??
-        resolvedAgent?.args ?? [...state.config.agents[input.scope.kind].args.value];
+        resolvedAgent?.args ?? [...(state.config.agents[input.scope.kind].args?.value ?? [])];
       const problem = instanceArgsProblem(input.scope.kind, args);
       if (problem !== undefined) return { ...EMPTY, message: problem };
       command =
@@ -211,6 +215,11 @@ export class CommandCatalogService {
       };
     }
 
+    const configuredEnvNames = [
+      ...(state.config.agentEnv ?? []).map((entry) => entry.targetName),
+      ...(state.config.agents[input.scope.kind].env?.value ?? []).map((entry) => entry.targetName),
+      ...(profile?.env ?? []).map((entry) => entry.targetName),
+    ];
     const key = createHash("sha256")
       .update(
         JSON.stringify([
@@ -220,7 +229,7 @@ export class CommandCatalogService {
           command,
           args,
           cwd,
-          Object.entries(env).toSorted(([a], [b]) => a.localeCompare(b)),
+          catalogEnvFingerprint(env, configuredEnvNames),
         ]),
       )
       .digest("hex");
@@ -289,7 +298,12 @@ export class CommandCatalogService {
       if (this.#closed) throw new Error("shutting down");
       this.#running += 1;
       acquired = true;
-      const result = await readNativeCommandsCatalog(launch, this.#active, this.#claudeSdk);
+      const result = await readNativeCommandsCatalog(
+        launch,
+        this.#active,
+        this.#claudeSdk,
+        this.#openCodeServers,
+      );
       const secrets = launch.sensitiveValues.toSorted((a, b) => b.length - a.length);
       const commands = sanitizeCommands(result.commands, secrets);
       const skills = sanitizeSkills(result.skills, secrets);

@@ -1,14 +1,11 @@
-/* oxlint-disable no-await-in-loop -- native startup snapshots must be read serially until stable or timed out */
 import type { ChatModel } from "@corral/protocol/chat";
 import type { AgentKind } from "@corral/protocol/config";
-import { modelKey } from "@corral/protocol/models";
-import { z } from "zod";
-import { join } from "node:path";
 import { AcpDriver } from "../chat/acp-driver.ts";
 import { antigravityChatArgs } from "../chat/antigravity-driver.ts";
 import { PiDriver } from "../chat/pi-driver.ts";
 import { ChatTimeline } from "../chat/timeline.ts";
-import { OpenCodeServers } from "../chat/opencode-server.ts";
+import type { OpenCodeServers } from "../chat/opencode-server.ts";
+import { pollOpenCodeModelCatalog, withOpenCodeServer } from "../chat/opencode-catalog.ts";
 import {
   recordWriter,
   releasePreviousWriter,
@@ -16,13 +13,9 @@ import {
   writerPath,
 } from "../chat/writer-claim.ts";
 import { pi } from "../agents/pi.ts";
-import { setTimeout as delay } from "node:timers/promises";
-import { boundedJson } from "./catalog-json.ts";
 import { readCodexCatalog } from "./codex-discovery.ts";
 import { readClaudeCatalog } from "./claude-discovery.ts";
 import type { ClaudeSdk } from "../chat/claude-driver.ts";
-import { OpenCodeVariantNames } from "./opencode-variants.ts";
-import { openCodeProviderNames, withProviderName } from "./opencode-providers.ts";
 
 export interface CatalogLaunch {
   kind: AgentKind;
@@ -41,23 +34,41 @@ export interface NativeCatalog {
   partial: boolean;
 }
 
-const OpenCodeModels = z.object({
-  data: z.array(
-    z.object({
-      id: z.string().min(1),
-      providerID: z.string().min(1),
-      name: z.string(),
-      enabled: z.boolean(),
-      variants: OpenCodeVariantNames.optional(),
-    }),
-  ),
-});
+const STABLE_CATALOG_ENV_KEYS = [
+  "HOME",
+  "USERPROFILE",
+  "PATH",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "XDG_CACHE_HOME",
+  "OPENCODE_CONFIG_DIR",
+  "OPENCODE_CONFIG_CONTENT",
+  "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
+  "PI_CODING_AGENT_DIR",
+] as const;
 
-/** Own metadata runtimes, never the shared OpenCode server or a working chat's pi child. */
+/**
+ * Env entries that affect a provider's model/command catalog across server restarts.
+ * Hashing all of `process.env` busts the disk cache on every reboot or new terminal session
+ * (volatile vars like `SHLVL`, `XDG_SESSION_ID`, `WAYLAND_DISPLAY`, `TMUX_PANE`).
+ */
+export function catalogEnvFingerprint(
+  env: Readonly<Record<string, string>>,
+  configuredNames: Iterable<string>,
+): [string, string | null][] {
+  const keys = new Set<string>(STABLE_CATALOG_ENV_KEYS);
+  for (const name of configuredNames) keys.add(name);
+  return [...keys].toSorted((a, b) => a.localeCompare(b)).map((name) => [name, env[name] ?? null]);
+}
+
+/** Reads a provider's model catalog, reusing the shared OpenCode server when compatible. */
 export async function readNativeCatalog(
   launch: CatalogLaunch,
   active: Set<() => Promise<void>>,
   claudeSdk?: ClaudeSdk,
+  openCodeServers?: OpenCodeServers,
 ): Promise<NativeCatalog> {
   if (launch.kind === "codex") return readCodexCatalog(launch, active);
   if (launch.kind === "claude") return readClaudeCatalog(launch, active, claudeSdk);
@@ -140,75 +151,18 @@ export async function readNativeCatalog(
     }
   }
   const deadline = Date.now() + launch.timeoutMs;
-  const pool = new OpenCodeServers({
-    dataDir: join(launch.recordDir, "opencode"),
-    readyTimeoutMs: launch.timeoutMs,
-    exitGraceMs: 500,
-  });
-  const stop = () => pool.closeAll();
-  active.add(stop);
-  try {
-    const address = await pool.acquire("metadata", launch);
-    const headers = {
-      authorization: "Basic " + Buffer.from("opencode:" + address.password).toString("base64"),
-    };
-    const providerNames = await (async () => {
-      try {
-        const url = new URL("/api/provider", address.url);
-        url.searchParams.set("location[directory]", launch.cwd);
-        const response = await fetch(url, {
-          headers,
-          signal: AbortSignal.timeout(Math.max(1, Math.min(deadline - Date.now(), 3000))),
-        });
-        if (!response.ok) return new Map<string, string>();
-        return openCodeProviderNames(await boundedJson(response));
-      } catch {
-        return new Map<string, string>();
-      }
-    })();
-    let previous: string | undefined;
-    const observed = new Map<string, ChatModel>();
-    const partial = () => ({ models: [...observed.values()], partial: true });
-    for (;;) {
-      try {
-        const url = new URL("/api/model", address.url);
-        url.searchParams.set("location[directory]", launch.cwd);
-        const response = await fetch(url, {
-          headers,
-          signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
-        });
-        if (!response.ok) throw new Error("model list unavailable");
-        const data = OpenCodeModels.parse(await boundedJson(response));
-        const models = data.data
-          .filter((m) => m.enabled)
-          .map((m) => {
-            const model: ChatModel = withProviderName(
-              {
-                provider: m.providerID,
-                id: m.id,
-                name: m.name || m.id,
-              },
-              providerNames,
-            );
-            if (m.variants !== undefined) model.variants = m.variants;
-            return model;
-          });
-        const fingerprint = JSON.stringify(models);
-        for (const model of models) observed.set(modelKey(model), model);
-        // Two equal non-empty snapshots mean the startup inventory has settled.
-        if (models.length > 0 && fingerprint === previous)
-          return { models: [...observed.values()], partial: false };
-        previous = fingerprint;
-      } catch (error) {
-        if (observed.size === 0) throw error;
-        return partial();
-      }
-      if (Date.now() + 250 >= deadline) return partial();
-      // Poll a changing startup snapshot to a bounded deadline; equality is the observable signal.
-      await delay(250);
-    }
-  } finally {
-    await stop();
-    active.delete(stop);
-  }
+  return withOpenCodeServer(
+    {
+      ...(openCodeServers === undefined ? {} : { shared: openCodeServers }),
+      owner: "models-metadata",
+      launch,
+      recordDir: launch.recordDir,
+      timeoutMs: launch.timeoutMs,
+      active,
+    },
+    async (address) => {
+      const { models, partial } = await pollOpenCodeModelCatalog(address, launch.cwd, { deadline });
+      return { models, partial };
+    },
+  );
 }

@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import type { AgentCommandItem, AgentSkillItem } from "@corral/protocol/chat";
 import { AcpDriver } from "../chat/acp-driver.ts";
 import { antigravityChatArgs } from "../chat/antigravity-driver.ts";
@@ -13,10 +12,11 @@ import {
   parseOpenCodeSkills,
 } from "../chat/opencode-commands.ts";
 import {
-  OpenCodeServers,
   openCodeAuthHeaders,
   type OpenCodeServerAddress,
+  type OpenCodeServers,
 } from "../chat/opencode-server.ts";
+import { withOpenCodeServer } from "../chat/opencode-catalog.ts";
 import { PiDriver } from "../chat/pi-driver.ts";
 import { ChatTimeline } from "../chat/timeline.ts";
 import {
@@ -217,6 +217,7 @@ export async function readNativeCommandsCatalog(
   launch: CatalogLaunch,
   active: Set<() => Promise<void>>,
   claudeSdk?: ClaudeSdk,
+  openCodeServers?: OpenCodeServers,
 ): Promise<NativeCommandsCatalog> {
   if (launch.kind === "claude") return readClaudeCommandsCatalog(launch, active, claudeSdk);
 
@@ -318,27 +319,23 @@ export async function readNativeCommandsCatalog(
 
   if (launch.kind === "opencode") {
     const deadline = Date.now() + launch.timeoutMs;
-    const pool = new OpenCodeServers({
-      dataDir: join(launch.recordDir, "opencode"),
-      readyTimeoutMs: launch.timeoutMs,
-      exitGraceMs: 500,
-    });
     const abort = new AbortController();
-    const stop = async () => {
-      abort.abort();
-      await pool.closeAll();
-    };
-    active.add(stop);
-    try {
-      const address = await pool.acquire("commands-metadata", launch);
-      return await pollOpenCodeCommandsCatalog(address, launch.cwd, {
-        deadline,
-        signal: abort.signal,
-      });
-    } finally {
-      await stop();
-      active.delete(stop);
-    }
+    return withOpenCodeServer(
+      {
+        ...(openCodeServers === undefined ? {} : { shared: openCodeServers }),
+        owner: "commands-metadata",
+        launch,
+        recordDir: launch.recordDir,
+        timeoutMs: launch.timeoutMs,
+        active,
+        abort,
+      },
+      (address) =>
+        pollOpenCodeCommandsCatalog(address, launch.cwd, {
+          deadline,
+          signal: abort.signal,
+        }),
+    );
   }
 
   return { commands: [], skills: [], partial: false };
