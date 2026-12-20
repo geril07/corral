@@ -31,7 +31,6 @@ const IDLE_STATE: ChatSessionState = {
   ],
   reasoning: "medium",
   reasoningLevels: ["low", "medium", "high"],
-  selectionIssue: null,
   context: null,
   sendBlocked: null,
 };

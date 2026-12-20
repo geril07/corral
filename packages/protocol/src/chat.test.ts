@@ -13,7 +13,6 @@ const idle = {
   models: [],
   reasoning: null,
   reasoningLevels: [],
-  selectionIssue: null,
   context: null,
 } as const;
 
@@ -35,7 +34,6 @@ test("a snapshot carries the tail page, epoch, pagination metadata and the sessi
         models: [{ provider: "anthropic", id: "claude-sonnet-4-5", name: "Sonnet 4.5" }],
         reasoning: "high",
         reasoningLevels: ["low", "high"],
-        selectionIssue: null,
         context: { usedTokens: 45_000, maxTokens: 200_000 },
       },
       subagents: [],
@@ -112,7 +110,6 @@ test("events are distinguished by type and every item kind is accepted", () => {
                   models: [],
                   reasoning: null,
                   reasoningLevels: [],
-                  selectionIssue: null,
                   context: null,
                 },
               },

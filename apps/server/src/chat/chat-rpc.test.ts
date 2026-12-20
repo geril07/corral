@@ -99,7 +99,6 @@ function emptyState(): ChatSessionState {
     reasoning: null,
     reasoningLevels: [],
     selection: null,
-    selectionIssue: null,
     context: null,
   };
 }
@@ -2626,13 +2625,8 @@ test("a level the driver silently clamps is reported as not applied, not as a su
     await first.until((view) => view.state.reasoningStatus === "ready", "the read-back");
     // The requested level stays the user's; the state reports what pi actually kept, and does not
     // present the refused level as the one a turn would run on.
-    await first.until(
-      (view) => view.state.selectionIssue?.reason === "unavailable",
-      "the refused level",
-    );
     expect(first.state.reasoning).toBe("medium");
     expect(first.state.selection).toMatchObject({ level: "high" });
-    expect(first.state.selectionIssue).toEqual({ level: "high", reason: "unavailable" });
     await expect(
       api.chat.send({ sessionId: session.id, text: "must not leave", mode: "prompt" }),
     ).rejects.toMatchObject({ code: "CHAT_REASONING_UNSUPPORTED" });
@@ -2721,10 +2715,7 @@ test("a thinking level is remembered per agent, profile and model, and an unavai
     model: { provider: "stub", id: "stub-2" },
   });
   await gone.chat.until(
-    (view) =>
-      view.state.model?.id === "stub-2" &&
-      view.state.reasoningStatus === "ready" &&
-      view.state.selectionIssue?.reason === "unavailable",
+    (view) => view.state.model?.id === "stub-2" && view.state.reasoningStatus === "ready",
     "the switch without its level",
   );
   expect(gone.chat.state.selection).toEqual({
@@ -2733,7 +2724,6 @@ test("a thinking level is remembered per agent, profile and model, and an unavai
   });
   // The fake pi reports its native setting after the model switch, not the unavailable memory.
   expect(gone.chat.state.reasoning).toBe("medium");
-  expect(gone.chat.state.selectionIssue).toEqual({ level: "max", reason: "unavailable" });
 
   // A failed discovery is not proof the level was removed: the memory still applies when the
   // driver offers it again.
@@ -2750,10 +2740,7 @@ test("a thinking level is remembered per agent, profile and model, and an unavai
     sessionId: restored.session.id,
     model: { provider: "stub", id: "stub-2" },
   });
-  await restored.chat.until(
-    (view) => view.state.reasoning === "max" && view.state.selectionIssue === null,
-    "the level used again",
-  );
+  await restored.chat.until((view) => view.state.reasoning === "max", "the level used again");
 });
 
 test("explicit chat model selection remembers the model without a message while thinking-only changes keep it", async () => {
@@ -2854,11 +2841,11 @@ test("a level applied before a model stops offering it is remembered, not applie
   const resumed = follow(api, session.id);
   try {
     await resumed.until(
-      (view) => view.state.selectionIssue?.reason === "unavailable",
-      "the unapplied level",
+      (view) => view.state.model?.id === "stub-2" && view.state.reasoningStatus === "ready",
+      "the resumed session",
     );
     // The choice and its memory survive; the reported level is what the agent actually runs, and a
-    // turn is refused rather than delivered on that other level.
+    // prompt fails when the driver refuses that level rather than delivering on another one.
     expect(resumed.state.selection).toEqual({
       model: { provider: "stub", id: "stub-2" },
       level: "max",
@@ -2867,10 +2854,6 @@ test("a level applied before a model stops offering it is remembered, not applie
     await expect(
       api.chat.send({ sessionId: session.id, text: "must not leave", mode: "prompt" }),
     ).rejects.toMatchObject({ code: "CHAT_REASONING_UNSUPPORTED" });
-    await expect(
-      api.chat.send({ sessionId: session.id, text: "must not queue", mode: "follow-up" }),
-    ).rejects.toMatchObject({ code: "CHAT_REASONING_UNSUPPORTED" });
-    expect(resumed.state.queue ?? []).toEqual([]);
     expect(
       (await piCommands(agentSessionId)).filter((entry) => entry.text === "must not leave"),
     ).toEqual([]);
@@ -2884,55 +2867,9 @@ test("a level applied before a model stops offering it is remembered, not applie
   await api.sessions.restart({ id: session.id, size: SIZE });
   const restored = follow(api, session.id);
   try {
-    await restored.until(
-      (view) => view.state.reasoning === "max" && view.state.selectionIssue === null,
-      "the level used again",
-    );
+    await restored.until((view) => view.state.reasoning === "max", "the level used again");
   } finally {
     await restored.close();
-  }
-});
-
-test("a level chosen during a turn is refused when the live report does not offer it", async () => {
-  // The launch's fresh catalog already lacks `high` on stub-1.
-  await mkdir(agents.piRpcHome, { recursive: true });
-  await writeFile(
-    join(agents.piRpcHome, "levels.json"),
-    JSON.stringify({ "stub-1": ["off", "low", "medium"] }),
-  );
-  vi.stubEnv("FAKE_PI_RPC", "slow");
-  vi.stubEnv("FAKE_PI_RPC_DELAY_MS", "800");
-  vi.stubEnv("FAKE_PI_RPC_DIALOG", "none");
-  const { api, session } = await chatTask("Running turn");
-  const agentSessionId = session.agentSessionId!;
-  const chat = follow(api, session.id);
-  try {
-    await chat.until(
-      (view) => view.state.turn === "working" && view.state.reasoningLevels.length > 0,
-      "the running turn",
-    );
-    await expect(
-      api.chat.setReasoning({ sessionId: session.id, level: "high" }),
-    ).rejects.toMatchObject({ code: "CHAT_REASONING_UNSUPPORTED" });
-    await chat.until(
-      (view) =>
-        view.state.selection?.level === "high" &&
-        view.state.selectionIssue?.reason === "unavailable",
-      "the stored choice with its issue",
-    );
-    // A follow-up carrying it is refused instead of queued and later run on another level.
-    await expect(
-      api.chat.send({ sessionId: session.id, text: "must not queue", mode: "follow-up" }),
-    ).rejects.toMatchObject({ code: "CHAT_REASONING_UNSUPPORTED" });
-    expect(chat.state.queue?.some((entry) => entry.text === "must not queue")).toBe(false);
-    expect(chat.state.reasoning).not.toBe("high");
-    expect((await piCommands(agentSessionId)).filter((entry) => entry.level === "high")).toEqual(
-      [],
-    );
-  } finally {
-    await chat.close();
-    await rm(join(agents.piRpcHome, "levels.json"), { force: true });
-    vi.stubEnv("FAKE_PI_RPC", "normal");
   }
 });
 

@@ -5,7 +5,6 @@ import type {
   ChatModelRef,
   ChatQueuedMessage,
   ChatQueueStatus,
-  ChatSelectionIssue,
   ChatSendBlock,
   ChatSessionState,
   ChatSwitchTarget,
@@ -38,8 +37,6 @@ import {
 } from "./chat-errors.ts";
 import {
   appliedSelection,
-  issueError,
-  mentionOf,
   offerSignatureOf,
   type ChatSelectionManager,
   type SelectionSessionContext,
@@ -206,7 +203,6 @@ export class TurnQueue {
       },
       profileRevision: request.profileRevision ?? null,
       selection: this.#choices.selection(request.sessionId),
-      selectionIssue: null,
       stagedSwitch: this.#choices.stagedSwitch(request.sessionId),
       queue,
       ready: false,
@@ -226,7 +222,6 @@ export class TurnQueue {
       initialModel: request.model,
       initialProvider: request.provider,
       expectedModel: request.expectedModel,
-      server: request.server,
       orderedTurnBoundaries: options.orderedTurnBoundaries,
       recoveryQueued: false,
       recoveryAgain: false,
@@ -339,11 +334,6 @@ export class TurnQueue {
       // refused as a typed RPC error, not discovered after the message claims to be sent.
       this.#resolveAttachments(sessionId, attachmentIds);
     }
-    if (this.#selections.hasUnknownModelWrite(control.sessionId, control.scope, control.server))
-      throw new ChatUnavailableError(
-        "The outcome of a model switch is unknown.",
-        "turn-unconfirmed",
-      );
     // A settled turn may be published before the boundary pass that releases its attempt; the
     // prompt a client sends in that window is the next turn, not a second writer.
     await this.#settleFinishedTurn(control);
@@ -353,13 +343,7 @@ export class TurnQueue {
     }
     if (this.#blocked(control) || driver.state.turn === "working") throw turnUnconfirmed();
     if (control.queue.some((entry) => entry.status === "queued")) throw turnUnconfirmed();
-    const issue = await this.#selections.applySelection(control, control.selection, {
-      strict: false,
-      forDispatch: true,
-    });
-    // A skipped level or variant is not a reason to deliver the words on whatever the agent
-    // happens to have: the user asked for this one, and the state says it cannot be applied.
-    if (issue !== null) throw issueError(issue);
+    await this.#selections.applySelection(control, control.selection, { forDispatch: true });
     if (this.#blocked(control) || driver.timeline.state.turn === "working") throw turnUnconfirmed();
     // A prompt with no Corral choice runs on the native model; capturing the driver's current
     // state would send it back as Corral's own override.
@@ -391,11 +375,6 @@ export class TurnQueue {
     const followsSwitch = control.queue.some(
       (entry) => entry.status === "queued" && entry.switchTarget !== undefined,
     );
-    // The queue stores the choice the message is meant to run on. A level the live driver has
-    // not confirmed is not that choice, so the message is refused instead of being queued with a
-    // value that would have to be substituted later. Entries queued behind a pending provider
-    // switch run on the target provider rather than the current one's model.
-    if (!followsSwitch && control.selectionIssue !== null) throw issueError(control.selectionIssue);
     const message: ChatQueuedMessage = {
       id: internal ? `completion:${newId()}` : `queued:${newId()}`,
       acceptedAt,
@@ -749,11 +728,7 @@ export class TurnQueue {
         );
         return;
       }
-      const issue = await this.#selections.applySelection(control, control.selection, {
-        strict: false,
-        forDispatch: true,
-      });
-      if (issue !== null) throw issueError(issue);
+      await this.#selections.applySelection(control, control.selection, { forDispatch: true });
       if (this.#blocked(control) || control.driver.timeline.state.turn === "working")
         throw turnUnconfirmed();
       this.#dispatch(
@@ -807,7 +782,6 @@ export class TurnQueue {
     if (control.driver.timeline.closed) return;
     control.driver.timeline.setState({
       selection: control.selection,
-      selectionIssue: control.selectionIssue,
       stagedSwitch: control.stagedSwitch,
       queue: control.queue
         .filter((entry) => entry.status !== "completed" && !isInternal(entry))
@@ -933,14 +907,8 @@ export class TurnQueue {
     const key = selectionKey(selection);
     if (control.failedSelection === key) return;
     try {
-      const issue = await this.#selections.applySelection(control, selection, { strict: false });
-      if (issue === null) {
-        control.failedSelection = null;
-        return;
-      }
-      // Nothing is sent at a boundary with no message; the state carries the reason and a send
-      // refuses until the level is chosen again or a fresh report offers it.
-      control.failedSelection = key;
+      await this.#selections.applySelection(control, selection);
+      control.failedSelection = null;
     } catch (error) {
       control.failedSelection = key;
       if (driver.closed) return;
@@ -1036,12 +1004,8 @@ export class TurnQueue {
     }
     const driver = control.driver;
     const selection = selectionOfChoice(entry.selection);
-    let issue: ChatSelectionIssue | null;
     try {
-      issue = await this.#selections.applySelection(control, selection, {
-        strict: false,
-        forDispatch: true,
-      });
+      await this.#selections.applySelection(control, selection, { forDispatch: true });
     } catch (error) {
       this.#setQueueStatus(control, entry.id, "undelivered");
       this.#haltQueue(control, {
@@ -1053,14 +1017,6 @@ export class TurnQueue {
         entry.id,
         `the queued turn could not start: ${messageOf(error)}`,
       );
-      return;
-    }
-    if (issue !== null) {
-      // The captured level is part of what the user queued; substituting another one would run
-      // words they did not choose on it.
-      this.#setQueueStatus(control, entry.id, "undelivered");
-      this.#haltQueue(control, { surface: true, reason: mentionOf(issue) });
-      this.#surfaceQueued(control, entry.id, mentionOf(issue));
       return;
     }
     if (this.#blocked(control) || driver.state.turn === "working") return;
@@ -1219,7 +1175,6 @@ export class TurnQueue {
     return (
       control.initialPending ||
       control.attempt !== null ||
-      this.#selections.hasUnknownModelWrite(control.sessionId, control.scope, control.server) ||
       control.queue.some(
         (entry) =>
           entry.status === "uncertain" ||
@@ -1232,7 +1187,6 @@ export class TurnQueue {
   #steerBlocked(control: TurnControl): boolean {
     return (
       control.initialPending ||
-      this.#selections.hasUnknownModelWrite(control.sessionId, control.scope, control.server) ||
       control.queue.some(
         (entry) =>
           entry.status === "uncertain" ||
@@ -1244,8 +1198,8 @@ export class TurnQueue {
 
   /**
    * Computes the explicit send-block state published on `ChatSessionState.sendBlocked`.
-   * Strictly mirrors `#blocked(control)` plus `selectionIssue` (`uncertain-idle` and
-   * `accepted-idle` are not blocking per scenario 014).
+   * Strictly mirrors `#blocked(control)` (`uncertain-idle` and `accepted-idle` are not blocking
+   * per scenario 014).
    */
   #sendBlocked(control: TurnControl): ChatSendBlock | null {
     if (control.initialPending) {
@@ -1261,12 +1215,6 @@ export class TurnQueue {
         message: "A message is currently being delivered.",
         queueId: control.attempt.id,
         ...(entry === undefined ? {} : { itemId: `chat:queue:${entry.id}` }),
-      };
-    }
-    if (this.#selections.hasUnknownModelWrite(control.sessionId, control.scope, control.server)) {
-      return {
-        reason: "model-pending",
-        message: "The outcome of a model switch is unknown.",
       };
     }
     const uncertain = control.queue.find((entry) => entry.status === "uncertain");
@@ -1287,12 +1235,6 @@ export class TurnQueue {
         message: "A previous turn boundary could not be confirmed.",
         queueId: boundary.id,
         itemId: `chat:queue:${boundary.id}`,
-      };
-    }
-    if (control.selectionIssue !== null) {
-      return {
-        reason: "selection-issue",
-        message: mentionOf(control.selectionIssue),
       };
     }
     return null;

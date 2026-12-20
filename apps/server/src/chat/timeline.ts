@@ -30,7 +30,6 @@ export function emptyChatState(): ChatSessionState {
     reasoning: null,
     reasoningLevels: [],
     selection: null,
-    selectionIssue: null,
     context: null,
   };
 }

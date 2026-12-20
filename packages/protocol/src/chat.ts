@@ -106,18 +106,6 @@ export const ChatTurnChoice = z.object({
 });
 export type ChatTurnChoice = z.infer<typeof ChatTurnChoice>;
 
-/**
- * Why a selection's level or variant is stored but will not be applied. The choice itself stays in
- * `selection` and in the agent's remembered preference when a live report says the model no longer
- * offers it.
- */
-export const ChatSelectionIssue = z.object({
-  level: z.string().min(1).optional(),
-  variant: z.string().min(1).optional(),
-  reason: z.literal("unavailable"),
-});
-export type ChatSelectionIssue = z.infer<typeof ChatSelectionIssue>;
-
 /** The remembered choice for a model: at most one of a level or an OpenCode variant. */
 export const ChatRememberedChoice = z.object({
   level: z.string().nullable(),
@@ -202,10 +190,8 @@ export type ChatQueuedMessage = z.infer<typeof ChatQueuedMessage>;
 export const ChatSendBlockReason = z.enum([
   "initial-pending",
   "dispatching",
-  "model-pending",
   "delivery-uncertain",
   "boundary-unknown",
-  "selection-issue",
 ]);
 export type ChatSendBlockReason = z.infer<typeof ChatSendBlockReason>;
 
@@ -564,12 +550,6 @@ export const ChatSessionState = z.object({
    * and `reasoning`. Absent on a stream recorded before the server owned this choice.
    */
   selection: ChatModelSelection.nullable().optional(),
-  /**
-   * The part of `selection` the live driver has not confirmed, when there is one. While present the
-   * server will not start a turn on that level: a send is refused rather than delivered on a level
-   * the user did not choose. The stored preference and `selection` are not cleared by it.
-   */
-  selectionIssue: ChatSelectionIssue.nullable(),
   /**
    * A provider target staged in the composer for the next message. It is durable and distinct from
    * the running provider and from `selection`; a send uses it, while an untouched composer leaves

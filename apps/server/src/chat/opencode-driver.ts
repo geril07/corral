@@ -598,12 +598,10 @@ export class OpenCodeDriver implements ChatDriver {
       // connection, a 5xx or an unexpected 2xx may have applied it before the answer went missing,
       // and only the native server's own generation can end that doubt.
       if (error instanceof OpenCodeHttpError && error.unexpectedSuccess) {
-        this.#request.onModelWriteUnknown?.();
         throw new ChatRefusalError("the model switch outcome is unknown; the message was not sent");
       }
       if (error instanceof OpenCodeHttpError && error.status < 500 && error.status !== 408)
         throw new ChatRefusalError(messageOf(error));
-      this.#request.onModelWriteUnknown?.();
       throw new ChatRefusalError("the model switch outcome is unknown; the message was not sent");
     }
   }

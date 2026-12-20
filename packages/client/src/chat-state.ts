@@ -61,7 +61,6 @@ export const initialChatSnapshot: ChatStoreSnapshot = {
     models: [],
     reasoning: null,
     reasoningLevels: [],
-    selectionIssue: null,
     context: null,
   },
   items: [],
@@ -324,8 +323,7 @@ export function queuedEntrySendNowState(
     if (
       state.sendBlocked !== null &&
       state.sendBlocked !== undefined &&
-      state.sendBlocked.reason !== "dispatching" &&
-      state.sendBlocked.reason !== "selection-issue"
+      state.sendBlocked.reason !== "dispatching"
     ) {
       return { available: false, mode: null, reason: "blocked" };
     }

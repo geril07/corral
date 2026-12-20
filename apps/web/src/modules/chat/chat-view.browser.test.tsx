@@ -373,83 +373,6 @@ test("the composer shows the next turn's choice while an answer keeps the model 
   await expect.element(page.getByRole("tooltip")).toMatchTextContent(/stub\/stub-1/);
 });
 
-test("an unavailable level on the current model shows its confirmed level", async () => {
-  const chat = await renderChat(
-    recorded([], {
-      state: workingChat({
-        model: { provider: "stub", id: "stub-2", name: "Stub Two" },
-        models: [
-          {
-            provider: "stub",
-            id: "stub-2",
-            name: "Stub Two",
-            reasoningLevels: ["off", "medium", "high"],
-          },
-        ],
-        reasoning: "medium",
-        reasoningLevels: ["off", "medium", "high"],
-        selection: { model: { provider: "stub", id: "stub-2" }, level: "max" },
-        selectionIssue: { level: "max", reason: "unavailable" },
-      }),
-    }),
-  );
-  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-
-  // The stored request is not the level a turn would run on; the composer says what the agent
-  // actually reports instead of offering the refused one as its choice.
-  await expect
-    .element(page.getByRole("button", { name: "Reasoning Default (Medium)" }))
-    .toBeVisible();
-  expect(page.getByRole("button", { name: "Reasoning max" }).elements()).toHaveLength(0);
-});
-
-test.each([
-  { model: { provider: "stub", id: "stub-1", name: "Stub One" } },
-  { model: { provider: "other", id: "stub-2", name: "Other Two" } },
-  { model: null },
-] as const)(
-  "an unavailable next-model level does not borrow the current model's report ($model)",
-  async ({ model }) => {
-    const chat = await renderChat(
-      recorded([], {
-        state: workingChat({
-          model,
-          models: [{ provider: "stub", id: "stub-2", name: "Stub Two" }],
-          reasoning: "high",
-          reasoningLevels: ["off", "medium", "high"],
-          selection: { model: { provider: "stub", id: "stub-2" }, level: "max" },
-          selectionIssue: { level: "max", reason: "unavailable" },
-        }),
-      }),
-    );
-    await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-    await expect.element(page.getByRole("button", { name: "Model Stub Two" })).toBeVisible();
-    await expect
-      .element(page.getByRole("button", { name: "Reasoning Unknown", exact: true }))
-      .toBeVisible();
-    expect(page.getByRole("button", { name: "Reasoning high" }).elements()).toHaveLength(0);
-    expect(page.getByRole("button", { name: "Reasoning max" }).elements()).toHaveLength(0);
-  },
-);
-
-test("a selection issue with no known model does not show a reasoning report", async () => {
-  const chat = await renderChat(
-    recorded([], {
-      state: workingChat({
-        model: null,
-        reasoning: "high",
-        selection: null,
-        selectionIssue: { level: "max", reason: "unavailable" },
-      }),
-    }),
-  );
-  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  await expect.element(page.getByRole("button", { name: "Model none" })).toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: "Reasoning Unknown", exact: true }))
-    .toBeVisible();
-});
-
 test("an unspecified level shows the native report only after the selected model is live", async () => {
   const model = { provider: "stub", id: "stub-2", name: "Stub Two" };
   const chat = await renderChat(
@@ -1123,26 +1046,6 @@ test("an unknown running model does not offer a queue action the driver cannot p
     }),
     {},
     { followUp: false },
-  );
-  await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
-  await userEvent.keyboard("Add a test{Enter}");
-  const choice = page.getByRole("group", { name: "Steer choice" });
-  await expect.element(choice.getByText("Running model unknown.")).toBeVisible();
-  await expect.element(choice.getByRole("button", { name: /Queue on/ })).not.toBeInTheDocument();
-  expect(chat.sent).toEqual([]);
-});
-
-test("an unknown running model does not offer queue while the chosen level is unavailable", async () => {
-  const model = { provider: "stub", id: "sonnet", name: "Sonnet" };
-  const chat = await renderChat(
-    recorded([], {
-      state: workingChat({
-        model: null,
-        models: [model],
-        selection: { model, level: "high" },
-        selectionIssue: { level: "high", reason: "unavailable" },
-      }),
-    }),
   );
   await vi.waitFor(() => expect(chat.script.store.getSnapshot().loaded).toBe(true));
   await userEvent.keyboard("Add a test{Enter}");

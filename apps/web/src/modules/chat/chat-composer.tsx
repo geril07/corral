@@ -766,9 +766,6 @@ export function ChatComposer({
                 (model) => model.id === chosen.id && model.provider === chosen.provider,
               ) ?? chosen),
         );
-  // A selected level the live driver has not confirmed is not what a send would use, so it is not
-  // shown as the composer's level either; only a report for the chosen model can stand in for it.
-  const selectionIssue = snapshot.state.selectionIssue ?? null;
   const variant = (() => {
     if (nextChoice?.variant !== undefined) return variantChoiceKey(nextChoice.variant);
     // An untouched selection leaves the native variant alone; the confirmed native value is what
@@ -789,23 +786,11 @@ export function ChatComposer({
         );
   const levelValue = variants
     ? variant
-    : selectionIssue === null
-      ? nextChoice === null
-        ? snapshot.state.reasoning
-        : (nextChoice.level ?? (sameModel ? snapshot.state.reasoning : null))
-      : sameModel
-        ? snapshot.state.reasoning
-        : null;
+    : nextChoice === null
+      ? snapshot.state.reasoning
+      : (nextChoice.level ?? (sameModel ? snapshot.state.reasoning : null));
   const variantText = variant === undefined ? "Unknown" : variantChoiceLabel(variant);
   const thinkingText = (() => {
-    if (selectionIssue !== null) {
-      if ((nextChoice === null || sameModel) && applied !== null)
-        return thinkingLabel({
-          effectiveLevel: snapshot.state.reasoning,
-          modelKnown: true,
-        });
-      return "Unknown";
-    }
     if (nextChoice?.level !== undefined && nextChoice.level !== null)
       return thinkingLabel({ explicitLevel: nextChoice.level, modelKnown: true });
     if (nextChoice === null || sameModel) {
@@ -1133,8 +1118,7 @@ export function ChatComposer({
               : "Steer (Enter)";
 
   const recoveryEntries = recoveryQueueEntries(snapshot.state);
-  const queueActionAvailable =
-    followUp === true && selectionIssue === null && recoveryEntries.length === 0;
+  const queueActionAvailable = followUp === true && recoveryEntries.length === 0;
   return (
     <>
       {stopped?.notice}

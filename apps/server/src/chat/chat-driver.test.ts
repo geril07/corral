@@ -327,7 +327,13 @@ test("a later prompt does not inherit an unavailable queued selection's issue", 
     await chat.setModel(session, b, "high");
     await chat.send(session, "B", "follow-up");
     await chat.setModel(session, c);
-    // The boundary arrives after B's level is gone, so the queued turn cannot run on it.
+    // The driver refuses B's level when the boundary arrives, so the queued turn cannot run on it.
+    driver.setReasoning = async (level) => {
+      throw new ChatReasoningUnsupportedError(
+        level,
+        `the model no longer offers the thinking level "${level}"`,
+      );
+    };
     driver.timeline.setState({ reasoningLevels: [] });
     driver.timeline.setState({ turn: "settled" });
     driver.confirmBoundary();
@@ -336,61 +342,11 @@ test("a later prompt does not inherit an unavailable queued selection's issue", 
       .toBe("undelivered");
     await chat.send(session, "C", "prompt");
     expect(driver.sent).toEqual(["A", "C"]);
-    // B's failure belongs to its own captured selection, not the composer's later choice.
-    expect(driver.state.selectionIssue).toBeNull();
     expect(driver.timeline.snapshot().items.map((e) => e.item)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ kind: "error", text: expect.stringContaining("B") }),
       ]),
     );
-  } finally {
-    await chat.closeAll();
-  }
-});
-
-test("selection issues follow the selected model and level during a running turn", async () => {
-  const harness = boundaryRegistry();
-  const chat = chatService(harness);
-  const session = subject("selection-owner", "claude");
-  const b = { provider: "stub", id: "b" };
-  const c = { provider: "stub", id: "c" };
-  try {
-    await chat.launch(request("selection-owner", "claude"));
-    const driver = harness.started[0]!;
-    driver.timeline.setState({
-      models: [
-        { provider: "stub", id: "stub-1", name: "A" },
-        { ...b, name: "B", reasoningLevels: ["low"] },
-        { ...c, name: "C", reasoningLevels: ["low"] },
-      ],
-      reasoningLevels: ["high"],
-    });
-    await chat.send(session, "A", "prompt");
-    await expect(chat.setModel(session, b, "max")).rejects.toThrow('thinking level "max"');
-    expect(driver.state.selectionIssue).toEqual({ level: "max", reason: "unavailable" });
-    driver.timeline.setState({ reasoning: "high" });
-    expect(driver.state.selectionIssue).toEqual({ level: "max", reason: "unavailable" });
-    await expect(chat.setModel(session, b, "max")).rejects.toThrow('thinking level "max"');
-    expect(driver.state.selectionIssue).toEqual({ level: "max", reason: "unavailable" });
-    await expect(chat.send(session, "blocked", "follow-up")).rejects.toThrow(
-      'thinking level "max"',
-    );
-    await chat.setModel(session, c);
-    expect(driver.state.selectionIssue).toBeNull();
-    await chat.send(session, "C", "follow-up");
-    expect(driver.state.queue?.find((entry) => entry.text === "C")?.selection).toEqual({
-      kind: "claude",
-      profileId: null,
-      profileRevision: null,
-      model: c,
-      level: null,
-    });
-    await expect(chat.setReasoning(session, "max")).rejects.toThrow('thinking level "max"');
-    expect(driver.state.selectionIssue).toEqual({ level: "max", reason: "unavailable" });
-    await expect(chat.send(session, "blocked again", "follow-up")).rejects.toThrow(
-      'thinking level "max"',
-    );
-    expect(chat.rememberedLevel({ kind: "claude", profileId: null }, b)).toBeNull();
   } finally {
     await chat.closeAll();
   }
@@ -1011,7 +967,13 @@ test("a queued turn whose level disappears before its boundary is not run on ano
     // A follow-up waits behind a running turn; the boundary is what would run it.
     driver.timeline.setState({ turn: "working" });
     const id = await chat.send(session, "on high", "follow-up");
-    // The next fresh report no longer offers the captured level, before that boundary arrives.
+    // The driver refuses the captured level before that boundary arrives.
+    driver.setReasoning = async (level) => {
+      throw new ChatReasoningUnsupportedError(
+        level,
+        `the model no longer offers the thinking level "${level}"`,
+      );
+    };
     driver.timeline.setState({
       models: [{ ...offered, reasoningLevels: ["low"] }],
       reasoningLevels: ["low"],
@@ -1060,7 +1022,7 @@ async function maxFrontend(sessionId: string) {
   return { chat, driver, session };
 }
 
-test("a fresh report without the selected level marks it unavailable and refuses the send", async () => {
+test("a driver that refuses or clamps the selected level refuses the send", async () => {
   const { chat, driver, session } = await maxFrontend("fresh-level");
   const sent: string[] = [];
   const echoed = driver.send.bind(driver);
@@ -1071,9 +1033,11 @@ test("a fresh report without the selected level marks it unavailable and refuses
   try {
     await chat.send(session, "on max", "prompt");
     expect(sent).toEqual(["on max"]);
-    expect(driver.timeline.state.selectionIssue).toBeNull();
 
-    // A fresh list that lacks it is an unavailable one, and the words do not leave.
+    // The driver leaves another level active when asked for `max`, so the words do not leave.
+    driver.setReasoning = async () => {
+      driver.timeline.setState({ reasoning: "low" });
+    };
     driver.timeline.setState({
       reasoningLevels: ["low"],
       reasoning: "low",
@@ -1086,7 +1050,6 @@ test("a fresh report without the selected level marks it unavailable and refuses
       model: { provider: "stub", id: "m1" },
       level: "max",
     });
-    expect(driver.timeline.state.selectionIssue).toEqual({ level: "max", reason: "unavailable" });
     expect(sent).toEqual(["on max"]);
   } finally {
     await chat.closeAll();

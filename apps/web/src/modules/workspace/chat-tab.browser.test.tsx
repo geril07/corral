@@ -5,7 +5,7 @@ import type {
   ChatRememberedChoice,
   ChatSessionState,
 } from "@corral/protocol/chat";
-import type { ModelScope } from "@corral/protocol/models";
+import type { ModelCatalog, ModelScope } from "@corral/protocol/models";
 import type {
   ChatCapabilitiesSnapshot,
   ChatCapabilitiesStore,
@@ -81,6 +81,37 @@ function seededClient(
   const thinking = vi
     .fn<(input: { scope: ModelScope; model: ChatModelRef }) => Promise<ChatRememberedChoice>>()
     .mockImplementation(thinkingImpl);
+  const catalog = vi
+    .fn<
+      (input: { scope: ModelScope; refresh?: boolean; context?: unknown }) => Promise<ModelCatalog>
+    >()
+    .mockImplementation(async (input) => {
+      if (input.refresh) await refreshModels({ sessionId: "seeded" });
+      const current = chatState.getSnapshot().state;
+      if (current.models.length === 0 && current.modelsStatus === undefined) {
+        return real.connection.api.models.catalog(
+          input as Parameters<typeof real.connection.api.models.catalog>[0],
+        );
+      }
+      const seededKind = sessions.getSnapshot().sessions[0]?.kind;
+      if (seededKind !== undefined && input.scope.kind !== seededKind) {
+        return { models: [], status: "ready", fetchedAt: Date.now(), message: null };
+      }
+      if (current.modelsStatus === "error") {
+        return {
+          models: [],
+          status: "error",
+          fetchedAt: null,
+          message: "Could not load the model list.",
+        };
+      }
+      return {
+        models: current.models,
+        status: current.modelsStatus === "loading" ? "partial" : "ready",
+        fetchedAt: Date.now(),
+        message: null,
+      };
+    });
   const api = new Proxy(real.connection.api, {
     get(target, property, receiver) {
       if (property === "chat") {
@@ -101,6 +132,7 @@ function seededClient(
         return new Proxy(models, {
           get(modelsTarget, modelsProperty, modelsReceiver) {
             if (modelsProperty === "thinking") return thinking;
+            if (modelsProperty === "catalog") return catalog;
             return Reflect.get(modelsTarget, modelsProperty, modelsReceiver);
           },
         });
@@ -595,7 +627,11 @@ test("the chat model and reasoning controls apply what the driver reports, from 
 
     await page.getByRole("button", { name: "Model Stub One" }).click();
     const search = modelDialog.getByRole("combobox");
+    await search.click();
     await search.fill("Stub Two");
+    await expect
+      .element(modelDialog.getByRole("option", { name: /Stub One/ }))
+      .not.toBeInTheDocument();
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(setModel).toHaveBeenCalledTimes(3));
     await expect.element(modelDialog).not.toBeInTheDocument();
@@ -1174,7 +1210,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     failed: false,
     drivers: [
       {
-        kind: "pi",
+        kind: "acp",
         steer: true,
         followUp: true,
         approvals: true,
@@ -1220,7 +1256,7 @@ test("model level discovery shows loading, failure and recovery instead of waiti
     id: chatSession,
     taskId: task.id,
     launchCwd: "/tmp/workspace",
-    kind: "pi",
+    kind: "acp",
     agentSessionId: "pi-seeded",
     state: "running",
     status: null,
@@ -1337,8 +1373,8 @@ test("model level discovery shows loading, failure and recovery instead of waiti
       .element(page.getByRole("group", { name: "Thinking levels" }))
       .not.toMatchTextContent("Could not load reasoning levels.");
 
-    // A successful but incomplete live list omits the selected model: it stays named, the
-    // composer's variant is not predicted as Default, and refresh is offered in place.
+    // A successful but incomplete live list omits the selected model: it stays named in the list
+    // as a custom model and does not predict Default as its thinking level.
     chatState.set({
       ...chatState.getSnapshot(),
       sequence: 9,
@@ -1351,106 +1387,10 @@ test("model level discovery shows loading, failure and recovery instead of waiti
         models: [state.models[1]!],
       },
     });
-    await expect.element(dialog).toMatchTextContent("The selected model was not confirmed");
+    await expect.element(dialog).toMatchTextContent("missing-model");
     await expect
       .element(page.getByRole("button", { name: "Default", exact: true }))
       .not.toBeInTheDocument();
-    await dialog.getByRole("button", { name: "Retry" }).click();
-    await vi.waitFor(() => expect(refreshModels).toHaveBeenCalledTimes(3));
-  } finally {
-    tasks.set({ loaded: true, tasks: [] });
-    sessions.set({ loaded: true, sessions: [] });
-    chatStore.close();
-  }
-});
-
-test("an unavailable selected level is explained and does not read as the picker's choice", async () => {
-  const state = workingChat({
-    model: { provider: "stub", id: "stub-2", name: "Stub Two" },
-    models: [
-      {
-        provider: "stub",
-        id: "stub-2",
-        name: "Stub Two",
-        reasoningLevels: ["off", "medium", "high"],
-      },
-    ],
-    reasoning: "medium",
-    reasoningLevels: ["off", "medium", "high"],
-    selection: { model: { provider: "stub", id: "stub-2" }, level: "max" },
-    selectionIssue: { level: "max", reason: "unavailable" },
-  });
-  const { client, real, tasks, sessions, setReasoning, chatStore, chatSession } =
-    seededClient(state);
-  const { repo } = await appWithProject(client);
-  const project = await vi.waitFor(() => {
-    const found = real.projects.getSnapshot().projects.find((each) => each.path === repo);
-    if (found === undefined) throw new Error("the project is not in the list yet");
-    return found;
-  });
-  await vi.waitFor(() => expect(real.sessions.getSnapshot().loaded).toBe(true));
-
-  const task: Task = {
-    id: "task-chat-unavailable-level",
-    projectId: project.id,
-    title: "Unavailable level",
-    titleSource: "user",
-    prompt: null,
-    primarySessionId: chatSession,
-    branch: "main",
-    workspacePath: project.path,
-    workspaceRevision: 0,
-    ownsWorktree: false,
-    state: "active",
-    seenAt: null,
-    snoozedUntil: null,
-    snoozedAt: null,
-    createdAt: 1,
-  };
-  const session: Session = {
-    id: chatSession,
-    taskId: task.id,
-    launchCwd: project.path,
-    kind: "pi",
-    agentSessionId: "pi-seeded",
-    state: "running",
-    status: null,
-    label: null,
-    launch: null,
-    launchError: null,
-    createdAt: 1,
-  };
-
-  try {
-    tasks.set({ loaded: true, tasks: [task] });
-    sessions.set({ loaded: true, sessions: [session] });
-
-    await openSeededTask("Unavailable level");
-    // The composer reports what the agent actually runs, not the stored request.
-    await expect
-      .element(page.getByRole("button", { name: "Reasoning Default (Medium)" }))
-      .toBeVisible();
-    await page.getByRole("textbox", { name: "Message" }).click();
-    await prefixShifted("m");
-    const dialog = page.getByRole("dialog", { name: "Reasoning level" });
-    await expect.element(dialog).toBeVisible();
-    // The reason lives in the level submenu, beside the model row it belongs to.
-    await expect
-      .element(page.getByRole("group", { name: "Thinking levels" }))
-      .toMatchTextContent(
-        "The selected thinking level is no longer available. Choose another level.",
-      );
-    for (const level of ["Off", "Medium", "High"]) {
-      const option = page.getByRole("button", { name: level, exact: true });
-      expect(option.element().getAttribute("aria-pressed")).toBe("false");
-    }
-    await page.getByRole("button", { name: "High", exact: true }).click();
-    await vi.waitFor(() =>
-      expect(setReasoning).toHaveBeenCalledExactlyOnceWith({
-        sessionId: chatSession,
-        level: "high",
-      }),
-    );
   } finally {
     tasks.set({ loaded: true, tasks: [] });
     sessions.set({ loaded: true, sessions: [] });

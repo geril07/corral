@@ -2,7 +2,6 @@ import type {
   ChatModelRef,
   ChatModelSelection,
   ChatRememberedChoice,
-  ChatSelectionIssue,
   ChatSessionState,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
@@ -15,7 +14,7 @@ import {
   type ChatChoiceScope,
   type ChatChoiceStore,
 } from "./chat-choices.ts";
-import type { ChatDriver, ChatDriverRegistration, ChatLaunchRequest } from "./chat-driver.ts";
+import type { ChatDriver, ChatDriverRegistration } from "./chat-driver.ts";
 import {
   ChatChoiceChangedError,
   ChatModelLevelError,
@@ -40,19 +39,17 @@ export interface SelectionSessionContext {
   /** The profile revision the session launched with, when it named one. */
   readonly profileRevision?: string | null;
   selection: ChatModelSelection | null;
-  selectionIssue: ChatSelectionIssue | null;
   failedSelection: string | null;
   readonly resumed: boolean;
   readonly initialModel: string | null;
   readonly initialProvider: string | null;
-  readonly server: ChatLaunchRequest["server"];
   publish: () => void;
   isBlocked: () => boolean;
 }
 
 /**
- * Owns next-turn model, thinking-level, and variant selection state, remembered-choice provenance,
- * pending selection issues, and OpenCode's ambiguous model-write tracking.
+ * Owns next-turn model, thinking-level, and variant selection state and remembered-choice
+ * provenance.
  */
 export class ChatSelectionManager {
   readonly #choices: ChatChoiceStore;
@@ -66,7 +63,6 @@ export class ChatSelectionManager {
     string,
     { scope: ChatChoiceScope; selection: ChatModelSelection; epoch: number }
   >();
-  readonly #unknownModelWrites = new Map<string, NonNullable<ChatLaunchRequest["server"]>>();
   readonly #onMemoryChange: (() => void) | undefined;
 
   constructor(choices: ChatChoiceStore, onMemoryChange?: () => void) {
@@ -150,22 +146,6 @@ export class ChatSelectionManager {
     this.#onMemoryChange?.();
   }
 
-  markModelWriteUnknown(sessionId: string, server: NonNullable<ChatLaunchRequest["server"]>): void {
-    this.#unknownModelWrites.set(sessionId, server);
-  }
-
-  hasUnknownModelWrite(
-    sessionId: string,
-    scope: ChatChoiceScope,
-    server: ChatLaunchRequest["server"],
-  ): boolean {
-    return (
-      scope.kind === "opencode" &&
-      server !== undefined &&
-      this.#unknownModelWrites.get(sessionId) === server
-    );
-  }
-
   confirmMemory(sessionId: string, selection: ChatModelSelection): void {
     const pending = this.#pendingMemory.get(sessionId);
     if (
@@ -246,25 +226,16 @@ export class ChatSelectionManager {
       this.#pendingMemoryFor(context, driver, selection, explicit);
       if (explicit && driver.prepareSelection !== undefined)
         await driver.prepareSelection(selection, { forDispatch: false });
-      if (context.selection === null || selectionKey(context.selection) !== selectionKey(selection))
-        context.selectionIssue = null;
       context.selection = selection;
       context.failedSelection = null;
       this.#choices.setSelection(context.sessionId, selection);
       context.publish();
       if (driver.state.turn === "working" || context.isBlocked()) {
         modelAccepted = true;
-        // Nothing reaches the driver under a running turn; a level already known to be gone is
-        // still refused now, rather than discovered only when the queue or a prompt is blocked.
-        if (explicit && driver.prepareSelection === undefined) {
-          if (level !== undefined) this.#refuseLevelOffline(context, model, level);
-          if (variant !== undefined) this.#refuseVariantOffline(context, model, variant);
-        }
         return;
       }
-      let issue: ChatSelectionIssue | null;
       try {
-        issue = await this.applySelection(context, selection, { strict: explicit });
+        await this.applySelection(context, selection, { strict: explicit });
       } catch (error) {
         // The model switch was accepted before its level was refused; the remembered model is
         // still the one the user chose.
@@ -272,7 +243,6 @@ export class ChatSelectionManager {
         throw error;
       }
       modelAccepted = true;
-      if (explicit && issue !== null) throw issueError(issue);
     } finally {
       if (modelAccepted && remembersModel && sequence !== undefined) {
         this.rememberModelSelection(target, sequence);
@@ -304,19 +274,12 @@ export class ChatSelectionManager {
     this.#pendingMemoryFor(context, driver, selection, true);
     if (driver.prepareSelection !== undefined)
       await driver.prepareSelection(selection, { forDispatch: false });
-    if (context.selection === null || selectionKey(context.selection) !== selectionKey(selection))
-      context.selectionIssue = null;
     context.selection = selection;
     context.failedSelection = null;
     this.#choices.setSelection(context.sessionId, selection);
     context.publish();
-    if (driver.state.turn === "working" || context.isBlocked()) {
-      if (driver.prepareSelection === undefined)
-        this.#refuseLevelOffline(context, selection.model, level);
-      return;
-    }
-    const issue = await this.applySelection(context, selection, { strict: true });
-    if (issue !== null) throw issueError(issue);
+    if (driver.state.turn === "working" || context.isBlocked()) return;
+    await this.applySelection(context, selection);
   }
 
   /**
@@ -353,59 +316,24 @@ export class ChatSelectionManager {
   }
 
   /**
-   * Applies a model and level to the live driver and reports the level it could not confirm.
-   * `strict` is the caller's own explicit choice: its level is attempted and a refusal is reported
-   * even though the model may already have changed. A deferred or remembered level is only applied
-   * when a fresh report offers it; a skipped level stays in the selection and in the memory, is
-   * never substituted, and is returned as the issue the caller must decide about.
+   * Applies a model and level to the live driver and confirms the driver moved to the requested
+   * model and thinking level. Driver refusals and read-back mismatches throw directly so the
+   * selection and remembered preference remain intact without substituting another value.
    */
   async applySelection(
     context: SelectionSessionContext,
     selection: ChatModelSelection | null,
-    options: { strict: boolean; forDispatch?: boolean },
-  ): Promise<ChatSelectionIssue | null> {
-    if (selection === null) {
-      if (context.selection === null) this.setSelectionIssue(context, null);
-      return null;
-    }
+    options: { forDispatch?: boolean; strict?: boolean } = {},
+  ): Promise<void> {
+    if (selection === null) return;
     const driver = context.driver;
     if (driver.closed) throw new ChatUnavailableError("the chat frontend was stopped", "exited");
-    // A queued entry may capture another model and level than the composer's selection; its
-    // failure must not be published as the composer's issue.
-    const records =
-      context.selection !== null && selectionKey(context.selection) === selectionKey(selection);
-    const record = (issue: ChatSelectionIssue | null) => {
-      if (records) this.setSelectionIssue(context, issue);
-    };
     if (driver.prepareSelection !== undefined) {
-      try {
-        await driver.prepareSelection(selection, { forDispatch: options.forDispatch === true });
-        record(null);
-        return null;
-      } catch (error) {
-        if (error instanceof ChatReasoningUnsupportedError && selection.level !== null) {
-          const issue: ChatSelectionIssue = { level: selection.level, reason: "unavailable" };
-          record(issue);
-          if (!options.strict) return issue;
-        }
-        if (
-          error instanceof ChatVariantUnsupportedError &&
-          selection.variant !== undefined &&
-          selection.variant.kind === "named"
-        ) {
-          const issue: ChatSelectionIssue = {
-            variant: selection.variant.name,
-            reason: "unavailable",
-          };
-          record(issue);
-          if (!options.strict) return issue;
-        }
-        throw error;
-      }
+      await driver.prepareSelection(selection, { forDispatch: options.forDispatch === true });
+      return;
     }
     if (selection.variant !== undefined) {
       const name = selection.variant.kind === "default" ? "Default" : selection.variant.name;
-      record({ variant: name, reason: "unavailable" });
       throw new ChatVariantUnsupportedError(
         name,
         `the ${context.scope.kind} agent does not change variants in this build`,
@@ -422,17 +350,11 @@ export class ChatSelectionManager {
           selection.model,
           "the selected model was not confirmed",
         );
-      if (level === null) {
-        // An absent choice is not a request to reset the agent's current setting.
-        record(null);
-        return null;
-      }
-      const offer = this.levelOffer(driver, selection.model, level);
-      if (!options.strict && offer === "removed") {
-        const issue: ChatSelectionIssue = { level, reason: "unavailable" };
-        record(issue);
-        return issue;
-      }
+      // An absent choice is not a request to reset the agent's current setting.
+      if (level === null) return;
+      // A remembered level the model no longer offers is skipped on a model-only switch instead of
+      // failing the switch; an explicit level choice still runs against the driver.
+      if (!options.strict && this.levelOffer(driver, selection.model, level) === "removed") return;
       try {
         if (driver.closed)
           throw new ChatUnavailableError("the chat frontend was stopped", "exited");
@@ -440,21 +362,18 @@ export class ChatSelectionManager {
       } catch (error) {
         // The model switch was accepted; only its level was refused. A failed switch stays a
         // failure of the model, not a partial result.
-        record({ level, reason: "unavailable" });
         if (switched) throw new ChatModelLevelError(selection.model, level);
         throw error;
       }
       if (driver.closed) throw new ChatUnavailableError("the chat frontend was stopped", "exited");
-      // A driver that answers without moving the level did not apply it; claiming otherwise would
-      // be the silent deliver-on-another-level case this state exists to prevent.
+      // A driver that answers without moving the level did not apply it (e.g. a silent clamp).
       if (driver.state.reasoning !== level) {
-        const issue: ChatSelectionIssue = { level, reason: "unavailable" };
-        record(issue);
-        throw new ChatReasoningUnsupportedError(level, mentionOf(issue));
+        throw new ChatReasoningUnsupportedError(
+          level,
+          `the model no longer offers the thinking level "${level}"`,
+        );
       }
       this.confirmMemory(context.sessionId, selection);
-      record(null);
-      return null;
     } finally {
       if (level !== null && !driver.closed)
         driver.timeline.setState({ modelSelectionPending: false });
@@ -476,19 +395,6 @@ export class ChatSelectionManager {
     )?.reasoningLevels;
     if (levels === undefined) return "offered";
     return levels.includes(level) ? "offered" : "removed";
-  }
-
-  /** Records the unconfirmed part of the selection; publishing only when it changed. */
-  setSelectionIssue(context: SelectionSessionContext, issue: ChatSelectionIssue | null): void {
-    const current = context.selectionIssue;
-    if (
-      current?.level === issue?.level &&
-      current?.variant === issue?.variant &&
-      current?.reason === issue?.reason
-    )
-      return;
-    context.selectionIssue = issue;
-    context.publish();
   }
 
   #bumpMemoryEpoch(scope: ChatChoiceScope, model: ChatModelRef): void {
@@ -529,44 +435,6 @@ export class ChatSelectionManager {
     if (driver.prepareSelection !== undefined && context.scope.kind !== "opencode") return;
     this.#armPendingMemory(context.scope, context.sessionId, selection);
   }
-
-  /**
-   * Refuses an explicit level while a turn runs: nothing can be attempted under it, and a level the
-   * current report does not offer would otherwise wait silently for a boundary that cannot apply
-   * it.
-   */
-  #refuseLevelOffline(context: SelectionSessionContext, model: ChatModelRef, level: string): void {
-    if (this.levelOffer(context.driver, model, level) !== "removed") return;
-    const issue: ChatSelectionIssue = { level, reason: "unavailable" };
-    this.setSelectionIssue(context, issue);
-    throw new ChatReasoningUnsupportedError(level, mentionOf(issue));
-  }
-
-  #refuseVariantOffline(
-    context: SelectionSessionContext,
-    model: ChatModelRef,
-    variant: ChatVariantChoice,
-  ): void {
-    if (variant.kind === "default") return;
-    const entry = context.driver.state.models.find((candidate) => sameModelRef(candidate, model));
-    if (entry?.variants === undefined || entry.variants.includes(variant.name)) return;
-    const issue: ChatSelectionIssue = { variant: variant.name, reason: "unavailable" };
-    this.setSelectionIssue(context, issue);
-    throw new ChatVariantUnsupportedError(variant.name, mentionOf(issue));
-  }
-}
-
-/** The user-facing explanation of a selection part the live driver no longer offers. */
-export function mentionOf(issue: ChatSelectionIssue): string {
-  if (issue.variant !== undefined)
-    return `the model no longer offers the variant "${issue.variant}"`;
-  return `the model no longer offers the thinking level "${issue.level}"`;
-}
-
-export function issueError(issue: ChatSelectionIssue): Error {
-  if (issue.variant !== undefined)
-    return new ChatVariantUnsupportedError(issue.variant, mentionOf(issue));
-  return new ChatReasoningUnsupportedError(issue.level ?? "", mentionOf(issue));
 }
 
 export function sameRemembered(left: ChatRememberedChoice, right: ChatRememberedChoice): boolean {

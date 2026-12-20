@@ -472,10 +472,6 @@ export class ChatService {
       sessionId,
       ...(request.acpAgentId === undefined ? {} : { acpAgentId: request.acpAgentId }),
       timeline,
-      onModelWriteUnknown: () => {
-        if (request.kind === "opencode" && request.server !== undefined)
-          this.#selections.markModelWriteUnknown(sessionId, request.server);
-      },
       command: request.command,
       args: [
         ...(request.instanceArgs ?? []),

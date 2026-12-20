@@ -402,6 +402,8 @@ export function ChatChoiceDialog({
   ]);
   const usesLiveCatalog = currentTarget.scope.kind === "acp";
   const browsingLive = browsingRunning && usesLiveCatalog;
+  const liveModelsPending =
+    usesLiveCatalog && (state.modelsStatus === "error" || state.modelsStatus === "loading");
   const catalogTargets: ModelCatalogTarget[] = useMemo(() => {
     const seen = new Set<string>();
     const list: ModelCatalogTarget[] = [];
@@ -574,11 +576,7 @@ export function ChatChoiceDialog({
       const stale =
         targetMenu.catalog?.status === "stale" || targetMenu.catalog?.status === "error";
       const currentDisabled =
-        blocked ||
-        !modelSwitchSupported ||
-        (usesLiveCatalog
-          ? state.modelsStatus === "error" || state.modelsStatus === "loading"
-          : stale);
+        blocked || !modelSwitchSupported || (usesLiveCatalog ? liveModelsPending : stale);
       const disabledBase = running ? currentDisabled : blocked || stale;
       const variants = supportsVariantsForTarget(target);
       return modelList.map((model) => {
@@ -616,7 +614,7 @@ export function ChatChoiceDialog({
       blockedForTarget,
       modelSwitchSupported,
       usesLiveCatalog,
-      state.modelsStatus,
+      liveModelsPending,
       supportsVariantsForTarget,
       focusedCommitted,
       committedTarget.key,
@@ -824,8 +822,6 @@ export function ChatChoiceDialog({
       ? CHAT_SUPPORT_CHECK_FAILED
       : CHAT_SUPPORT_CHECK_PENDING
     : undefined;
-  const capabilitiesStatusShown =
-    !usesLiveCatalog || (state.modelsStatus !== "error" && state.modelsStatus !== "loading");
   const modelStatus = combined
     ? combinedStatus
     : browsingLive
@@ -910,9 +906,8 @@ export function ChatChoiceDialog({
       : (preview.memory.level ?? undefined);
     return level !== undefined && offered.includes(level) ? { key: preview.key, level } : null;
   })();
-  const selectionIssue = state.selectionIssue ?? null;
   const selectedLevel = (() => {
-    if (!focusedCommitted || selectionIssue !== null) return undefined;
+    if (!focusedCommitted) return undefined;
     if (effectiveStaged !== null) {
       if (committedVariants)
         return stagedVariant === undefined ? undefined : variantChoiceKey(stagedVariant);
@@ -1235,42 +1230,38 @@ export function ChatChoiceDialog({
     });
   const statusTarget = highlightedRecordTarget(highlight, records) ?? committedTarget;
   const statusMenu = menuFor(statusTarget);
+  const hasReadyModelLevels =
+    state.modelsStatus === "ready" && currentEntry?.reasoningLevels !== undefined;
   const reasoningStatus =
     capabilitiesStatus ??
-    (selectionIssue !== null
-      ? selectionIssue.variant !== undefined
-        ? "The selected variant is no longer available. Choose another variant."
-        : "The selected thinking level is no longer available. Choose another level."
-      : committedVariants
-        ? undefined
-        : !committedLevelsSupported
-          ? "This agent does not support changing reasoning."
-          : state.reasoningStatus === "error" &&
-              committedRunning &&
-              !(state.modelsStatus === "ready" && currentEntry?.reasoningLevels !== undefined)
-            ? "Could not load reasoning levels."
-            : statusMenu.catalogReady
-              ? undefined
-              : supportsVariantsForTarget(statusTarget)
-                ? "Variants have not been confirmed."
-                : "Reasoning levels have not been confirmed.");
+    (committedVariants
+      ? undefined
+      : !committedLevelsSupported
+        ? "This agent does not support changing reasoning."
+        : state.reasoningStatus === "error" && committedRunning && !hasReadyModelLevels
+          ? "Could not load reasoning levels."
+          : statusMenu.catalogReady
+            ? undefined
+            : supportsVariantsForTarget(statusTarget)
+              ? "Variants have not been confirmed."
+              : "Reasoning levels have not been confirmed.");
   const levelsPending =
     committedRunning &&
     focusedCommitted &&
     !committedVariants &&
     state.reasoningStatus === "loading" &&
-    !(state.modelsStatus === "ready" && currentEntry?.reasoningLevels !== undefined);
+    !hasReadyModelLevels;
   const onRetryStatus = combined
     ? (combinedRetry ??
-      (usesLiveCatalog && (state.modelsStatus === "error" || state.modelsStatus === "loading")
+      (liveModelsPending
         ? () => void refreshRunning()
-        : capabilitiesStatus !== undefined && capabilitiesStatusShown
+        : capabilitiesStatus !== undefined
           ? onRetryChatCapabilities
           : undefined))
     : browsingLive
-      ? state.modelsStatus === "error" || state.modelsStatus === "loading"
+      ? liveModelsPending
         ? () => void refreshRunning()
-        : chatCapabilitiesUnknown && chatCapabilitiesFailed && capabilitiesStatusShown
+        : chatCapabilitiesUnknown && chatCapabilitiesFailed
           ? onRetryChatCapabilities
           : undefined
       : (menu.pickerRetry ??

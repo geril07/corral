@@ -148,8 +148,6 @@ export interface ChatDriverLaunch {
    * agent instead of the shared `acp` kind; absent for every built-in driver.
    */
   acpAgentId?: string | undefined;
-  /** Reports a model write whose completion cannot be confirmed. */
-  onModelWriteUnknown?(): void;
   /**
    * The chat timeline every event of this frontend goes through. The service built it from the
    * reserved sequence floor, so a cursor held from a replaced frontend is a hole and gets a

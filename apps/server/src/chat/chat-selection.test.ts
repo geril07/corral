@@ -2,7 +2,11 @@ import type { ChatModelRef, ChatModelSelection, ChatSessionState } from "@corral
 import { expect, test } from "vite-plus/test";
 import { MemoryChatChoices } from "./chat-choices.ts";
 import type { ChatDriver } from "./chat-driver.ts";
-import { ChatChoiceChangedError, ChatModelLevelError } from "./chat-errors.ts";
+import {
+  ChatChoiceChangedError,
+  ChatModelLevelError,
+  ChatReasoningUnsupportedError,
+} from "./chat-errors.ts";
 import { ChatSelectionManager, type SelectionSessionContext } from "./chat-selection.ts";
 import { ChatTimeline } from "./timeline.ts";
 
@@ -47,12 +51,10 @@ function makeContext(
     sessionId: "s1",
     scope: { kind: "pi", profileId: null },
     selection: null,
-    selectionIssue: null,
     failedSelection: null,
     resumed: false,
     initialModel: null,
     initialProvider: null,
-    server: undefined,
     publish: () => undefined,
     isBlocked: () => false,
     ...overrides,
@@ -116,21 +118,21 @@ test("applySelection throws ChatModelLevelError when a model switch succeeds but
   const selection: ChatModelSelection = { model: target, level: "high" };
   const context = makeContext(driver, { selection });
 
-  await expect(manager.applySelection(context, selection, { strict: true })).rejects.toBeInstanceOf(
+  await expect(manager.applySelection(context, selection)).rejects.toBeInstanceOf(
     ChatModelLevelError,
   );
-  expect(context.selectionIssue).toEqual({ level: "high", reason: "unavailable" });
   expect(driver.state.modelSelectionPending).toBe(false);
 });
 
-test("applySelection skips an unavailable level in non-strict mode without calling setReasoning", async () => {
+test("applySelection rejects when the driver answers without applying the requested level", async () => {
   const manager = new ChatSelectionManager(new MemoryChatChoices());
   const model: ChatModelRef = { provider: "anthropic", id: "claude-sonnet" };
   let setReasoningCalls = 0;
   const driver = fakeDriver(
     {
       model: { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
-      reasoningLevels: ["low"],
+      reasoning: "low",
+      reasoningLevels: ["low", "high"],
     },
     {
       setReasoning: async () => {
@@ -141,10 +143,11 @@ test("applySelection skips an unavailable level in non-strict mode without calli
   const selection: ChatModelSelection = { model, level: "high" };
   const context = makeContext(driver, { selection });
 
-  const issue = await manager.applySelection(context, selection, { strict: false });
-  expect(issue).toEqual({ level: "high", reason: "unavailable" });
-  expect(context.selectionIssue).toEqual({ level: "high", reason: "unavailable" });
-  expect(setReasoningCalls).toBe(0);
+  await expect(manager.applySelection(context, selection)).rejects.toBeInstanceOf(
+    ChatReasoningUnsupportedError,
+  );
+  expect(setReasoningCalls).toBe(1);
+  expect(driver.state.modelSelectionPending).toBe(false);
 });
 
 test("a concurrent remembered-choice change refuses the click instead of applying unseen settings", async () => {
@@ -180,16 +183,4 @@ test("a concurrent remembered-choice change refuses the click instead of applyin
   expect(context.selection).toBeNull();
   expect(driver.state.model).toMatchObject({ id: "claude-sonnet" });
   expect(manager.rememberedLevel(scope, model)).toBe("high");
-});
-
-test("unknown opencode model writes are scoped to the active server generation", () => {
-  const manager = new ChatSelectionManager(new MemoryChatChoices());
-  const scope = { kind: "opencode" as const, profileId: null };
-  const serverA = { url: "http://127.0.0.1:1", password: "a" };
-  const serverB = { url: "http://127.0.0.1:2", password: "b" };
-
-  manager.markModelWriteUnknown("s1", serverA);
-  expect(manager.hasUnknownModelWrite("s1", scope, serverA)).toBe(true);
-  expect(manager.hasUnknownModelWrite("s1", scope, serverB)).toBe(false);
-  expect(manager.hasUnknownModelWrite("s1", { kind: "pi", profileId: null }, serverA)).toBe(false);
 });
