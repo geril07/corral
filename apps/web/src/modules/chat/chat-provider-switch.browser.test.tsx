@@ -17,6 +17,7 @@ import { page } from "vite-plus/test/browser";
 import { render } from "vitest-browser-react";
 import { ChatViewHarness as ChatView } from "../../../test/chat-view-harness.tsx";
 import { IDLE_CHAT } from "../../../test/recorded-chat.ts";
+import { ToastProvider } from "../../common/ui/index.ts";
 import { CorralClientProvider } from "../connection/index.ts";
 import type { StagedProviderSwitch } from "./chat-choice-dialog.tsx";
 import type { ChatFiles } from "./local-links.tsx";
@@ -521,6 +522,50 @@ test("failed provider-switch divider displays inline error and Retry recovers cl
   await expect
     .element(page.getByRole("button", { name: "Retry switch", exact: true }))
     .not.toBeInTheDocument();
+});
+
+test("a failed Retry switch reports its error and re-enables the button", async () => {
+  const failedDivider: ChatProviderSwitch = {
+    kind: "provider-switch",
+    id: "sw-fail",
+    fromKind: "pi",
+    fromModel: null,
+    toKind: "claude",
+    toModel: null,
+    handoff: { includedItems: 1, omittedItems: 0, truncated: false, charCount: 40 },
+    status: "failed",
+    error: "Claude process exited early",
+  };
+  const { store } = createControlledStore([failedDivider]);
+  let attempts = 0;
+  await render(
+    <ToastProvider>
+      <ChatView
+        store={store}
+        agent="pi"
+        followUp={true}
+        files={NO_FILES}
+        onSend={NO_SEND}
+        onAbort={async () => undefined}
+        onRespond={async () => ({ status: "answered" })}
+        onChangeModel={() => undefined}
+        onChangeReasoning={() => undefined}
+        onRetrySwitch={async () => {
+          attempts += 1;
+          throw new Error("retry refused");
+        }}
+      />
+    </ToastProvider>,
+  );
+
+  const retryButton = page.getByRole("button", { name: "Retry switch", exact: true });
+  await expect.element(retryButton).toBeVisible();
+  await retryButton.click();
+  await vi.waitFor(() => expect(attempts).toBe(1));
+  await expect.element(page.getByText("retry refused")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Retry switch", exact: true }))
+    .toBeEnabled();
 });
 
 test("the composer's level menu shows and edits the staged target's variants without writing the running agent", async () => {

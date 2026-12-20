@@ -83,20 +83,33 @@ export function createChatStore(
   let following: object | undefined;
   /** The in-flight watch; dropping the token is not enough, the iterator must be cancelled too. */
   let activeWatch: AbortController | undefined;
-  let historyLoadInFlight: Promise<void> | undefined;
+  let historyFetchInFlight: Promise<ChatHistoryOutput> | undefined;
+  let initialLoadInFlight: Promise<void> | undefined;
   let olderLoadInFlight: Promise<void> | undefined;
   let pendingTurns: Map<string, ChatTurnTiming> | undefined;
 
+  /** One latest-page fetch shared by the cold load and a concurrent reload. */
+  function fetchLatestHistory(): Promise<ChatHistoryOutput> {
+    if (historyFetchInFlight !== undefined) return historyFetchInFlight;
+    let run!: Promise<ChatHistoryOutput>;
+    run = source.history!({
+      sessionId,
+      ...(subagentId === undefined ? {} : { subagentId }),
+    }).finally(() => {
+      if (historyFetchInFlight === run) historyFetchInFlight = undefined;
+    });
+    historyFetchInFlight = run;
+    return run;
+  }
+
   async function loadInitialHistory(): Promise<void> {
-    if (closed || source.history === undefined || historyLoadInFlight !== undefined) return;
+    if (closed || source.history === undefined) return;
+    if (initialLoadInFlight !== undefined) return initialLoadInFlight;
     let run!: Promise<void>;
     run = (async () => {
       try {
         const [page, listing] = await Promise.all([
-          source.history!({
-            sessionId,
-            ...(subagentId === undefined ? {} : { subagentId }),
-          }),
+          fetchLatestHistory(),
           subagentId === undefined && source.subagents !== undefined
             ? source.subagents({ sessionId })
             : Promise.resolve(undefined),
@@ -105,17 +118,19 @@ export function createChatStore(
         // If live mode took over while this cold fetch was in flight, do not clobber live state.
         if (watching && store.getSnapshot().live) return;
         const applied = applyChatHistoryPage(store.getSnapshot(), page, "initial");
-        store.set(listing === undefined ? applied : { ...applied, subagents: listing.subagents });
+        // A successful stopped load clears a stale history failure; a live-watch failure stays.
+        const next = watching ? applied : { ...applied, failure: null };
+        store.set(listing === undefined ? next : { ...next, subagents: listing.subagents });
       } catch (error) {
         if (closed || watching) return;
         const failure = failureOf(error);
         console.error("chat.history failed", failure);
         store.set({ ...store.getSnapshot(), failure, live: false });
       } finally {
-        if (historyLoadInFlight === run) historyLoadInFlight = undefined;
+        if (initialLoadInFlight === run) initialLoadInFlight = undefined;
       }
     })();
-    historyLoadInFlight = run;
+    initialLoadInFlight = run;
     await run;
   }
 
@@ -169,12 +184,11 @@ export function createChatStore(
   /** Drops the loaded transcript and reads the server's current page, clearing retired rows. */
   async function reloadHistory(): Promise<void> {
     if (closed || source.history === undefined) return;
-    const page = await source.history({
-      sessionId,
-      ...(subagentId === undefined ? {} : { subagentId }),
-    });
+    const page = await fetchLatestHistory();
     if (closed) return;
-    store.set(applyChatHistoryPage(store.getSnapshot(), page, "initial"));
+    const applied = applyChatHistoryPage(store.getSnapshot(), page, "initial");
+    // A stopped reload clears a stale history failure; a live-watch failure stays for Retry.
+    store.set(watching ? applied : { ...applied, failure: null });
   }
 
   async function follow(token: object): Promise<void> {
@@ -291,11 +305,15 @@ export function createChatStore(
     getSnapshot: store.getSnapshot,
     setWatching: (next: boolean) => {
       if (closed || watching === next) return;
+      const wasWatching = watching;
       watching = next;
       if (!next && store.getSnapshot().failure !== null) {
         store.set({ ...store.getSnapshot(), failure: null });
       }
       sync();
+      // A stopped session can have stopped after writing its last timeline item (e.g. a failed
+      // provider switch); read the tail again so that item is visible instead of the old snapshot.
+      if (wasWatching && !next) void loadInitialHistory();
     },
     loadOlder: () => loadPage(),
     loadWindow: loadPage,

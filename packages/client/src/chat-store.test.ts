@@ -347,6 +347,130 @@ test("a failed older page is surfaced and cleared before the next attempt", asyn
   }
 });
 
+test("a watch failure survives older pages and a racing history reload", async () => {
+  const older = Promise.withResolvers<ChatHistoryOutput>();
+  const reload = Promise.withResolvers<ChatHistoryOutput>();
+  const chat = fakeChat({
+    history: (input) => (input.beforeSeq === undefined ? reload.promise : older.promise),
+  });
+  try {
+    await waitFor(() => expect(chat.calls).toHaveLength(1));
+    chat.streams[0]!.push(snapshot(1, idle, [user], { hasOlder: true, oldestSeq: 2 }));
+    await waitFor(() => expect(chat.store.getSnapshot().loaded).toBe(true));
+
+    // Two clean stream ends exhaust the retry and leave the failure banner on the store.
+    chat.streams[0]!.end();
+    await waitFor(() => expect(chat.calls).toHaveLength(2));
+    chat.streams[1]!.end();
+    await waitFor(() => expect(chat.store.getSnapshot().failure?.code).toBe("CHAT_STREAM_ENDED"));
+    const failure = chat.store.getSnapshot().failure;
+
+    const loadingOlder = chat.store.loadOlder();
+    older.resolve({
+      epoch: "epoch-1",
+      items: [{ seq: 1, item: assistant("Older", false) }],
+      hasOlder: false,
+      oldestSeq: 1,
+      newestSeq: 1,
+    });
+    await loadingOlder;
+    expect(chat.store.getSnapshot().failure).toEqual(failure);
+
+    const reloading = chat.store.reloadHistory();
+    reload.resolve({
+      epoch: "epoch-1",
+      items: [{ seq: 2, item: assistant("Fresh", false) }],
+      hasOlder: false,
+      oldestSeq: 2,
+      newestSeq: 2,
+    });
+    await reloading;
+    expect(chat.store.getSnapshot().failure).toEqual(failure);
+  } finally {
+    chat.stop();
+  }
+});
+
+test("reloadHistory joins an in-flight history fetch and a reconnect retry clears its failure", async () => {
+  const first = Promise.withResolvers<ChatHistoryOutput>();
+  const second = Promise.withResolvers<ChatHistoryOutput>();
+  let calls = 0;
+  const chat = fakeChat({
+    watch: false,
+    history: () => (++calls === 1 ? first.promise : second.promise),
+  });
+  try {
+    await waitFor(() => expect(calls).toBe(1));
+    first.reject(chatRefusal("exited"));
+    await waitFor(() => expect(chat.store.getSnapshot().failure?.message).toBe(REFUSAL));
+
+    chat.state.set({ status: "disconnected", attempt: 1, startedAt: Date.now() });
+    chat.state.set({ status: "connected" });
+    await waitFor(() => expect(calls).toBe(2));
+    let reloaded = false;
+    const reload = chat.store.reloadHistory().then(() => {
+      reloaded = true;
+    });
+    await Promise.resolve();
+    expect(calls).toBe(2);
+    expect(reloaded).toBe(false);
+
+    second.resolve({
+      epoch: "epoch-1",
+      items: [{ seq: 1, item: user }],
+      hasOlder: false,
+      oldestSeq: 1,
+      newestSeq: 1,
+    });
+    await reload;
+    expect(calls).toBe(2);
+    expect(chat.store.getSnapshot()).toMatchObject({
+      loaded: true,
+      failure: null,
+      items: [user],
+    });
+  } finally {
+    chat.stop();
+  }
+});
+
+test("stopping a watch refreshes the history tail so a late divider becomes visible", async () => {
+  const divider: ChatItem = {
+    kind: "provider-switch",
+    id: "sw-fail",
+    fromKind: "pi",
+    fromModel: null,
+    toKind: "claude",
+    toModel: null,
+    handoff: { includedItems: 1, omittedItems: 0, truncated: false, charCount: 20 },
+    status: "failed",
+    error: "switch failed",
+  };
+  const chat = fakeChat({
+    history: async () => ({
+      epoch: "epoch-1",
+      items: [
+        { seq: 1, item: user },
+        { seq: 2, item: divider },
+      ],
+      hasOlder: false,
+      oldestSeq: 1,
+      newestSeq: 2,
+    }),
+  });
+  try {
+    await waitFor(() => expect(chat.calls).toHaveLength(1));
+    chat.streams[0]!.push(snapshot(1, idle, [user]));
+    await waitFor(() => expect(chat.store.getSnapshot().loaded).toBe(true));
+    expect(chat.store.getSnapshot().items).toEqual([user]);
+
+    chat.store.setWatching(false);
+    await waitFor(() => expect(chat.store.getSnapshot().items).toContainEqual(divider));
+  } finally {
+    chat.stop();
+  }
+});
+
 test("cold history applies the root session's next-turn selection and older pages keep it", async () => {
   const selection = {
     model: { provider: "stub", id: "stub-1" },

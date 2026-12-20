@@ -20,6 +20,7 @@ import type {
 } from "@corral/protocol/rpc";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatAttachmentApi } from "./chat-attachments.tsx";
+import { chatFeedback } from "./chat-feedback.tsx";
 import type { QueuedEdit, QueuedEditInput } from "./use-queued-edit.ts";
 
 export interface ChatSessionHandle {
@@ -245,9 +246,13 @@ export function useChatSession(
   );
   const retrySwitch = useCallback(async () => {
     if (sessionId === undefined) return;
-    await client.connection.api.chat.retrySwitch({ sessionId });
-    refresh();
-  }, [client, refresh, sessionId]);
+    try {
+      await client.connection.api.chat.retrySwitch({ sessionId });
+      refresh();
+    } catch (error) {
+      chatFeedback(sessionId, session?.label ?? session?.kind)("retry provider switch", error);
+    }
+  }, [client, refresh, session?.kind, session?.label, sessionId]);
   const retryFirstTurn = useCallback(
     async (target?: ChatSwitchTarget) => {
       if (sessionId === undefined) return;

@@ -3072,6 +3072,31 @@ test("a call's body is what it produced, not the arguments its row already names
   await expect.element(page.getByText("Changed 2 files")).toBeVisible();
 });
 
+test("a call with no inspectable body is a non-interactive row", async () => {
+  const call: ChatToolCall = {
+    kind: "tool-call",
+    id: "t-empty",
+    name: "read",
+    arguments: '{"path":"src/a.ts"}',
+    status: "done",
+    output: null,
+    diff: null,
+  };
+  const rendered = await render(
+    <div className="h-screen w-full">
+      <TranscriptRow
+        row={{ kind: "tool", key: "t-empty", call, label: "Read src/a.ts", action: "read" }}
+        expanded={new Set()}
+        onToggleFold={() => {}}
+        waiting={false}
+      />
+    </div>,
+  );
+
+  await expect.element(page.getByText("Read src/a.ts")).toBeVisible();
+  expect(rendered.container.querySelector("[aria-expanded], button")).toBeNull();
+});
+
 test("an open call pins under its open turn while the call's body scrolls past", async () => {
   const long: ChatToolCall = {
     kind: "tool-call",

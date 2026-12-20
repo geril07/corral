@@ -11,12 +11,12 @@ import type { Dispatch, Ref, SetStateAction } from "react";
 import {
   ChatView,
   StoppedChatNotice,
+  chatFeedback,
   type ChatFiles,
   type ChatSessionHandle,
   type ChatTranscriptStore,
   type StagedProviderSwitch,
 } from "../chat/index.ts";
-import { StoppedSession } from "../sessions/index.ts";
 
 /** The capabilities the composer and the choice dialogs read for the focused agent. */
 export interface ChatDriverInfo {
@@ -42,8 +42,6 @@ export interface TaskSessionSurfaceProps {
   draft: string;
   onDraftChange: Dispatch<SetStateAction<string>>;
   driver: ChatDriverInfo | undefined;
-  /** The name the tab strip shows for this session; a stopped pane heads with it too. */
-  sessionLabel: string;
   chatLabel: string;
   canChooseAgent: boolean;
   stagedSwitch: StagedProviderSwitch | null;
@@ -92,7 +90,6 @@ export function TaskSessionSurface({
   draft,
   onDraftChange,
   driver,
-  sessionLabel,
   chatLabel,
   canChooseAgent,
   stagedSwitch,
@@ -120,11 +117,19 @@ export function TaskSessionSurface({
   if (chat !== undefined) {
     if (files === undefined) return null;
     const running = session.state === "running";
+    const report = chatFeedback(session.id, chatLabel);
     const stoppedNotice = running ? undefined : (
       <StoppedChatNotice
         session={session}
         onRestart={onRestart}
-        onRetryFirstTurn={onRetryFirstTurn ?? (() => void chat.retryFirstTurn())}
+        onRetryFirstTurn={
+          onRetryFirstTurn ??
+          (() => {
+            void chat
+              .retryFirstTurn()
+              .catch((error: unknown) => report("retry first message", error));
+          })
+        }
         onChangeFirstTurnTarget={onChangeFirstTurnTarget}
       />
     );
@@ -188,16 +193,6 @@ export function TaskSessionSurface({
         onForkMessage={onForkMessage}
         onRewindMessage={onRewindMessage}
         attachments={chat.attachments}
-      />
-    );
-  }
-  if (session.state !== "running") {
-    return (
-      <StoppedSession
-        key={session.id}
-        session={session}
-        label={sessionLabel}
-        onRestart={onRestart}
       />
     );
   }

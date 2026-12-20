@@ -38,7 +38,7 @@ export interface ChatStoreSnapshot {
   loadingOlder: boolean;
   /** Why the last backward `chat.history` page failed, if it did; cleared on retry or success. */
   olderFailure?: ChatFailure | null;
-  /** Why the last watch stopped, so a frozen view can say so; cleared when a watch is accepted or a message applies. */
+  /** Why the last watch stopped, so a frozen view can say so; cleared when a watch is accepted, a message applies, or a stopped history reload succeeds. */
   failure: ChatFailure | null;
   /** True only after a message from the current watch attempt arrived; a reconnecting or cold view is not live. */
   live: boolean;
@@ -106,7 +106,9 @@ export function applyChatHistoryPage(
       oldestSeq: page.oldestSeq,
       loadingOlder: false,
       olderFailure: null,
-      failure: null,
+      // History pages do not clear a live watch failure; the store clears it only when a
+      // stopped reload succeeds or a watch is accepted.
+      failure: current.failure,
       // Child descriptors are not part of a history page; a cold main view keeps what
       // `chat.subagents` already loaded instead of dropping the pill and cards.
       subagents: current.subagents,
@@ -129,7 +131,7 @@ export function applyChatHistoryPage(
     oldestSeq: nextOldest,
     loadingOlder: false,
     olderFailure: null,
-    failure: null,
+    failure: current.failure,
   };
 }
 

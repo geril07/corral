@@ -810,15 +810,18 @@ export function ToolCallItem({
   // row cannot carry the command, so the body repeats it in full.
   const { observe: observeLabel, clipped } = useTruncatedText(label);
   const fullTarget = toolTarget(call);
+  const abbreviated = clipped || running;
+  const body = toolCallBodyParts(call, action, abbreviated);
+  const expandable = Boolean(body.title || body.args || body.output || body.write || call.diff);
   return (
     <StickySection
-      open={expanded}
+      open={expandable && expanded}
       header={
         <ActivityRow
           icon={ACTION_ICON[action]}
           label={running ? <TextShimmer text={label} active /> : label}
           labelRef={observeLabel}
-          expanded={expanded}
+          expanded={expandable ? expanded : undefined}
           failed={failed}
           // A command's own words already say `Running …`; every other action needs the state in
           // its name, because a running read, search or edit would otherwise read as finished.
@@ -830,11 +833,11 @@ export function ToolCallItem({
                 : label
           }
           hint={clipped || running || fullTarget !== label ? fullTarget : undefined}
-          onClick={onToggle}
+          onClick={expandable ? onToggle : undefined}
         />
       }
     >
-      {expanded && <ToolCallBody item={call} action={action} abbreviated={clipped || running} />}
+      {expandable && expanded && <ToolCallBody body={body} item={call} />}
     </StickySection>
   );
 }
@@ -914,15 +917,7 @@ function CardText({
   );
 }
 
-function ToolCallBody({
-  item,
-  action,
-  abbreviated,
-}: {
-  item: ChatToolCall;
-  action: ChatToolAction;
-  abbreviated: boolean;
-}) {
+function toolCallBodyParts(item: ChatToolCall, action: ChatToolAction, abbreviated: boolean) {
   const output = item.output?.trim() ?? "";
   const failed = item.status === "error";
   const command = action === "run" ? toolCommand(item) : undefined;
@@ -931,7 +926,16 @@ function ToolCallBody({
     action === "read" && item.status === "done" && output ? toolReadPath(item) : undefined;
   const title = abbreviated || command !== toolLabel(item) ? command : undefined;
   const args = toolArguments(item, abbreviated, write !== undefined);
-  if (!title && !args && !output && !write && !item.diff) return null;
+  return { output, failed, write, readPath, title, args };
+}
+
+function ToolCallBody({
+  item,
+  body: { output, failed, write, readPath, title, args },
+}: {
+  item: ChatToolCall;
+  body: ReturnType<typeof toolCallBodyParts>;
+}) {
   return (
     <div className="ms-8 my-1 flex min-w-0 flex-col gap-2">
       <ToolCard title={title} failed={failed}>
@@ -1164,6 +1168,7 @@ export function ProviderSwitchItem({
   onToggle: () => void;
   onRetrySwitch?: (() => Promise<void>) | undefined;
 }) {
+  const report = useChatFeedback();
   const [retrying, setRetrying] = useState(false);
   const failed = item.status === "failed";
   const fromLabel = formatSwitchEndpoint(item.fromKind, item.fromModel, item.fromLabel);
@@ -1196,7 +1201,9 @@ export function ProviderSwitchItem({
             disabled={retrying}
             onClick={() => {
               setRetrying(true);
-              void onRetrySwitch().finally(() => setRetrying(false));
+              void onRetrySwitch()
+                .catch((error: unknown) => report("retry provider switch", error))
+                .finally(() => setRetrying(false));
             }}
           >
             {retrying ? "Retrying…" : "Retry switch"}

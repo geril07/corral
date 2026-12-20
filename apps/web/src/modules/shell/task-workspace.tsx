@@ -1,7 +1,7 @@
 import { describeStatus, sessionStatus } from "@corral/client/agent-status";
 import type { CorralClient } from "@corral/client/corral-client";
 import { describeSessionState } from "@corral/client/session-state";
-import { describeError } from "@corral/client/rpc-errors";
+import { chatUnavailableReason, describeError } from "@corral/client/rpc-errors";
 import type { ActionId, ResolvedKeymap } from "@corral/client/resolve-keymap";
 import { sessionLabels } from "@corral/client/session-labels";
 import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
@@ -236,6 +236,12 @@ export function useTaskWorkspace({
       setFailureState(message === undefined ? undefined : { taskId: taskIdRef.current, message }),
     [],
   );
+  useLayoutEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- an alert belongs to the task that raised it; switching tasks drops it instead of restoring it on return.
+    setFailureState((current) =>
+      current === undefined || current.taskId === taskId ? current : undefined,
+    );
+  }, [taskId]);
   const fitSize = useRef<TerminalSize>(DEFAULT_SIZE);
   const mainModelAnchor = useRef<HTMLButtonElement>(null);
   const mainReasoningAnchor = useRef<HTMLButtonElement>(null);
@@ -275,7 +281,9 @@ export function useTaskWorkspace({
   const focusedTerminal = actionGroup === "main" ? mainTerminal : companionTerminal;
   const focusedChat = actionGroup === "main" ? mainChat : companionChat;
   const focusedTab = layout === undefined ? undefined : activeTab(layout, focusGroup);
-  const focusedTurn = useChatTurn(focusedChat?.store);
+  const focusedTurn = useChatTurn(
+    focusedSession?.state === "running" ? focusedChat?.store : undefined,
+  );
 
   const openedHit = useRef<typeof reveal>(undefined);
   const revealForTask = reveal !== undefined && task?.id === reveal.taskId ? reveal : undefined;
@@ -322,13 +330,34 @@ export function useTaskWorkspace({
           ? companionChat
           : undefined;
   const chatTurnOf = (session: Session) =>
-    chatFor(session)?.store.getSnapshot().state.turn ?? "idle";
+    session.state === "running"
+      ? (chatFor(session)?.store.getSnapshot().state.turn ?? "idle")
+      : "idle";
 
   const report = useCallback(
     (error: unknown) => {
       setFailure(describeLaunchError(error) ?? describeError(error));
     },
     [setFailure],
+  );
+
+  const reportFirstTurnError = useCallback(
+    (session: Session, error: unknown) => {
+      const message = describeLaunchError(error) ?? describeError(error);
+      const latest =
+        client.sessions.getSnapshot().sessions.find((candidate) => candidate.id === session.id) ??
+        session;
+      const pendingError = latest.pendingFirstTurn?.error ?? null;
+      // The stopped notice already renders the kept turn's persisted failure, and a launch
+      // failure writes the same sentence to `pendingFirstTurn.error`.
+      if (
+        pendingError !== null &&
+        (pendingError === message || chatUnavailableReason(error) === "exited")
+      )
+        return;
+      report(error);
+    },
+    [client, report],
   );
 
   const rememberFitSize = useCallback((size: TerminalSize) => {
@@ -906,7 +935,6 @@ export function useTaskWorkspace({
         draft={chatDrafts.get(session.id)}
         onDraftChange={(update) => chatDrafts.change(session.id, update)}
         driver={drivers.find((candidate) => candidate.kind === session.kind)}
-        sessionLabel={labels.get(session.id) ?? session.kind}
         chatLabel={sourceLabel(session)}
         canChooseAgent={canChooseAgent}
         stagedSwitch={stagedSwitches.get(session.id) ?? null}
@@ -921,7 +949,7 @@ export function useTaskWorkspace({
           void chat
             ?.retryFirstTurn()
             .then(() => focusSessionPane(session))
-            .catch(report);
+            .catch((error: unknown) => reportFirstTurnError(session, error));
         }}
         onChangeFirstTurnTarget={() => changeFirstTurnTarget(session)}
         onRestart={() => void restartSession(session)}

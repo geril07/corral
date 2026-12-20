@@ -1,7 +1,7 @@
 import type { CorralClient } from "@corral/client/corral-client";
 import type { ChatAnswer } from "@corral/protocol/chat";
 import type { ChatSendMode, Session } from "@corral/protocol/rpc";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { SearchJump } from "./chat-find.ts";
 import { chatFeedback, ChatFeedbackContext } from "./chat-feedback.tsx";
 import { ChatSubagentView } from "./chat-subagents.tsx";
@@ -35,13 +35,14 @@ export function SubagentChatTab({
   onTitle: (title: string) => void;
 }) {
   const running = session.state === "running";
+  const [initialRunning] = useState(() => running);
   const parent = useMemo(
-    () => client.openChat(session.id, { watch: running }),
-    [client, session.id, running],
+    () => client.openChat(session.id, { watch: initialRunning }),
+    [client, initialRunning, session.id],
   );
   const store = useMemo(
-    () => client.openChat(session.id, { watch: running, subagentId }),
-    [client, session.id, running, subagentId],
+    () => client.openChat(session.id, { watch: initialRunning, subagentId }),
+    [client, initialRunning, session.id, subagentId],
   );
   useEffect(() => {
     parent.setWatching(running);
