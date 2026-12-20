@@ -1,4 +1,7 @@
-import { COMPOSER_INLINE_ATTACHMENTS } from "@corral/protocol/composer-context";
+import {
+  COMPOSER_INLINE_ATTACHMENTS,
+  COMPOSER_REVIEW_COMMENTS,
+} from "@corral/protocol/composer-context";
 import {
   CATALOG_PROGRESS,
   COMPOSER_COMMANDS,
@@ -22,4 +25,5 @@ export const SERVER_FEATURES: readonly string[] = [
   "files.readText.v1",
   COMPOSER_COMMANDS,
   COMPOSER_INLINE_ATTACHMENTS,
+  COMPOSER_REVIEW_COMMENTS,
 ];

@@ -8,6 +8,7 @@ import type {
   ChatToolCall,
   ChatUserRequest,
 } from "@corral/protocol/chat";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import { randomBytes } from "node:crypto";
 import type { AgentState } from "@corral/protocol/rpc";
 import type { ChatSendTiming, ChatTimeline } from "./timeline.ts";
@@ -154,6 +155,7 @@ export class OpenCodeProjection {
     messageId = newOpenCodeMessageId(),
     attachments?: readonly ChatAttachmentRef[],
     timing?: ChatSendTiming,
+    reviewComments?: readonly ReviewCommentRecord[],
   ): { itemId: string; messageId: string } {
     const itemId = userItemId(messageId);
     this.#timeline.put({
@@ -162,6 +164,7 @@ export class OpenCodeProjection {
       id: itemId,
       text,
       ...(attachments?.length ? { attachments: [...attachments] } : {}),
+      ...(reviewComments?.length ? { reviewComments: [...reviewComments] } : {}),
     });
     return { itemId, messageId };
   }

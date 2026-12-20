@@ -7,7 +7,10 @@ import type {
   ChatModelSelection,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
-import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
+import {
+  projectComposerContextForProvider,
+  type ReviewCommentRecord,
+} from "@corral/protocol/composer-context";
 import type { AgentStatus } from "@corral/protocol/rpc";
 import { readFileSync } from "node:fs";
 import { readOpenCodeModelCatalog } from "./opencode-catalog.ts";
@@ -292,6 +295,7 @@ export class OpenCodeDriver implements ChatDriver {
     selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
     acceptedAt = Date.now(),
+    reviewComments?: readonly ReviewCommentRecord[],
   ): ChatSendReceipt {
     if (mode === "prompt" && this.#modelWriteUnknown) {
       throw new ChatUnavailableError(
@@ -354,6 +358,7 @@ export class OpenCodeDriver implements ChatDriver {
           acceptedAt,
           ...(mode === "steer" ? { steer: true as const } : {}),
         },
+        reviewComments,
       );
       if (boundary !== null)
         this.#turnBoundaries.set(ids.messageId, {
@@ -365,10 +370,14 @@ export class OpenCodeDriver implements ChatDriver {
         const mentionedSkills = await this.#resolveMentionedSkills(text, mentionsFrom);
         const command = mentionsFrom === 0 ? await this.#resolveLeadingCommand(text) : undefined;
         if (command !== undefined) {
-          const wireArgs = projectComposerContextForProvider(command.args, attachments);
+          const wireArgs = projectComposerContextForProvider(
+            command.args,
+            attachments,
+            reviewComments,
+          );
           await this.#command(command.name, wireArgs, delivery, files, mentionedSkills);
         } else {
-          const wireText = projectComposerContextForProvider(text, attachments);
+          const wireText = projectComposerContextForProvider(text, attachments, reviewComments);
           await this.#prompt(ids.messageId, wireText, delivery, files, mentionedSkills);
         }
         return null;

@@ -1,3 +1,4 @@
+import { ReviewCommentsList } from "@corral/protocol/composer-context";
 import { AgentKind } from "@corral/protocol/config";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { z } from "zod";
@@ -18,6 +19,8 @@ export const ChatRunHandoffMeta = z.object({
   pendingAcceptedAt: z.number().int().optional(),
   /** Attachment ids retained with `pendingText` so a retry forwards the same files. */
   pendingAttachmentIds: z.array(z.string().min(1)).optional(),
+  /** Review comments retained with `pendingText` so a retry forwards the same feedback. */
+  pendingReviewComments: ReviewCommentsList.optional(),
   /** Timeline item id of the `provider-switch` divider owned by this run. */
   switchItemId: z.string().optional(),
   /** Safe failure summary while `status === "failed"`. */

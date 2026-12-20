@@ -91,6 +91,7 @@ test("server.info reports the server identity and the owner principal", async ()
     "files.readText.v1",
     "composer.commands.v1",
     "composer.inlineAttachments.v1",
+    "composer.reviewComments.v1",
   ]);
   expect(info.serverId).toMatch(/^[A-Za-z0-9_-]{20,}$/);
   expect(info.principal).toEqual({

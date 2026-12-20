@@ -49,7 +49,11 @@ function rewindBefore(
     epoch: store.rotateEpoch(scope.id),
     keepUpToSeq,
     retiredCount,
-    restored: { text: item.text, attachments: item.attachments ?? [] },
+    restored: {
+      text: item.text,
+      attachments: item.attachments ?? [],
+      ...(item.reviewComments === undefined ? {} : { reviewComments: item.reviewComments }),
+    },
   };
 }
 

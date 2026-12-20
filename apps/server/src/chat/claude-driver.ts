@@ -4,7 +4,10 @@ import type {
   ChatModelRef,
   ChatModelSelection,
 } from "@corral/protocol/chat";
-import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
+import {
+  projectComposerContextForProvider,
+  type ReviewCommentRecord,
+} from "@corral/protocol/composer-context";
 import type { AgentState } from "@corral/protocol/rpc";
 import {
   getSessionInfo as sdkGetSessionInfo,
@@ -519,6 +522,7 @@ export class ClaudeDriver implements ChatDriver {
     _selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
     acceptedAt = Date.now(),
+    reviewComments?: readonly ReviewCommentRecord[],
   ): ChatSendReceipt {
     if (this.#closed) throw this.#unavailable();
     const mentionsFrom = handoffEndOffset(text);
@@ -547,7 +551,7 @@ export class ClaudeDriver implements ChatDriver {
     }
     // Read every blob before the message is recorded: a missing one is a refused send, not a user
     // item claiming an attachment the agent never saw.
-    const wireText = projectComposerContextForProvider(text, attachments);
+    const wireText = projectComposerContextForProvider(text, attachments, reviewComments);
     const content = claudeContent(wireText, attachments, skillDispatch);
     const itemId = this.#projection.userMessage(
       text,
@@ -556,6 +560,7 @@ export class ClaudeDriver implements ChatDriver {
         acceptedAt,
         ...(mode === "steer" ? { steer: true as const } : {}),
       },
+      reviewComments,
     );
     this.#aborting = false;
     // The UUID is Corral's own id for this send; only a frame naming it can confirm this delivery.

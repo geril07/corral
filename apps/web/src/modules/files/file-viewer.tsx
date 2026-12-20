@@ -38,6 +38,7 @@ import {
   parsePreviewFileLinkHref,
   resolveMarkdownLink,
 } from "./markdown-links.ts";
+import { ReviewFeedbackBar, type ReviewFeedbackBarProps } from "./review-feedback-bar.tsx";
 
 /** A line to reveal once: state kept in memory, never serialized with the layout. */
 export interface FileReveal {
@@ -66,6 +67,8 @@ export interface FileViewerProps {
   onOpenFile: (path: string, options?: OpenFileTarget) => void;
   onOpenEditor: (path: string) => void;
   onClose: () => void;
+  /** Optional hidden-composer feedback cluster shown when the primary chat draft has review comments. */
+  feedback?: ReviewFeedbackBarProps | undefined;
 }
 
 type ViewerBody =
@@ -209,6 +212,7 @@ export function FileViewer({
   onOpenFile,
   onOpenEditor,
   onClose,
+  feedback,
 }: FileViewerProps) {
   const scopeRef = useRef(scope);
   useLayoutEffect(() => {
@@ -529,6 +533,7 @@ export function FileViewer({
             size="icon-sm"
             onClick={() => onOpenEditor(path)}
           />
+          {feedback !== undefined && <ReviewFeedbackBar {...feedback} />}
         </div>
       </div>
       {showText && body.file.truncated && (

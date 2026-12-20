@@ -6,7 +6,10 @@ import type {
   ChatModelSelection,
   ChatSessionState,
 } from "@corral/protocol/chat";
-import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
+import {
+  projectComposerContextForProvider,
+  type ReviewCommentRecord,
+} from "@corral/protocol/composer-context";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { AcpClient, AcpRpcError, AcpTimeoutError, AcpUnavailableError } from "./acp-client.ts";
@@ -240,6 +243,7 @@ export class AcpDriver implements ChatDriver {
     _selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
     acceptedAt = Date.now(),
+    reviewComments?: readonly ReviewCommentRecord[],
   ): ChatSendReceipt {
     if (this.#closed) throw this.#unavailable();
     if (mode !== "prompt") {
@@ -253,7 +257,7 @@ export class AcpDriver implements ChatDriver {
       this.#hooks?.transformPromptText === undefined
         ? text
         : this.#hooks.transformPromptText(text, handoffEndOffset(text), this);
-    const wireText = projectComposerContextForProvider(skillText, attachments);
+    const wireText = projectComposerContextForProvider(skillText, attachments, reviewComments);
     // Read attachments before the user item exists, so a missing file is a refused send.
     const prompt = acpPromptContent(wireText, attachments);
     const boundary: PromptBoundary = { boundary: Promise.withResolvers<"settled" | "aborted">() };
@@ -262,6 +266,7 @@ export class AcpDriver implements ChatDriver {
       text,
       attachments?.map((attachment) => toAttachmentRef(attachment)),
       { acceptedAt },
+      reviewComments,
     );
     this.timeline.setState({ turn: "working" });
     const outcome = this.#client.request("session/prompt", { sessionId, prompt }).then(

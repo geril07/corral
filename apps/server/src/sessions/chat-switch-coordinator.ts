@@ -4,6 +4,7 @@ import type {
   ChatQueuedMessage,
   ChatSwitchTarget,
 } from "@corral/protocol/chat";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type { LaunchProfile } from "@corral/protocol/config";
 import type { LaunchSnapshot } from "@corral/protocol/rpc";
 import { AGENTS } from "../agents/agents.ts";
@@ -65,6 +66,7 @@ export async function switchChatProvider(
   target: ChatSwitchTarget,
   text: string,
   attachmentIds?: readonly string[],
+  reviewComments?: readonly ReviewCommentRecord[],
 ): Promise<string> {
   const stored = runtime.store.get(sessionId);
   if (stored === undefined) throw new SessionNotFoundError(sessionId);
@@ -74,7 +76,11 @@ export async function switchChatProvider(
       "not-started",
     );
   }
-  if (text.trim() === "" && (attachmentIds === undefined || attachmentIds.length === 0)) {
+  if (
+    text.trim() === "" &&
+    (attachmentIds === undefined || attachmentIds.length === 0) &&
+    (reviewComments === undefined || reviewComments.length === 0)
+  ) {
     throw new ChatMessageEmptyError();
   }
   // Validate before preflight or a cutover: a refused id must not stop the old provider.
@@ -91,9 +97,18 @@ export async function switchChatProvider(
       target,
       attachmentIds,
       acceptedAt,
+      reviewComments,
     );
   }
-  return performProviderCutover(runtime, stored, preflight, text, attachmentIds, acceptedAt);
+  return performProviderCutover(
+    runtime,
+    stored,
+    preflight,
+    text,
+    attachmentIds,
+    acceptedAt,
+    reviewComments,
+  );
 }
 
 /** Executes a queued provider-switch boundary once the previous turn has settled. */
@@ -129,6 +144,7 @@ export async function executeQueuedProviderSwitch(
       entry.text,
       entry.attachmentIds,
       entry.acceptedAt ?? Date.now(),
+      entry.reviewComments,
     );
     return { outcome: "transferred" };
   } catch {
@@ -151,6 +167,7 @@ export async function retryChatProviderSwitch(
   const latestRun = runtime.chat.runs.latest(sessionId);
   const pendingText = latestRun?.handoffMeta?.pendingText;
   const pendingAttachmentIds = latestRun?.handoffMeta?.pendingAttachmentIds;
+  const pendingReviewComments = latestRun?.handoffMeta?.pendingReviewComments;
   const switchItemId = latestRun?.handoffMeta?.switchItemId;
   if (
     latestRun === undefined ||
@@ -237,6 +254,7 @@ export async function retryChatProviderSwitch(
     userText: pendingText,
     acceptedAt: latestRun.handoffMeta?.pendingAcceptedAt,
     ...(pendingAttachmentIds === undefined ? {} : { attachmentIds: pendingAttachmentIds }),
+    ...(pendingReviewComments === undefined ? {} : { reviewComments: pendingReviewComments }),
   });
 }
 
@@ -328,6 +346,7 @@ async function performProviderCutover(
   userText: string,
   attachmentIds?: readonly string[],
   acceptedAt = Date.now(),
+  reviewComments?: readonly ReviewCommentRecord[],
 ): Promise<string> {
   const sessionId = stored.id;
   const fromKind = stored.kind;
@@ -453,6 +472,7 @@ async function performProviderCutover(
     userText,
     acceptedAt,
     ...(attachmentIds === undefined ? {} : { attachmentIds }),
+    ...(reviewComments === undefined ? {} : { reviewComments }),
   });
 }
 
@@ -474,6 +494,7 @@ async function startRunAndDispatchHandoff(
     userText: string;
     acceptedAt?: number | undefined;
     attachmentIds?: readonly string[];
+    reviewComments?: readonly ReviewCommentRecord[];
   },
 ): Promise<string> {
   const { stored, runId, privateLaunch, handoffText, handoffStats, switchItem, userText } = input;
@@ -491,6 +512,7 @@ async function startRunAndDispatchHandoff(
       "prompt",
       input.attachmentIds,
       acceptedAt,
+      input.reviewComments,
     );
     runtime.chat.runs.markActive(runId, {
       ...handoffStats,
@@ -510,6 +532,9 @@ async function startRunAndDispatchHandoff(
       ...(input.attachmentIds === undefined
         ? {}
         : { pendingAttachmentIds: [...input.attachmentIds] }),
+      ...(input.reviewComments === undefined || input.reviewComments.length === 0
+        ? {}
+        : { pendingReviewComments: [...input.reviewComments] }),
       error: reason,
     });
     runtime.chat.putTimelineItem(

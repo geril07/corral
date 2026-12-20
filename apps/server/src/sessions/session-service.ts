@@ -1,4 +1,5 @@
 import type { ChatModelRef, ChatQueuedMessage, ChatSwitchTarget } from "@corral/protocol/chat";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type { LaunchSnapshot } from "@corral/protocol/rpc";
 import type { PrivateLaunchSpec } from "./private-launch.ts";
 import { applyLaunchEnv, resolveLaunchEnv } from "../agents/launch-env.ts";
@@ -382,9 +383,10 @@ export class SessionService {
     target: ChatSwitchTarget,
     text: string,
     attachmentIds?: readonly string[],
+    reviewComments?: readonly ReviewCommentRecord[],
   ): Promise<string> {
     return this.#runtime.queue.run(() =>
-      switchChatProvider(this.#runtime, sessionId, target, text, attachmentIds),
+      switchChatProvider(this.#runtime, sessionId, target, text, attachmentIds, reviewComments),
     );
   }
 

@@ -8,6 +8,7 @@ import type {
   ChatSwitchTarget,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type {
   ChatRespondOutput,
   ChatDeclinePermissionsOutput,
@@ -58,6 +59,7 @@ export interface ChatSessionHandle {
     text: string,
     mode?: ChatSendMode,
     attachmentIds?: string[],
+    reviewComments?: ReviewCommentRecord[],
   ) => Promise<void>;
   /** Same-session attachment upload and timeline preview. */
   attachments: ChatAttachmentApi;
@@ -194,13 +196,20 @@ export function useChatSession(
     [attachmentClient, sessionId],
   );
   const send = useCallback(
-    async (text: string, mode: ChatSendMode, _submitted?: string, attachmentIds?: string[]) => {
+    async (
+      text: string,
+      mode: ChatSendMode,
+      _submitted?: string,
+      attachmentIds?: string[],
+      reviewComments?: ReviewCommentRecord[],
+    ) => {
       if (sessionId === undefined) return;
       await client.connection.api.chat.send({
         sessionId,
         text,
         mode,
         ...(attachmentIds === undefined || attachmentIds.length === 0 ? {} : { attachmentIds }),
+        ...(reviewComments === undefined || reviewComments.length === 0 ? {} : { reviewComments }),
       });
     },
     [client, sessionId],
@@ -305,6 +314,7 @@ export function useChatSession(
       text: string,
       mode?: ChatSendMode,
       attachmentIds?: string[],
+      reviewComments?: ReviewCommentRecord[],
     ) => {
       if (sessionId === undefined) return;
       await client.connection.api.chat.switchProvider({
@@ -313,6 +323,7 @@ export function useChatSession(
         text,
         ...(mode === undefined ? {} : { mode }),
         ...(attachmentIds === undefined || attachmentIds.length === 0 ? {} : { attachmentIds }),
+        ...(reviewComments === undefined || reviewComments.length === 0 ? {} : { reviewComments }),
       });
       refresh();
     },

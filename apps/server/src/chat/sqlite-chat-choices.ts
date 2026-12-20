@@ -13,6 +13,7 @@ import {
   ChatTurnChoice as TurnChoiceSchema,
   ChatVariantChoice as VariantSchema,
 } from "@corral/protocol/chat";
+import { ReviewCommentsList, type ReviewCommentRecord } from "@corral/protocol/composer-context";
 import {
   modelKey,
   ModelSelectionTarget as TargetSchema,
@@ -224,7 +225,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
   queue(sessionId: string): ChatQueuedMessage[] {
     const rows = this.#db
       .prepare(
-        `SELECT id, text, selection, switch_target, attachment_ids, status, created_at, revision
+        `SELECT id, text, selection, switch_target, attachment_ids, context_json, status, created_at, revision
          FROM chat_queue
          WHERE session_id = ?
          ORDER BY COALESCE(position, rowid) ASC, rowid ASC`,
@@ -244,6 +245,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
           ? parseJson(row["switch_target"], (value) => SwitchTargetSchema.safeParse(value))
           : null;
       const attachmentIds = parseAttachmentIds(row["attachment_ids"]);
+      const reviewComments = parseReviewComments(row["context_json"]);
       const rawRevision = Number(row["revision"]);
       const revision = Number.isInteger(rawRevision) && rawRevision > 0 ? rawRevision : 1;
       // An unreadable row is still a message the user wrote: keep its text visible rather than
@@ -268,6 +270,7 @@ export class SqliteChatChoices implements ChatChoiceStore {
           text,
           acceptedAt,
           ...(attachmentIds === undefined ? {} : { attachmentIds }),
+          ...(reviewComments === undefined ? {} : { reviewComments }),
           revision,
           selection,
           ...(switchTarget !== null ? { switchTarget } : {}),
@@ -280,9 +283,9 @@ export class SqliteChatChoices implements ChatChoiceStore {
   enqueue(sessionId: string, message: ChatQueuedMessage): void {
     this.#db
       .prepare(
-        `INSERT INTO chat_queue (id, session_id, text, selection, switch_target, attachment_ids, status, created_at, position, revision)
+        `INSERT INTO chat_queue (id, session_id, text, selection, switch_target, attachment_ids, context_json, status, created_at, position, revision)
          VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?,
+           ?, ?, ?, ?, ?, ?, ?, ?, ?,
            (SELECT COALESCE(MAX(COALESCE(position, rowid)), 0) + 1 FROM chat_queue WHERE session_id = ?),
            ?
          )`,
@@ -294,6 +297,9 @@ export class SqliteChatChoices implements ChatChoiceStore {
         message.selection === null ? null : JSON.stringify(message.selection),
         message.switchTarget === undefined ? null : JSON.stringify(message.switchTarget),
         message.attachmentIds === undefined ? null : JSON.stringify(message.attachmentIds),
+        message.reviewComments === undefined || message.reviewComments.length === 0
+          ? null
+          : JSON.stringify(message.reviewComments),
         message.status,
         message.acceptedAt ?? Date.now(),
         sessionId,
@@ -308,9 +314,9 @@ export class SqliteChatChoices implements ChatChoiceStore {
   enqueueFirst(sessionId: string, message: ChatQueuedMessage): void {
     this.#db
       .prepare(
-        `INSERT INTO chat_queue (id, session_id, text, selection, switch_target, attachment_ids, status, created_at, position, revision)
+        `INSERT INTO chat_queue (id, session_id, text, selection, switch_target, attachment_ids, context_json, status, created_at, position, revision)
          VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?,
+           ?, ?, ?, ?, ?, ?, ?, ?, ?,
            (SELECT COALESCE(MIN(COALESCE(position, rowid)), 1) - 1 FROM chat_queue WHERE session_id = ?),
            ?
          )`,
@@ -322,6 +328,9 @@ export class SqliteChatChoices implements ChatChoiceStore {
         message.selection === null ? null : JSON.stringify(message.selection),
         message.switchTarget === undefined ? null : JSON.stringify(message.switchTarget),
         message.attachmentIds === undefined ? null : JSON.stringify(message.attachmentIds),
+        message.reviewComments === undefined || message.reviewComments.length === 0
+          ? null
+          : JSON.stringify(message.reviewComments),
         message.status,
         message.acceptedAt ?? Date.now(),
         sessionId,
@@ -338,25 +347,26 @@ export class SqliteChatChoices implements ChatChoiceStore {
   updateQueued(
     sessionId: string,
     id: string,
-    patch: { text: string; attachmentIds?: readonly string[] },
+    patch: {
+      text: string;
+      attachmentIds?: readonly string[];
+      reviewComments?: readonly ReviewCommentRecord[];
+    },
   ): ChatQueuedMessage | null {
-    const result =
-      patch.attachmentIds === undefined
-        ? this.#db
-            .prepare(
-              "UPDATE chat_queue SET text = ?, revision = revision + 1 WHERE id = ? AND session_id = ?",
-            )
-            .run(patch.text, id, sessionId)
-        : this.#db
-            .prepare(
-              "UPDATE chat_queue SET text = ?, attachment_ids = ?, revision = revision + 1 WHERE id = ? AND session_id = ?",
-            )
-            .run(
-              patch.text,
-              patch.attachmentIds.length === 0 ? null : JSON.stringify(patch.attachmentIds),
-              id,
-              sessionId,
-            );
+    const sets = ["text = ?", "revision = revision + 1"];
+    const params: Array<string | null> = [patch.text];
+    if (patch.attachmentIds !== undefined) {
+      sets.push("attachment_ids = ?");
+      params.push(patch.attachmentIds.length === 0 ? null : JSON.stringify(patch.attachmentIds));
+    }
+    if (patch.reviewComments !== undefined) {
+      sets.push("context_json = ?");
+      params.push(patch.reviewComments.length === 0 ? null : JSON.stringify(patch.reviewComments));
+    }
+    params.push(id, sessionId);
+    const result = this.#db
+      .prepare(`UPDATE chat_queue SET ${sets.join(", ")} WHERE id = ? AND session_id = ?`)
+      .run(...params);
     if (result.changes === 0) return null;
     return this.queue(sessionId).find((entry) => entry.id === id) ?? null;
   }
@@ -407,4 +417,10 @@ function parseAttachmentIds(value: unknown): string[] | undefined {
     return { success: true as const, data: json };
   });
   return parsed === null ? undefined : parsed;
+}
+
+function parseReviewComments(value: unknown): ReviewCommentRecord[] | undefined {
+  if (typeof value !== "string") return undefined;
+  const parsed = parseJson(value, (json) => ReviewCommentsList.safeParse(json));
+  return parsed === null || parsed.length === 0 ? undefined : parsed;
 }

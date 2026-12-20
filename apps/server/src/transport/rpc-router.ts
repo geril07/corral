@@ -1185,7 +1185,14 @@ export function createRpcRouter({
                 mode: input.mode,
               });
             }
-            return chat.send(subject, input.text, input.mode, input.attachmentIds, acceptedAt);
+            return chat.send(
+              subject,
+              input.text,
+              input.mode,
+              input.attachmentIds,
+              acceptedAt,
+              input.reviewComments,
+            );
           },
           (error) =>
             error instanceof SessionNotFoundError
@@ -1217,6 +1224,7 @@ export function createRpcRouter({
               input.text,
               input.attachmentIds,
               input.expectedRevision,
+              input.reviewComments,
             );
           },
           (error) =>
@@ -1382,6 +1390,7 @@ export function createRpcRouter({
               input.target,
               input.text,
               input.attachmentIds,
+              input.reviewComments,
             ),
           (error) => {
             if (error instanceof SessionNotFoundError)

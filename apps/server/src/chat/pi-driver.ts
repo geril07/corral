@@ -4,7 +4,10 @@ import type {
   ChatModelSelection,
   ChatSessionState,
 } from "@corral/protocol/chat";
-import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
+import {
+  projectComposerContextForProvider,
+  type ReviewCommentRecord,
+} from "@corral/protocol/composer-context";
 import { readFileSync } from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import {
@@ -267,6 +270,7 @@ export class PiDriver implements ChatDriver {
     _selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
     acceptedAt = Date.now(),
+    reviewComments?: readonly ReviewCommentRecord[],
   ): ChatSendReceipt {
     if (mode === "steer") {
       this.#recoverySteers += 1;
@@ -274,7 +278,7 @@ export class PiDriver implements ChatDriver {
     }
     // Read blobs before the user item exists: a missing file is a refused send, not a claim that
     // the agent saw it.
-    const baseWireText = projectComposerContextForProvider(text, attachments);
+    const baseWireText = projectComposerContextForProvider(text, attachments, reviewComments);
     const message = piMessage(baseWireText, attachments);
     const images = piImages(attachments);
     const turn =
@@ -304,6 +308,7 @@ export class PiDriver implements ChatDriver {
         acceptedAt,
         ...(mode === "steer" ? { steer: true as const } : {}),
       },
+      reviewComments,
     );
     const type = mode === "steer" ? "steer" : "prompt";
     const mentionsFrom = handoffEndOffset(text);
@@ -314,7 +319,7 @@ export class PiDriver implements ChatDriver {
         if (refreshed !== undefined && !this.#closed) this.#applyDiscoveredCommands(refreshed);
       }
       const expanded = expandPiSkillMentions(text, this.#skillsByName, mentionsFrom);
-      const wireText = projectComposerContextForProvider(expanded, attachments);
+      const wireText = projectComposerContextForProvider(expanded, attachments, reviewComments);
       const wireMessage = wireText === baseWireText ? message : piMessage(wireText, attachments);
       return this.#requestCommand(type, {
         message: wireMessage,

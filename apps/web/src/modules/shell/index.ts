@@ -1,5 +1,6 @@
 export { VisualReview } from "./visual-review.tsx";
 export { VisualWorkspace } from "./visual-workspace.tsx";
+export { useTaskWorkspace } from "./task-workspace.tsx";
 export {
   buildTaskRows,
   cardPriority,

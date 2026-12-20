@@ -15,6 +15,7 @@ import type {
   ChatUserRequest,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type { ModelMemory, ModelMemoryWrite, ModelSelectionTarget } from "@corral/protocol/models";
 import {
   AgentKind,
@@ -740,9 +741,18 @@ export class ChatService {
     target: ChatSwitchTarget,
     attachmentIds?: readonly string[],
     acceptedAt = Date.now(),
+    reviewComments?: readonly ReviewCommentRecord[],
   ): Promise<string> {
     return this.#mutate(subject, async (driver) =>
-      this.#turns.enqueueSwitch(subject.sessionId, driver, text, target, attachmentIds, acceptedAt),
+      this.#turns.enqueueSwitch(
+        subject.sessionId,
+        driver,
+        text,
+        target,
+        attachmentIds,
+        acceptedAt,
+        reviewComments,
+      ),
     );
   }
 
@@ -894,8 +904,14 @@ export class ChatService {
     mode: ChatSendMode,
     attachmentIds?: readonly string[],
     acceptedAt = Date.now(),
+    reviewComments?: readonly ReviewCommentRecord[],
   ): Promise<string> {
-    if (text.trim() === "" && (attachmentIds === undefined || attachmentIds.length === 0)) {
+    const hasReviewComments = reviewComments !== undefined && reviewComments.length > 0;
+    if (
+      text.trim() === "" &&
+      (attachmentIds === undefined || attachmentIds.length === 0) &&
+      !hasReviewComments
+    ) {
       return Promise.reject(new ChatMessageEmptyError());
     }
     const attachments =
@@ -904,12 +920,22 @@ export class ChatService {
         : this.resolveAttachments(subject.sessionId, attachmentIds);
     if (mode === "follow-up") {
       return this.#mutate(subject, async (driver) =>
-        this.#turns.enqueue(subject.sessionId, driver, text, attachmentIds, acceptedAt),
+        this.#turns.enqueue(
+          subject.sessionId,
+          driver,
+          text,
+          attachmentIds,
+          acceptedAt,
+          false,
+          reviewComments,
+        ),
       );
     }
     if (mode === "steer") {
       const driver = this.#frontend(subject);
-      return Promise.resolve(driver.send(text, mode, undefined, attachments, acceptedAt).id);
+      return Promise.resolve(
+        driver.send(text, mode, undefined, attachments, acceptedAt, reviewComments).id,
+      );
     }
     return this.#mutate(subject, async (driver) => {
       const pending = this.pendingHandoff(subject.sessionId);
@@ -919,6 +945,7 @@ export class ChatService {
         pending === null ? text : composeHandoffPrompt(pending, text),
         attachmentIds,
         acceptedAt,
+        reviewComments,
       );
       if (pending !== null) this.clearPendingHandoff(subject.sessionId);
       return id;
@@ -981,9 +1008,18 @@ export class ChatService {
     text: string,
     attachmentIds?: readonly string[],
     expectedRevision?: number,
+    reviewComments?: readonly ReviewCommentRecord[],
   ): Promise<ChatEditQueuedOutput> {
     return this.#mutate(subject, async (driver) =>
-      this.#turns.editQueued(subject.sessionId, driver, id, text, attachmentIds, expectedRevision),
+      this.#turns.editQueued(
+        subject.sessionId,
+        driver,
+        id,
+        text,
+        attachmentIds,
+        expectedRevision,
+        reviewComments,
+      ),
     );
   }
 

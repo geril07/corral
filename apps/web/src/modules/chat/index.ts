@@ -37,3 +37,14 @@ export {
 export { SubagentChatTab } from "./subagent-chat-tab.tsx";
 export { subagentTitle, type OpenSubagentById, type SubagentOpenOptions } from "./subagent-row.tsx";
 export { type ChatFiles } from "./local-links.tsx";
+export { draftLeftAfterSend } from "./chat-draft.ts";
+export {
+  collectReviewCommentIdsInText,
+  formatReviewCommentReference,
+  insertReviewCommentReference,
+  orderReviewCommentsForSend,
+  removeReviewCommentReferences,
+  reviewCommentsStore,
+  useSessionReviewComments,
+} from "./review-comments-store.ts";
+export { prepareReviewCommentsPayload } from "./use-composer-review-comments.tsx";

@@ -6,6 +6,7 @@ import type {
   ChatModelSelection,
   ChatSessionState,
 } from "@corral/protocol/chat";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type { AgentKind, AgentStatus } from "@corral/protocol/rpc";
 import type { ChatNativeHistory } from "./chat-reconcile.ts";
 import type { ChatSubagentHost } from "./subagent-host.ts";
@@ -298,6 +299,7 @@ export interface ChatDriver {
     selection?: ChatModelSelection | null,
     attachments?: readonly ChatDispatchAttachment[],
     acceptedAt?: number,
+    reviewComments?: readonly ReviewCommentRecord[],
   ): ChatSendReceipt;
   /** Validate a captured per-turn choice without mutating a currently running turn. */
   prepareSelection?(

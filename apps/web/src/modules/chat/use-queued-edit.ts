@@ -1,6 +1,8 @@
 import { readyAttachment, type PendingAttachment } from "./chat-attachments.tsx";
+import { orderReviewCommentsForSend, reviewCommentsStore } from "./review-comments-store.ts";
 import { rewriteAttachmentContextIdsForSend } from "./use-inline-attachments.tsx";
 import type { ChatQueuedMessage } from "@corral/protocol/chat";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type { ChatEditQueuedOutput } from "@corral/protocol/rpc";
 import {
   useCallback,
@@ -18,6 +20,7 @@ export interface QueuedEditInput {
   id: string;
   text: string;
   attachmentIds?: string[] | undefined;
+  reviewComments?: ReviewCommentRecord[] | undefined;
   expectedRevision?: number | undefined;
 }
 
@@ -26,16 +29,26 @@ export type QueuedEdit = (input: QueuedEditInput) => Promise<ChatEditQueuedOutpu
 interface StashedDraft {
   readonly draft: string;
   readonly attachments: readonly PendingAttachment[];
+  readonly reviewComments: readonly ReviewCommentRecord[];
 }
 
 interface EditingQueued {
   readonly id: string;
   readonly revision: number | undefined;
-  /** The row's text and files when the edit opened, to tell an untouched edit from a changed one. */
+  /** The row's text, files and review comments when the edit opened, to tell an untouched edit from a changed one. */
   readonly originalText: string;
   readonly originalAttachmentIds: readonly string[];
-  /** The ordinary draft and files the edit displaced; restored when the edit closes. */
+  readonly originalReviewComments: readonly ReviewCommentRecord[];
+  /** The ordinary draft, files and review comments the edit displaced; restored when the edit closes. */
   readonly stash: StashedDraft;
+}
+
+function sameReviewComments(
+  a: readonly ReviewCommentRecord[],
+  b: readonly ReviewCommentRecord[],
+): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((entry, index) => JSON.stringify(entry) === JSON.stringify(b[index]));
 }
 
 /**
@@ -45,6 +58,7 @@ interface EditingQueued {
  * the queue while it is open.
  */
 export function useQueuedEdit({
+  sessionId,
   entries,
   draft,
   setDraft,
@@ -52,6 +66,7 @@ export function useQueuedEdit({
   focusComposer,
   editQueued,
 }: {
+  sessionId: string;
   entries: readonly ChatQueuedMessage[];
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
@@ -62,8 +77,8 @@ export function useQueuedEdit({
   const [editing, setEditing] = useState<EditingQueued | null>(null);
   const [saving, setSaving] = useState(false);
   /** The edit's callbacks stay one identity across the composer's keystrokes; these carry the rest. */
-  const current = useRef({ entries, draft, composer, editQueued });
-  current.current = { entries, draft, composer, editQueued };
+  const current = useRef({ sessionId, entries, draft, composer, editQueued });
+  current.current = { sessionId, entries, draft, composer, editQueued };
   const editingRef = useRef(editing);
   editingRef.current = editing;
   const savingRef = useRef(false);
@@ -75,6 +90,7 @@ export function useQueuedEdit({
   const restore = (stash: StashedDraft) => {
     setDraftRef.current(stash.draft);
     current.current.composer.replacePendingAttachments([...stash.attachments]);
+    reviewCommentsStore.setAll(current.current.sessionId, stash.reviewComments);
   };
   const focusSoon = () => requestAnimationFrame(() => focusRef.current());
   const close = (stash: StashedDraft) => {
@@ -93,13 +109,18 @@ export function useQueuedEdit({
    * in the composer without displacing the ordinary draft.
    */
   const recover = (edit: EditingQueued) => {
-    const { composer: live, draft: currentDraft } = current.current;
+    const { sessionId: liveSessionId, composer: live, draft: currentDraft } = current.current;
     const attachmentIds = live.pendingAttachments.map((attachment) => attachment.attachment?.id);
+    const currentReviewComments = reviewCommentsStore.get(liveSessionId);
     const untouched =
       currentDraft === edit.originalText &&
       attachmentIds.length === edit.originalAttachmentIds.length &&
-      attachmentIds.every((id, index) => id === edit.originalAttachmentIds[index]);
-    const stashEmpty = edit.stash.draft.trim() === "" && edit.stash.attachments.length === 0;
+      attachmentIds.every((id, index) => id === edit.originalAttachmentIds[index]) &&
+      sameReviewComments(currentReviewComments, edit.originalReviewComments);
+    const stashEmpty =
+      edit.stash.draft.trim() === "" &&
+      edit.stash.attachments.length === 0 &&
+      edit.stash.reviewComments.length === 0;
     if (untouched) {
       close(edit.stash);
       return;
@@ -124,7 +145,7 @@ export function useQueuedEdit({
 
   const beginEdit = useCallback((entry: ChatQueuedMessage) => {
     if (entry.status !== "queued" || entry.id === editingRef.current?.id) return;
-    const { composer: live, draft: currentDraft } = current.current;
+    const { sessionId: liveSessionId, composer: live, draft: currentDraft } = current.current;
     if (live.uploading || live.submission.pending || savingRef.current) {
       live.report("edit queued message", "Wait for the current operation to finish.");
       return;
@@ -133,9 +154,12 @@ export function useQueuedEdit({
     const stash = previous?.stash ?? {
       draft: currentDraft,
       attachments: live.takePendingAttachments(),
+      reviewComments: [...reviewCommentsStore.get(liveSessionId)],
     };
     if (previous !== null) live.releasePendingAttachments(live.pendingAttachments);
     live.replacePendingAttachments((entry.attachments ?? []).map(readyAttachment));
+    const entryReviewComments = entry.reviewComments ?? [];
+    reviewCommentsStore.setAll(liveSessionId, entryReviewComments);
     live.setSteerChoice(null);
     setDraftRef.current(entry.text);
     const next: EditingQueued = {
@@ -143,6 +167,7 @@ export function useQueuedEdit({
       revision: entry.revision,
       originalText: entry.text,
       originalAttachmentIds: (entry.attachments ?? []).map((attachment) => attachment.id),
+      originalReviewComments: [...entryReviewComments],
       stash,
     };
     setEditing(next);
@@ -159,20 +184,38 @@ export function useQueuedEdit({
 
   const saveEdit = useCallback(async () => {
     const open = editingRef.current;
-    const { composer: live, draft: currentDraft, editQueued: save } = current.current;
+    const {
+      sessionId: liveSessionId,
+      composer: live,
+      draft: currentDraft,
+      editQueued: save,
+    } = current.current;
     if (open === null || savingRef.current || save === undefined) return;
     if (live.attachmentIssue || !live.connected) return;
     const attachmentIds = live.pendingAttachments.flatMap((entry) =>
       entry.attachment ? [entry.attachment.id] : [],
     );
-    if (currentDraft.trim() === "" && attachmentIds.length === 0) return;
+    const orderedReviewComments = orderReviewCommentsForSend(
+      currentDraft,
+      reviewCommentsStore.get(liveSessionId),
+    );
+    if (
+      currentDraft.trim() === "" &&
+      attachmentIds.length === 0 &&
+      orderedReviewComments.length === 0
+    ) {
+      return;
+    }
     savingRef.current = true;
     setSaving(true);
     try {
+      const includeReviewComments =
+        orderedReviewComments.length > 0 || open.originalReviewComments.length > 0;
       const result = await save({
         id: open.id,
         text: rewriteAttachmentContextIdsForSend(currentDraft, live.pendingAttachments),
         ...(attachmentIds.length === 0 ? {} : { attachmentIds }),
+        ...(includeReviewComments ? { reviewComments: orderedReviewComments } : {}),
         ...(open.revision === undefined ? {} : { expectedRevision: open.revision }),
       });
       if (result.status === "updated") {

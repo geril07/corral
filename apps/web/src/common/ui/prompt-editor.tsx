@@ -24,6 +24,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactNode,
   type Ref,
 } from "react";
 import {
@@ -36,7 +37,8 @@ import { cn } from "../lib/cn.ts";
 import { ContextChip, ContextChipLabel, type ContextChipState } from "./context-chip.tsx";
 import { FileTypeIcon } from "./file-type-icon.tsx";
 import { Hint } from "./hint.tsx";
-import { Icon } from "./icon.tsx";
+import { Icon, type IconName } from "./icon.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "./popover.tsx";
 
 export interface PromptEditorSelection {
   readonly start: number;
@@ -52,10 +54,13 @@ export interface ContextChipInfo {
 
 export interface ContextChipPresentation {
   readonly state?: ContextChipState | undefined;
+  readonly icon?: IconName | undefined;
+  readonly label?: string | undefined;
   readonly suffix?: string | undefined;
   readonly tooltip?: string | undefined;
   readonly accessibleLabel?: string | undefined;
   readonly onActivate?: (() => void) | undefined;
+  readonly popover?: ((close: () => void) => ReactNode) | undefined;
 }
 
 export type ContextChipResolver = (info: ContextChipInfo) => ContextChipPresentation | undefined;
@@ -306,6 +311,7 @@ function ComposerSkillNodeView({ node }: NodeViewProps) {
 
 function ComposerContextNodeView({ node }: NodeViewProps) {
   const resolver = useContext(ContextChipResolverContext);
+  const [popoverOpen, setPopoverOpen] = useState(false);
   const kind = String(node.attrs.kind ?? "context");
   const contextId = String(node.attrs.contextId ?? "");
   const label = String(node.attrs.label ?? "");
@@ -316,29 +322,34 @@ function ComposerContextNodeView({ node }: NodeViewProps) {
     rawState === "unresolved" || rawState === "invalid" ? rawState : "default";
   const presentation = resolver?.({ kind, contextId, label, image });
   const state: ContextChipState = presentation?.state ?? fallbackState;
+  const displayLabel = presentation?.label ?? label;
   const suffix = presentation?.suffix;
   const icon =
-    state === "unresolved" ? (
+    presentation?.icon !== undefined ? (
+      <Icon name={presentation.icon} size="inline" />
+    ) : state === "unresolved" ? (
       <Icon name="unresolved" size="inline" />
     ) : state === "invalid" ? (
       <Icon name="retry" size="inline" />
     ) : image ? (
-      <FileTypeIcon path={label || "image.png"} size="inline" />
+      <FileTypeIcon path={displayLabel || "image.png"} size="inline" />
     ) : kind === "file" ? (
-      <FileTypeIcon path={label} size="inline" />
+      <FileTypeIcon path={displayLabel} size="inline" />
     ) : (
       <Icon name="attach" size="inline" />
     );
+  const hasPopover = presentation?.popover !== undefined;
   const chip = (
     <ContextChip
       kind="context"
       state={state}
       contentEditable={false}
       spellCheck={false}
+      render={hasPopover ? <button type="button" /> : undefined}
       aria-label={presentation?.accessibleLabel}
-      onActivate={presentation?.onActivate}
+      onActivate={hasPopover ? undefined : presentation?.onActivate}
       onMouseDown={
-        presentation?.onActivate !== undefined
+        hasPopover || presentation?.onActivate !== undefined
           ? (event) => {
               event.preventDefault();
               event.stopPropagation();
@@ -348,7 +359,7 @@ function ComposerContextNodeView({ node }: NodeViewProps) {
     >
       {icon}
       <ContextChipLabel>
-        {label}
+        {displayLabel}
         {suffix !== undefined && suffix !== "" ? (
           <span className="visual-context-chip-suffix">{suffix}</span>
         ) : null}
@@ -364,7 +375,14 @@ function ComposerContextNodeView({ node }: NodeViewProps) {
       data-context-kind={kind}
       data-source={source}
     >
-      {presentation?.tooltip !== undefined && presentation.tooltip !== "" ? (
+      {hasPopover ? (
+        <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+          <PopoverTrigger render={chip} />
+          <PopoverContent align="start" side="top" className="w-80">
+            {presentation.popover(() => setPopoverOpen(false))}
+          </PopoverContent>
+        </Popover>
+      ) : presentation?.tooltip !== undefined && presentation.tooltip !== "" ? (
         <Hint content={presentation.tooltip}>{chip}</Hint>
       ) : (
         chip

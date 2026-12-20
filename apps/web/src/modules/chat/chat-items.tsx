@@ -11,7 +11,10 @@ import type {
   ChatUserMessage,
 } from "@corral/protocol/chat";
 import type { AgentKind } from "@corral/protocol/rpc";
-import { collectComposerContextReferences } from "@corral/protocol/composer-context";
+import {
+  collectComposerContextReferences,
+  type ReviewCommentRecord,
+} from "@corral/protocol/composer-context";
 import {
   Fragment,
   createContext,
@@ -42,6 +45,7 @@ import {
   Markdown,
   FileView,
   MediaLightbox,
+  ReviewCommentChip,
   TextShimmer,
   buttonVariants,
   useTruncatedText,
@@ -461,10 +465,12 @@ function UserMessageContent({
   text,
   skills,
   attachmentsById,
+  reviewCommentsById,
 }: {
   text: string;
   skills?: ReadonlySet<string> | undefined;
   attachmentsById: ReadonlyMap<string, ChatAttachmentRef>;
+  reviewCommentsById: ReadonlyMap<string, ReviewCommentRecord>;
 }) {
   const links = useLocalLinks();
   const keyedSegments = useMemo(() => {
@@ -519,6 +525,37 @@ function UserMessageContent({
                 <FileTypeIcon path={name} size="inline" />
                 <ContextChipLabel>{name}</ContextChipLabel>
               </ContextChip>
+            );
+          }
+          if (segment.kind === "review-comment") {
+            const record = reviewCommentsById.get(segment.contextId);
+            if (record === undefined) {
+              return (
+                <ContextChip key={key} kind="context" state="unresolved">
+                  <Icon name="unresolved" size="inline" />
+                  <ContextChipLabel>{segment.label}</ContextChipLabel>
+                </ContextChip>
+              );
+            }
+            return (
+              <ReviewCommentChip
+                key={key}
+                record={record}
+                label={segment.label}
+                onOpenFile={
+                  links === undefined
+                    ? undefined
+                    : (target) =>
+                        links.openFile(
+                          {
+                            path: target.path,
+                            ...(target.startLine === undefined ? {} : { line: target.startLine }),
+                            ...(target.endLine === undefined ? {} : { endLine: target.endLine }),
+                          },
+                          false,
+                        )
+                }
+              />
             );
           }
           if (segment.kind === "file" || segment.kind === "image") {
@@ -595,6 +632,21 @@ export function UserMessageItem({
     () => new Map(attachments.map((attachment) => [attachment.id, attachment])),
     [attachments],
   );
+  const reviewComments = useMemo(() => item.reviewComments ?? [], [item.reviewComments]);
+  const reviewCommentsById = useMemo(
+    () => new Map(reviewComments.map((comment) => [comment.id, comment])),
+    [reviewComments],
+  );
+  const links = useLocalLinks();
+  const unreferencedReviewComments = useMemo(() => {
+    if (reviewComments.length === 0) return reviewComments;
+    const inlineIds = new Set(
+      collectComposerContextReferences(displayText)
+        .filter((ref) => ref.kind === "review-comment")
+        .map((ref) => ref.contextId),
+    );
+    return reviewComments.filter((comment) => !inlineIds.has(comment.id));
+  }, [displayText, reviewComments]);
   const visibleStripAttachments = useMemo(() => {
     if (attachments.length === 0) return attachments;
     const inlineFileIds = new Set(
@@ -634,6 +686,29 @@ export function UserMessageItem({
               )}
             </div>
           )}
+          {unreferencedReviewComments.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {unreferencedReviewComments.map((record) => (
+                <ReviewCommentChip
+                  key={record.id}
+                  record={record}
+                  onOpenFile={
+                    links === undefined
+                      ? undefined
+                      : (target) =>
+                          links.openFile(
+                            {
+                              path: target.path,
+                              ...(target.startLine === undefined ? {} : { line: target.startLine }),
+                              ...(target.endLine === undefined ? {} : { endLine: target.endLine }),
+                            },
+                            false,
+                          )
+                  }
+                />
+              ))}
+            </div>
+          )}
           {hasText && (
             <div className="flex min-w-0 flex-col items-end">
               {/* The clamp and the measured content are separate elements, so the fold's own
@@ -647,6 +722,7 @@ export function UserMessageItem({
                     text={displayText}
                     skills={skills}
                     attachmentsById={attachmentsById}
+                    reviewCommentsById={reviewCommentsById}
                   />
                 </div>
               </div>

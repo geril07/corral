@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReviewCommentsList } from "./composer-context.ts";
 import { AcpAgentId, AgentKind } from "./config.ts";
 
 /**
@@ -48,6 +49,7 @@ export const ChatUserMessage = z.object({
   id: ChatItemId,
   text: z.string(),
   attachments: z.array(ChatAttachmentRef).optional(),
+  reviewComments: ReviewCommentsList.optional(),
 });
 export type ChatUserMessage = z.infer<typeof ChatUserMessage>;
 
@@ -162,6 +164,8 @@ export const ChatQueuedMessage = z.object({
   attachmentIds: z.array(z.string().min(1)).optional(),
   /** Resolved attachment metadata for UI display and edit/cancel/recovery restoration. */
   attachments: z.array(ChatAttachmentRef).optional(),
+  /** Structured review comments captured with the queued message. */
+  reviewComments: ReviewCommentsList.optional(),
   /** Monotonic per-row revision incremented on edits to catch concurrent edit/dispatch races. */
   revision: z.number().int().positive().optional(),
   /** Transcript item id (`chat:queue:<id>`) associated with this row when surfaced. */

@@ -19,6 +19,7 @@ export const DEVICE_GLOBAL_KEYS = {
 export const SERVER_SCOPED_KEYS = {
   taskTabsPrefix: "corral.task-tabs.",
   chatDraftPrefix: "corral.chat-draft.",
+  chatReviewCommentsPrefix: "corral.chat-review-comments.",
   taskDrafts: "corral.task-drafts",
 } as const;
 
@@ -34,4 +35,9 @@ export function taskTabsKey(taskId: string): string {
 /** One session's unsent composer text. */
 export function chatDraftKey(sessionId: string): string {
   return `${SERVER_SCOPED_KEYS.chatDraftPrefix}${sessionId}`;
+}
+
+/** One session's pending review comments attached to the composer draft. */
+export function chatReviewCommentsKey(sessionId: string): string {
+  return `${SERVER_SCOPED_KEYS.chatReviewCommentsPrefix}${sessionId}`;
 }

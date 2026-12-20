@@ -53,6 +53,12 @@ export {
   type ContextChipProps,
   type ContextChipState,
 } from "./context-chip.tsx";
+export {
+  ReviewCommentChip,
+  ReviewCommentDetails,
+  type ReviewCommentChipProps,
+  type ReviewCommentDetailsProps,
+} from "./review-comment-chip.tsx";
 export { FileTypeIcon, type FileTypeIconSize } from "./file-type-icon.tsx";
 export { Textarea } from "./textarea.tsx";
 export {

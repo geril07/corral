@@ -400,6 +400,13 @@ export const MIGRATIONS: readonly Migration[] = [
    * Delete any leftover `shell` rows from earlier builds so `sessions` holds only chat agents.
    */
   `DELETE FROM sessions WHERE kind = 'shell';`,
+  /**
+   * Queued messages may carry structured review-comment context alongside their text and
+   * attachments so follow-ups preserve review feedback across restarts and edits.
+   */
+  (db) => {
+    addColumn(db, "chat_queue", "context_json", "TEXT");
+  },
 ];
 
 /** Adds a column only when the table does not have it yet; a development database may. */

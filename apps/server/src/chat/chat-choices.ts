@@ -7,6 +7,7 @@ import type {
   ChatTurnChoice,
   ChatVariantChoice,
 } from "@corral/protocol/chat";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type { AgentKind } from "@corral/protocol/config";
 import { modelKey, modelScopeKey, type ModelSelectionTarget } from "@corral/protocol/models";
 
@@ -77,11 +78,15 @@ export interface ChatChoiceStore {
   /** Adds a message ahead of every queued turn, for a launch prompt that preceded them. */
   enqueueFirst(sessionId: string, message: ChatQueuedMessage): void;
   setQueueStatus(sessionId: string, id: string, status: ChatQueueStatus): void;
-  /** Updates text (and optionally attachmentIds) in place, incrementing `revision`. */
+  /** Updates text (and optionally attachmentIds / reviewComments) in place, incrementing `revision`. */
   updateQueued(
     sessionId: string,
     id: string,
-    patch: { text: string; attachmentIds?: readonly string[] },
+    patch: {
+      text: string;
+      attachmentIds?: readonly string[];
+      reviewComments?: readonly ReviewCommentRecord[];
+    },
   ): ChatQueuedMessage | null;
   /** Moves an existing row ahead of all other rows for `sessionId`, preserving relative order. */
   moveQueuedFirst(sessionId: string, id: string): boolean;
@@ -272,7 +277,11 @@ export class MemoryChatChoices implements ChatChoiceStore {
   updateQueued(
     sessionId: string,
     id: string,
-    patch: { text: string; attachmentIds?: readonly string[] },
+    patch: {
+      text: string;
+      attachmentIds?: readonly string[];
+      reviewComments?: readonly ReviewCommentRecord[];
+    },
   ): ChatQueuedMessage | null {
     const queue = this.queue(sessionId);
     const index = queue.findIndex((entry) => entry.id === id);
@@ -284,6 +293,12 @@ export class MemoryChatChoices implements ChatChoiceStore {
         : patch.attachmentIds.length === 0
           ? undefined
           : [...patch.attachmentIds];
+    const nextReviewComments =
+      patch.reviewComments === undefined
+        ? current.reviewComments
+        : patch.reviewComments.length === 0
+          ? undefined
+          : [...patch.reviewComments];
     const updated: ChatQueuedMessage = {
       ...current,
       text: patch.text,
@@ -291,6 +306,8 @@ export class MemoryChatChoices implements ChatChoiceStore {
     };
     if (nextAttachments === undefined) delete updated.attachmentIds;
     else updated.attachmentIds = nextAttachments;
+    if (nextReviewComments === undefined) delete updated.reviewComments;
+    else updated.reviewComments = nextReviewComments;
     queue[index] = updated;
     this.#queues.set(sessionId, queue);
     return updated;

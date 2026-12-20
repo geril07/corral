@@ -3,6 +3,10 @@ import { describeSessionState } from "@corral/client/session-state";
 import { chatUnavailableReason, describeError } from "@corral/client/rpc-errors";
 import type { ActionId, ResolvedKeymap } from "@corral/client/resolve-keymap";
 import { sessionLabels } from "@corral/client/session-labels";
+import {
+  COMPOSER_INLINE_ATTACHMENTS,
+  COMPOSER_REVIEW_COMMENTS,
+} from "@corral/protocol/composer-context";
 import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
 import type { FileScope, Session, Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
 import type {
@@ -17,9 +21,11 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { variantChoiceOf } from "../../common/chat-variants.ts";
+import { useServerFeatures } from "../../common/hooks/use-server-features.ts";
 import { copyText } from "../../common/lib/clipboard.ts";
 import { ADD_SESSION_SELECTOR, requestAreaFocus } from "../../common/focus/index.ts";
 import {
@@ -34,12 +40,18 @@ import {
   pendingFiles,
   chatFeedback,
   chatTranscriptStore,
+  draftLeftAfterSend,
+  prepareReviewCommentsPayload,
   reconcileTranscriptMemory,
+  removeReviewCommentReferences,
+  reviewCommentsStore,
+  rewriteAttachmentContextIdsForSend,
   SubagentChatTab,
   subagentTitle,
   useChatSession,
   useChatSessionStores,
   useChatTurn,
+  useSessionReviewComments,
   visibleUserText,
   type ChatFiles,
   type ChatSessionHandle,
@@ -47,7 +59,12 @@ import {
   type StagedProviderSwitch,
   type SubagentOpenOptions,
 } from "../chat/index.ts";
-import { FileViewer, type FileReveal, type OpenFileTarget } from "../files/index.ts";
+import {
+  FileViewer,
+  type FileReveal,
+  type OpenFileTarget,
+  type ReviewFeedbackBarProps,
+} from "../files/index.ts";
 import {
   actionAvailability as availabilityOf,
   bindingOf,
@@ -84,6 +101,21 @@ import { TaskTabStrip, terminalLabel } from "./task-tab-strip.tsx";
 const DEFAULT_SIZE: TerminalSize = { cols: 80, rows: 24 };
 const MAIN_PANE_ID = "task-main-pane";
 const COMPANION_PANE_ID = "task-companion-pane";
+const NEVER_SUBSCRIBE = () => () => {};
+
+/**
+ * Whether a running session is mid-turn. Prefers the live chat store snapshot when mounted; when
+ * the chat tab is hidden (not mounted in either group), falls back to the server-reported session
+ * status so callers still treat an active or blocked turn as working.
+ */
+function isSessionWorking(
+  snapshot: ReturnType<ChatSessionHandle["store"]["getSnapshot"]> | null,
+  session: Session | undefined,
+): boolean {
+  if (session?.state !== "running") return false;
+  if (snapshot !== null) return snapshot.state.turn === "working";
+  return session.status?.state === "working" || session.status?.state === "blocked";
+}
 
 /** One group's strip and panel; the pane's content is rendered by the working area. */
 function TaskGroupPane({
@@ -231,6 +263,50 @@ export function useTaskWorkspace({
     });
   }, []);
   const chatDrafts = useChatDrafts();
+  const connected = useSyncExternalStore(
+    client.connection.state.subscribe,
+    () => client.connection.state.getSnapshot().status === "connected",
+  );
+  const serverFeatures = useServerFeatures(client);
+  const inlineAttachmentsEnabled = serverFeatures?.includes(COMPOSER_INLINE_ATTACHMENTS) === true;
+  const reviewCommentsEnabled = serverFeatures?.includes(COMPOSER_REVIEW_COMMENTS) === true;
+  const primarySessionId = task?.primarySessionId ?? undefined;
+  const primaryReviewComments = useSessionReviewComments(primarySessionId);
+  const [sendingFeedback, setSendingFeedback] = useState(false);
+  const sendingFeedbackRef = useRef(false);
+
+  // Bidirectional sync: removing a review comment from the store strips its inline chip from the draft.
+  useEffect(
+    () =>
+      reviewCommentsStore.onRemove((sessionId, removedIds) => {
+        chatDrafts.change(sessionId, (current) =>
+          removeReviewCommentReferences(current, removedIds),
+        );
+      }),
+    [chatDrafts],
+  );
+
+  const focusSessionComposer = useCallback((sessionId: string) => {
+    requestAnimationFrame(() => {
+      const field = document.querySelector<HTMLElement>(
+        `textarea[data-session-id="${CSS.escape(sessionId)}"], [contenteditable="true"][data-session-id="${CSS.escape(sessionId)}"]`,
+      );
+      if (field instanceof HTMLTextAreaElement) {
+        field.focus();
+        field.setSelectionRange(field.value.length, field.value.length);
+      } else if (field !== null) {
+        field.focus();
+        const selection = window.getSelection();
+        if (selection !== null) {
+          const range = document.createRange();
+          range.selectNodeContents(field);
+          range.collapse(false);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      }
+    });
+  }, []);
   const [stagedSwitches, setStagedSwitches] = useState<ReadonlyMap<string, StagedProviderSwitch>>(
     () => new Map(),
   );
@@ -750,30 +826,15 @@ export function useTaskWorkspace({
       throw error;
     });
     files.append(restored.attachments);
+    if (restored.reviewComments !== undefined && restored.reviewComments.length > 0) {
+      reviewCommentsStore.addMany(session.id, restored.reviewComments);
+    }
     chatDrafts.change(session.id, (current) =>
       [current, visibleUserText(restored.text)].filter(Boolean).join("\n\n"),
     );
     if (taskIdRef.current === taskId) {
       setDialog(undefined);
-      requestAnimationFrame(() => {
-        const field = document.querySelector<HTMLElement>(
-          `textarea[data-session-id="${CSS.escape(session.id)}"], [contenteditable="true"][data-session-id="${CSS.escape(session.id)}"]`,
-        );
-        if (field instanceof HTMLTextAreaElement) {
-          field.focus();
-          field.setSelectionRange(field.value.length, field.value.length);
-        } else if (field !== null) {
-          field.focus();
-          const selection = window.getSelection();
-          if (selection !== null) {
-            const range = document.createRange();
-            range.selectNodeContents(field);
-            range.collapse(false);
-            selection.removeAllRanges();
-            selection.addRange(range);
-          }
-        }
-      });
+      focusSessionComposer(session.id);
     }
     await chat
       .reloadTranscript()
@@ -1162,6 +1223,208 @@ export function useTaskWorkspace({
     />
   );
 
+  const primarySession =
+    primarySessionId === undefined ? undefined : sessionById.get(primarySessionId);
+  const primaryChat = chatFor(primarySession);
+  const primarySnapshot = useSyncExternalStore(
+    primaryChat?.store.subscribe ?? NEVER_SUBSCRIBE,
+    () => primaryChat?.store.getSnapshot() ?? null,
+  );
+  const primaryFiles = useMemo(() => pendingFiles(primarySessionId), [primarySessionId]);
+  const primaryPendingAttachments = useSyncExternalStore(
+    primaryFiles.subscribe,
+    primaryFiles.getSnapshot,
+  );
+  const primaryDriver =
+    primarySession === undefined
+      ? undefined
+      : drivers.find((candidate) => candidate.kind === primarySession.kind);
+  const primaryWorking = isSessionWorking(primarySnapshot, primarySession);
+  const goToPrimaryChat = useCallback(() => {
+    if (primarySessionId === undefined) return;
+    const targetId = `session:${primarySessionId}`;
+    change((current) => {
+      const targetTab = current.tabs.find((tab) => tabId(tab) === targetId);
+      if (targetTab === undefined) return current;
+      const expanded =
+        current.expanded !== null && current.expanded !== targetTab.group ? null : current.expanded;
+      return {
+        ...current,
+        active: { ...current.active, [targetTab.group]: targetId },
+        focused: targetTab.group,
+        expanded,
+      };
+    });
+    focusSessionComposer(primarySessionId);
+  }, [change, focusSessionComposer, primarySessionId]);
+
+  const sendPrimaryFeedback = useCallback(async () => {
+    if (
+      primarySessionId === undefined ||
+      primarySession === undefined ||
+      sendingFeedbackRef.current
+    ) {
+      return;
+    }
+    const currentComments = reviewCommentsStore.get(primarySessionId);
+    if (currentComments.length === 0) return;
+    const liveSnapshot = primaryChat?.store.getSnapshot() ?? null;
+    const isWorking = isSessionWorking(liveSnapshot, primarySession);
+    if (isWorking && primaryDriver?.followUp === false) return;
+    const liveAttachments = primaryFiles.getSnapshot();
+    if (
+      liveAttachments.some((entry) => entry.status !== "ready" || entry.attachment === undefined) ||
+      (liveAttachments.length > 0 && primaryDriver?.attachments === false)
+    ) {
+      return;
+    }
+    const attachmentIds = liveAttachments.flatMap((entry) =>
+      entry.attachment === undefined ? [] : [entry.attachment.id],
+    );
+    const submitted = chatDrafts.getCurrent(primarySessionId);
+    const baseWireText = inlineAttachmentsEnabled
+      ? rewriteAttachmentContextIdsForSend(submitted.trim(), liveAttachments)
+      : submitted.trim();
+    const prepared = prepareReviewCommentsPayload(
+      primarySessionId,
+      baseWireText,
+      currentComments,
+      reviewCommentsEnabled,
+    );
+    const mode = isWorking ? "follow-up" : "prompt";
+    const stagedTarget =
+      stagedSwitches.get(primarySessionId)?.target ?? liveSnapshot?.state.stagedSwitch ?? null;
+    sendingFeedbackRef.current = true;
+    setSendingFeedback(true);
+    try {
+      if (stagedTarget !== null) {
+        await client.connection.api.chat.switchProvider({
+          sessionId: primarySessionId,
+          target: stagedTarget,
+          text: prepared.text,
+          mode,
+          ...(attachmentIds.length === 0 ? {} : { attachmentIds }),
+          ...(prepared.reviewComments === undefined || prepared.reviewComments.length === 0
+            ? {}
+            : { reviewComments: prepared.reviewComments }),
+        });
+        setStagedSwitch(primarySessionId, null);
+        primaryChat?.refresh();
+      } else {
+        await client.connection.api.chat.send({
+          sessionId: primarySessionId,
+          text: prepared.text,
+          mode,
+          ...(attachmentIds.length === 0 ? {} : { attachmentIds }),
+          ...(prepared.reviewComments === undefined || prepared.reviewComments.length === 0
+            ? {}
+            : { reviewComments: prepared.reviewComments }),
+        });
+      }
+      prepared.clearSent();
+      if (liveAttachments.length > 0) {
+        const sentLocalIds = new Set(liveAttachments.map((entry) => entry.localId));
+        for (const entry of liveAttachments) {
+          if (entry.previewUrl !== undefined) URL.revokeObjectURL(entry.previewUrl);
+        }
+        primaryFiles.change((entries) =>
+          entries.filter((entry) => !sentLocalIds.has(entry.localId)),
+        );
+      }
+      chatDrafts.change(
+        primarySessionId,
+        (current) => draftLeftAfterSend(current, submitted) ?? current,
+      );
+    } catch (error) {
+      toast.add({
+        title: "Could not send feedback",
+        description: describeError(error),
+        type: "error",
+        priority: "high",
+      });
+    } finally {
+      sendingFeedbackRef.current = false;
+      setSendingFeedback(false);
+    }
+  }, [
+    chatDrafts,
+    client.connection.api.chat,
+    inlineAttachmentsEnabled,
+    primaryChat,
+    primaryDriver?.attachments,
+    primaryDriver?.followUp,
+    primaryFiles,
+    primarySession,
+    primarySessionId,
+    reviewCommentsEnabled,
+    setStagedSwitch,
+    stagedSwitches,
+  ]);
+
+  const primaryFeedback = useMemo<ReviewFeedbackBarProps | undefined>(() => {
+    if (primaryReviewComments.length === 0) return undefined;
+    const sendBlocked =
+      primarySession?.state === "running" ? (primarySnapshot?.state.sendBlocked ?? null) : null;
+    const hasUploadingAttachment = primaryPendingAttachments.some(
+      (entry) => entry.status === "pending",
+    );
+    const hasFailedAttachment = primaryPendingAttachments.some(
+      (entry) => entry.status === "failed",
+    );
+    const attachmentsUnsupported =
+      primaryPendingAttachments.length > 0 && primaryDriver?.attachments === false;
+    let canSend = true;
+    let sendDisabledReason: string | undefined;
+    if (!connected) {
+      canSend = false;
+      sendDisabledReason = "Disconnected from server";
+    } else if (primarySession === undefined) {
+      canSend = false;
+      sendDisabledReason = "No chat session in this task";
+    } else if (primarySession.state === "unresumable") {
+      canSend = false;
+      sendDisabledReason = "Chat session cannot accept input";
+    } else if (primarySession.pendingFirstTurn != null) {
+      canSend = false;
+      sendDisabledReason = "Retry the failed first message in chat";
+    } else if (sendBlocked !== null) {
+      canSend = false;
+      sendDisabledReason = sendBlocked.message;
+    } else if (primaryWorking && primaryDriver?.followUp === false) {
+      canSend = false;
+      sendDisabledReason = "Wait for the current turn to finish";
+    } else if (attachmentsUnsupported) {
+      canSend = false;
+      sendDisabledReason = "Attachments are not supported";
+    } else if (hasUploadingAttachment) {
+      canSend = false;
+      sendDisabledReason = "Attachments are still uploading";
+    } else if (hasFailedAttachment) {
+      canSend = false;
+      sendDisabledReason = "Resolve failed attachments in chat before sending";
+    }
+    return {
+      comments: primaryReviewComments,
+      canSend,
+      sendDisabledReason,
+      sending: sendingFeedback,
+      onGoToChat: goToPrimaryChat,
+      onSendFeedback: sendPrimaryFeedback,
+    };
+  }, [
+    connected,
+    goToPrimaryChat,
+    primaryDriver?.attachments,
+    primaryDriver?.followUp,
+    primaryPendingAttachments,
+    primaryReviewComments,
+    primarySession,
+    primarySnapshot?.state.sendBlocked,
+    primaryWorking,
+    sendPrimaryFeedback,
+    sendingFeedback,
+  ]);
+
   const paneContent = (group: TaskTabGroup) => {
     const selected = group === "main" ? mainTab : companionTab;
     const session = group === "main" ? mainSession : companionSession;
@@ -1195,6 +1458,7 @@ export function useTaskWorkspace({
           onOpenFile={(targetPath, options) => openFileTab(targetPath, options)}
           onOpenEditor={(targetPath) => void openFileInEditor(scope, targetPath)}
           onClose={() => void tabActions.close(id)}
+          feedback={primaryFeedback}
         />
       );
     }

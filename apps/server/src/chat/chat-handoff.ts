@@ -1,4 +1,5 @@
 import type { ChatItem, ChatModelRef, ChatToolCall } from "@corral/protocol/chat";
+import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
 import type { AgentKind } from "@corral/protocol/config";
 import { isAbsolute, relative, resolve } from "node:path";
 
@@ -177,13 +178,17 @@ function formatHandoffEntry(item: ChatItem, workspacePath?: string | null): stri
   switch (item.kind) {
     case "user-message": {
       const stripped = stripHandoffWrapper(item.text);
+      const projected =
+        item.reviewComments === undefined || item.reviewComments.length === 0
+          ? stripped
+          : projectComposerContextForProvider(stripped, undefined, item.reviewComments);
       const names = (item.attachments ?? [])
         .map((attachment) => attachment.filename)
         .filter((name): name is string => name !== undefined && name.length > 0);
       const text =
         names.length === 0
-          ? stripped
-          : `${stripped}${stripped.length === 0 ? "" : "\n\n"}[Attachments: ${names.join(", ")}]`;
+          ? projected
+          : `${projected}${projected.length === 0 ? "" : "\n\n"}[Attachments: ${names.join(", ")}]`;
       if (text.length === 0) return null;
       return `User: ${redactHandoffText(text)}`;
     }

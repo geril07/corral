@@ -1,4 +1,5 @@
 import type { ChatItem, ChatModelRef } from "@corral/protocol/chat";
+import { projectComposerContextForProvider } from "@corral/protocol/composer-context";
 import { redactHandoffText, stripHandoffWrapper } from "./chat-handoff.ts";
 import type { ChatHistoryReadResult } from "./chat-timeline-store.ts";
 
@@ -43,12 +44,16 @@ function formatModel(model: ChatModelRef | null): string {
 function describeItem(item: ChatItem): string {
   switch (item.kind) {
     case "user-message": {
+      const projected =
+        item.reviewComments === undefined || item.reviewComments.length === 0
+          ? item.text
+          : projectComposerContextForProvider(item.text, undefined, item.reviewComments);
       const names = (item.attachments ?? [])
         .map((attachment) => attachment.filename)
         .filter((name): name is string => name !== undefined && name.length > 0);
-      if (names.length === 0) return item.text;
+      if (names.length === 0) return projected;
       const attachments = `[Attachments: ${names.join(", ")}]`;
-      return item.text.length === 0 ? attachments : `${item.text}\n\n${attachments}`;
+      return projected.length === 0 ? attachments : `${projected}\n\n${attachments}`;
     }
     case "assistant-message":
     case "reasoning":

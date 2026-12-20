@@ -1,4 +1,8 @@
-import { COMPOSER_INLINE_ATTACHMENTS } from "@corral/protocol/composer-context";
+import {
+  COMPOSER_INLINE_ATTACHMENTS,
+  COMPOSER_REVIEW_COMMENTS,
+  type ReviewCommentRecord,
+} from "@corral/protocol/composer-context";
 import { pendingFiles, type PendingUpload } from "./pending-attachments.ts";
 import { ChatSendInput, type ChatDeclinePermissionsOutput } from "@corral/protocol/rpc";
 import { useRequestDock, type Respond } from "./chat-request.tsx";
@@ -55,6 +59,7 @@ import {
   Spinner,
   toast,
   useTruncatedText,
+  type ContextChipInfo,
   type PromptEditorHandle,
 } from "../../common/ui/index.ts";
 import { draftLeftAfterSend } from "./chat-draft.ts";
@@ -92,12 +97,15 @@ import {
   rewriteAttachmentContextIdsForSend,
   useInlineAttachments,
 } from "./use-inline-attachments.tsx";
+import { reviewCommentsStore } from "./review-comments-store.ts";
+import { useComposerReviewComments } from "./use-composer-review-comments.tsx";
 /** How the composer turns its text into a `chat.send` while a turn runs. */
 export type ChatSend = (
   text: string,
   mode: ChatSendMode,
   submitted: string,
   attachmentIds?: string[],
+  reviewComments?: ReviewCommentRecord[],
 ) => Promise<void>;
 
 function describeTurn(...parts: Array<string | undefined>): string {
@@ -198,7 +206,15 @@ export interface ChatComposerProps {
         text: string,
         mode?: ChatSendMode,
         attachmentIds?: string[],
+        reviewComments?: ReviewCommentRecord[],
       ) => Promise<void>)
+    | undefined;
+  /** Opens a workspace file tab (e.g. from a review-comment chip details popover). */
+  onOpenFile?:
+    | ((
+        path: string,
+        options?: { line?: number | undefined; endLine?: number | undefined },
+      ) => void)
     | undefined;
   attachments?: ChatAttachmentApi | undefined;
   /** Active enabled user-invocable skill names recognized as `$skill` chips. */
@@ -721,6 +737,7 @@ export function ChatComposer({
   modelContext = EMPTY_MODEL_CONTEXT,
   onRetryQueuedSwitch,
   onSwitchProvider,
+  onOpenFile,
   attachments: attachmentApi,
   skills,
   commandsCatalog,
@@ -779,6 +796,7 @@ export function ChatComposer({
   const client = useOptionalCorralClient();
   const serverFeatures = useServerFeatures(client);
   const inlineAttachmentsEnabled = serverFeatures?.includes(COMPOSER_INLINE_ATTACHMENTS) === true;
+  const reviewCommentsEnabled = serverFeatures?.includes(COMPOSER_REVIEW_COMMENTS) === true;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const inlineAttachments = useInlineAttachments({
     enabled: inlineAttachmentsEnabled,
@@ -800,6 +818,19 @@ export function ChatComposer({
       }
     },
   });
+  const composerReviewComments = useComposerReviewComments({
+    sessionId,
+    draft,
+    setDraft,
+    onOpenFile,
+  });
+  const renderContextChip = useCallback(
+    (info: ContextChipInfo) => {
+      if (info.kind === "review-comment") return composerReviewComments.renderContextChip(info);
+      return inlineAttachments.renderContextChip(info);
+    },
+    [composerReviewComments, inlineAttachments],
+  );
   const attachFiles = (incoming: Iterable<File>) => {
     const added = addFiles(incoming);
     inlineAttachments.insertForNewEntries(added);
@@ -941,7 +972,11 @@ export function ChatComposer({
   // OpenCode's submit control: a running turn with nothing typed (and nothing attached) offers
   // Stop instead of Send. An open queued edit owns the action instead.
   const stopping =
-    working && !editingQueued && draft.trim() === "" && pendingAttachments.length === 0;
+    working &&
+    !editingQueued &&
+    draft.trim() === "" &&
+    pendingAttachments.length === 0 &&
+    composerReviewComments.comments.length === 0;
   // A driver that does not declare follow-ups gets steer from both Enter and the chord; the chord
   // reaches follow-up only for the drivers that do (`chat.capabilities`, protocol 10).
   const followUpOffered = followUp !== false;
@@ -1024,6 +1059,9 @@ export function ChatComposer({
       if (result.attachments !== undefined && result.attachments.length > 0) {
         appendPendingAttachments(result.attachments);
       }
+      if (result.reviewComments !== undefined && result.reviewComments.length > 0) {
+        reviewCommentsStore.addMany(sessionId, result.reviewComments);
+      }
       focusComposer();
     } catch (error) {
       report("restore message", error, `restore message:${id}`);
@@ -1099,7 +1137,13 @@ export function ChatComposer({
     )
       return;
     const text = draft.trim();
-    if ((text === "" && pendingAttachments.length === 0) || sending) return;
+    if (
+      (text === "" &&
+        pendingAttachments.length === 0 &&
+        composerReviewComments.comments.length === 0) ||
+      sending
+    )
+      return;
     if (
       mode === "steer" &&
       steerDiffers &&
@@ -1128,7 +1172,12 @@ export function ChatComposer({
         const attachmentIds = entries.flatMap((entry) =>
           entry.attachment === undefined ? [] : [entry.attachment.id],
         );
-        if (text === "" && attachmentIds.length === 0) return;
+        if (
+          text === "" &&
+          attachmentIds.length === 0 &&
+          composerReviewComments.comments.length === 0
+        )
+          return;
         if (redirect) {
           const currentIds = latest.current.pendingAttachments.map((entry) => entry.localId);
           if (
@@ -1170,20 +1219,34 @@ export function ChatComposer({
             return;
           }
         }
-        const wireText = inlineAttachmentsEnabled
+        const baseWireText = inlineAttachmentsEnabled
           ? rewriteAttachmentContextIdsForSend(text, pendingAttachments)
           : text;
+        const preparedReviewComments = composerReviewComments.prepareForSend(
+          baseWireText,
+          reviewCommentsEnabled,
+        );
+        const wireText = preparedReviewComments.text;
         if (effectiveStaged !== null && onSwitchProvider !== undefined) {
           await onSwitchProvider(
             effectiveStaged.target,
             wireText,
             working ? "follow-up" : "prompt",
             attachmentIds,
+            preparedReviewComments.reviewComments,
           );
           onCancelStagedSwitch?.();
         } else {
-          await onSend(wireText, mode, submitted, attachmentIds);
+          await onSend(
+            wireText,
+            mode,
+            submitted,
+            attachmentIds,
+            preparedReviewComments.reviewComments,
+          );
         }
+        preparedReviewComments.clearSent();
+        composerReviewComments.clearRetained();
         inlineAttachments.clearRetained();
         clearPendingAttachments();
         // Acceptance removes only the submitted draft: text inserted before, between or after it
@@ -1204,7 +1267,10 @@ export function ChatComposer({
     }
   };
 
-  const hasContent = draft.trim() !== "" || pendingAttachments.length > 0;
+  const hasContent =
+    draft.trim() !== "" ||
+    pendingAttachments.length > 0 ||
+    composerReviewComments.comments.length > 0;
   /**
    * The primary action's one decision: an open queued edit saves, an idle turn starts, and a
    * running turn steers or queues exactly as the button's icon and tooltip say.
@@ -1358,12 +1424,17 @@ export function ChatComposer({
             composerRef={composerRef}
             draft={draft}
             skills={skills}
-            includeContextReferences={inlineAttachmentsEnabled}
-            renderContextChip={inlineAttachments.renderContextChip}
-            onChange={(text) => {
+            includeContextReferences={
+              inlineAttachmentsEnabled ||
+              reviewCommentsEnabled ||
+              composerReviewComments.comments.length > 0
+            }
+            renderContextChip={renderContextChip}
+            onChange={(text, meta) => {
               setSteerChoice(null);
               dock.typed();
               inlineAttachments.reconcileDraftChange(text);
+              composerReviewComments.reconcileDraftChange(text, meta);
               setDraft(text);
             }}
             onComposing={(active) => {

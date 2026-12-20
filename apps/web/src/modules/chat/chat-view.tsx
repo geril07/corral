@@ -150,6 +150,7 @@ function ChatSessionView({
     [queuedRows],
   );
   const queuedEdit = useQueuedEdit({
+    sessionId,
     entries: visibleEntries,
     draft: composer.draft,
     setDraft: composer.onDraftChange,
@@ -326,6 +327,7 @@ function ChatSessionView({
             focusComposer={pane.focusComposer}
             editingQueued={queuedEdit.editingId !== null}
             onSaveQueuedEdit={() => void queuedEdit.saveEdit()}
+            onOpenFile={files?.openFile}
           />
         </ChatPane>
       </div>

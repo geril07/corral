@@ -11,6 +11,7 @@ import type {
   ChatTurnChoice,
   ChatTurnState,
 } from "@corral/protocol/chat";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type {
   ChatCancelQueuedOutput,
   ChatEditQueuedOutput,
@@ -319,6 +320,7 @@ export class TurnQueue {
     text: string,
     attachmentIds?: readonly string[],
     acceptedAt = Date.now(),
+    reviewComments?: readonly ReviewCommentRecord[],
   ): Promise<string> {
     const control = this.#control(sessionId, driver);
     if (attachmentIds !== undefined && attachmentIds.length > 0) {
@@ -344,6 +346,7 @@ export class TurnQueue {
       acceptedAt,
       ...(nativeOnly ? { selection: null } : {}),
       ...(attachmentIds === undefined ? {} : { attachmentIds }),
+      ...(reviewComments === undefined || reviewComments.length === 0 ? {} : { reviewComments }),
     });
     return this.#dispatch(control, entry);
   }
@@ -359,6 +362,7 @@ export class TurnQueue {
     attachmentIds?: readonly string[],
     acceptedAt = Date.now(),
     internal = false,
+    reviewComments?: readonly ReviewCommentRecord[],
   ): string {
     const control = this.#control(sessionId, driver);
     if (attachmentIds !== undefined && attachmentIds.length > 0) {
@@ -372,6 +376,9 @@ export class TurnQueue {
       acceptedAt,
       text,
       ...(attachmentIds === undefined ? {} : { attachmentIds: [...attachmentIds] }),
+      ...(reviewComments === undefined || reviewComments.length === 0
+        ? {}
+        : { reviewComments: [...reviewComments] }),
       revision: 1,
       selection: followsSwitch ? null : this.#entrySelection(control),
       status: "queued",
@@ -397,6 +404,7 @@ export class TurnQueue {
     switchTarget: ChatSwitchTarget,
     attachmentIds?: readonly string[],
     acceptedAt = Date.now(),
+    reviewComments?: readonly ReviewCommentRecord[],
   ): string {
     const control = this.#control(sessionId, driver);
     if (attachmentIds !== undefined && attachmentIds.length > 0) {
@@ -407,6 +415,9 @@ export class TurnQueue {
       acceptedAt,
       text,
       ...(attachmentIds === undefined ? {} : { attachmentIds: [...attachmentIds] }),
+      ...(reviewComments === undefined || reviewComments.length === 0
+        ? {}
+        : { reviewComments: [...reviewComments] }),
       revision: 1,
       selection: null,
       switchTarget,
@@ -444,6 +455,7 @@ export class TurnQueue {
     return {
       text: entry.text,
       ...(attachments === undefined ? {} : { attachments }),
+      ...(entry.reviewComments === undefined ? {} : { reviewComments: entry.reviewComments }),
       status: "canceled",
     };
   }
@@ -459,6 +471,7 @@ export class TurnQueue {
     text: string,
     attachmentIds?: readonly string[],
     expectedRevision?: number,
+    reviewComments?: readonly ReviewCommentRecord[],
   ): ChatEditQueuedOutput {
     const control = this.#control(sessionId, driver);
     const entry = control.queue.find((candidate) => candidate.id === id);
@@ -473,9 +486,12 @@ export class TurnQueue {
     }
     const effectiveAttachmentIds =
       attachmentIds === undefined ? entry.attachmentIds : attachmentIds;
+    const effectiveReviewComments =
+      reviewComments === undefined ? entry.reviewComments : reviewComments;
     if (
       text.trim().length === 0 &&
-      (effectiveAttachmentIds === undefined || effectiveAttachmentIds.length === 0)
+      (effectiveAttachmentIds === undefined || effectiveAttachmentIds.length === 0) &&
+      (effectiveReviewComments === undefined || effectiveReviewComments.length === 0)
     ) {
       throw new ChatMessageEmptyError();
     }
@@ -485,6 +501,7 @@ export class TurnQueue {
     const updated = this.#choices.updateQueued(sessionId, id, {
       text,
       ...(attachmentIds === undefined ? {} : { attachmentIds }),
+      ...(reviewComments === undefined ? {} : { reviewComments }),
     });
     if (updated === null) return { status: "unavailable", reason: "not-found" };
     control.queue = control.queue.map((candidate) => (candidate.id === id ? updated : candidate));
@@ -574,6 +591,7 @@ export class TurnQueue {
           entrySelection,
           attachments,
           entry.acceptedAt ?? Date.now(),
+          entry.reviewComments,
         );
       } catch (error) {
         // Definite synchronous pre-dispatch failure: restore the entry at the front so nothing is lost.
@@ -1038,6 +1056,7 @@ export class TurnQueue {
         selectionOfChoice(entry.selection),
         attachments,
         entry.acceptedAt ?? Date.now(),
+        entry.reviewComments,
       );
       if (clearInternal) void receipt.outcome.then(clearInternal, clearInternal);
     } catch (error) {
@@ -1229,6 +1248,7 @@ export class TurnQueue {
       selection?: ChatTurnChoice | null;
       status?: "queued" | "undelivered";
       attachmentIds?: readonly string[];
+      reviewComments?: readonly ReviewCommentRecord[];
     } = {},
   ): ChatQueuedMessage {
     const entry: ChatQueuedMessage = {
@@ -1236,6 +1256,9 @@ export class TurnQueue {
       acceptedAt: options.acceptedAt ?? Date.now(),
       text,
       ...(options.attachmentIds === undefined ? {} : { attachmentIds: [...options.attachmentIds] }),
+      ...(options.reviewComments === undefined || options.reviewComments.length === 0
+        ? {}
+        : { reviewComments: [...options.reviewComments] }),
       revision: 1,
       selection:
         options.selection === undefined ? this.#entrySelection(control) : options.selection,

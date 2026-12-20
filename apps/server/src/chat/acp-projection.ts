@@ -10,6 +10,7 @@ import type {
   ChatToolStatus,
   ChatUserRequest,
 } from "@corral/protocol/chat";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type { AgentState } from "@corral/protocol/rpc";
 import type { ChatSendTiming, ChatTimeline } from "./timeline.ts";
 
@@ -315,6 +316,7 @@ export class AcpProjection {
     text: string,
     attachments?: readonly ChatAttachmentRef[],
     timing?: ChatSendTiming,
+    reviewComments?: readonly ReviewCommentRecord[],
   ): string {
     const id = `user-${(this.#nextId += 1)}`;
     this.#timeline.put({
@@ -325,6 +327,9 @@ export class AcpProjection {
       ...(attachments === undefined || attachments.length === 0
         ? {}
         : { attachments: [...attachments] }),
+      ...(reviewComments === undefined || reviewComments.length === 0
+        ? {}
+        : { reviewComments: [...reviewComments] }),
     });
     return id;
   }

@@ -1,4 +1,5 @@
 import type { ChatItem, ChatProviderSwitch, ChatSessionState } from "@corral/protocol/chat";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import { ConfigState } from "@corral/protocol/config";
 import { ACCESS_TOKEN_HEADER } from "@corral/protocol/handshake";
 import { CHAT_ATTACHMENTS_PATH } from "@corral/protocol/rpc";
@@ -21,6 +22,7 @@ interface ScriptedLaunch {
   kind: "pi" | "claude" | "opencode" | "antigravity";
   launch: ChatDriverStart;
   sent: string[];
+  sentReviewComments: Array<readonly ReviewCommentRecord[] | undefined>;
   driver: ChatDriver;
   settleNext?: (() => void) | undefined;
 }
@@ -49,6 +51,7 @@ function createScriptedHarness() {
         kind,
         launch,
         sent: [],
+        sentReviewComments: [],
         driver: null as unknown as ChatDriver,
       };
       let closed = false;
@@ -104,8 +107,9 @@ function createScriptedHarness() {
           closed = true;
           launch.onExit(null);
         },
-        send(text, mode, _selection, _attachments, acceptedAt) {
+        send(text, mode, _selection, _attachments, acceptedAt, reviewComments) {
           record.sent.push(text);
+          record.sentReviewComments.push(reviewComments);
           const convKey = launch.agentSessionId ?? launch.sessionId;
           sentByConversation.set(convKey, [...(sentByConversation.get(convKey) ?? []), text]);
           if (kind === "claude" && failNextClaudeSend) {
@@ -119,6 +123,9 @@ function createScriptedHarness() {
             id: userId,
             text,
             ...(acceptedAt === undefined ? {} : { acceptedAt }),
+            ...(reviewComments === undefined || reviewComments.length === 0
+              ? {}
+              : { reviewComments: [...reviewComments] }),
           });
           timeline.setState({ turn: "working" });
           const boundary =
@@ -821,4 +828,96 @@ test("switching into Antigravity persists onAgentSessionId on both sessions and 
     [1, "pi", "ended", session.agentSessionId],
     [2, "antigravity", "active", "acp-session-discovered-1"],
   ]);
+});
+
+const SWITCH_REVIEW_COMMENT: ReviewCommentRecord = {
+  id: "rc_switch_1",
+  path: "src/index.ts",
+  source: "file",
+  scope: "selection",
+  section: "File comment",
+  comment: "Handle empty input before parsing.",
+  excerpt: "export function parse(input: string) {",
+  fenceLanguage: "ts",
+  startLine: 10,
+  endLine: 14,
+};
+
+test("chat.switchProvider preserves reviewComments across immediate cutover with empty text", async () => {
+  harness.launches.length = 0;
+  const { api, task } = await addTask(server, "Switch review comments immediate");
+  const session = await api.sessions.start({
+    taskId: task.id,
+    kind: "pi",
+    size: SIZE,
+  });
+  await api.chat.switchProvider({
+    sessionId: session.id,
+    target: { kind: "claude" },
+    text: "",
+    reviewComments: [SWITCH_REVIEW_COMMENT],
+  });
+
+  const claudeImmediate = harness.launches.find((l) => l.kind === "claude")!;
+  expect(claudeImmediate.sentReviewComments).toEqual([[SWITCH_REVIEW_COMMENT]]);
+  const immediateHistory = await api.chat.history({ sessionId: session.id });
+  const immediateUser = immediateHistory.items.find((entry) => entry.item.kind === "user-message");
+  expect(immediateUser?.item).toMatchObject({
+    kind: "user-message",
+    reviewComments: [SWITCH_REVIEW_COMMENT],
+  });
+});
+
+test("chat.switchProvider preserves reviewComments across queued cutover behind a working turn", async () => {
+  harness.launches.length = 0;
+  const { api, task } = await addTask(server, "Switch review comments queued");
+  const queuedSession = await api.sessions.start({
+    taskId: task.id,
+    kind: "pi",
+    size: SIZE,
+  });
+  harness.setHoldPiTurn(true);
+  await api.chat.send({ sessionId: queuedSession.id, text: "Working turn", mode: "prompt" });
+  const piLaunch = harness.launches.find((l) => l.kind === "pi")!;
+
+  await api.chat.switchProvider({
+    sessionId: queuedSession.id,
+    target: { kind: "claude" },
+    text: "Fix [index.ts · L10–14](corral-context://v1/review-comment/rc_switch_1)",
+    mode: "follow-up",
+    reviewComments: [SWITCH_REVIEW_COMMENT],
+  });
+  piLaunch.settleNext?.();
+
+  await expect.poll(() => harness.launches.filter((l) => l.kind === "claude").length).toBe(1);
+  const claudeQueued = harness.launches.find((l) => l.kind === "claude")!;
+  await expect.poll(() => claudeQueued.sentReviewComments.length).toBe(1);
+  expect(claudeQueued.sentReviewComments[0]).toEqual([SWITCH_REVIEW_COMMENT]);
+});
+
+test("chat.retrySwitch preserves pendingReviewComments after a failed cutover", async () => {
+  harness.launches.length = 0;
+  const { api, task } = await addTask(server, "Switch review comments retry");
+  const retrySession = await api.sessions.start({
+    taskId: task.id,
+    kind: "pi",
+    size: SIZE,
+  });
+  harness.setFailNextClaudeSend(true);
+  await expect(
+    api.chat.switchProvider({
+      sessionId: retrySession.id,
+      target: { kind: "claude" },
+      text: "Retry this review",
+      reviewComments: [SWITCH_REVIEW_COMMENT],
+    }),
+  ).rejects.toThrow("CHAT_UNAVAILABLE");
+
+  const failedRun = readRuns(server.dataDir, retrySession.id).at(-1);
+  expect(failedRun?.status).toBe("failed");
+  expect(failedRun?.handoffMeta?.pendingReviewComments).toEqual([SWITCH_REVIEW_COMMENT]);
+
+  await api.chat.retrySwitch({ sessionId: retrySession.id });
+  const claudeRetried = harness.launches.filter((l) => l.kind === "claude").at(-1)!;
+  expect(claudeRetried.sentReviewComments).toEqual([[SWITCH_REVIEW_COMMENT]]);
 });

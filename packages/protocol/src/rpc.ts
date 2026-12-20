@@ -19,6 +19,7 @@ import {
   ChatSwitchTarget,
   ChatVariantChoice,
 } from "./chat.ts";
+import { ReviewCommentsList } from "./composer-context.ts";
 import { AcpAgentId, AgentKind, EnvEntry, configContract } from "./config.ts";
 import { Label } from "./label.ts";
 import { CommandsCatalog, CommandsCatalogInput, modelsContract } from "./models.ts";
@@ -821,7 +822,11 @@ export const ChatRewindOutput = z.object({
   /** The new scope generation the client must watch. */
   epoch: z.string().min(1),
   keepUpToSeq: z.number().int().nonnegative(),
-  restored: z.object({ text: z.string(), attachments: z.array(ChatAttachmentRef) }),
+  restored: z.object({
+    text: z.string(),
+    attachments: z.array(ChatAttachmentRef),
+    reviewComments: ReviewCommentsList.optional(),
+  }),
   retiredCount: z.number().int().nonnegative(),
 });
 export type ChatRewindOutput = z.infer<typeof ChatRewindOutput>;
@@ -836,6 +841,8 @@ export const ChatSendInput = z.object({
   mode: ChatSendMode,
   /** Already-uploaded attachment ids owned by this session. */
   attachmentIds: z.array(z.string().min(1)).max(20).optional(),
+  /** Structured review comments referenced by or attached to this message. */
+  reviewComments: ReviewCommentsList.optional(),
 });
 export type ChatSendInput = z.infer<typeof ChatSendInput>;
 
@@ -847,6 +854,8 @@ export const ChatSwitchProviderInput = z.object({
   mode: ChatSendMode.optional(),
   /** Already-uploaded attachment ids owned by this session. */
   attachmentIds: z.array(z.string().min(1)).max(20).optional(),
+  /** Structured review comments referenced by or attached to this message. */
+  reviewComments: ReviewCommentsList.optional(),
 });
 export type ChatSwitchProviderInput = z.infer<typeof ChatSwitchProviderInput>;
 
@@ -887,6 +896,7 @@ export type ChatRetryQueuedSwitchInput = z.infer<typeof ChatRetryQueuedSwitchInp
 export const ChatCancelQueuedOutput = z.object({
   text: z.string().nullable(),
   attachments: z.array(ChatAttachmentRef).optional(),
+  reviewComments: ReviewCommentsList.optional(),
   status: z.enum(["canceled", "not-queued", "not-found"]).optional(),
   currentStatus: ChatQueueStatus.optional(),
 });
@@ -897,6 +907,7 @@ export const ChatEditQueuedInput = z.object({
   id: ChatItemId,
   text: z.string(),
   attachmentIds: z.array(z.string().min(1)).optional(),
+  reviewComments: ReviewCommentsList.optional(),
   expectedRevision: z.number().int().positive().optional(),
 });
 export type ChatEditQueuedInput = z.infer<typeof ChatEditQueuedInput>;

@@ -4,9 +4,61 @@
  * packages/shared/src/composerContextReferences.ts.
  */
 
+import { z } from "zod";
+
 export const COMPOSER_INLINE_ATTACHMENTS = "composer.inlineAttachments.v1";
+export const COMPOSER_REVIEW_COMMENTS = "composer.reviewComments.v1";
 export const CORRAL_CONTEXT_PROTOCOL = "corral-context:";
 export const CORRAL_CONTEXT_HREF_PREFIX = `${CORRAL_CONTEXT_PROTOCOL}//v1/`;
+
+export const MAX_REVIEW_COMMENTS_PER_MESSAGE = 50;
+
+export const ReviewCommentSource = z.enum(["file", "markdown-preview", "diff"]);
+export type ReviewCommentSource = z.infer<typeof ReviewCommentSource>;
+
+export const ReviewCommentScope = z.enum(["selection", "file"]);
+export type ReviewCommentScope = z.infer<typeof ReviewCommentScope>;
+
+export const ReviewCommentDiffSide = z.enum(["old", "new"]);
+export type ReviewCommentDiffSide = z.infer<typeof ReviewCommentDiffSide>;
+
+export const ReviewCommentRecord = z
+  .object({
+    id: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[a-z0-9_-]{1,128}$/i),
+    path: z.string().min(1).max(4096),
+    source: ReviewCommentSource,
+    scope: ReviewCommentScope,
+    section: z.string().max(256),
+    comment: z.string().max(16_384),
+    excerpt: z.string().max(65_536),
+    fenceLanguage: z.string().max(64),
+    startLine: z.number().int().positive().optional(),
+    endLine: z.number().int().positive().optional(),
+    diffSide: ReviewCommentDiffSide.optional(),
+    contextBefore: z.string().max(8_192).optional(),
+    contextAfter: z.string().max(8_192).optional(),
+    outdated: z.boolean().optional(),
+  })
+  .refine(
+    (record) =>
+      record.startLine === undefined ||
+      record.endLine === undefined ||
+      record.endLine >= record.startLine,
+    { message: "endLine must be greater than or equal to startLine", path: ["endLine"] },
+  );
+export type ReviewCommentRecord = z.infer<typeof ReviewCommentRecord>;
+
+export const ReviewCommentsList = z
+  .array(ReviewCommentRecord)
+  .max(MAX_REVIEW_COMMENTS_PER_MESSAGE)
+  .refine((records) => new Set(records.map((record) => record.id)).size === records.length, {
+    message: "review comment ids must be unique",
+  });
+export type ReviewCommentsList = z.infer<typeof ReviewCommentsList>;
 
 export type ComposerContextKind = string;
 
@@ -246,8 +298,13 @@ function escapeAttribute(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
-function formatMarker(kind: "file" | "image", label: string, contextId: string): string {
-  const kindLabel = kind === "image" ? "Image" : "File";
+function formatMarker(
+  kind: "file" | "image" | "review-comment",
+  label: string,
+  contextId: string,
+): string {
+  const kindLabel =
+    kind === "image" ? "Image" : kind === "review-comment" ? "Review comment" : "File";
   const cleanLabel = label
     .replace(/[\r\n;\]]/g, " ")
     .replace(/\s+/g, " ")
@@ -255,59 +312,216 @@ function formatMarker(kind: "file" | "image", label: string, contextId: string):
   return `[${kindLabel}: ${escapePayloadText(cleanLabel || kind)}; ref=${contextId}]`;
 }
 
+/** Returns a backtick fence strictly longer than any contiguous backtick run in `content`. */
+export function codeFenceFor(content: string): string {
+  let maxRun = 0;
+  let current = 0;
+  for (let i = 0; i < content.length; i += 1) {
+    if (content[i] === "`") {
+      current += 1;
+      if (current > maxRun) maxRun = current;
+    } else {
+      current = 0;
+    }
+  }
+  return "`".repeat(Math.max(3, maxRun + 1));
+}
+
+export function formatReviewCommentRange(
+  record: Pick<ReviewCommentRecord, "startLine" | "endLine" | "source" | "diffSide">,
+): string | undefined {
+  if (record.startLine === undefined) return undefined;
+  const lines =
+    record.endLine !== undefined && record.endLine !== record.startLine
+      ? `L${record.startLine}-L${record.endLine}`
+      : `L${record.startLine}`;
+  if (record.source === "diff" && record.diffSide !== undefined) {
+    return `${lines} (${record.diffSide})`;
+  }
+  return lines;
+}
+
+export function formatReviewCommentChipLabel(
+  record: Pick<ReviewCommentRecord, "path" | "startLine" | "endLine">,
+): string {
+  const normalized = record.path.replace(/\\/g, "/");
+  const slash = normalized.lastIndexOf("/");
+  const base = slash === -1 ? normalized : normalized.slice(slash + 1) || normalized;
+  if (record.startLine === undefined) return base;
+  const range =
+    record.endLine !== undefined && record.endLine !== record.startLine
+      ? `L${record.startLine}–${record.endLine}`
+      : `L${record.startLine}`;
+  return `${base} · ${range}`;
+}
+
+function sanitizeFenceLanguage(language: string): string {
+  return language.replace(/[`\r\n\s]/g, "").slice(0, 64);
+}
+
+function formatReviewCommentContextEntry(record: ReviewCommentRecord): string {
+  const lines: string[] = [`file: ${record.path}`];
+  const range = formatReviewCommentRange(record);
+  if (range !== undefined) lines.push(`range: ${range}`);
+  if (record.section.trim().length > 0) lines.push(`section: ${record.section.trim()}`);
+  if (record.outdated === true) lines.push("status: [outdated]");
+  const comment = record.comment.trim();
+  if (comment.length > 0) {
+    lines.push("comment:");
+    for (const line of comment.split("\n")) {
+      lines.push(`  ${line}`);
+    }
+  }
+  if (record.excerpt.length > 0) {
+    const fence = codeFenceFor(record.excerpt);
+    const lang = sanitizeFenceLanguage(record.fenceLanguage);
+    lines.push("excerpt:");
+    lines.push(`${fence}${lang}`);
+    lines.push(record.excerpt);
+    lines.push(fence);
+  }
+  const payload = lines.join("\n");
+  return `<${CONTEXT_ENTRY_TAG} kind="review-comment" id="${escapeAttribute(record.id)}">\n${escapePayloadText(payload)}\n</${CONTEXT_ENTRY_TAG}>`;
+}
+
 /**
- * Replaces `corral-context://v1/file/<id>` and `corral-context://v1/image/<id>` references matching
- * `attachments` with readable markers and appends a `<corral_context version="1">` metadata block.
- * No-op when `text` has no matching inline references.
+ * Formats review comments as clean, deterministic Markdown grouped by file path for clipboard
+ * paste into external or terminal agents (no XML envelope tags or `corral-context://` URIs).
+ */
+export function formatReviewCommentsForClipboard(records: readonly ReviewCommentRecord[]): string {
+  if (records.length === 0) return "";
+  const grouped = new Map<string, ReviewCommentRecord[]>();
+  for (const record of records) {
+    const list = grouped.get(record.path);
+    if (list === undefined) {
+      grouped.set(record.path, [record]);
+    } else {
+      list.push(record);
+    }
+  }
+
+  const fileBlocks: string[] = [];
+  for (const [path, items] of grouped) {
+    const sections: string[] = [`## ${path}`];
+    for (const record of items) {
+      const range = formatReviewCommentRange(record);
+      const section = record.section.trim();
+      const headingParts = [range, section].filter(
+        (part): part is string => part !== undefined && part.length > 0,
+      );
+      const baseHeading = headingParts.length > 0 ? headingParts.join(" — ") : "File";
+      const heading = record.outdated === true ? `${baseHeading} [outdated]` : baseHeading;
+      const entryParts: string[] = [`### ${heading}`];
+      const comment = record.comment.trim();
+      if (comment.length > 0) {
+        entryParts.push(comment);
+      }
+      if (record.excerpt.trim().length > 0) {
+        const lang = sanitizeFenceLanguage(record.fenceLanguage);
+        if (record.source === "markdown-preview" && lang === "") {
+          entryParts.push(
+            record.excerpt
+              .split("\n")
+              .map((line) => (line.length > 0 ? `> ${line}` : ">"))
+              .join("\n"),
+          );
+        } else {
+          const fence = codeFenceFor(record.excerpt);
+          entryParts.push(`${fence}${lang}\n${record.excerpt}\n${fence}`);
+        }
+      }
+      sections.push(entryParts.join("\n\n"));
+    }
+    fileBlocks.push(sections.join("\n\n"));
+  }
+  return fileBlocks.join("\n\n");
+}
+
+/**
+ * Replaces matching `corral-context://v1/<kind>/<id>` references (`file`, `image`, `review-comment`)
+ * with readable markers and appends a `<corral_context version="1">` metadata block.
+ * No-op when there are no matching inline attachment references and no review comments.
  */
 export function projectComposerContextForProvider(
   text: string,
   attachments: readonly ProjectableAttachmentMetadata[] | undefined,
+  reviewComments?: readonly ReviewCommentRecord[],
 ): string {
-  if (
-    attachments === undefined ||
-    attachments.length === 0 ||
-    !text.includes(`](${CORRAL_CONTEXT_PROTOCOL}`)
-  ) {
-    return text;
+  const hasAttachments = attachments !== undefined && attachments.length > 0;
+  const hasReviewComments = reviewComments !== undefined && reviewComments.length > 0;
+  if (!hasAttachments && !hasReviewComments) return text;
+
+  const occurrences = text.includes(`](${CORRAL_CONTEXT_PROTOCOL}`)
+    ? collectComposerContextReferences(text)
+    : [];
+  const attachmentsById = new Map<string, ProjectableAttachmentMetadata>();
+  for (const attachment of attachments ?? []) {
+    attachmentsById.set(attachment.id, attachment);
   }
-  const occurrences = collectComposerContextReferences(text);
-  if (occurrences.length === 0) return text;
-  const byId = new Map<string, ProjectableAttachmentMetadata>();
-  for (const attachment of attachments) {
-    byId.set(attachment.id, attachment);
+  const reviewCommentsById = new Map<string, ReviewCommentRecord>();
+  for (const comment of reviewComments ?? []) {
+    reviewCommentsById.set(comment.id, comment);
   }
+
   const matched = occurrences.filter(
-    (occ) => (occ.kind === "file" || occ.kind === "image") && byId.has(occ.contextId),
+    (occ) =>
+      ((occ.kind === "file" || occ.kind === "image") && attachmentsById.has(occ.contextId)) ||
+      (occ.kind === "review-comment" && reviewCommentsById.has(occ.contextId)),
   );
-  if (matched.length === 0) return text;
+  if (matched.length === 0 && !hasReviewComments) return text;
 
-  const body = replaceComposerContextReferences(text, (occ) => {
-    if (occ.kind !== "file" && occ.kind !== "image") return occ.source;
-    const attachment = byId.get(occ.contextId);
-    if (attachment === undefined) return occ.source;
-    const name = attachment.filename ?? occ.label;
-    return formatMarker(occ.kind, name, occ.contextId);
-  });
+  const body =
+    matched.length === 0
+      ? text
+      : replaceComposerContextReferences(text, (occ) => {
+          if (occ.kind === "file" || occ.kind === "image") {
+            const attachment = attachmentsById.get(occ.contextId);
+            if (attachment === undefined) return occ.source;
+            const name = attachment.filename ?? occ.label;
+            return formatMarker(occ.kind, name, occ.contextId);
+          }
+          if (occ.kind === "review-comment") {
+            const comment = reviewCommentsById.get(occ.contextId);
+            if (comment === undefined) return occ.source;
+            return formatMarker("review-comment", occ.label, occ.contextId);
+          }
+          return occ.source;
+        });
 
-  const seen = new Set<string>();
+  const seenAttachments = new Set<string>();
+  const seenReviewComments = new Set<string>();
   const entries: string[] = [];
   for (const occ of matched) {
-    if (seen.has(occ.contextId)) continue;
-    seen.add(occ.contextId);
-    const attachment = byId.get(occ.contextId);
-    if (attachment === undefined) continue;
-    const kind = occ.kind === "image" ? "image" : "file";
-    const name = attachment.filename ?? occ.label;
-    const payload = [
-      `name: ${name}`,
-      `mimeType: ${attachment.mimeType}`,
-      `sizeBytes: ${attachment.byteSize}`,
-      `attachmentId: ${attachment.id}`,
-    ].join("\n");
-    entries.push(
-      `<${CONTEXT_ENTRY_TAG} kind="${escapeAttribute(kind)}" id="${escapeAttribute(occ.contextId)}">\n${escapePayloadText(payload)}\n</${CONTEXT_ENTRY_TAG}>`,
-    );
+    if (occ.kind === "file" || occ.kind === "image") {
+      if (seenAttachments.has(occ.contextId)) continue;
+      seenAttachments.add(occ.contextId);
+      const attachment = attachmentsById.get(occ.contextId);
+      if (attachment === undefined) continue;
+      const kind = occ.kind === "image" ? "image" : "file";
+      const name = attachment.filename ?? occ.label;
+      const payload = [
+        `name: ${name}`,
+        `mimeType: ${attachment.mimeType}`,
+        `sizeBytes: ${attachment.byteSize}`,
+        `attachmentId: ${attachment.id}`,
+      ].join("\n");
+      entries.push(
+        `<${CONTEXT_ENTRY_TAG} kind="${escapeAttribute(kind)}" id="${escapeAttribute(occ.contextId)}">\n${escapePayloadText(payload)}\n</${CONTEXT_ENTRY_TAG}>`,
+      );
+    } else if (occ.kind === "review-comment") {
+      if (seenReviewComments.has(occ.contextId)) continue;
+      seenReviewComments.add(occ.contextId);
+      const comment = reviewCommentsById.get(occ.contextId);
+      if (comment === undefined) continue;
+      entries.push(formatReviewCommentContextEntry(comment));
+    }
   }
-  return `${body}\n\n<${CONTEXT_ENVELOPE_TAG} version="1">\n${entries.join("\n")}\n</${CONTEXT_ENVELOPE_TAG}>`;
+  for (const comment of reviewComments ?? []) {
+    if (seenReviewComments.has(comment.id)) continue;
+    seenReviewComments.add(comment.id);
+    entries.push(formatReviewCommentContextEntry(comment));
+  }
+  if (entries.length === 0) return body;
+  const envelope = `<${CONTEXT_ENVELOPE_TAG} version="1">\n${entries.join("\n")}\n</${CONTEXT_ENVELOPE_TAG}>`;
+  return body.length > 0 ? `${body}\n\n${envelope}` : envelope;
 }

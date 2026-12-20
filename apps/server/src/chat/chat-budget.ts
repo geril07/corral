@@ -1,4 +1,10 @@
-import type { ChatItem, ChatToolCall, ChatUserRequest } from "@corral/protocol/chat";
+import type {
+  ChatItem,
+  ChatToolCall,
+  ChatUserMessage,
+  ChatUserRequest,
+} from "@corral/protocol/chat";
+import { MAX_REVIEW_COMMENTS_PER_MESSAGE } from "@corral/protocol/composer-context";
 
 /** Maximum UTF-8 bytes across `arguments`, `output`, and `diff.text` on a `tool-call` item. */
 export const TOOL_CALL_BUDGET_BYTES = 64 * 1024;
@@ -192,6 +198,73 @@ function enforceUserRequestBudget(item: ChatUserRequest): ChatUserRequest {
   return next;
 }
 
+function enforceUserMessageBudget(item: ChatUserMessage): ChatUserMessage {
+  const comments = item.reviewComments;
+  if (comments === undefined || comments.length === 0) {
+    const truncated = truncateUtf8(item.text, DEFAULT_ITEM_BUDGET_BYTES);
+    return truncated === item.text ? item : { ...item, text: truncated };
+  }
+
+  const capped = comments.slice(0, MAX_REVIEW_COMMENTS_PER_MESSAGE);
+  const fields: Array<{
+    target:
+      | "text"
+      | { index: number; key: "comment" | "excerpt" | "contextBefore" | "contextAfter" };
+    text: string;
+    bytes: number;
+  }> = [{ target: "text", text: item.text, bytes: Buffer.byteLength(item.text, "utf8") }];
+
+  for (let i = 0; i < capped.length; i += 1) {
+    const record = capped[i]!;
+    fields.push({
+      target: { index: i, key: "comment" },
+      text: record.comment,
+      bytes: Buffer.byteLength(record.comment, "utf8"),
+    });
+    fields.push({
+      target: { index: i, key: "excerpt" },
+      text: record.excerpt,
+      bytes: Buffer.byteLength(record.excerpt, "utf8"),
+    });
+    if (record.contextBefore !== undefined) {
+      fields.push({
+        target: { index: i, key: "contextBefore" },
+        text: record.contextBefore,
+        bytes: Buffer.byteLength(record.contextBefore, "utf8"),
+      });
+    }
+    if (record.contextAfter !== undefined) {
+      fields.push({
+        target: { index: i, key: "contextAfter" },
+        text: record.contextAfter,
+        bytes: Buffer.byteLength(record.contextAfter, "utf8"),
+      });
+    }
+  }
+
+  const totalBytes = fields.reduce((sum, field) => sum + field.bytes, 0);
+  if (totalBytes <= DEFAULT_ITEM_BUDGET_BYTES && capped.length === comments.length) {
+    return item;
+  }
+
+  const budgets = allocateBudgets(
+    fields.map((field) => field.bytes),
+    DEFAULT_ITEM_BUDGET_BYTES,
+  );
+  let nextText = item.text;
+  const nextComments = capped.map((record) => ({ ...record }));
+  for (let i = 0; i < fields.length; i += 1) {
+    const field = fields[i]!;
+    const truncated = truncateUtf8(field.text, budgets[i]!);
+    if (field.target === "text") {
+      nextText = truncated;
+    } else {
+      nextComments[field.target.index]![field.target.key] = truncated;
+    }
+  }
+  return { ...item, text: nextText, reviewComments: nextComments };
+}
+
 /**
  * Enforces the server's item size budget before SQLite persistence and wire delivery.
  *
@@ -205,13 +278,14 @@ export function enforceItemBudget(item: ChatItem): ChatItem {
       return enforceToolCallBudget(item);
     case "user-request":
       return enforceUserRequestBudget(item);
+    case "user-message":
+      return enforceUserMessageBudget(item);
     case "subagent-result":
       return item;
     case "provider-switch":
       return item.error === undefined
         ? item
         : { ...item, error: truncateUtf8(item.error, DEFAULT_ITEM_BUDGET_BYTES) };
-    case "user-message":
     case "assistant-message":
     case "reasoning":
     case "notice":

@@ -9,6 +9,7 @@ import type {
   ChatToolCall,
   ChatUserRequest,
 } from "@corral/protocol/chat";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type { AgentState } from "@corral/protocol/rpc";
 import {
   arrayField,
@@ -102,6 +103,7 @@ export class PiProjection {
     text: string,
     attachments?: readonly ChatAttachmentRef[],
     timing?: ChatSendTiming,
+    reviewComments?: readonly ReviewCommentRecord[],
   ): string {
     const id = `user-${(this.#nextId += 1)}`;
     this.#timeline.put({
@@ -112,6 +114,9 @@ export class PiProjection {
       ...(attachments === undefined || attachments.length === 0
         ? {}
         : { attachments: [...attachments] }),
+      ...(reviewComments === undefined || reviewComments.length === 0
+        ? {}
+        : { reviewComments: [...reviewComments] }),
     });
     return id;
   }
