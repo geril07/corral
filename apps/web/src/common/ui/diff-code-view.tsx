@@ -75,12 +75,16 @@ const DIFF_METRICS: CSSProperties & {
 };
 
 const FILE_METRICS = {
-  diffHeaderHeight: 32,
+  diffHeaderHeight: 36,
   hunkSeparatorHeight: 24,
   spacing: 0,
   paddingTop: 0,
   paddingBottom: 8,
 };
+
+// CodeView's default layout adds 8 px above the first item and between items; FILE_METRICS owns
+// the per-file rhythm and the first header must start flush with the sidebar header.
+const CODE_VIEW_LAYOUT = { paddingTop: 0, paddingBottom: 8, gap: 0 };
 
 export type DiffCodeViewPatch =
   | { readonly status: "idle" }
@@ -186,6 +190,8 @@ export interface DiffCodeViewProps extends DiffCodeViewReviewProps {
   onOpenFile: (path: string, options?: { alternate?: boolean | undefined }) => void | Promise<void>;
   onOpenEditor?: ((path: string) => void) | undefined;
   openLocation: "beside" | "current";
+  /** The comparison-level error strip message currently displayed above the viewer, if any. */
+  topErrorMessage?: string | undefined;
   loadImage?: ((path: string) => Promise<{ src: string; name: string } | undefined>) | undefined;
   ref?: Ref<DiffCodeViewHandle> | undefined;
 }
@@ -494,6 +500,7 @@ export function DiffCodeView({
   onOpenFile,
   onOpenEditor,
   openLocation,
+  topErrorMessage,
   loadImage,
   annotationRevision,
   annotations,
@@ -521,6 +528,7 @@ export function DiffCodeView({
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const codeViewRef = useRef<CodeViewHandle<unknown, undefined>>(null);
+  const fileDraftRevealRef = useRef<number | undefined>(undefined);
   const draggingRef = useRef(false);
   const [versionCache] = useState(
     () => new Map<string, { signature: string; version: number; annotationsRef: unknown }>(),
@@ -628,6 +636,15 @@ export function DiffCodeView({
     setToolbarRect(null);
     setDraft(null);
   }, [scopeKey]);
+
+  useEffect(
+    () => () => {
+      if (fileDraftRevealRef.current !== undefined) {
+        cancelAnimationFrame(fileDraftRevealRef.current);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (draft !== null && (!expanded.has(draft.path) || !filesByPath.has(draft.path))) {
@@ -751,17 +768,6 @@ export function DiffCodeView({
     [],
   );
 
-  const quoteLineDraft = useCallback(
-    (path: string, range: DiffLineRange, diffSide: DiffReviewCommentSide) => {
-      const accepted = externalCallbacksRef.current.onQuoteLines?.(path, range, diffSide);
-      if (accepted === false) return;
-      setDraft(null);
-      setLineSelection(null);
-      setToolbarRect(null);
-    },
-    [],
-  );
-
   const cancelDraft = useCallback(() => {
     setDraft(null);
     setLineSelection(null);
@@ -785,6 +791,49 @@ export function DiffCodeView({
       setToolbarRect(null);
       setDraft({ kind: "file", path });
       if (!expanded.has(path)) onToggleCollapse(path);
+      if (fileDraftRevealRef.current !== undefined) {
+        cancelAnimationFrame(fileDraftRevealRef.current);
+      }
+      let scrolled = false;
+      let attempts = 0;
+      const reveal = () => {
+        const field = rootRef.current?.querySelector<HTMLTextAreaElement>(
+          "[data-file-draft] textarea",
+        );
+        if (field === null || field === undefined) {
+          if (attempts < 60) {
+            attempts += 1;
+            fileDraftRevealRef.current = requestAnimationFrame(reveal);
+          } else {
+            fileDraftRevealRef.current = undefined;
+          }
+          return;
+        }
+        if (!scrolled) {
+          scrolled = true;
+          codeViewRef.current?.scrollTo({
+            type: "item",
+            id: path,
+            align: "start",
+            behavior: "instant",
+          });
+        }
+        field.focus({ preventScroll: true });
+        if (document.activeElement !== field) {
+          // The annotation's slot only enters the flat tree after CodeView renders the item at
+          // the top; retry on the following frame until focus actually lands.
+          if (attempts < 60) {
+            attempts += 1;
+            fileDraftRevealRef.current = requestAnimationFrame(reveal);
+          } else {
+            fileDraftRevealRef.current = undefined;
+          }
+          return;
+        }
+        field.scrollIntoView({ block: "nearest" });
+        fileDraftRevealRef.current = undefined;
+      };
+      fileDraftRevealRef.current = requestAnimationFrame(reveal);
     },
     [expanded, onToggleCollapse],
   );
@@ -940,7 +989,6 @@ export function DiffCodeView({
     onToggleCollapse,
     onRequestPatch,
     onNearViewportChange,
-    onRetryFile,
     onOpenFile,
     onOpenEditor,
     openFileDraft,
@@ -956,7 +1004,6 @@ export function DiffCodeView({
       onToggleCollapse,
       onRequestPatch,
       onNearViewportChange,
-      onRetryFile,
       onOpenFile,
       onOpenEditor,
       openFileDraft,
@@ -973,9 +1020,6 @@ export function DiffCodeView({
   }, []);
   const reportNearViewport = useCallback((path: string, near: boolean) => {
     headerInputsRef.current.onNearViewportChange?.(path, near);
-  }, []);
-  const retryFileForPath = useCallback((path: string) => {
-    headerInputsRef.current.onRetryFile(path);
   }, []);
   const openFileForPath = useCallback(
     (path: string, options?: { alternate?: boolean | undefined }) => {
@@ -1011,7 +1055,6 @@ export function DiffCodeView({
           onToggleCollapse={toggleCollapseForPath}
           onRequestPatch={requestPatchForPath}
           onNearViewportChange={reportNearViewport}
-          onRetry={retryFileForPath}
           onOpenFile={openFileForPath}
           onOpenEditor={current.onOpenEditor === undefined ? undefined : openEditorForPath}
           onAddFileComment={
@@ -1026,7 +1069,6 @@ export function DiffCodeView({
       toggleCollapseForPath,
       requestPatchForPath,
       reportNearViewport,
-      retryFileForPath,
       openFileForPath,
       openEditorForPath,
       addFileCommentForPath,
@@ -1067,14 +1109,17 @@ export function DiffCodeView({
                         onSubmit={(comment) =>
                           submitLineDraft(entry.path, entry.range, entry.diffSide, comment)
                         }
-                        onQuote={() => quoteLineDraft(entry.path, entry.range, entry.diffSide)}
                         onCancel={cancelDraft}
                       />
                     </div>
                   );
                 case "file-draft":
                   return (
-                    <div key={`file-draft:${entry.path}`} className="my-1.5 mx-3 max-w-2xl">
+                    <div
+                      key={`file-draft:${entry.path}`}
+                      data-file-draft=""
+                      className="my-1.5 mx-3 max-w-2xl"
+                    >
                       <ReviewCommentDraftCard
                         onSubmit={(comment) => submitFileDraft(entry.path, comment)}
                         onCancel={cancelFileDraft}
@@ -1087,6 +1132,7 @@ export function DiffCodeView({
                       key={`special:${file.path}:${reloadEpoch}`}
                       file={file}
                       reloadEpoch={reloadEpoch}
+                      topErrorMessage={topErrorMessage}
                       loadImage={loadImage}
                       onRetry={() => onRetryFile(file.path)}
                     />
@@ -1106,10 +1152,10 @@ export function DiffCodeView({
       reloadEpoch,
       renderUserAnnotation,
       submitLineDraft,
-      quoteLineDraft,
       cancelDraft,
       submitFileDraft,
       cancelFileDraft,
+      topErrorMessage,
     ],
   );
 
@@ -1128,6 +1174,7 @@ export function DiffCodeView({
       lineDiffType: "none" as const,
       stickyHeaders: true,
       hunkSeparators: "line-info" as const,
+      layout: CODE_VIEW_LAYOUT,
       itemMetrics: FILE_METRICS,
       unsafeCSS: HUNK_SEPARATOR_CSS,
       enableLineSelection: lineSelectionEnabled,
@@ -1284,7 +1331,6 @@ const DiffFileHeader = memo(function DiffFileHeader({
   onToggleCollapse,
   onRequestPatch,
   onNearViewportChange,
-  onRetry,
   onOpenFile,
   onOpenEditor,
   onAddFileComment,
@@ -1303,7 +1349,6 @@ const DiffFileHeader = memo(function DiffFileHeader({
   onToggleCollapse: (path: string) => void;
   onRequestPatch: (path: string) => void;
   onNearViewportChange?: ((path: string, near: boolean) => void) | undefined;
-  onRetry: (path: string) => void;
   onOpenFile: (path: string, options?: { alternate?: boolean | undefined }) => void | Promise<void>;
   onOpenEditor?: ((path: string) => void) | undefined;
   onAddFileComment?: ((path: string) => void) | undefined;
@@ -1414,27 +1459,14 @@ const DiffFileHeader = memo(function DiffFileHeader({
     });
   };
 
-  const activatePath = (event: {
-    metaKey: boolean;
-    ctrlKey: boolean;
-    shiftKey: boolean;
-    altKey: boolean;
-  }) => {
-    const activation = activationFromMouse(event);
-    if (activation === undefined) return;
-    if (activation === "editor") onOpenEditor?.(path);
-    else void onOpenFile(path, activation === "alternate" ? { alternate: true } : undefined);
-  };
-
   const status = statusGlyph(fileStatus);
-  const retry = patchStatus === "error";
 
   return (
     <div
       ref={rootRef}
       data-diff-file-header="true"
       data-diff-path={path}
-      className="sticky top-0 z-10 flex h-8 min-w-0 items-center gap-1 border-b border-border bg-canvas ps-1 pe-1.5"
+      className="sticky top-0 z-10 flex h-9 min-w-0 items-center gap-1 bg-canvas ps-1 pe-1.5 shadow-[inset_0_-1px_0_var(--border)]"
       onClick={(event) => {
         if (
           !(event.currentTarget instanceof Node) ||
@@ -1455,7 +1487,7 @@ const DiffFileHeader = memo(function DiffFileHeader({
       <IconButton
         label={expanded ? "Collapse diff" : "Expand diff"}
         icon={expanded ? "collapse" : "expand"}
-        size="icon-sm"
+        size="chrome"
         data-diff-header-action="true"
         onClick={(event) => {
           event.stopPropagation();
@@ -1481,7 +1513,15 @@ const DiffFileHeader = memo(function DiffFileHeader({
             title={path}
             onClick={(event) => {
               event.stopPropagation();
-              activatePath(event);
+              if (event.button !== 0) return;
+              const activation = activationFromMouse(event);
+              if (activation === undefined) return;
+              if (activation === "default") {
+                onToggleCollapse(path);
+                return;
+              }
+              if (activation === "editor") onOpenEditor?.(path);
+              else void onOpenFile(path, { alternate: true });
             }}
             onAuxClick={(event) => {
               if (event.button !== 1) return;
@@ -1518,7 +1558,7 @@ const DiffFileHeader = memo(function DiffFileHeader({
         <IconButton
           label="Comment on file"
           icon="comment"
-          size="icon-sm"
+          size="chrome"
           data-diff-header-action="true"
           onClick={(event) => {
             event.stopPropagation();
@@ -1529,25 +1569,14 @@ const DiffFileHeader = memo(function DiffFileHeader({
       <IconButton
         label={copied ? "Copied" : "Copy path"}
         icon={copied ? "status-done" : "copy"}
-        size="icon-sm"
+        size="chrome"
         data-diff-header-action="true"
         onClick={(event) => {
           event.stopPropagation();
           copyPath();
         }}
       />
-      {retry ? (
-        <IconButton
-          label="Retry loading diff"
-          icon="rotate"
-          size="icon-sm"
-          data-diff-header-action="true"
-          onClick={(event) => {
-            event.stopPropagation();
-            onRetry(path);
-          }}
-        />
-      ) : truncated ? (
+      {truncated ? (
         <Hint content="Diff truncated. Totals include all changes.">
           <span
             data-diff-header-action="true"
@@ -1566,11 +1595,13 @@ const DiffFileHeader = memo(function DiffFileHeader({
 function DiffSpecialBody({
   file,
   reloadEpoch,
+  topErrorMessage,
   loadImage,
   onRetry,
 }: {
   file: DiffCodeViewFile;
   reloadEpoch: number;
+  topErrorMessage?: string | undefined;
   loadImage?: ((path: string) => Promise<{ src: string; name: string } | undefined>) | undefined;
   onRetry: () => void;
 }) {
@@ -1579,6 +1610,9 @@ function DiffSpecialBody({
     return <LoadingBars />;
   }
   if (patch.status === "error") {
+    if (topErrorMessage !== undefined && patch.message === topErrorMessage) {
+      return <div className="p-3 text-xs text-muted-foreground">{patch.message}</div>;
+    }
     return (
       <div role="alert" className="flex flex-col items-start gap-2 p-3 text-xs">
         <span className="text-destructive">{patch.message}</span>

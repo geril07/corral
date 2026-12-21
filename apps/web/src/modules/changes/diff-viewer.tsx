@@ -40,6 +40,7 @@ import {
   DropdownMenuItem,
   FileTree,
   Hint,
+  HintGroup,
   Icon,
   IconButton,
   SegmentedControl,
@@ -1192,7 +1193,7 @@ export function DiffViewer({
       <IconButton
         label={refreshing ? "Refreshing diff…" : "Refresh diff"}
         icon="refresh"
-        size="icon-sm"
+        size="chrome"
         spin={refreshing || (loading && snapshot !== undefined)}
         disabled={scratch}
         onClick={refresh}
@@ -1200,7 +1201,7 @@ export function DiffViewer({
       <IconButton
         label={allCollapsed ? "Expand all files" : "Collapse all files"}
         icon={allCollapsed ? "expand-all" : "collapse-all"}
-        size="icon-sm"
+        size="chrome"
         disabled={scratch || files.length === 0}
         onClick={() => setAllFilesExpanded(allCollapsed)}
       />
@@ -1229,8 +1230,7 @@ export function DiffViewer({
       <IconButton
         label={wrap ? "Disable line wrapping" : "Enable line wrapping"}
         icon="wrap"
-        size="icon-sm"
-        variant={wrap ? "secondary" : "ghost"}
+        size="chrome"
         aria-pressed={wrap}
         disabled={scratch}
         onClick={() => {
@@ -1244,8 +1244,7 @@ export function DiffViewer({
       <IconButton
         label={showTree ? "Hide file tree" : "Show file tree"}
         icon="tree"
-        size="icon-sm"
-        variant={showTree ? "secondary" : "ghost"}
+        size="chrome"
         aria-pressed={showTree}
         disabled={scratch}
         onClick={() => {
@@ -1316,6 +1315,7 @@ export function DiffViewer({
             onOpenFile={openDiffFile}
             onOpenEditor={onOpenEditor}
             openLocation={openLocation}
+            topErrorMessage={errorMessage}
             loadImage={mode === "refs" ? undefined : loadImage}
             annotations={annotations}
             annotationRevision={annotationRevision}
@@ -1345,8 +1345,10 @@ export function DiffViewer({
   return (
     <div className="diff-viewer">
       <div className="diff-toolbar">
-        {toolbarLeft}
-        {toolbarRight}
+        <HintGroup>
+          {toolbarLeft}
+          {toolbarRight}
+        </HintGroup>
       </div>
       {!scratch && snapshot?.truncated === true && (
         <div className="diff-status-strip" role="status">

@@ -98,7 +98,7 @@ function FileTreeFileRowInner<T extends FileTreeEntry>({
           ? "bg-layer-03 text-foreground"
           : "text-muted-foreground hover:bg-hover hover:text-foreground",
       )}
-      style={{ paddingInlineStart: 8 + depth * 12 }}
+      style={{ paddingInlineStart: 12 + depth * 12 }}
       onFocus={() => onFocusRow(node.id)}
       onClick={() => {
         onFocusRow(node.id);
@@ -171,7 +171,7 @@ function FileTreeFolderRowInner<T extends FileTreeEntry>({
       tabIndex={active ? 0 : -1}
       data-file-tree-id={node.id}
       className="flex h-7 w-full min-w-0 items-center gap-1.5 pe-2 text-left text-xs text-muted-foreground outline-hidden select-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-      style={{ paddingInlineStart: 8 + depth * 12 }}
+      style={{ paddingInlineStart: 12 + depth * 12 }}
       onFocus={() => onFocusRow(node.id)}
       onClick={() => {
         onFocusRow(node.id);
@@ -324,7 +324,10 @@ function FileTreeView<T extends FileTreeEntry = FileTreeEntry>({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col bg-canvas">
-      <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-2">
+      <div
+        data-file-tree-header=""
+        className="flex h-9 shrink-0 items-center gap-2 ps-3 pe-2 shadow-[inset_0_-1px_0_var(--border)]"
+      >
         <span className="min-w-0 flex-1 truncate text-xs font-label text-foreground">{label}</span>
         <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
           {entries.length}
@@ -332,7 +335,7 @@ function FileTreeView<T extends FileTreeEntry = FileTreeEntry>({
         <IconButton
           label={allCollapsed ? "Expand all folders" : "Collapse all folders"}
           icon={allCollapsed ? "expand-all" : "collapse-all"}
-          size="icon-sm"
+          size="chrome"
           disabled={folders.length === 0}
           onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(folders))}
         />

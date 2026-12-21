@@ -105,7 +105,9 @@ test("prefix shift+f searches files, highlights matches, and Enter / Mod+Enter o
   await expect.element(searchInput()).toHaveFocus();
   await expect.element(searchInput()).toHaveAttribute("placeholder", "Search files…");
   await expect
-    .element(dialog().getByText("↑↓ Navigate · Enter Open · Mod+Enter Open to side · Esc Close"))
+    .element(
+      dialog().getByText(/↑↓ Navigate · Enter Open · (?:Ctrl|⌘)\+Enter Open to side · Esc Close/),
+    )
     .toBeVisible();
   const appOption = dialog().getByRole("option", { name: "src/app.ts" });
   await expect.element(appOption).toBeVisible();

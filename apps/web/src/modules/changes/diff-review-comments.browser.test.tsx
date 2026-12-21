@@ -741,6 +741,37 @@ test("file-level Comment on file expands a collapsed file, drafts, saves and syn
     .not.toBeInTheDocument();
 });
 
+test("Comment on file on a scrolled sticky header returns to the file top and focuses the draft", async () => {
+  const lines = Array.from({ length: 120 }, (_, index) => `const line${index} = ${index};`).join(
+    "\n",
+  );
+  await mountWorkspaceWithDiff(
+    { "src/tall.ts": "const line0 = 0;\n" },
+    { "src/tall.ts": `${lines}\n` },
+  );
+  await expect.poll(() => shadowText("src/tall.ts")).toContain("const line1 = 1;");
+  const scroller = document.querySelector<HTMLElement>(".diff-code-view-surface");
+  const header = document.querySelector<HTMLElement>(
+    '[data-diff-file-header][data-diff-path="src/tall.ts"]',
+  );
+  if (scroller === null || header === null) throw new Error("tall diff surface or header missing");
+  await expect.poll(() => scroller.scrollHeight).toBeGreaterThan(1500);
+  scroller.scrollTop = 600;
+  await expect.poll(() => scroller.scrollTop).toBeGreaterThan(400);
+  await expect
+    .poll(() => Math.abs(header.getBoundingClientRect().top - scroller.getBoundingClientRect().top))
+    .toBeLessThanOrEqual(1);
+
+  const commentButton = header.querySelector<HTMLButtonElement>('[aria-label="Comment on file"]');
+  if (commentButton === null) throw new Error("Comment on file button missing");
+  commentButton.click();
+
+  const input = page.getByPlaceholder("Add a comment…");
+  await expect.element(input).toBeVisible();
+  await expect.element(input).toHaveFocus();
+  await expect.poll(() => scroller.scrollTop).toBeLessThan(100);
+});
+
 test("old-side deletion selections quote and comment on the deletions side", async () => {
   const fixture = await mountWorkspaceWithDiff(
     { "src/app.ts": ["const a = 1;", "const b = 2;", "const c = 3;"].join("\n") },

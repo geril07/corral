@@ -12,6 +12,11 @@ export function isModKey(event: { readonly metaKey: boolean; readonly ctrlKey: b
   return isMacPlatform() ? event.metaKey : event.ctrlKey;
 }
 
+/** A shortcut chord with the platform's `mod` key: `⌘+Enter` on macOS, `Ctrl+Enter` elsewhere. */
+export function formatModShortcut(key: string): string {
+  return `${isMacPlatform() ? "⌘" : "Ctrl"}+${key}`;
+}
+
 /**
  * Scheme X's click contract: Mod+Click opens the editor, Mod+Shift+Click the alternate group.
  * A plain click is the configured default; Alt, plain Shift and the non-platform mod stay

@@ -15,7 +15,7 @@ import {
   FILE_SEARCH_FEATURE,
 } from "../../common/composer-autocomplete.tsx";
 import { useServerFeatures } from "../../common/hooks/use-server-features.ts";
-import { isMacPlatform } from "../../common/lib/link-activation.ts";
+import { formatModShortcut, isMacPlatform } from "../../common/lib/link-activation.ts";
 import {
   Command,
   CommandEmpty,
@@ -260,7 +260,9 @@ export function QuickOpenDialog({
             </CommandEmpty>
           )}
         </CommandList>
-        <CommandFooter>↑↓ Navigate · Enter Open · Mod+Enter Open to side · Esc Close</CommandFooter>
+        <CommandFooter>
+          ↑↓ Navigate · Enter Open · {formatModShortcut("Enter")} Open to side · Esc Close
+        </CommandFooter>
       </Command>
     </TaskCommandDialog>
   );

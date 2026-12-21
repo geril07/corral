@@ -393,6 +393,11 @@
     color: var(--icon);
   }
 
+  .visual-icon-button[aria-pressed="true"] {
+    background: var(--layer-03);
+    color: var(--icon);
+  }
+
   /* Same reason as the sidebar rows: New task and the notice's dismiss sit on the clipped edge, so
    the ring is drawn inside the control's box. */
   .visual-icon-button:focus-visible {

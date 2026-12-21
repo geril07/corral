@@ -4,6 +4,7 @@ import {
 } from "@corral/protocol/composer-context";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { formatModShortcut } from "../lib/link-activation.ts";
 import { Badge } from "./badge.tsx";
 import { Button } from "./button.tsx";
 import { Icon } from "./icon.tsx";
@@ -17,7 +18,6 @@ export interface ReviewCommentDraftCardProps {
   initialValue?: string | undefined;
   submitLabel?: string | undefined;
   onSubmit: (comment: string) => void;
-  onQuote?: (() => void) | undefined;
   onCancel: () => void;
   autoFocus?: boolean | undefined;
 }
@@ -30,7 +30,6 @@ export function ReviewCommentDraftCard({
   initialValue = "",
   submitLabel = "Comment",
   onSubmit,
-  onQuote,
   onCancel,
   autoFocus = true,
 }: ReviewCommentDraftCardProps) {
@@ -53,7 +52,7 @@ export function ReviewCommentDraftCard({
 
   return (
     <div
-      className="flex flex-col gap-2 rounded-md border border-border bg-layer-01 p-2 font-sans text-xs text-foreground"
+      className="flex flex-col gap-2 rounded-md border border-border bg-layer-01 p-2 font-sans text-xs text-foreground [contain:layout_style]"
       onClick={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
@@ -77,22 +76,17 @@ export function ReviewCommentDraftCard({
         onChange={(event) => setValue(event.target.value)}
         placeholder="Add a comment…"
         aria-label="Add a comment"
+        layout="comment"
         rows={2}
-        className="min-h-14 px-2 py-1.5 text-xs"
       />
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-          <Kbd>Mod+Enter</Kbd>
+          <Kbd>{formatModShortcut("Enter")}</Kbd>
         </span>
         <div className="flex items-center gap-1">
           <Button type="button" variant="ghost" size="xs" onClick={onCancel}>
             Cancel
           </Button>
-          {onQuote !== undefined && (
-            <Button type="button" variant="outline" size="xs" onClick={onQuote}>
-              Quote
-            </Button>
-          )}
           <Button
             type="button"
             variant="default"

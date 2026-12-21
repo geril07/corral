@@ -84,7 +84,7 @@ function shadowOverflow(): string | null {
   return host?.shadowRoot?.querySelector("pre")?.getAttribute("data-overflow") ?? null;
 }
 
-test("opens the Diff tab, renders the sticky file header, copies the path and opens the file", async () => {
+test("opens the Diff tab, renders the sticky file header, copies the path, toggles collapse and opens the file from the menu", async () => {
   const seeded = await seedTask({
     files: { "src/app.ts": "export const answer = 42;\n" },
     changes: { "src/app.ts": "export const answer = 43;\n" },
@@ -129,10 +129,45 @@ test("opens the Diff tab, renders the sticky file header, copies the path and op
   await userEvent.keyboard("{Escape}");
 
   await pathButton.click();
+  await expect.element(page.getByRole("button", { name: "Expand diff" })).toBeVisible();
+  expect(page.getByRole("tab", { name: "app.ts" }).elements()).toHaveLength(0);
+  await page.getByRole("button", { name: "Expand diff" }).click();
+  await expect.element(page.getByRole("button", { name: "Collapse diff" })).toBeVisible();
+
+  await userEvent.click(pathButton, { button: "right" });
+  const openMenu = page.getByRole("menu", { name: "File actions for src/app.ts" });
+  await expect.element(openMenu).toBeVisible();
+  await openMenu.getByRole("menuitem", { name: "Open" }).click();
   await expect
     .element(page.getByRole("tab", { name: "app.ts" }))
     .toHaveAttribute("aria-selected", "true");
   await expect.poll(() => shadowText()).toContain("export const answer = 43;");
+});
+
+test("file tree and diff headers align and centre the chrome actions", async () => {
+  const seeded = await seedTask({
+    files: { "src/app.ts": "export const answer = 42;\n" },
+    changes: { "src/app.ts": "export const answer = 43;\n" },
+  });
+  await openDiff(seeded);
+  await expect.poll(() => shadowText()).toContain("export const answer = 43;");
+  const treeHeader = document.querySelector<HTMLElement>("[data-file-tree-header]");
+  const diffHeader = document.querySelector<HTMLElement>("[data-diff-file-header]");
+  if (treeHeader === null || diffHeader === null) throw new Error("diff headers are missing");
+  const treeRect = treeHeader.getBoundingClientRect();
+  const headerRect = diffHeader.getBoundingClientRect();
+  expect(Math.abs(treeRect.height - headerRect.height)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(treeRect.bottom - headerRect.bottom)).toBeLessThan(1);
+  const actions = [...diffHeader.querySelectorAll<HTMLElement>("button.visual-icon-button")];
+  expect(actions.length).toBeGreaterThanOrEqual(2);
+  for (const action of actions) {
+    const rect = action.getBoundingClientRect();
+    const topGap = rect.top - headerRect.top;
+    const bottomGap = headerRect.bottom - rect.bottom;
+    expect(Math.abs(topGap - bottomGap)).toBeLessThanOrEqual(1);
+    expect(topGap).toBeGreaterThanOrEqual(3);
+    expect(bottomGap).toBeGreaterThanOrEqual(3);
+  }
 });
 
 test("theme changes resolve both diff worker themes without worker errors", async () => {
@@ -410,7 +445,9 @@ test("a per-file diff error shows retry controls and recovers", async () => {
     await openDiff(seeded);
     await expect.element(page.getByRole("button", { name: "src/app.ts" })).toBeVisible();
     await expect.element(page.getByRole("alert")).toMatchTextContent("File diff failed");
-    await expect.element(page.getByRole("button", { name: "Retry loading diff" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Retry loading diff" }))
+      .not.toBeInTheDocument();
     await page.getByRole("alert").getByRole("button", { name: "Retry" }).click();
     await expect.poll(() => shadowText()).toContain("export const answer = 43;");
     await expect.element(page.getByRole("alert")).not.toBeInTheDocument();

@@ -314,11 +314,6 @@ export function FileSource({
               setDraftRange(null);
               clearSelection();
             }}
-            onQuote={() => {
-              if (onQuoteLines?.(range) === false) return;
-              setDraftRange(null);
-              clearSelection();
-            }}
             onCancel={() => {
               setDraftRange(null);
               clearSelection();
@@ -327,7 +322,7 @@ export function FileSource({
         </div>
       );
     },
-    [clearSelection, onAddComment, onDeleteComment, onEditComment, onQuoteLines],
+    [clearSelection, onAddComment, onDeleteComment, onEditComment],
   );
 
   const selectedLines =

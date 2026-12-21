@@ -334,13 +334,6 @@ export function MarkdownSelectionReview({
             setSelection(undefined);
             clearBrowserSelection();
           }}
-          onQuote={() => {
-            const info = commentDraft.info;
-            if (onQuote(info) === false) return;
-            setCommentDraft(undefined);
-            setSelection(undefined);
-            clearBrowserSelection();
-          }}
           onCancel={() => {
             setCommentDraft(undefined);
           }}

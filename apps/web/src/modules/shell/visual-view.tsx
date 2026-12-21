@@ -1,6 +1,6 @@
 import { WorkspaceState } from "./workspace-state.tsx";
 import { focusAreaMarker } from "../../common/focus/index.ts";
-import { IconButton, type VisualTaskRow } from "../../common/ui/index.ts";
+import { HintGroup, IconButton, type VisualTaskRow } from "../../common/ui/index.ts";
 import { ConnectionBanner } from "../connection/index.ts";
 import { CommandPaletteDialog } from "../keymap/index.ts";
 import { ShellStatus } from "../workspace/index.ts";
@@ -139,7 +139,9 @@ export function VisualShellView(props: VisualShellViewProps) {
               />
               {taskHeader}
               {taskHeaderActions !== undefined && taskHeaderActions !== null && (
-                <div className="visual-task-header-actions">{taskHeaderActions}</div>
+                <HintGroup>
+                  <div className="visual-task-header-actions">{taskHeaderActions}</div>
+                </HintGroup>
               )}
             </div>
           )}

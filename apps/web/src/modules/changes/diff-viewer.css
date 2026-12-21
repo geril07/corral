@@ -22,12 +22,15 @@
     border-bottom: 1px solid var(--border);
   }
 
+  /* The mode trigger's ghost chrome carries 10 px of inner padding, so pulling the cluster back
+   6 px puts its label on the same 12 px inset as the file-tree header and rows. */
   .diff-toolbar-left {
     display: flex;
     flex: 1 1 auto;
     align-items: center;
     gap: 4px;
     min-width: 0;
+    margin-inline-start: -6px;
     overflow: hidden;
   }
 
