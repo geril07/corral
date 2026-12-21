@@ -559,6 +559,11 @@ export function VisualWorkspace({
             <TaskMain row={selectedRow} />
           ) : undefined
         }
+        taskHeaderActions={
+          activeDraft === undefined && selectedTask !== undefined
+            ? taskWorkspace.headerActions
+            : undefined
+        }
         workingNotice={
           activeDraft === undefined && selectedTask !== undefined ? taskWorkspace.notice : undefined
         }

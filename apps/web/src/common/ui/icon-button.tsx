@@ -17,6 +17,8 @@ export interface IconButtonProps extends Omit<
   size?: ComponentProps<typeof Button>["size"] | "chrome";
   shortcut?: TooltipShortcut | undefined;
   disabledReason?: string | undefined;
+  /** Suppresses the tooltip while another surface owned by this control is open. */
+  tooltipDisabled?: boolean | undefined;
   /** Turns the glyph while this control's work runs. */
   spin?: boolean | undefined;
 }
@@ -32,6 +34,7 @@ export function IconButton({
   disabledReason,
   disabled,
   focusableWhenDisabled,
+  tooltipDisabled,
   spin,
   ...props
 }: IconButtonProps) {
@@ -50,8 +53,13 @@ export function IconButton({
       <Icon name={icon} spin={spin} />
     </ButtonPrimitive>
   );
-  return size === "chrome" || unavailable || shortcut !== undefined ? (
-    <CompactTooltip label={label} reason={disabledReason} shortcut={shortcut}>
+  return size === "chrome" || unavailable || shortcut !== undefined || tooltipDisabled === true ? (
+    <CompactTooltip
+      label={label}
+      reason={disabledReason}
+      shortcut={shortcut}
+      disabled={tooltipDisabled}
+    >
       {/*
        * A disabled button takes no pointer events, so the tooltip's trigger is the span around it
        * (T3's `SharedTooltipTrigger` does the same). The button keeps the accessible name.

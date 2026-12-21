@@ -52,7 +52,7 @@ const AREA_DEFAULT_SELECTORS: Readonly<Record<FocusArea, readonly string[]>> = {
 
 /** The Add control a group keeps when its last tab leaves: the strip's, else the empty state's. */
 export const ADD_SESSION_SELECTOR =
-  '.visual-tab-add [aria-label="Add session"], .visual-workspace-empty [aria-label="Add session"]';
+  '.visual-tab-add [aria-label="New terminal"], .visual-workspace-empty [aria-label="New terminal"]';
 
 const FOCUSABLE_SELECTOR =
   'button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [contenteditable="true"], [tabindex]:not([tabindex="-1"])';

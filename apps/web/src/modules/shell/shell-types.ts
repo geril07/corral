@@ -103,6 +103,8 @@ export interface VisualShellViewProps {
   main?: ReactNode | undefined;
   /** The task's identity row above the strip: project and title, never live state. */
   taskHeader?: ReactNode | undefined;
+  /** Trailing actions aligned to the task header's right edge, after the identity. */
+  taskHeaderActions?: ReactNode | undefined;
   /** One line above the whole working area: a refused action, never a tab-local error. */
   workingNotice?: ReactNode | undefined;
   /** The task's main tab strip, inside the 40 px chrome band. */

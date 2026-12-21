@@ -202,15 +202,18 @@ export function CompactTooltip({
   label,
   reason,
   shortcut,
+  disabled,
   children,
 }: {
   label: string;
   reason?: string | undefined;
   shortcut?: TooltipShortcut | undefined;
+  /** Suppresses the hint while an overlaying surface, such as the control's menu, is open. */
+  disabled?: boolean | undefined;
   children: ReactElement;
 }) {
   return (
-    <Tooltip disableHoverablePopup>
+    <Tooltip disableHoverablePopup disabled={disabled === true}>
       <TooltipTrigger render={children} />
       <TooltipContent
         variant={reason === undefined ? "compact" : "explanation"}

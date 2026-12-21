@@ -44,7 +44,7 @@ function Harness({
         onSelect={setChosen}
         onClose={() => undefined}
         add={
-          <button type="button" aria-label="Add session">
+          <button type="button" aria-label="New terminal">
             +
           </button>
         }
@@ -111,12 +111,12 @@ test.for([1, 8, 20])(
     const { container, unmount } = await render(<Harness count={count} />);
     const scroll = container.querySelector<HTMLElement>(".visual-tab-scroll")!;
     const tablist = container.querySelector<HTMLElement>('[role="tablist"]')!;
-    const add = page.getByRole("button", { name: "Add session" }).element();
+    const add = page.getByRole("button", { name: "New terminal" }).element();
     const tabs = [...container.querySelectorAll<HTMLElement>(".visual-tab")];
     expect(tabs).toHaveLength(count);
     // The tablist holds exactly the tabs; the add control is its sibling inside the scroller.
     expect(tablist.querySelectorAll(".visual-tab")).toHaveLength(count);
-    expect(tablist.querySelector('[aria-label="Add session"]')).toBeNull();
+    expect(tablist.querySelector('[aria-label="New terminal"]')).toBeNull();
     expect(tablist.nextElementSibling?.contains(add)).toBe(true);
     expect(scroll.contains(add)).toBe(true);
     const gap = add.getBoundingClientRect().left - tabs.at(-1)!.getBoundingClientRect().right;
@@ -141,7 +141,7 @@ test("tabs shrink to their 72 px minimum before the strip scrolls", async () => 
   expect(compressedScroll.scrollWidth).toBe(compressedScroll.clientWidth);
   expect(compressedWidths.every((width) => width > 72)).toBe(true);
   expect(compressedWidths.every((width) => width < naturalWidth)).toBe(true);
-  const compressedAdd = page.getByRole("button", { name: "Add session" }).element();
+  const compressedAdd = page.getByRole("button", { name: "New terminal" }).element();
   expect(compressedAdd.getBoundingClientRect().left).toBeGreaterThanOrEqual(
     compressedTabs.at(-1)!.getBoundingClientRect().right,
   );
@@ -161,7 +161,7 @@ test("tabs shrink to their 72 px minimum before the strip scrolls", async () => 
 test("the add control overflows with the strip and scrolls back into view", async () => {
   const { container, unmount } = await render(<Harness count={20} />);
   const scroll = container.querySelector<HTMLElement>(".visual-tab-scroll")!;
-  const add = page.getByRole("button", { name: "Add session" }).element();
+  const add = page.getByRole("button", { name: "New terminal" }).element();
   expect(scroll.scrollWidth).toBeGreaterThan(scroll.clientWidth);
   // The add control may scroll out, like a browser's tab-strip plus: it goes with the strip.
   expect(add.getBoundingClientRect().left).toBeGreaterThan(scroll.getBoundingClientRect().right);

@@ -7,6 +7,11 @@ export function isMacPlatform(): boolean {
   return /mac|iphone|ipad|ipod/i.test(platform);
 }
 
+/** Whether a pointer or keyboard event carries the platform's `mod` key. */
+export function isModKey(event: { readonly metaKey: boolean; readonly ctrlKey: boolean }): boolean {
+  return isMacPlatform() ? event.metaKey : event.ctrlKey;
+}
+
 /**
  * Scheme X's click contract: Mod+Click opens the editor, Mod+Shift+Click the alternate group.
  * A plain click is the configured default; Alt, plain Shift and the non-platform mod stay

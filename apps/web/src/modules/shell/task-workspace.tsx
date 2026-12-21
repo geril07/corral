@@ -30,6 +30,7 @@ import { variantChoiceOf } from "../../common/chat-variants.ts";
 import { serializeComposerFileLink } from "../../common/composer-inline-tokens.ts";
 import { useServerFeatures } from "../../common/hooks/use-server-features.ts";
 import { copyText } from "../../common/lib/clipboard.ts";
+import { isModKey } from "../../common/lib/link-activation.ts";
 import { ADD_SESSION_SELECTOR, requestAreaFocus } from "../../common/focus/index.ts";
 import {
   DropdownMenuItem,
@@ -110,8 +111,11 @@ import {
   type TaskTabGroup,
 } from "./task-tabs.ts";
 import { TaskDialogs, type DialogOrigin, type DialogState } from "./task-dialogs.tsx";
+import { TaskTabAdd } from "./task-tab-add.tsx";
 import { type ChatDriverInfo, TaskSessionSurface } from "./task-session-surface.tsx";
 import { TaskTabStrip, terminalLabel } from "./task-tab-strip.tsx";
+
+type OpenFileOptions = OpenFileTarget & { group?: TaskTabGroup | undefined };
 
 const DEFAULT_SIZE: TerminalSize = { cols: 80, rows: 24 };
 const MAIN_PANE_ID = "task-main-pane";
@@ -167,6 +171,8 @@ export interface TaskWorkspaceController {
   notice: ReactNode;
   draftStorageFailed: boolean;
   main: ReactNode;
+  /** The trailing Files and Diff actions in the task header. */
+  headerActions: ReactNode;
   dialogs: ReactNode;
   prefix: { bindings: Readonly<Record<string, string>>; onAction: (action: string) => void };
   prefixEnabled: boolean;
@@ -708,26 +714,62 @@ export function useTaskWorkspace({
     [changeFor, client, markPendingTerminal, report, task],
   );
 
+  const newTerminalBinding = bindingOf(keymap, "new-terminal");
+  const openFilesBinding = bindingOf(keymap, "open-files");
+  const openChangesBinding = bindingOf(keymap, "open-changes");
+  const findFileBinding = bindingOf(keymap, "find-file");
+  const newTerminalShortcut = useMemo(
+    () =>
+      newTerminalBinding === null
+        ? undefined
+        : { prefix: keymap.prefix, binding: newTerminalBinding },
+    [keymap.prefix, newTerminalBinding],
+  );
+  const openFilesShortcut = useMemo(
+    () =>
+      openFilesBinding === null ? undefined : { prefix: keymap.prefix, binding: openFilesBinding },
+    [keymap.prefix, openFilesBinding],
+  );
+  const openChangesShortcut = useMemo(
+    () =>
+      openChangesBinding === null
+        ? undefined
+        : { prefix: keymap.prefix, binding: openChangesBinding },
+    [keymap.prefix, openChangesBinding],
+  );
+  const findFileShortcut = useMemo(
+    () =>
+      findFileBinding === null ? undefined : { prefix: keymap.prefix, binding: findFileBinding },
+    [keymap.prefix, findFileBinding],
+  );
+
   /**
    * Opens or focuses a `file` tab using the device's open location and Scheme X target group.
    * Stage 2's chat links and Quick Open can call this directly.
    */
   const openFileTab = useCallback(
-    (path: string, options: OpenFileTarget = {}) => {
+    (path: string, options: OpenFileOptions = {}) => {
       if (task === undefined) return;
       const owner = { id: task.id, primarySessionId: task.primarySessionId };
       const id = fileTabId(path, options.sessionId);
+      const explicitGroup = options.group;
       let targetGroup: TaskTabGroup = "main";
       changeFor(owner, (current) => {
-        const group = fileTargetGroup(
-          current.focused,
-          openLocationRef.current,
-          options.alternate === true,
-        );
+        const group =
+          explicitGroup === undefined
+            ? fileTargetGroup(current.focused, openLocationRef.current, options.alternate === true)
+            : options.alternate === true
+              ? explicitGroup === "main"
+                ? "companion"
+                : "main"
+              : explicitGroup;
         const existing = current.tabs.find((tab) => tabId(tab) === id);
+        const moveExisting = explicitGroup !== undefined || options.alternate === true;
         if (options.preview === true) {
           targetGroup =
-            existing !== undefined && options.alternate !== true ? existing.group : group;
+            explicitGroup === undefined && existing !== undefined && options.alternate !== true
+              ? existing.group
+              : group;
           return previewFileTabLayout(
             current,
             {
@@ -735,10 +777,13 @@ export function useTaskWorkspace({
               ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
             },
             group,
-            { moveExisting: options.alternate === true },
+            { moveExisting },
           );
         }
-        targetGroup = existing !== undefined && options.alternate !== true ? existing.group : group;
+        targetGroup =
+          explicitGroup === undefined && existing !== undefined && options.alternate !== true
+            ? existing.group
+            : group;
         return openFileTabLayout(
           current,
           {
@@ -746,7 +791,7 @@ export function useTaskWorkspace({
             ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
           },
           group,
-          { moveExisting: options.alternate === true },
+          { moveExisting },
         );
       });
       if (options.line === undefined) {
@@ -774,19 +819,28 @@ export function useTaskWorkspace({
   );
 
   const openChangesTab = useCallback(
-    (options: { path?: string | undefined; alternate?: boolean | undefined } = {}) => {
+    (
+      options: {
+        path?: string | undefined;
+        alternate?: boolean | undefined;
+        group?: TaskTabGroup | undefined;
+      } = {},
+    ) => {
       if (task === undefined) return;
       const owner = { id: task.id, primarySessionId: task.primarySessionId };
+      const explicitGroup = options.group;
       let targetGroup: TaskTabGroup = "main";
       changeFor(owner, (current) => {
-        const group = fileTargetGroup(
-          current.focused,
-          openLocationRef.current,
-          options.alternate === true,
-        );
+        const group =
+          explicitGroup ??
+          fileTargetGroup(current.focused, openLocationRef.current, options.alternate === true);
         const existing = current.tabs.find((tab) => tabId(tab) === "changes");
-        targetGroup = existing !== undefined && options.alternate !== true ? existing.group : group;
-        return openChangesTabLayout(current, group, { moveExisting: options.alternate === true });
+        targetGroup =
+          explicitGroup ??
+          (existing !== undefined && options.alternate !== true ? existing.group : group);
+        return openChangesTabLayout(current, group, {
+          moveExisting: explicitGroup !== undefined || options.alternate === true,
+        });
       });
       if (options.path !== undefined) {
         revealCounter.current += 1;
@@ -801,19 +855,22 @@ export function useTaskWorkspace({
   );
 
   const openFilesTab = useCallback(
-    (options: { alternate?: boolean | undefined } = {}) => {
+    (options: { alternate?: boolean | undefined; group?: TaskTabGroup | undefined } = {}) => {
       if (task === undefined) return;
       const owner = { id: task.id, primarySessionId: task.primarySessionId };
+      const explicitGroup = options.group;
       let targetGroup: TaskTabGroup = "main";
       changeFor(owner, (current) => {
-        const group = fileTargetGroup(
-          current.focused,
-          openLocationRef.current,
-          options.alternate === true,
-        );
+        const group =
+          explicitGroup ??
+          fileTargetGroup(current.focused, openLocationRef.current, options.alternate === true);
         const existing = current.tabs.find((tab) => tabId(tab) === "files");
-        targetGroup = existing !== undefined && options.alternate !== true ? existing.group : group;
-        return openFilesTabLayout(current, group, { moveExisting: options.alternate === true });
+        targetGroup =
+          explicitGroup ??
+          (existing !== undefined && options.alternate !== true ? existing.group : group);
+        return openFilesTabLayout(current, group, {
+          moveExisting: explicitGroup !== undefined || options.alternate === true,
+        });
       });
       if (taskIdRef.current === owner.id) focusPane(targetGroup, "files");
     },
@@ -1239,7 +1296,6 @@ export function useTaskWorkspace({
   const canChooseAgent =
     Object.values(config.agents).some((agent) => agent.enabled.value) ||
     Object.values(config.acpAgents).some((agent) => agent.enabled);
-  const newTerminalBinding = bindingOf(keymap, "new-terminal");
   const fileLabels = useMemo(() => {
     if (layout === undefined) return new Map<string, string>();
     return fileTabLabels(
@@ -1443,16 +1499,16 @@ export function useTaskWorkspace({
   };
 
   const addSessionControl = (group: TaskTabGroup) => (
-    <IconButton
-      size="chrome"
-      label="Add session"
-      icon="add"
-      shortcut={
-        newTerminalBinding === null
-          ? undefined
-          : { prefix: keymap.prefix, binding: newTerminalBinding }
-      }
-      onClick={() => void tabActions.startShell(group)}
+    <TaskTabAdd
+      position={position}
+      newTerminalShortcut={newTerminalShortcut}
+      openFilesShortcut={openFilesShortcut}
+      openChangesShortcut={openChangesShortcut}
+      findFileShortcut={findFileShortcut}
+      onNewTerminal={() => void tabActions.startShell(group)}
+      onOpenFiles={() => openFilesTab({ group })}
+      onOpenChanges={() => openChangesTab({ group })}
+      onFindFile={() => setDialog({ kind: "find-file", group })}
     />
   );
 
@@ -1899,6 +1955,25 @@ export function useTaskWorkspace({
         <div className="visual-workspace-alert flex flex-wrap items-center gap-2" role="alert">
           <span>{failure}</span>
         </div>
+      ),
+    headerActions:
+      task === undefined ? null : (
+        <>
+          <IconButton
+            size="chrome"
+            label="Open files"
+            icon="files"
+            shortcut={openFilesShortcut}
+            onClick={(event) => openFilesTab({ alternate: isModKey(event) })}
+          />
+          <IconButton
+            size="chrome"
+            label="Open diff"
+            icon="diff"
+            shortcut={openChangesShortcut}
+            onClick={(event) => openChangesTab({ alternate: isModKey(event) })}
+          />
+        </>
       ),
     main:
       layout === undefined ? null : (

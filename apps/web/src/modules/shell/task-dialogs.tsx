@@ -24,7 +24,7 @@ export type DialogState =
   | { kind: "first-turn-target"; session: Session }
   | { kind: "chat-rewind"; session: Session; itemId: string; epoch: string; prompt: string }
   | { kind: "rename"; target: RenameTarget; origin: DialogOrigin }
-  | { kind: "find-file" };
+  | { kind: "find-file"; group?: TaskTabGroup | undefined };
 
 export interface TaskDialogAnchors {
   mainModel: RefObject<HTMLButtonElement | null>;
@@ -42,7 +42,7 @@ function groupFallback(group: TaskTabGroup): HTMLElement | null {
   );
   return (
     node?.querySelector<HTMLElement>('[data-tab-id][aria-selected="true"]') ??
-    node?.querySelector<HTMLElement>('[aria-label="Add session"]') ??
+    node?.querySelector<HTMLElement>('[aria-label="New terminal"]') ??
     null
   );
 }
@@ -100,7 +100,10 @@ export function TaskDialogs({
   layout: TaskTabLayout | undefined;
   focusGroup: TaskTabGroup;
   task: Task | undefined;
-  onOpenFile: (path: string, options?: OpenFileTarget) => void;
+  onOpenFile: (
+    path: string,
+    options?: OpenFileTarget & { group?: TaskTabGroup | undefined },
+  ) => void;
 }) {
   // A committed launch closes the picker through its exit animation before the host unmounts it.
   const firstTurnPicker = useRef<ModelPickerHandle>(null);
@@ -247,7 +250,12 @@ export function TaskDialogs({
           client={client}
           taskId={task.id}
           workspaceRevision={task.workspaceRevision}
-          onOpenFile={onOpenFile}
+          onOpenFile={(path, options) =>
+            onOpenFile(path, {
+              ...options,
+              ...(dialog.group === undefined ? {} : { group: dialog.group }),
+            })
+          }
           onClose={() => setDialog(undefined)}
         />
       )}

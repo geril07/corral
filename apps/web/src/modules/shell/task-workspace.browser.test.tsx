@@ -29,7 +29,7 @@ const companionTabs = () => page.getByRole("tablist", { name: "Companion tabs" }
 /** The keycaps under the add control's tooltip: its one chord, never the retired agent launch. */
 const addKeycaps = () => {
   const tooltip = [...document.querySelectorAll('[role="tooltip"]')].find((element) =>
-    (element.textContent ?? "").startsWith("Add session"),
+    (element.textContent ?? "").startsWith("New terminal"),
   );
   return [...(tooltip?.querySelectorAll('kbd[data-slot="kbd"]') ?? [])].map(
     (keycap) => keycap.textContent,
@@ -118,14 +118,14 @@ test("a task opens with its primary agent first and a shell beside it, in one st
   expect(primaryTab?.querySelector('[aria-label="Close Chat tab"]')).toBeNull();
   // The add control follows the last tab inside the scroller.
   const scroller = screen.container.querySelector<HTMLElement>(".visual-tab-scroll")!;
-  const add = page.getByRole("button", { name: "Add session" }).element();
+  const add = page.getByRole("button", { name: "New terminal" }).element();
   const lastTab = sessionTabs().getByRole("tab").elements().at(-1)!;
   expect(scroller.contains(add)).toBe(true);
   expect(lastTab.getBoundingClientRect().right).toBeLessThanOrEqual(
     add.getBoundingClientRect().left,
   );
   // The tablist holds exactly the tabs, and never the add control.
-  expect(sessionTabs().element().querySelector('[aria-label="Add session"]')).toBeNull();
+  expect(sessionTabs().element().querySelector('[aria-label="New terminal"]')).toBeNull();
   expect(sessionTabs().getByRole("tab").elements()).toHaveLength(2);
   await userEvent.hover(add);
   await expect.poll(addKeycaps).toEqual(["alt+a", "c"]);
@@ -136,7 +136,7 @@ test("the plus opens a shell next to the primary and a native agent can run in i
   await open(seeded);
   await expect.element(sessionTab(/^Chat/)).toBeVisible();
 
-  await page.getByRole("button", { name: "Add session" }).click();
+  await page.getByRole("button", { name: "New terminal" }).click();
   await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
   await expect
     .element(page.getByRole("button", { name: "New agent session" }))
@@ -179,7 +179,7 @@ test("keyboard order reaches the add control after the last tab", async () => {
   await userEvent.click(last);
   last.element().focus();
   await userEvent.keyboard("{Tab}");
-  await expect.element(page.getByRole("button", { name: "Add session" })).toHaveFocus();
+  await expect.element(page.getByRole("button", { name: "New terminal" })).toHaveFocus();
 });
 
 test("the only plus in a task with no tabs opens a closable shell", async () => {
@@ -198,7 +198,7 @@ test("the only plus in a task with no tabs opens a closable shell", async () => 
   const band = screen.container.querySelector<HTMLElement>(".visual-tab-band")!;
   await expect.element(band).toBeVisible();
   expect(band.querySelectorAll('[role="tab"]')).toHaveLength(0);
-  const add = page.getByRole("button", { name: "Add session" });
+  const add = page.getByRole("button", { name: "New terminal" });
   await expect.element(add).toHaveLength(1);
   await add.click();
   await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
@@ -486,7 +486,9 @@ test("group changes and reload preserve the draft, split and a running shell", a
 
   // A group control creates its shell in that group, not in the group on the left.
   const rightGroup = companionTabs().element().closest(".visual-workspace-group")!;
-  await userEvent.click(rightGroup.querySelector<HTMLButtonElement>('[aria-label="Add session"]')!);
+  await userEvent.click(
+    rightGroup.querySelector<HTMLButtonElement>('[aria-label="New terminal"]')!,
+  );
   const companionShells = () => companionTabs().getByRole("tab", { name: /^shell$/ });
   await expect.element(companionShells()).toHaveLength(1);
   await prefixThen("c");
@@ -568,7 +570,7 @@ test("a terminal created in a group stays there when its watch update arrives af
     await userEvent.click(sessionTab(/^shell/));
     await prefixShifted("o");
     const group = companionTabs().element().closest(".visual-workspace-group")!;
-    await userEvent.click(group.querySelector<HTMLButtonElement>('[aria-label="Add session"]')!);
+    await userEvent.click(group.querySelector<HTMLButtonElement>('[aria-label="New terminal"]')!);
     await expect
       .poll(
         () =>

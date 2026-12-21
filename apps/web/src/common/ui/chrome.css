@@ -23,6 +23,13 @@
     flex: 1 1 auto;
   }
 
+  .visual-task-header-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 2px;
+  }
+
   /* The identity reads as one line: the project, then the task's title, exactly as the row above
    names the same task. A long title gives way first, then the project name. */
   .visual-main-project {

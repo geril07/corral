@@ -65,6 +65,7 @@ export function VisualShellView(props: VisualShellViewProps) {
     shortcut,
     main,
     taskHeader,
+    taskHeaderActions,
     workingNotice,
     chrome,
     companion,
@@ -108,12 +109,7 @@ export function VisualShellView(props: VisualShellViewProps) {
         />
       </div>
       <TaskSidebar shell={props} navigation={navigation} armed={armed} prefix={prefix} />
-      <main
-        className="visual-shell-main"
-        aria-label="Workspace"
-        ref={mainRef}
-        {...focusAreaMarker("main")}
-      >
+      <main className="visual-shell-main" aria-label="Workspace" ref={mainRef}>
         {status !== undefined && (
           <ConnectionBanner
             state={status.connection}
@@ -142,6 +138,9 @@ export function VisualShellView(props: VisualShellViewProps) {
                 aria-hidden="true"
               />
               {taskHeader}
+              {taskHeaderActions !== undefined && taskHeaderActions !== null && (
+                <div className="visual-task-header-actions">{taskHeaderActions}</div>
+              )}
             </div>
           )}
           {workingNotice}
@@ -161,7 +160,9 @@ export function VisualShellView(props: VisualShellViewProps) {
               {chrome}
             </div>
           )}
-          <div className="visual-workspace-body">
+          {/* The shared task header is not part of either group's focus area; the body holds the
+              groups and the pane content so an empty hidden main group stays off the area cycle. */}
+          <div className="visual-workspace-body" {...focusAreaMarker("main")}>
             <div
               className={
                 mainFill ? "visual-main-content visual-main-content-fill" : "visual-main-content"
