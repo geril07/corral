@@ -11,6 +11,14 @@ export {
   type ConcurrencyLimiter,
 } from "./changes-model.ts";
 export {
+  extractDiffExcerpt,
+  reconcileDiffCommentsForFile,
+  reconcileDiffCommentsForSnapshot,
+  type DiffExcerptResult,
+  type ReconcileDiffCommentsOptions,
+  type ReconcileDiffCommentsResult,
+} from "./diff-comment-reconcile.ts";
+export {
   PATCH_CACHE_MAX_BYTES,
   PATCH_CACHE_MAX_FILES,
   ParsedPatchCache,

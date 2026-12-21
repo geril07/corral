@@ -115,6 +115,8 @@ export {
   type DiffCodeViewReviewProps,
   type DiffHoveredLine,
   type DiffLineAnnotation,
+  type DiffLineRange,
+  type DiffReviewCommentSide,
   type SelectedLineRange,
 } from "./diff-code-view.tsx";
 export { DiffWorkerPoolProvider } from "./diff-worker-pool.tsx";

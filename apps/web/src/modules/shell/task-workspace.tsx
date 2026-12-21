@@ -113,6 +113,11 @@ const MAIN_PANE_ID = "task-main-pane";
 const COMPANION_PANE_ID = "task-companion-pane";
 const NEVER_SUBSCRIBE = () => () => {};
 const EMPTY_CHANGED_PATHS: ReadonlySet<string> = new Set();
+const EMPTY_CHANGES_STATE: ReturnType<CorralClient["changes"]["getSnapshot"]> = {
+  loaded: false,
+  failed: false,
+  byTask: new Map(),
+};
 
 /**
  * Whether a running session is mid-turn. Prefers the live chat store snapshot when mounted; when
@@ -293,7 +298,10 @@ export function useTaskWorkspace({
   const serverFeatures = useServerFeatures(client);
   const inlineAttachmentsEnabled = serverFeatures?.includes(COMPOSER_INLINE_ATTACHMENTS) === true;
   const reviewCommentsEnabled = serverFeatures?.includes(COMPOSER_REVIEW_COMMENTS) === true;
-  const changesState = useSyncExternalStore(client.changes.subscribe, client.changes.getSnapshot);
+  const changesState = useSyncExternalStore(
+    client.changes?.subscribe ?? NEVER_SUBSCRIBE,
+    () => client.changes?.getSnapshot() ?? EMPTY_CHANGES_STATE,
+  );
   const changedPaths = useMemo(() => {
     if (taskId === undefined) return EMPTY_CHANGED_PATHS;
     const snapshot = changesState.byTask.get(taskId);
@@ -311,6 +319,10 @@ export function useTaskWorkspace({
   }, []);
   const primarySessionId = task?.primarySessionId ?? undefined;
   const primaryReviewComments = useSessionReviewComments(primarySessionId);
+  const diffReviewComments = useMemo(
+    () => primaryReviewComments.filter((record) => record.source === "diff"),
+    [primaryReviewComments],
+  );
   const [sendingFeedback, setSendingFeedback] = useState(false);
   const sendingFeedbackRef = useRef(false);
 
@@ -386,6 +398,34 @@ export function useTaskWorkspace({
       if (!result.changed) return;
       for (const updated of result.updates) {
         reviewCommentsStore.update(primarySessionId, updated.id, () => updated);
+      }
+    },
+    [primarySessionId],
+  );
+
+  const reconcileDiffComments = useCallback(
+    (updates: readonly ReviewCommentRecord[]) => {
+      if (primarySessionId === undefined || updates.length === 0) return;
+      for (const updated of updates) {
+        reviewCommentsStore.update(primarySessionId, updated.id, (current) => {
+          const {
+            outdated: _outdated,
+            contextBefore: _before,
+            contextAfter: _after,
+            ...rest
+          } = current;
+          return {
+            ...rest,
+            ...(updated.startLine === undefined ? {} : { startLine: updated.startLine }),
+            ...(updated.endLine === undefined ? {} : { endLine: updated.endLine }),
+            ...(updated.excerpt !== current.excerpt ? { excerpt: updated.excerpt } : {}),
+            ...(updated.contextBefore === undefined
+              ? {}
+              : { contextBefore: updated.contextBefore }),
+            ...(updated.contextAfter === undefined ? {} : { contextAfter: updated.contextAfter }),
+            ...(updated.outdated === true ? { outdated: true } : {}),
+          };
+        });
       }
     },
     [primarySessionId],
@@ -1627,6 +1667,12 @@ export function useTaskWorkspace({
           reveal={diffReveal}
           onRevealShown={clearChangesReveal}
           onComparisonSummary={reportDiffSummary}
+          reviewComments={diffReviewComments}
+          canComment={primarySessionId !== undefined}
+          onAddReviewComment={addReviewComment}
+          onUpdateReviewComment={editReviewComment}
+          onDeleteReviewComment={deleteReviewComment}
+          onReconcileDiffComments={reconcileDiffComments}
         />
       );
     }

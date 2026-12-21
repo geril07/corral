@@ -1,4 +1,5 @@
 import type { ChangeDiff, ChangeStatus } from "@corral/protocol/rpc";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type {
   CodeViewLineSelection,
   DiffLineAnnotation,
@@ -10,9 +11,11 @@ import type {
 export type { CodeViewLineSelection, DiffLineAnnotation, SelectedLineRange } from "@pierre/diffs";
 import { CodeView, type CodeViewHandle, type CodeViewItem } from "@pierre/diffs/react";
 import {
+  Fragment,
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -33,6 +36,11 @@ import { Hint } from "./hint.tsx";
 import { Icon } from "./icon.tsx";
 import { IconButton } from "./icon-button.tsx";
 import { MediaPreview } from "./media-preview.tsx";
+import {
+  ReviewCommentDraftCard,
+  ReviewCommentInlineCard,
+  SelectionQuoteCommentToolbar,
+} from "./review-comment-inline.tsx";
 import { RowMenu } from "./row-menu.tsx";
 import { toast } from "./toast.tsx";
 
@@ -104,6 +112,13 @@ export interface DiffHoveredLine {
   readonly side: "additions" | "deletions";
 }
 
+export type DiffReviewCommentSide = "old" | "new";
+
+export interface DiffLineRange {
+  readonly startLine: number;
+  readonly endLine: number;
+}
+
 export type DiffCodeViewReviewProps = {
   /** Bump when the annotation records for this scope change. */
   readonly annotationRevision?: number | undefined;
@@ -117,7 +132,25 @@ export type DiffCodeViewReviewProps = {
         path: string,
       ) => ReactNode)
     | undefined;
-  readonly onAddFileComment?: ((path: string) => void) | undefined;
+  /** Enables line selection, gutter `+`, floating toolbar, and inline diff comments. */
+  readonly canComment?: boolean | undefined;
+  /** Saved diff comments for the active comparison section. */
+  readonly reviewComments?: readonly ReviewCommentRecord[] | undefined;
+  readonly scopeKey?: string | undefined;
+  readonly onQuoteLines?:
+    | ((path: string, range: DiffLineRange, diffSide: DiffReviewCommentSide) => boolean | void)
+    | undefined;
+  readonly onAddComment?:
+    | ((
+        path: string,
+        range: DiffLineRange,
+        diffSide: DiffReviewCommentSide,
+        comment: string,
+      ) => boolean | void)
+    | undefined;
+  readonly onAddFileComment?: ((path: string, comment: string) => boolean | void) | undefined;
+  readonly onEditComment?: ((id: string, comment: string) => void) | undefined;
+  readonly onDeleteComment?: ((id: string) => void) | undefined;
   readonly enableLineSelection?: boolean | undefined;
   readonly enableGutterUtility?: boolean | undefined;
   readonly selectedLines?: CodeViewLineSelection | null | undefined;
@@ -160,20 +193,272 @@ export interface DiffCodeViewHandle {
   scrollToFile: (path: string) => void;
 }
 
-interface SpecialAnnotationMeta {
-  readonly diffCodeViewSpecial: true;
+const EMPTY_ANNOTATIONS: readonly DiffLineAnnotation<unknown>[] = [];
+const EMPTY_REVIEW_COMMENTS: readonly ReviewCommentRecord[] = [];
+
+type ReviewAnnotationSide = "deletions" | "additions";
+
+type ReviewAnnotationEntry =
+  | { readonly kind: "comment"; readonly record: ReviewCommentRecord }
+  | {
+      readonly kind: "line-draft";
+      readonly path: string;
+      readonly range: DiffLineRange;
+      readonly diffSide: DiffReviewCommentSide;
+    }
+  | { readonly kind: "file-draft"; readonly path: string }
+  | { readonly kind: "special" };
+
+interface ReviewAnnotationGroupMeta {
+  readonly diffCodeViewReviewGroup: readonly ReviewAnnotationEntry[];
 }
 
-const SPECIAL_ANNOTATION_META: SpecialAnnotationMeta = { diffCodeViewSpecial: true };
-const EMPTY_ANNOTATIONS: readonly DiffLineAnnotation<unknown>[] = [];
+interface ReviewAnnotationGroup {
+  readonly side: ReviewAnnotationSide;
+  readonly lineNumber: number;
+  readonly entries: ReviewAnnotationEntry[];
+}
 
-function isSpecialMeta(value: unknown): value is SpecialAnnotationMeta {
+interface DiffLineSelectionState {
+  readonly path: string;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly diffSide: DiffReviewCommentSide;
+  readonly codeViewRange: SelectedLineRange;
+}
+
+type ReviewDraftState =
+  | {
+      readonly kind: "line";
+      readonly path: string;
+      readonly startLine: number;
+      readonly endLine: number;
+      readonly diffSide: DiffReviewCommentSide;
+    }
+  | { readonly kind: "file"; readonly path: string };
+
+function isReviewGroupMeta(value: unknown): value is ReviewAnnotationGroupMeta {
   return (
     typeof value === "object" &&
     value !== null &&
-    "diffCodeViewSpecial" in value &&
-    value.diffCodeViewSpecial === true
+    "diffCodeViewReviewGroup" in value &&
+    Array.isArray(value.diffCodeViewReviewGroup)
   );
+}
+
+function resolveCrossSideDiffSelection(
+  parsed: FileDiffMetadata,
+  range: SelectedLineRange,
+  startSide: ReviewAnnotationSide,
+  endSide: ReviewAnnotationSide,
+  layout: "unified" | "split",
+): {
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly side: ReviewAnnotationSide;
+} | null {
+  const rows: Array<{
+    readonly oldLine: number | undefined;
+    readonly newLine: number | undefined;
+  }> = [];
+  for (const hunk of parsed.hunks) {
+    let oldLine = hunk.deletionStart;
+    let newLine = hunk.additionStart;
+    for (const content of hunk.hunkContent) {
+      if (content.type === "context") {
+        for (let index = 0; index < content.lines; index += 1) {
+          rows.push({ oldLine, newLine });
+          oldLine += 1;
+          newLine += 1;
+        }
+      } else if (layout === "split") {
+        const rowCount = Math.max(content.deletions, content.additions);
+        for (let index = 0; index < rowCount; index += 1) {
+          rows.push({
+            oldLine: index < content.deletions ? oldLine + index : undefined,
+            newLine: index < content.additions ? newLine + index : undefined,
+          });
+        }
+        oldLine += content.deletions;
+        newLine += content.additions;
+      } else {
+        for (let index = 0; index < content.deletions; index += 1) {
+          rows.push({ oldLine, newLine: undefined });
+          oldLine += 1;
+        }
+        for (let index = 0; index < content.additions; index += 1) {
+          rows.push({ oldLine: undefined, newLine });
+          newLine += 1;
+        }
+      }
+    }
+  }
+  const findRow = (lineNumber: number, side: ReviewAnnotationSide) =>
+    rows.findIndex((row) =>
+      side === "deletions" ? row.oldLine === lineNumber : row.newLine === lineNumber,
+    );
+  const startIndex = findRow(range.start, startSide);
+  const endIndex = findRow(range.end, endSide);
+  if (startIndex === -1 || endIndex === -1) return null;
+  const span = rows.slice(Math.min(startIndex, endIndex), Math.max(startIndex, endIndex) + 1);
+  let additionStart = Number.POSITIVE_INFINITY;
+  let additionEnd = Number.NEGATIVE_INFINITY;
+  for (const row of span) {
+    if (row.newLine === undefined) continue;
+    if (row.newLine < additionStart) additionStart = row.newLine;
+    if (row.newLine > additionEnd) additionEnd = row.newLine;
+  }
+  if (Number.isFinite(additionStart) && Number.isFinite(additionEnd)) {
+    return { startLine: additionStart, endLine: additionEnd, side: "additions" };
+  }
+  let deletionStart = Number.POSITIVE_INFINITY;
+  let deletionEnd = Number.NEGATIVE_INFINITY;
+  for (const row of span) {
+    if (row.oldLine === undefined) continue;
+    if (row.oldLine < deletionStart) deletionStart = row.oldLine;
+    if (row.oldLine > deletionEnd) deletionEnd = row.oldLine;
+  }
+  if (Number.isFinite(deletionStart) && Number.isFinite(deletionEnd)) {
+    return { startLine: deletionStart, endLine: deletionEnd, side: "deletions" };
+  }
+  return null;
+}
+
+function normalizeDiffSelection(
+  range: SelectedLineRange,
+  parsed: FileDiffMetadata | undefined,
+  layout: "unified" | "split",
+): {
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly diffSide: DiffReviewCommentSide;
+  readonly codeViewRange: SelectedLineRange;
+} | null {
+  const crossSide =
+    range.side !== undefined && range.endSide !== undefined && range.side !== range.endSide;
+  const resolved =
+    crossSide && parsed !== undefined && range.side !== undefined && range.endSide !== undefined
+      ? resolveCrossSideDiffSelection(parsed, range, range.side, range.endSide, layout)
+      : null;
+  let side: ReviewAnnotationSide;
+  let startLine: number;
+  let endLine: number;
+  if (resolved !== null) {
+    side = resolved.side;
+    startLine = resolved.startLine;
+    endLine = resolved.endLine;
+  } else {
+    const rawSide = range.side ?? range.endSide ?? "additions";
+    side = rawSide === "deletions" ? "deletions" : "additions";
+    startLine = Math.min(range.start, range.end);
+    endLine = Math.max(range.start, range.end);
+  }
+  if (!Number.isFinite(startLine) || !Number.isFinite(endLine) || startLine <= 0) return null;
+  return {
+    startLine,
+    endLine,
+    diffSide: side === "deletions" ? "old" : "new",
+    codeViewRange: { start: startLine, end: endLine, side },
+  };
+}
+
+function diffLineExists(
+  parsed: FileDiffMetadata,
+  lineNumber: number,
+  side: DiffReviewCommentSide,
+): boolean {
+  if (lineNumber <= 0) return false;
+  for (const hunk of parsed.hunks) {
+    if (side === "old") {
+      if (
+        hunk.deletionCount > 0 &&
+        lineNumber >= hunk.deletionStart &&
+        lineNumber < hunk.deletionStart + hunk.deletionCount
+      ) {
+        return true;
+      }
+    } else if (
+      hunk.additionCount > 0 &&
+      lineNumber >= hunk.additionStart &&
+      lineNumber < hunk.additionStart + hunk.additionCount
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function fileAnnotationSide(
+  parsed: FileDiffMetadata | undefined,
+  status: DiffCodeViewFile["status"],
+): ReviewAnnotationSide {
+  return parsed?.type === "deleted" || (parsed === undefined && status === "D")
+    ? "deletions"
+    : "additions";
+}
+
+function sideForDiffSide(diffSide: DiffReviewCommentSide): ReviewAnnotationSide {
+  return diffSide === "old" ? "deletions" : "additions";
+}
+
+function measureDiffLineRect(
+  root: HTMLElement | null,
+  path: string,
+  lineNumber: number,
+  diffSide: DiffReviewCommentSide,
+): DOMRect | null {
+  if (root === null || lineNumber <= 0) return null;
+  const headers = root.querySelectorAll<HTMLElement>("[data-diff-path]");
+  let host: HTMLElement | null = null;
+  for (const header of headers) {
+    if (header.dataset.diffPath !== path) continue;
+    host = header.closest("diffs-container");
+    break;
+  }
+  const shadowRoot = host?.shadowRoot;
+  if (shadowRoot === null || shadowRoot === undefined) return null;
+  const rows = shadowRoot.querySelectorAll<HTMLElement>(`[data-line="${lineNumber}"]`);
+  for (const row of rows) {
+    const code = row.closest("code");
+    const inDeletions = code?.hasAttribute("data-deletions") === true;
+    const inAdditions = code?.hasAttribute("data-additions") === true;
+    let rowSide: ReviewAnnotationSide;
+    if (inDeletions) rowSide = "deletions";
+    else if (inAdditions) rowSide = "additions";
+    else {
+      const lineType = row.getAttribute("data-line-type");
+      rowSide = lineType === "change-deletion" ? "deletions" : "additions";
+    }
+    if (rowSide !== sideForDiffSide(diffSide)) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+    return rect;
+  }
+  return null;
+}
+
+function reviewEntrySignature(entry: ReviewAnnotationEntry): string {
+  switch (entry.kind) {
+    case "comment": {
+      const record = entry.record;
+      return [
+        "c",
+        record.id,
+        record.scope,
+        record.outdated === true ? "o" : "n",
+        record.startLine ?? "",
+        record.endLine ?? "",
+        record.diffSide ?? "",
+        record.comment,
+      ].join(":");
+    }
+    case "line-draft":
+      return `ld:${entry.path}:${entry.diffSide}:${entry.range.startLine}-${entry.range.endLine}`;
+    case "file-draft":
+      return `fd:${entry.path}`;
+    case "special":
+      return "special";
+  }
 }
 
 function parsedDiffFor(patch: DiffCodeViewPatch): FileDiffMetadata | undefined {
@@ -212,7 +497,14 @@ export function DiffCodeView({
   annotationRevision,
   annotations,
   renderAnnotation: renderUserAnnotation,
+  canComment,
+  reviewComments,
+  scopeKey,
+  onQuoteLines,
+  onAddComment,
   onAddFileComment,
+  onEditComment,
+  onDeleteComment,
   enableLineSelection = false,
   enableGutterUtility = false,
   selectedLines,
@@ -225,12 +517,71 @@ export function DiffCodeView({
   ref,
 }: DiffCodeViewProps) {
   const dark = useDarkTheme();
+  const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const codeViewRef = useRef<CodeViewHandle<unknown, undefined>>(null);
+  const draggingRef = useRef(false);
   const [versionCache] = useState(
     () => new Map<string, { signature: string; version: number; annotationsRef: unknown }>(),
   );
+  const [lineSelection, setLineSelection] = useState<DiffLineSelectionState | null>(null);
+  const [toolbarRect, setToolbarRect] = useState<DOMRect | null>(null);
+  const [draft, setDraft] = useState<ReviewDraftState | null>(null);
   const filesByPath = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
+  const reviewingEnabled =
+    canComment === true ||
+    (canComment !== false &&
+      (onQuoteLines !== undefined ||
+        onAddComment !== undefined ||
+        onAddFileComment !== undefined ||
+        onEditComment !== undefined ||
+        onDeleteComment !== undefined));
+  const lineSelectionEnabled = reviewingEnabled || enableLineSelection;
+  const gutterUtilityEnabled = reviewingEnabled || enableGutterUtility;
+
+  const externalCallbacksRef = useRef({
+    reviewingEnabled,
+    onSelectedLinesChange,
+    onLineSelectionStart,
+    onLineSelectionChange,
+    onLineSelectionEnd,
+    onGutterUtilityClick,
+    onQuoteLines,
+    onAddComment,
+    onAddFileComment,
+    onEditComment,
+    onDeleteComment,
+  });
+  useLayoutEffect(() => {
+    externalCallbacksRef.current = {
+      reviewingEnabled,
+      onSelectedLinesChange,
+      onLineSelectionStart,
+      onLineSelectionChange,
+      onLineSelectionEnd,
+      onGutterUtilityClick,
+      onQuoteLines,
+      onAddComment,
+      onAddFileComment,
+      onEditComment,
+      onDeleteComment,
+    };
+  });
+
+  const clearSelection = useCallback(() => {
+    setLineSelection(null);
+    setToolbarRect(null);
+  }, []);
+
+  const isToolbarIgnoredTarget = useCallback((event: PointerEvent) => {
+    const composedPath = event.composedPath();
+    if (rootRef.current === null || !composedPath.includes(rootRef.current)) return false;
+    for (const node of composedPath) {
+      if (!(node instanceof Element)) continue;
+      if (node.matches("[data-column-number], [data-utility-button]")) return true;
+    }
+    return false;
+  }, []);
 
   useImperativeHandle(
     ref,
@@ -247,6 +598,196 @@ export function DiffCodeView({
     [],
   );
 
+  const commentsByPath = useMemo(() => {
+    const map = new Map<string, ReviewCommentRecord[]>();
+    for (const record of reviewComments ?? EMPTY_REVIEW_COMMENTS) {
+      if (record.source !== "diff") continue;
+      if (record.scope === "selection" && record.comment.trim() === "") continue;
+      const list = map.get(record.path);
+      if (list === undefined) map.set(record.path, [record]);
+      else list.push(record);
+    }
+    return map;
+  }, [reviewComments]);
+
+  const lastScopeKeyRef = useRef(scopeKey);
+  useEffect(() => {
+    if (!reviewingEnabled) {
+      // oxlint-disable-next-line react/set-state-in-effect -- commenting disabled clears transient draft UI.
+      setLineSelection(null);
+      setToolbarRect(null);
+      setDraft(null);
+    }
+  }, [reviewingEnabled]);
+
+  useEffect(() => {
+    if (lastScopeKeyRef.current === scopeKey) return;
+    lastScopeKeyRef.current = scopeKey;
+    setLineSelection(null);
+    setToolbarRect(null);
+    setDraft(null);
+  }, [scopeKey]);
+
+  useEffect(() => {
+    if (draft !== null && (!expanded.has(draft.path) || !filesByPath.has(draft.path))) {
+      // oxlint-disable-next-line react/set-state-in-effect -- collapsing or removing a file discards its transient draft.
+      setDraft(null);
+    }
+    if (
+      lineSelection !== null &&
+      (!expanded.has(lineSelection.path) || !filesByPath.has(lineSelection.path))
+    ) {
+      setLineSelection(null);
+      setToolbarRect(null);
+    }
+  }, [draft, lineSelection, expanded, filesByPath]);
+
+  const hasSelection = lineSelection !== null;
+  const hasToolbar = toolbarRect !== null;
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller === null || !reviewingEnabled || (!hasSelection && !hasToolbar)) return undefined;
+    const onScroll = () => {
+      if (draggingRef.current) return;
+      setLineSelection(null);
+      setToolbarRect(null);
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, [hasSelection, hasToolbar, reviewingEnabled]);
+
+  const parsedForPath = useCallback(
+    (path: string): FileDiffMetadata | undefined => {
+      const file = filesByPath.get(path);
+      return file === undefined ? undefined : parsedDiffFor(file.patch);
+    },
+    [filesByPath],
+  );
+
+  const handleSelectionStartInternal = useCallback(
+    (path: string, range: SelectedLineRange | null) => {
+      draggingRef.current = true;
+      setToolbarRect(null);
+      if (range === null) {
+        setLineSelection(null);
+        return;
+      }
+      const normalized = normalizeDiffSelection(range, parsedForPath(path), layout);
+      if (normalized === null) {
+        setLineSelection(null);
+        return;
+      }
+      setLineSelection({ path, ...normalized });
+    },
+    [layout, parsedForPath],
+  );
+
+  const handleSelectionChangeInternal = useCallback(
+    (path: string, range: SelectedLineRange | null) => {
+      if (range === null) {
+        setLineSelection(null);
+        setToolbarRect(null);
+        return;
+      }
+      const normalized = normalizeDiffSelection(range, parsedForPath(path), layout);
+      if (normalized === null) {
+        setLineSelection(null);
+        return;
+      }
+      setLineSelection({ path, ...normalized });
+    },
+    [layout, parsedForPath],
+  );
+
+  const handleSelectionEndInternal = useCallback(
+    (path: string, range: SelectedLineRange | null) => {
+      draggingRef.current = false;
+      if (range === null) {
+        setLineSelection(null);
+        setToolbarRect(null);
+        return;
+      }
+      const normalized = normalizeDiffSelection(range, parsedForPath(path), layout);
+      if (normalized === null) {
+        setLineSelection(null);
+        setToolbarRect(null);
+        return;
+      }
+      setLineSelection({ path, ...normalized });
+      setToolbarRect(
+        measureDiffLineRect(rootRef.current, path, normalized.endLine, normalized.diffSide),
+      );
+    },
+    [layout, parsedForPath],
+  );
+
+  const handleGutterClickInternal = useCallback(
+    (path: string, range: SelectedLineRange) => {
+      draggingRef.current = false;
+      const normalized = normalizeDiffSelection(range, parsedForPath(path), layout);
+      if (normalized === null) return;
+      setLineSelection({ path, ...normalized });
+      setToolbarRect(null);
+      setDraft({
+        kind: "line",
+        path,
+        startLine: normalized.startLine,
+        endLine: normalized.endLine,
+        diffSide: normalized.diffSide,
+      });
+    },
+    [layout, parsedForPath],
+  );
+
+  const submitLineDraft = useCallback(
+    (path: string, range: DiffLineRange, diffSide: DiffReviewCommentSide, comment: string) => {
+      const accepted = externalCallbacksRef.current.onAddComment?.(path, range, diffSide, comment);
+      if (accepted === false) return;
+      setDraft(null);
+      setLineSelection(null);
+      setToolbarRect(null);
+    },
+    [],
+  );
+
+  const quoteLineDraft = useCallback(
+    (path: string, range: DiffLineRange, diffSide: DiffReviewCommentSide) => {
+      const accepted = externalCallbacksRef.current.onQuoteLines?.(path, range, diffSide);
+      if (accepted === false) return;
+      setDraft(null);
+      setLineSelection(null);
+      setToolbarRect(null);
+    },
+    [],
+  );
+
+  const cancelDraft = useCallback(() => {
+    setDraft(null);
+    setLineSelection(null);
+    setToolbarRect(null);
+  }, []);
+
+  const submitFileDraft = useCallback((path: string, comment: string) => {
+    const accepted = externalCallbacksRef.current.onAddFileComment?.(path, comment);
+    if (accepted === false) return;
+    setDraft(null);
+  }, []);
+
+  const cancelFileDraft = useCallback(() => {
+    setDraft(null);
+  }, []);
+
+  const openFileDraft = useCallback(
+    (path: string) => {
+      if (!externalCallbacksRef.current.reviewingEnabled) return;
+      setLineSelection(null);
+      setToolbarRect(null);
+      setDraft({ kind: "file", path });
+      if (!expanded.has(path)) onToggleCollapse(path);
+    },
+    [expanded, onToggleCollapse],
+  );
+
   const items = useMemo(() => {
     const nextVersions = new Map<
       string,
@@ -261,11 +802,73 @@ export function DiffCodeView({
         !collapsed && annotations !== undefined
           ? (annotations(file.path) ?? EMPTY_ANNOTATIONS)
           : EMPTY_ANNOTATIONS;
-      const specialAnnotations: DiffLineAnnotation<unknown>[] =
-        !collapsed && special
-          ? [{ side: "additions", lineNumber: 0, metadata: SPECIAL_ANNOTATION_META }]
-          : [];
-      const itemAnnotations = [...userAnnotations, ...specialAnnotations];
+      const internalAnnotations: DiffLineAnnotation<unknown>[] = [];
+      let reviewSignature = "";
+      if (!collapsed) {
+        const groups = new Map<string, ReviewAnnotationGroup>();
+        const addEntry = (
+          side: ReviewAnnotationSide,
+          lineNumber: number,
+          entry: ReviewAnnotationEntry,
+        ) => {
+          const key = `${side}:${lineNumber}`;
+          const existing = groups.get(key);
+          if (existing === undefined) {
+            groups.set(key, { side, lineNumber, entries: [entry] });
+          } else {
+            existing.entries.push(entry);
+          }
+        };
+        const fileSide = fileAnnotationSide(parsed, file.status);
+        if (draft?.kind === "file" && draft.path === file.path) {
+          addEntry(fileSide, 0, { kind: "file-draft", path: file.path });
+        }
+        const fileComments = commentsByPath.get(file.path);
+        if (fileComments !== undefined) {
+          for (const record of fileComments) {
+            if (record.scope === "file") {
+              addEntry(fileSide, 0, { kind: "comment", record });
+              continue;
+            }
+            if (record.comment.trim() === "") continue;
+            const diffSide: DiffReviewCommentSide = record.diffSide === "old" ? "old" : "new";
+            const rawAnchor = record.endLine ?? record.startLine;
+            const anchored =
+              parsed !== undefined &&
+              rawAnchor !== undefined &&
+              diffLineExists(parsed, rawAnchor, diffSide);
+            const anchorLine = anchored && rawAnchor !== undefined ? rawAnchor : 0;
+            addEntry(anchored ? sideForDiffSide(diffSide) : fileSide, anchorLine, {
+              kind: "comment",
+              record,
+            });
+          }
+        }
+        if (draft?.kind === "line" && draft.path === file.path) {
+          addEntry(sideForDiffSide(draft.diffSide), draft.endLine, {
+            kind: "line-draft",
+            path: draft.path,
+            range: { startLine: draft.startLine, endLine: draft.endLine },
+            diffSide: draft.diffSide,
+          });
+        }
+        if (special) {
+          addEntry(fileSide, 0, { kind: "special" });
+        }
+        for (const group of groups.values()) {
+          internalAnnotations.push({
+            side: group.side,
+            lineNumber: group.lineNumber,
+            metadata: {
+              diffCodeViewReviewGroup: group.entries,
+            } satisfies ReviewAnnotationGroupMeta,
+          });
+          reviewSignature += `${group.side}:${group.lineNumber}[${group.entries
+            .map(reviewEntrySignature)
+            .join(",")}];`;
+        }
+      }
+      const itemAnnotations = [...internalAnnotations, ...userAnnotations];
       const signature = [
         collapsed ? "collapsed" : "expanded",
         reloadEpoch,
@@ -277,6 +880,7 @@ export function DiffCodeView({
         file.partial === true ? "partial" : "",
         annotationRevision ?? "",
         annotations === undefined ? "" : String(itemAnnotations.length),
+        reviewSignature,
       ].join("|");
       const previous = versionCache.get(file.path);
       const annotationsChanged =
@@ -305,7 +909,16 @@ export function DiffCodeView({
     versionCache.clear();
     for (const [path, entry] of nextVersions) versionCache.set(path, entry);
     return result;
-  }, [files, expanded, reloadEpoch, annotationRevision, annotations, versionCache]);
+  }, [
+    files,
+    expanded,
+    reloadEpoch,
+    annotationRevision,
+    annotations,
+    versionCache,
+    commentsByPath,
+    draft,
+  ]);
 
   const renderCustomHeader = useCallback(
     (item: CodeViewItem<unknown>) => {
@@ -325,7 +938,9 @@ export function DiffCodeView({
           onOpenFile={(options) => onOpenFile(file.path, options)}
           onOpenEditor={onOpenEditor === undefined ? undefined : () => onOpenEditor(file.path)}
           onAddFileComment={
-            onAddFileComment === undefined ? undefined : () => onAddFileComment(file.path)
+            reviewingEnabled && onAddFileComment !== undefined
+              ? () => openFileDraft(file.path)
+              : undefined
           }
         />
       );
@@ -342,6 +957,8 @@ export function DiffCodeView({
       onOpenFile,
       onOpenEditor,
       onAddFileComment,
+      reviewingEnabled,
+      openFileDraft,
     ],
   );
 
@@ -351,23 +968,78 @@ export function DiffCodeView({
       fileDiff: FileDiffMetadata | FileContents,
       item: CodeViewItem<unknown>,
     ) => {
-      if (isSpecialMeta(annotation.metadata)) {
+      if (isReviewGroupMeta(annotation.metadata)) {
         const file = filesByPath.get(item.id);
         if (file === undefined) return null;
         return (
-          <DiffSpecialBody
-            key={`${file.path}:${reloadEpoch}`}
-            file={file}
-            reloadEpoch={reloadEpoch}
-            loadImage={loadImage}
-            onRetry={() => onRetryFile(file.path)}
-          />
+          <Fragment>
+            {annotation.metadata.diffCodeViewReviewGroup.map((entry, index) => {
+              switch (entry.kind) {
+                case "comment":
+                  return (
+                    <ReviewCommentInlineCard
+                      key={`comment:${entry.record.id}:${index}`}
+                      record={entry.record}
+                      onEdit={(id, nextComment) =>
+                        externalCallbacksRef.current.onEditComment?.(id, nextComment)
+                      }
+                      onDelete={(id) => externalCallbacksRef.current.onDeleteComment?.(id)}
+                    />
+                  );
+                case "line-draft":
+                  return (
+                    <div
+                      key={`line-draft:${entry.path}:${entry.range.startLine}-${entry.range.endLine}`}
+                      className="my-1.5 mx-3 max-w-2xl"
+                    >
+                      <ReviewCommentDraftCard
+                        onSubmit={(comment) =>
+                          submitLineDraft(entry.path, entry.range, entry.diffSide, comment)
+                        }
+                        onQuote={() => quoteLineDraft(entry.path, entry.range, entry.diffSide)}
+                        onCancel={cancelDraft}
+                      />
+                    </div>
+                  );
+                case "file-draft":
+                  return (
+                    <div key={`file-draft:${entry.path}`} className="my-1.5 mx-3 max-w-2xl">
+                      <ReviewCommentDraftCard
+                        onSubmit={(comment) => submitFileDraft(entry.path, comment)}
+                        onCancel={cancelFileDraft}
+                      />
+                    </div>
+                  );
+                case "special":
+                  return (
+                    <DiffSpecialBody
+                      key={`special:${file.path}:${reloadEpoch}`}
+                      file={file}
+                      reloadEpoch={reloadEpoch}
+                      loadImage={loadImage}
+                      onRetry={() => onRetryFile(file.path)}
+                    />
+                  );
+              }
+            })}
+          </Fragment>
         );
       }
       if (!("side" in annotation) || !("hunks" in fileDiff)) return null;
       return renderUserAnnotation?.(annotation, fileDiff, item.id) ?? null;
     },
-    [filesByPath, loadImage, onRetryFile, reloadEpoch, renderUserAnnotation],
+    [
+      filesByPath,
+      loadImage,
+      onRetryFile,
+      reloadEpoch,
+      renderUserAnnotation,
+      submitLineDraft,
+      quoteLineDraft,
+      cancelDraft,
+      submitFileDraft,
+      cancelFileDraft,
+    ],
   );
 
   const renderGutterUtilityProp = useCallback(
@@ -387,46 +1059,73 @@ export function DiffCodeView({
       hunkSeparators: "line-info" as const,
       itemMetrics: FILE_METRICS,
       unsafeCSS: HUNK_SEPARATOR_CSS,
-      enableLineSelection,
-      enableGutterUtility,
+      enableLineSelection: lineSelectionEnabled,
+      enableGutterUtility: gutterUtilityEnabled,
       onLineSelectionStart: (
         range: SelectedLineRange | null,
         context: { item: { id: string } },
       ) => {
-        onLineSelectionStart?.(context.item.id, range);
+        const callbacks = externalCallbacksRef.current;
+        if (callbacks.reviewingEnabled) handleSelectionStartInternal(context.item.id, range);
+        callbacks.onLineSelectionStart?.(context.item.id, range);
       },
       onLineSelectionChange: (
         range: SelectedLineRange | null,
         context: { item: { id: string } },
       ) => {
-        onLineSelectionChange?.(context.item.id, range);
+        const callbacks = externalCallbacksRef.current;
+        if (callbacks.reviewingEnabled) handleSelectionChangeInternal(context.item.id, range);
+        callbacks.onLineSelectionChange?.(context.item.id, range);
       },
       onLineSelectionEnd: (range: SelectedLineRange | null, context: { item: { id: string } }) => {
-        onLineSelectionEnd?.(context.item.id, range);
+        const callbacks = externalCallbacksRef.current;
+        if (callbacks.reviewingEnabled) handleSelectionEndInternal(context.item.id, range);
+        callbacks.onLineSelectionEnd?.(context.item.id, range);
       },
-      onGutterUtilityClick: (range: SelectedLineRange, context: { item: { id: string } }) => {
-        onGutterUtilityClick?.(context.item.id, range);
-      },
+      ...(renderGutterUtility === undefined
+        ? {
+            onGutterUtilityClick: (range: SelectedLineRange, context: { item: { id: string } }) => {
+              const callbacks = externalCallbacksRef.current;
+              if (callbacks.reviewingEnabled) handleGutterClickInternal(context.item.id, range);
+              callbacks.onGutterUtilityClick?.(context.item.id, range);
+            },
+          }
+        : {}),
     }),
     [
       dark,
       layout,
       wrap,
-      enableLineSelection,
-      enableGutterUtility,
-      onLineSelectionStart,
-      onLineSelectionChange,
-      onLineSelectionEnd,
-      onGutterUtilityClick,
+      lineSelectionEnabled,
+      gutterUtilityEnabled,
+      renderGutterUtility,
+      handleSelectionStartInternal,
+      handleSelectionChangeInternal,
+      handleSelectionEndInternal,
+      handleGutterClickInternal,
     ],
   );
 
   const topRenderGutterUtility =
     renderGutterUtility === undefined ? undefined : renderGutterUtilityProp;
 
+  const internalSelectedLines: CodeViewLineSelection | null =
+    draft?.kind === "line"
+      ? {
+          id: draft.path,
+          range: {
+            start: draft.startLine,
+            end: draft.endLine,
+            side: sideForDiffSide(draft.diffSide),
+          },
+        }
+      : lineSelection !== null
+        ? { id: lineSelection.path, range: lineSelection.codeViewRange }
+        : null;
+
   return (
     <DiffWorkerPoolProvider>
-      <div className="relative min-h-0 min-w-0 flex-1">
+      <div ref={rootRef} className="relative min-h-0 min-w-0 flex-1">
         <CodeView
           ref={codeViewRef}
           containerRef={scrollRef}
@@ -439,9 +1138,43 @@ export function DiffCodeView({
           {...(topRenderGutterUtility === undefined
             ? {}
             : { renderGutterUtility: topRenderGutterUtility })}
-          {...(selectedLines === undefined ? {} : { selectedLines })}
+          {...(reviewingEnabled
+            ? { selectedLines: internalSelectedLines }
+            : selectedLines === undefined
+              ? {}
+              : { selectedLines })}
           {...(onSelectedLinesChange === undefined ? {} : { onSelectedLinesChange })}
         />
+        {reviewingEnabled && lineSelection !== null && draft === null && toolbarRect !== null && (
+          <SelectionQuoteCommentToolbar
+            rect={toolbarRect}
+            isIgnoredTarget={isToolbarIgnoredTarget}
+            onQuote={() => {
+              const current = lineSelection;
+              if (current === null) return;
+              const accepted = externalCallbacksRef.current.onQuoteLines?.(
+                current.path,
+                { startLine: current.startLine, endLine: current.endLine },
+                current.diffSide,
+              );
+              if (accepted === false) return;
+              clearSelection();
+            }}
+            onComment={() => {
+              const current = lineSelection;
+              if (current === null) return;
+              setDraft({
+                kind: "line",
+                path: current.path,
+                startLine: current.startLine,
+                endLine: current.endLine,
+                diffSide: current.diffSide,
+              });
+              setToolbarRect(null);
+            }}
+            onDismiss={clearSelection}
+          />
+        )}
       </div>
     </DiffWorkerPoolProvider>
   );
@@ -595,6 +1328,7 @@ function DiffFileHeader({
     <div
       ref={rootRef}
       data-diff-file-header="true"
+      data-diff-path={file.path}
       className="sticky top-0 z-10 flex h-8 min-w-0 items-center gap-1 border-b border-border bg-canvas ps-1 pe-1.5"
       onClick={(event) => {
         if (

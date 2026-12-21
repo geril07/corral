@@ -16,6 +16,29 @@ export const MAX_REVIEW_COMMENT_TEXT = 16_384;
 export const MAX_REVIEW_COMMENT_EXCERPT = 65_536;
 export const MAX_REVIEW_COMMENT_CONTEXT = 8_192;
 
+/** Truncates a review comment body to the protocol maximum length. */
+export function truncateReviewCommentText(text: string): string {
+  return text.length <= MAX_REVIEW_COMMENT_TEXT ? text : text.slice(0, MAX_REVIEW_COMMENT_TEXT);
+}
+
+/** Truncates a review comment excerpt to the protocol maximum length. */
+export function truncateReviewCommentExcerpt(excerpt: string): string {
+  return excerpt.length <= MAX_REVIEW_COMMENT_EXCERPT
+    ? excerpt
+    : excerpt.slice(0, MAX_REVIEW_COMMENT_EXCERPT);
+}
+
+/** Truncates surrounding review-comment context to the protocol maximum length. */
+export function truncateReviewCommentContext(
+  context: string,
+  keep: "start" | "end" = "start",
+): string {
+  if (context.length <= MAX_REVIEW_COMMENT_CONTEXT) return context;
+  return keep === "end"
+    ? context.slice(context.length - MAX_REVIEW_COMMENT_CONTEXT)
+    : context.slice(0, MAX_REVIEW_COMMENT_CONTEXT);
+}
+
 export const ReviewCommentSource = z.enum(["file", "markdown-preview", "diff"]);
 export type ReviewCommentSource = z.infer<typeof ReviewCommentSource>;
 

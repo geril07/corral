@@ -1,5 +1,6 @@
 import type { CorralClient } from "@corral/client/corral-client";
 import { describeError } from "@corral/client/rpc-errors";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type {
   ChangeDiff,
   ChangeFile,
@@ -52,11 +53,20 @@ import {
   type DiffCodeViewPatch,
   type DiffHoveredLine,
   type DiffLineAnnotation,
+  type DiffLineRange,
+  type DiffReviewCommentSide,
   type FileTreeEntry,
   type SelectedLineRange,
 } from "../../common/ui/index.ts";
-import { ReviewFeedbackBar, type ReviewFeedbackBarProps } from "../files/index.ts";
-import type { OpenFileTarget } from "../files/index.ts";
+import {
+  ReviewFeedbackBar,
+  createReviewCommentId,
+  truncateReviewCommentContext,
+  truncateReviewCommentExcerpt,
+  truncateReviewCommentText,
+  type OpenFileTarget,
+  type ReviewFeedbackBarProps,
+} from "../files/index.ts";
 import {
   PATCH_BATCH_SIZE,
   createConcurrencyLimiter,
@@ -64,6 +74,12 @@ import {
   scopeKeyFor,
   shouldAutoCollapse,
 } from "./changes-model.ts";
+import {
+  extractDiffExcerpt,
+  reconcileDiffCommentsForFile,
+  reconcileDiffCommentsForSnapshot,
+  type DiffExcerptResult,
+} from "./diff-comment-reconcile.ts";
 import { ParsedPatchCache, patchTextBytes } from "./patch-cache.ts";
 
 const CHANGES_COMPARE_FEATURE = "changes.compare.v1";
@@ -75,6 +91,7 @@ const TREE_WIDTH_MAX = 360;
 const COPY_TOAST_MS = 3000;
 const IDLE_PATCH: DiffCodeViewPatch = { status: "idle" };
 const EMPTY_FILES: readonly ChangeFile[] = [];
+const EMPTY_REVIEW_COMMENTS: readonly ReviewCommentRecord[] = [];
 
 export interface DiffReveal {
   readonly path: string;
@@ -91,7 +108,12 @@ export interface DiffViewerProps {
   reveal?: DiffReveal | undefined;
   onRevealShown?: ((revealId: DiffReveal["revealId"]) => void) | undefined;
   onComparisonSummary?: ((summary: string) => void) | undefined;
-  onAddFileComment?: ((path: string) => void) | undefined;
+  reviewComments?: readonly ReviewCommentRecord[] | undefined;
+  canComment?: boolean | undefined;
+  onAddReviewComment?: ((record: ReviewCommentRecord) => boolean | void) | undefined;
+  onUpdateReviewComment?: ((id: string, comment: string) => void) | undefined;
+  onDeleteReviewComment?: ((id: string) => void) | undefined;
+  onReconcileDiffComments?: ((updates: readonly ReviewCommentRecord[]) => void) | undefined;
   annotations?: ((path: string) => readonly DiffLineAnnotation<unknown>[] | undefined) | undefined;
   annotationRevision?: number | undefined;
   enableLineSelection?: boolean | undefined;
@@ -160,6 +182,7 @@ interface PatchEntry {
   readonly state: DiffCodeViewPatch;
   readonly epoch: number;
   readonly version: number;
+  readonly scopeKey: string;
 }
 
 interface CollapseState {
@@ -187,11 +210,17 @@ function defaultExpandedFor(
 function summaryFor(
   mode: CompareMode,
   baseRef: string | undefined,
+  headRef: string | undefined,
   refs: ChangesRefsOutput | undefined,
   snapshot: TaskChanges | undefined,
 ): string {
   if (mode === "uncommitted") return "Uncommitted";
-  if (mode === "refs") return "Compare branches";
+  if (mode === "refs") {
+    if (baseRef !== undefined && baseRef !== "" && headRef !== undefined && headRef !== "") {
+      return `${baseRef} → ${headRef}`;
+    }
+    return "Compare branches";
+  }
   const base = baseRef ?? refs?.defaultBase ?? snapshot?.base.label;
   if (base === undefined || base === "" || base === "unreadable") return "Branch";
   return `Branch vs ${base}`;
@@ -207,7 +236,12 @@ export function DiffViewer({
   reveal,
   onRevealShown,
   onComparisonSummary,
-  onAddFileComment,
+  reviewComments,
+  canComment = false,
+  onAddReviewComment,
+  onUpdateReviewComment,
+  onDeleteReviewComment,
+  onReconcileDiffComments,
   annotations,
   annotationRevision,
   enableLineSelection,
@@ -251,6 +285,7 @@ export function DiffViewer({
   const treeSidebarRef = useRef<HTMLElement>(null);
 
   const [customSnapshot, setCustomSnapshot] = useState<TaskChanges | undefined>(undefined);
+  const [customSnapshotScope, setCustomSnapshotScope] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -274,6 +309,7 @@ export function DiffViewer({
   const snapshot = defaultComparison ? watched : refsPending ? undefined : customSnapshot;
   const files = snapshot?.files ?? EMPTY_FILES;
   const scopeKey = scopeKeyFor(task.id, task.workspaceRevision, compare);
+  const summary = summaryFor(mode, baseRef, headRef, refs, snapshot);
 
   const codeViewRef = useRef<DiffCodeViewHandle>(null);
   const generationRef = useRef(0);
@@ -287,6 +323,7 @@ export function DiffViewer({
   const patchesRef = useRef(patches);
   const reloadEpochRef = useRef(reloadEpoch);
   const snapshotRef = useRef<TaskChanges | undefined>(snapshot);
+  const summaryRef = useRef(summary);
   const loadingRef = useRef(loading);
   const modeRef = useRef(mode);
   const requestContextRef = useRef({
@@ -311,6 +348,7 @@ export function DiffViewer({
     patchesRef.current = patches;
     reloadEpochRef.current = reloadEpoch;
     snapshotRef.current = snapshot;
+    summaryRef.current = summary;
     loadingRef.current = loading;
     modeRef.current = mode;
     requestContextRef.current = {
@@ -326,6 +364,7 @@ export function DiffViewer({
     patches,
     reloadEpoch,
     snapshot,
+    summary,
     loading,
     mode,
     task.id,
@@ -386,10 +425,12 @@ export function DiffViewer({
     if (scratch) {
       setLoading(false);
       setCustomSnapshot(undefined);
+      setCustomSnapshotScope(undefined);
       return;
     }
     if (refsPending) {
       setCustomSnapshot(undefined);
+      setCustomSnapshotScope(undefined);
       setLoading(false);
       return;
     }
@@ -412,6 +453,7 @@ export function DiffViewer({
       return;
     }
     setCustomSnapshot(undefined);
+    setCustomSnapshotScope(undefined);
     setLoading(true);
     const generation = generationRef.current;
     const seq = ++fetchSeqRef.current;
@@ -425,6 +467,7 @@ export function DiffViewer({
           return;
         }
         setCustomSnapshot(next);
+        setCustomSnapshotScope(scopeKey);
         setError(undefined);
         setLoading(false);
         setReloadEpoch((current) => current + 1);
@@ -510,7 +553,10 @@ export function DiffViewer({
           ) {
             return;
           }
-          if (next !== undefined) setCustomSnapshot(next);
+          if (next !== undefined) {
+            setCustomSnapshot(next);
+            setCustomSnapshotScope(context.scopeKey);
+          }
           setError(undefined);
           setReloadEpoch((current) => current + 1);
           setRefsNonce((current) => current + 1);
@@ -547,6 +593,7 @@ export function DiffViewer({
           return;
         }
         setCustomSnapshot(next);
+        setCustomSnapshotScope(context.scopeKey);
         setError(undefined);
         setReloadEpoch((current) => current + 1);
       },
@@ -602,8 +649,10 @@ export function DiffViewer({
     (path: string, force = false) => {
       if (scratch) return;
       const context = requestContextRef.current;
+      const requestScopeKey = context.scopeKey;
       const epoch = reloadEpochRef.current;
-      const existing = patchesRef.current.get(path);
+      const existingRaw = patchesRef.current.get(path);
+      const existing = existingRaw?.scopeKey === requestScopeKey ? existingRaw : undefined;
       if (
         !force &&
         existing !== undefined &&
@@ -632,13 +681,15 @@ export function DiffViewer({
           state,
           epoch: settledEpoch,
           version: patchVersionRef.current,
+          scopeKey: requestScopeKey,
         };
         setPatches((current) => {
           const next = new Map(current);
           for (const evictedPath of evicted) {
             if (evictedPath !== path) next.delete(evictedPath);
           }
-          next.set(path, entry);
+          if (evicted.includes(path)) next.delete(path);
+          else next.set(path, entry);
           return next;
         });
       };
@@ -882,6 +933,135 @@ export function DiffViewer({
     [files, patches],
   );
 
+  const reviewCommentingAvailable = canComment && onAddReviewComment !== undefined;
+
+  const activeReviewComments = useMemo(() => {
+    const records = reviewComments ?? EMPTY_REVIEW_COMMENTS;
+    if (records.length === 0) return EMPTY_REVIEW_COMMENTS;
+    return records.filter((record) => record.source === "diff" && record.section === summary);
+  }, [reviewComments, summary]);
+
+  const buildSelectionRecord = useCallback(
+    (
+      path: string,
+      range: DiffLineRange,
+      diffSide: DiffReviewCommentSide,
+      comment: string,
+    ): ReviewCommentRecord => {
+      const entry = patchesRef.current.get(path);
+      const patch = entry?.state;
+      const diffText = patch?.status === "ready" ? patch.diff.text : null;
+      const slice: DiffExcerptResult =
+        diffText === null
+          ? { excerpt: "" }
+          : extractDiffExcerpt(diffText, range.startLine, range.endLine, diffSide);
+      const trimmedComment = comment.trim();
+      return {
+        id: createReviewCommentId(),
+        path,
+        source: "diff",
+        scope: "selection",
+        section: summaryRef.current,
+        comment: trimmedComment === "" ? "" : truncateReviewCommentText(trimmedComment),
+        excerpt: truncateReviewCommentExcerpt(slice.excerpt),
+        fenceLanguage: "diff",
+        startLine: range.startLine,
+        endLine: range.endLine,
+        diffSide,
+        ...(slice.contextBefore === undefined
+          ? {}
+          : { contextBefore: truncateReviewCommentContext(slice.contextBefore, "end") }),
+        ...(slice.contextAfter === undefined
+          ? {}
+          : { contextAfter: truncateReviewCommentContext(slice.contextAfter, "start") }),
+      };
+    },
+    [],
+  );
+
+  const addDiffQuote = useCallback(
+    (path: string, range: DiffLineRange, diffSide: DiffReviewCommentSide): boolean => {
+      if (onAddReviewComment === undefined) return false;
+      const record = buildSelectionRecord(path, range, diffSide, "");
+      return onAddReviewComment(record) !== false;
+    },
+    [buildSelectionRecord, onAddReviewComment],
+  );
+
+  const addDiffLineComment = useCallback(
+    (
+      path: string,
+      range: DiffLineRange,
+      diffSide: DiffReviewCommentSide,
+      comment: string,
+    ): boolean => {
+      if (onAddReviewComment === undefined) return false;
+      const trimmed = comment.trim();
+      if (trimmed === "") return false;
+      const record = buildSelectionRecord(path, range, diffSide, trimmed);
+      return onAddReviewComment(record) !== false;
+    },
+    [buildSelectionRecord, onAddReviewComment],
+  );
+
+  const addDiffFileComment = useCallback(
+    (path: string, comment: string): boolean => {
+      if (onAddReviewComment === undefined) return false;
+      const trimmed = comment.trim();
+      if (trimmed === "") return false;
+      const record: ReviewCommentRecord = {
+        id: createReviewCommentId(),
+        path,
+        source: "diff",
+        scope: "file",
+        section: summaryRef.current,
+        comment: truncateReviewCommentText(trimmed),
+        excerpt: truncateReviewCommentExcerpt(path),
+        fenceLanguage: "",
+      };
+      return onAddReviewComment(record) !== false;
+    },
+    [onAddReviewComment],
+  );
+
+  useEffect(() => {
+    if (scratch || refsPending || snapshot === undefined) return;
+    if (!defaultComparison && customSnapshotScope !== scopeKey) return;
+    if (onReconcileDiffComments === undefined) return;
+    const records = reviewComments ?? EMPTY_REVIEW_COMMENTS;
+    if (records.length === 0) return;
+    const updates = new Map<string, ReviewCommentRecord>();
+    const presentPaths = new Set(snapshot.files.map((file) => file.path));
+    const snapshotResult = reconcileDiffCommentsForSnapshot(records, summary, presentPaths, {
+      truncated: snapshot.truncated,
+    });
+    for (const updated of snapshotResult.updates) updates.set(updated.id, updated);
+    for (const [path, entry] of patches) {
+      if (entry.scopeKey !== scopeKey) continue;
+      if (entry.state.status !== "ready") continue;
+      const diff = entry.state.diff;
+      if (!presentPaths.has(path)) continue;
+      const diffText = diff.text !== null && diff.text.trim().length > 0 ? diff.text : path;
+      const fileResult = reconcileDiffCommentsForFile(records, path, summary, diffText, {
+        truncated: diff.truncated,
+      });
+      for (const updated of fileResult.updates) updates.set(updated.id, updated);
+    }
+    if (updates.size === 0) return;
+    onReconcileDiffComments([...updates.values()]);
+  }, [
+    defaultComparison,
+    customSnapshotScope,
+    scopeKey,
+    patches,
+    refsPending,
+    reviewComments,
+    scratch,
+    snapshot,
+    summary,
+    onReconcileDiffComments,
+  ]);
+
   const treeEntries = useMemo(
     () =>
       files.map((file) => ({
@@ -899,7 +1079,6 @@ export function DiffViewer({
     return [...new Set([...refs.local, ...refs.remote])];
   }, [refs]);
 
-  const summary = summaryFor(mode, baseRef, refs, snapshot);
   useEffect(() => {
     onComparisonSummary?.(summary);
   }, [onComparisonSummary, summary]);
@@ -1140,7 +1319,14 @@ export function DiffViewer({
             loadImage={mode === "refs" ? undefined : loadImage}
             annotations={annotations}
             annotationRevision={annotationRevision}
-            onAddFileComment={onAddFileComment}
+            canComment={reviewCommentingAvailable}
+            reviewComments={activeReviewComments}
+            scopeKey={scopeKey}
+            onQuoteLines={addDiffQuote}
+            onAddComment={addDiffLineComment}
+            onAddFileComment={addDiffFileComment}
+            onEditComment={onUpdateReviewComment}
+            onDeleteComment={onDeleteReviewComment}
             enableLineSelection={enableLineSelection}
             enableGutterUtility={enableGutterUtility}
             selectedLines={selectedLines}

@@ -1,9 +1,11 @@
 import {
-  MAX_REVIEW_COMMENT_CONTEXT,
-  MAX_REVIEW_COMMENT_EXCERPT,
-  MAX_REVIEW_COMMENT_TEXT,
+  truncateReviewCommentContext,
+  truncateReviewCommentExcerpt,
+  truncateReviewCommentText,
   type ReviewCommentRecord,
 } from "@corral/protocol/composer-context";
+
+export { truncateReviewCommentContext, truncateReviewCommentExcerpt, truncateReviewCommentText };
 
 const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
   ts: "ts",
@@ -94,29 +96,6 @@ export interface LineSliceResult {
   readonly excerpt: string;
   readonly contextBefore?: string | undefined;
   readonly contextAfter?: string | undefined;
-}
-
-/** Truncates a review comment body to the protocol maximum length. */
-export function truncateReviewCommentText(text: string): string {
-  return text.length <= MAX_REVIEW_COMMENT_TEXT ? text : text.slice(0, MAX_REVIEW_COMMENT_TEXT);
-}
-
-/** Truncates a review comment excerpt to the protocol maximum length. */
-export function truncateReviewCommentExcerpt(excerpt: string): string {
-  return excerpt.length <= MAX_REVIEW_COMMENT_EXCERPT
-    ? excerpt
-    : excerpt.slice(0, MAX_REVIEW_COMMENT_EXCERPT);
-}
-
-/** Truncates surrounding context text to the protocol maximum length. */
-export function truncateReviewCommentContext(
-  context: string,
-  keep: "start" | "end" = "start",
-): string {
-  if (context.length <= MAX_REVIEW_COMMENT_CONTEXT) return context;
-  return keep === "end"
-    ? context.slice(context.length - MAX_REVIEW_COMMENT_CONTEXT)
-    : context.slice(0, MAX_REVIEW_COMMENT_CONTEXT);
 }
 
 /** Extracts a 1-based inclusive line slice plus ±`contextLines` surrounding lines for drift checks. */
