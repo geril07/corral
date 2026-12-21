@@ -1,4 +1,9 @@
-import type { ChangeDiff, TaskChanges } from "@corral/protocol/rpc";
+import type {
+  ChangeDiff,
+  ChangesCompare,
+  ChangesRefsOutput,
+  TaskChanges,
+} from "@corral/protocol/rpc";
 import type { ConnectionState } from "./connection-state.ts";
 import { Store, type ReadableStore } from "./store.ts";
 
@@ -15,21 +20,41 @@ export interface ChangesState {
 }
 
 /**
- * What the store needs from the client's connection: the socket state it follows and the three
- * calls it makes. `CorralClient` builds it from the RPC connection; a test can answer without one.
+ * What the store needs from the client's connection: the socket state it follows and the
+ * `changes.*` RPC calls it makes. `CorralClient` builds it from the RPC connection; a test can
+ * answer without one.
  */
 export interface ChangesSource {
   readonly state: ReadableStore<ConnectionState>;
   watch(): Promise<AsyncIterable<readonly TaskChanges[]>>;
-  files(input: { id: string }): Promise<TaskChanges>;
-  diff(input: { taskId: string; workspaceRevision: number; path: string }): Promise<ChangeDiff>;
+  files(input: { id: string; compare?: ChangesCompare | undefined }): Promise<TaskChanges>;
+  diff(input: {
+    taskId: string;
+    workspaceRevision: number;
+    path: string;
+    compare?: ChangesCompare | undefined;
+  }): Promise<ChangeDiff>;
+  refs?(input: { taskId: string; workspaceRevision: number }): Promise<ChangesRefsOutput>;
 }
 
 export interface ChangesStore extends ReadableStore<ChangesState> {
   /** Recomputed one task now: a tab becoming current, or a window regaining focus. */
   refresh(taskId: string): Promise<void>;
-  /** One file's unified diff under the task's current base. */
-  diff(taskId: string, path: string): Promise<ChangeDiff>;
+  /**
+   * Reads one task's changes under an optional comparison. When `compare` is provided, returns the
+   * result directly without overwriting the watched default snapshot in `byTask`; when omitted,
+   * refreshes and merges the default snapshot.
+   */
+  files(taskId: string, compare?: ChangesCompare): Promise<TaskChanges>;
+  /** One file's unified diff under the task's current base or an explicit comparison. */
+  diff(
+    taskId: string,
+    path: string,
+    compare?: ChangesCompare,
+    workspaceRevision?: number,
+  ): Promise<ChangeDiff>;
+  /** Checked-out branch, default base, and local/remote branches of a task's Git repository. */
+  refs(taskId: string, workspaceRevision?: number): Promise<ChangesRefsOutput>;
   close(): void;
 }
 
@@ -90,19 +115,45 @@ export function createChangesStore(source: ChangesSource): ChangesStore {
   const unsubscribe = source.state.subscribe(sync);
   sync();
 
+  const resolveRevision = async (taskId: string): Promise<number> => {
+    const cached = store.getSnapshot().byTask.get(taskId);
+    if (cached !== undefined) return cached.workspaceRevision;
+    const snapshot = await source.files({ id: taskId });
+    mergeOne(snapshot);
+    return snapshot.workspaceRevision;
+  };
+
   return {
     subscribe: store.subscribe,
     getSnapshot: store.getSnapshot,
     refresh: async (taskId) => {
       mergeOne(await source.files({ id: taskId }));
     },
-    diff: async (taskId, path) => {
+    files: async (taskId, compare) => {
+      if (compare !== undefined) {
+        return source.files({ id: taskId, compare });
+      }
+      const snapshot = await source.files({ id: taskId });
+      mergeOne(snapshot);
+      return snapshot;
+    },
+    diff: async (taskId, path, compare, workspaceRevision) => {
       // `changes.diff` is fenced by the revision the snapshot was read under: a workspace attached
       // between the read and the click refuses instead of diffing a file the user did not see.
-      const cached = store.getSnapshot().byTask.get(taskId);
-      const snapshot = cached ?? (await source.files({ id: taskId }));
-      if (cached === undefined) mergeOne(snapshot);
-      return source.diff({ taskId, path, workspaceRevision: snapshot.workspaceRevision });
+      const revision = workspaceRevision ?? (await resolveRevision(taskId));
+      return source.diff({
+        taskId,
+        path,
+        workspaceRevision: revision,
+        ...(compare === undefined ? {} : { compare }),
+      });
+    },
+    refs: async (taskId, workspaceRevision) => {
+      if (source.refs === undefined) {
+        throw new Error("changes.refs is not available");
+      }
+      const revision = workspaceRevision ?? (await resolveRevision(taskId));
+      return source.refs({ taskId, workspaceRevision: revision });
     },
     close: () => {
       unsubscribe();

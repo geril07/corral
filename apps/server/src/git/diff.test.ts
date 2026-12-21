@@ -1,15 +1,25 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
+import { commitFile, initRepo, runGit, writeFiles } from "../../test/git-repo.ts";
 import {
   capDiff,
   countLines,
+  InvalidGitRefError,
   MAX_DIFF_CHARACTERS,
   mergeChangedFiles,
   newFilePatch,
   parseNameStatus,
   parseNumstat,
   quotePatchPath,
+  readChanges,
+  readFileDiff,
+  readSingleChangeFile,
+  resolveCommitRef,
   splitLines,
   untrackedPaths,
+  validateGitRef,
 } from "./diff.ts";
 
 test("name-status parses a modification, a rename with its score and a copy", () => {
@@ -183,4 +193,247 @@ test("a capped tracked patch is cut at a hunk boundary when one is inside the ca
   expect(capped.text.endsWith("\n")).toBe(true);
   // What is left is a complete first hunk, not a body with a header that promises more.
   expect(capped.text.trimEnd().split("\n@@ ").length).toBe(1);
+});
+
+test("validateGitRef and resolveCommitRef reject option injection, control chars, empty refs and non-commits", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corral-diff-refs-"));
+  try {
+    const repo = initRepo(dir);
+    const blobSha = runGit(repo, "rev-parse", "HEAD:README.md").trim();
+
+    for (const bad of [
+      "-n",
+      "--help",
+      "--output=/tmp/pwn",
+      "",
+      "   ",
+      "main\0",
+      "main\n",
+      "\x07main",
+    ]) {
+      expect(() => validateGitRef(bad)).toThrow(InvalidGitRefError);
+      await expect(resolveCommitRef(repo, bad)).rejects.toThrow(InvalidGitRefError);
+    }
+
+    await expect(resolveCommitRef(repo, "does-not-exist")).rejects.toThrow(InvalidGitRefError);
+    await expect(resolveCommitRef(repo, blobSha)).rejects.toThrow(InvalidGitRefError);
+
+    const headSha = runGit(repo, "rev-parse", "HEAD").trim();
+    await expect(resolveCommitRef(repo, "HEAD")).resolves.toBe(headSha);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("uncommitted mode handles an unborn HEAD repo with staged and untracked files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corral-diff-unborn-"));
+  try {
+    runGit(dir, "init", "-b", "main");
+    writeFiles(dir, { "staged.txt": "alpha\nbeta\n", "untracked.txt": "gamma\n" });
+    runGit(dir, "add", "staged.txt");
+
+    const result = await readChanges(dir, {
+      worktree: false,
+      defaultBaseBranch: "main",
+      compare: { kind: "uncommitted" },
+    });
+
+    expect(result.base).toEqual({ commit: null, label: "no commits yet", fallback: null });
+    expect(result.headCommit).toBeNull();
+    expect(result.files.map((f) => [f.status, f.path, f.additions])).toEqual([
+      ["A", "staged.txt", 2],
+      ["A", "untracked.txt", 1],
+    ]);
+
+    const stagedFile = result.files.find((f) => f.path === "staged.txt");
+    expect(stagedFile).toBeDefined();
+    const diff = await readFileDiff(dir, result.base, stagedFile!, result.headCommit);
+    expect(diff.text).toContain("+alpha");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("refs mode handles disjoint histories by diffing base directly against head", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corral-diff-disjoint-"));
+  try {
+    const repo = initRepo(dir);
+    runGit(repo, "switch", "--orphan", "orphan-branch");
+    commitFile(repo, "orphan.txt", "isolated\n");
+
+    const result = await readChanges(repo, {
+      worktree: false,
+      defaultBaseBranch: "main",
+      compare: { kind: "refs", baseRef: "main", headRef: "orphan-branch" },
+    });
+
+    expect(result.base.fallback).toContain("no merge base");
+    expect(result.headCommit).toBe(runGit(repo, "rev-parse", "orphan-branch").trim());
+    expect(result.files.map((f) => [f.status, f.path])).toEqual([
+      ["D", "README.md"],
+      ["A", "orphan.txt"],
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("branch mode with explicit baseRef falls back on disjoint histories and on unborn HEAD", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corral-diff-branch-fallback-"));
+  try {
+    const repo = initRepo(dir);
+    // Disjoint history: orphan branch with its own commit has no merge base with `main`.
+    runGit(repo, "switch", "--orphan", "disjoint");
+    commitFile(repo, "disjoint.txt", "only here\n");
+    writeFiles(repo, { "dirty.txt": "uncommitted\n" });
+
+    const disjointResult = await readChanges(repo, {
+      worktree: false,
+      defaultBaseBranch: "main",
+      compare: { kind: "branch", baseRef: "main" },
+    });
+    expect(disjointResult.base.label).toBe("HEAD");
+    expect(disjointResult.base.commit).toBe(runGit(repo, "rev-parse", "HEAD").trim());
+    expect(disjointResult.base.fallback).toContain("has no merge base with HEAD");
+    expect(disjointResult.headCommit).toBeNull();
+    expect(disjointResult.files.map((f) => f.path)).toEqual(["dirty.txt"]);
+
+    // Unborn HEAD while `main` still resolves to a commit.
+    runGit(repo, "switch", "--orphan", "unborn-branch");
+    writeFiles(repo, { "staged-unborn.txt": "first\n" });
+    runGit(repo, "add", "staged-unborn.txt");
+
+    const unbornResult = await readChanges(repo, {
+      worktree: false,
+      defaultBaseBranch: "main",
+      compare: { kind: "branch", baseRef: "main" },
+    });
+    expect(unbornResult.base).toEqual({ commit: null, label: "no commits yet", fallback: null });
+    expect(unbornResult.headCommit).toBeNull();
+    expect(unbornResult.files.map((f) => [f.status, f.path])).toEqual([
+      ["A", "dirty.txt"],
+      ["A", "staged-unborn.txt"],
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("readSingleChangeFile resolves renamed, deleted, modified, binary, and untracked files across compare modes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corral-diff-single-"));
+  try {
+    const repo = initRepo(dir);
+    writeFiles(repo, {
+      "rename-me.txt": "same line\n",
+      "delete-me.txt": "bye\n",
+      "modify-me.txt": "before\n",
+    });
+    runGit(repo, "add", ".");
+    runGit(repo, "commit", "-m", "seed files");
+
+    runGit(repo, "switch", "-c", "feat");
+    runGit(repo, "mv", "rename-me.txt", "renamed.txt");
+    runGit(repo, "rm", "delete-me.txt");
+    writeFiles(repo, { "modify-me.txt": "before\nafter\n" });
+    writeFileSync(join(repo, "bin.dat"), Buffer.from([0x00, 0x01, 0x02]));
+    runGit(repo, "add", ".");
+    runGit(repo, "commit", "-m", "feature changes");
+
+    // Uncommitted edit + untracked file on top of `feat`.
+    writeFiles(repo, {
+      "modify-me.txt": "before\nafter\nworking\n",
+      "untracked.txt": "fresh\n",
+    });
+
+    // `refs` mode: commit-to-commit handles renamed, deleted, modified, binary; excludes untracked.
+    const refsCompare = { kind: "refs" as const, baseRef: "main", headRef: "feat" };
+    const [renamedRef, deletedRef, modifiedRef, binaryRef] = await Promise.all([
+      readSingleChangeFile(repo, "renamed.txt", {
+        worktree: false,
+        defaultBaseBranch: "main",
+        compare: refsCompare,
+      }),
+      readSingleChangeFile(repo, "delete-me.txt", {
+        worktree: false,
+        defaultBaseBranch: "main",
+        compare: refsCompare,
+      }),
+      readSingleChangeFile(repo, "modify-me.txt", {
+        worktree: false,
+        defaultBaseBranch: "main",
+        compare: refsCompare,
+      }),
+      readSingleChangeFile(repo, "bin.dat", {
+        worktree: false,
+        defaultBaseBranch: "main",
+        compare: refsCompare,
+      }),
+    ]);
+
+    expect(renamedRef.file?.status).toBe("R");
+    expect(
+      (await readFileDiff(repo, renamedRef.base, renamedRef.file!, renamedRef.headCommit)).text,
+    ).toContain("rename from rename-me.txt");
+
+    expect(deletedRef.file?.status).toBe("D");
+    expect(
+      (await readFileDiff(repo, deletedRef.base, deletedRef.file!, deletedRef.headCommit)).text,
+    ).toContain("-bye");
+
+    expect(modifiedRef.file?.status).toBe("M");
+    const modifiedDiff = await readFileDiff(
+      repo,
+      modifiedRef.base,
+      modifiedRef.file!,
+      modifiedRef.headCommit,
+    );
+    expect(modifiedDiff.text).toContain("+after");
+    expect(modifiedDiff.text).not.toContain("+working");
+
+    expect(binaryRef.file?.status).toBe("A");
+    expect(
+      await readFileDiff(repo, binaryRef.base, binaryRef.file!, binaryRef.headCommit),
+    ).toMatchObject({ binary: true, text: null, size: 3 });
+
+    const missingInRefs = await readSingleChangeFile(repo, "untracked.txt", {
+      worktree: false,
+      defaultBaseBranch: "main",
+      compare: refsCompare,
+    });
+    expect(missingInRefs.file).toBeUndefined();
+
+    // `uncommitted` mode: sees working-tree edit and untracked file, excludes already-committed rename.
+    const uncommittedCompare = { kind: "uncommitted" as const };
+    const untracked = await readSingleChangeFile(repo, "untracked.txt", {
+      worktree: false,
+      defaultBaseBranch: "main",
+      compare: uncommittedCompare,
+    });
+    expect(untracked.file).toMatchObject({ path: "untracked.txt", status: "A", additions: 1 });
+    expect(
+      (await readFileDiff(repo, untracked.base, untracked.file!, untracked.headCommit)).text,
+    ).toContain("+fresh");
+
+    const committedRenameInUncommitted = await readSingleChangeFile(repo, "renamed.txt", {
+      worktree: false,
+      defaultBaseBranch: "main",
+      compare: uncommittedCompare,
+    });
+    expect(committedRenameInUncommitted.file).toBeUndefined();
+
+    // `branch` mode: sees committed rename, deletion, binary, and untracked file together.
+    const branchCompare = { kind: "branch" as const, baseRef: "main" };
+    const branchRename = await readSingleChangeFile(repo, "renamed.txt", {
+      worktree: false,
+      defaultBaseBranch: "main",
+      compare: branchCompare,
+    });
+    expect(branchRename.file).toMatchObject({
+      path: "renamed.txt",
+      oldPath: "rename-me.txt",
+      status: "R",
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

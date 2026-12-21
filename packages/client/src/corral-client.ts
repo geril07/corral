@@ -88,6 +88,7 @@ export function createCorralClient(options: CorralClientOptions): CorralClient {
     watch: () => connection.api.changes.watch(),
     files: (input) => connection.api.changes.files(input),
     diff: (input) => connection.api.changes.diff(input),
+    refs: (input) => connection.api.changes.refs(input),
   });
   return {
     server: options.server,

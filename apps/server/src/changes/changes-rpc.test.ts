@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -81,6 +82,9 @@ test("scratch under an unrelated repository never invokes git for changes reads,
     }),
   ).rejects.toMatchObject(refusal);
   await expect(api.changes.pullRequest({ id: task.id, refresh: true })).rejects.toMatchObject(
+    refusal,
+  );
+  await expect(api.changes.refs({ taskId: task.id, workspaceRevision: 0 })).rejects.toMatchObject(
     refusal,
   );
   await changes.return?.();
@@ -612,4 +616,354 @@ test("a configured textconv driver is never run by a read", async () => {
   expect(diff.text).toContain("+two");
   expect(snapshot.files.map((file) => file.path)).toContain("hooked.txt");
   expect(existsSync(marker)).toBe(false);
+});
+
+test("uncommitted compare shows staged, unstaged, and untracked changes against HEAD only", async () => {
+  const api = await server.rpc();
+  const { task } = await worktreeTask(api);
+  writeFiles(task.workspacePath, { "staged.txt": "in index\n" });
+  runGit(task.workspacePath, "add", "staged.txt");
+
+  const snapshot = await api.changes.files({
+    id: task.id,
+    compare: { kind: "uncommitted" },
+  });
+
+  expect(snapshot.base).toEqual({
+    commit: runGit(task.workspacePath, "rev-parse", "HEAD").trim(),
+    label: "HEAD",
+    fallback: null,
+  });
+  // Already-committed `src/committed.ts` is excluded in uncommitted mode.
+  expect(snapshot.files.map((f) => [f.status, f.path])).toEqual([
+    ["M", "README.md"],
+    ["A", "notes/new.txt"],
+    ["A", "staged.txt"],
+  ]);
+
+  const stagedDiff = await api.changes.diff({
+    taskId: task.id,
+    workspaceRevision: 0,
+    path: "staged.txt",
+    compare: { kind: "uncommitted" },
+  });
+  expect(stagedDiff.text).toContain("+in index");
+
+  await expect(
+    api.changes.diff({
+      taskId: task.id,
+      workspaceRevision: 0,
+      path: "src/committed.ts",
+      compare: { kind: "uncommitted" },
+    }),
+  ).rejects.toMatchObject({ code: "CHANGES_FILE_UNKNOWN" });
+});
+
+test("branch compare supports default base and custom baseRef", async () => {
+  const api = await server.rpc();
+  const { task, repo } = await worktreeTask(api);
+
+  // Create a custom branch `release` that already includes one commit from the task's base,
+  // plus a new commit on the task branch so we can distinguish `main` vs `release`.
+  runGit(repo, "branch", "release", runGit(task.workspacePath, "rev-parse", "HEAD").trim());
+  commitFile(task.workspacePath, "src/after-release.ts", "post-release\n");
+
+  const defaultBranch = await api.changes.files({
+    id: task.id,
+    compare: { kind: "branch" },
+  });
+  expect(defaultBranch.base.label).toBe("main");
+  expect(defaultBranch.files.map((f) => f.path)).toEqual([
+    "README.md",
+    "notes/new.txt",
+    "src/after-release.ts",
+    "src/committed.ts",
+  ]);
+
+  const customBase = await api.changes.files({
+    id: task.id,
+    compare: { kind: "branch", baseRef: "release" },
+  });
+  expect(customBase.base.label).toBe("release");
+  expect(customBase.base.fallback).toBeNull();
+  // `src/committed.ts` is already in `release`, so only post-release + working-tree changes appear.
+  expect(customBase.files.map((f) => f.path)).toEqual([
+    "README.md",
+    "notes/new.txt",
+    "src/after-release.ts",
+  ]);
+
+  const diff = await api.changes.diff({
+    taskId: task.id,
+    workspaceRevision: 0,
+    path: "src/after-release.ts",
+    compare: { kind: "branch", baseRef: "release" },
+  });
+  expect(diff.text).toContain("+post-release");
+});
+
+test("refs compare diffs commit-to-commit only, ignoring worktree edits, untracked files, and worktree blob sizes", async () => {
+  const api = await server.rpc();
+  const { project, repo } = await addProject(server);
+  writeFiles(repo, { "rename-src.txt": "line one\nline two\n" });
+  runGit(repo, "add", "rename-src.txt");
+  runGit(repo, "commit", "-m", "add rename source");
+
+  const task = await api.tasks.create({
+    projectId: project.id,
+    title: "Refs compare",
+    workspace: { type: "new-branch" },
+  });
+
+  // Commit a text change, a rename, and a 5-byte binary on the task branch.
+  commitFile(task.workspacePath, "src/feature.ts", "export const v = 1;\n");
+  runGit(task.workspacePath, "mv", "rename-src.txt", "rename-dst.txt");
+  runGit(task.workspacePath, "commit", "-m", "rename file");
+  const committedBin = Buffer.from([0x00, 0x01, 0x02, 0x03, 0x04]);
+  writeFileSync(join(task.workspacePath, "asset.bin"), committedBin);
+  runGit(task.workspacePath, "add", "asset.bin");
+  runGit(task.workspacePath, "commit", "-m", "add binary asset");
+  const headBranch = runGit(task.workspacePath, "branch", "--show-current").trim();
+
+  // Advance `main` separately so merge-base(main, headBranch) != main.
+  commitFile(repo, "main-only.txt", "on main only\n");
+
+  // Dirty the working tree heavily: modify committed binary to a DIFFERENT size (100 bytes),
+  // modify a tracked file, and add an untracked file. None of these may leak into `refs` mode.
+  writeFileSync(join(task.workspacePath, "asset.bin"), Buffer.alloc(100, 0x00));
+  writeFiles(task.workspacePath, {
+    "README.md": "dirty worktree edit\n",
+    "untracked-noise.txt": "must not appear\n",
+  });
+
+  const compare = { kind: "refs" as const, baseRef: "main", headRef: headBranch };
+  const snapshot = await api.changes.files({ id: task.id, compare });
+
+  expect(snapshot.base.label).toBe(`main...${headBranch}`);
+  expect(snapshot.base.fallback).toBeNull();
+  expect(snapshot.files.map((f) => [f.status, f.path, f.oldPath])).toEqual([
+    ["A", "asset.bin", null],
+    ["R", "rename-dst.txt", "rename-src.txt"],
+    ["A", "src/feature.ts", null],
+  ]);
+
+  // Binary size must come from the commit tree (5 bytes via `git cat-file -s`), NOT the 100-byte worktree file.
+  const binDiff = await api.changes.diff({
+    taskId: task.id,
+    workspaceRevision: 0,
+    path: "asset.bin",
+    compare,
+  });
+  expect(binDiff).toEqual({
+    path: "asset.bin",
+    text: null,
+    binary: true,
+    size: 5,
+    truncated: false,
+    note: null,
+  });
+
+  // Renamed file diffs cleanly between commit trees.
+  const renameDiff = await api.changes.diff({
+    taskId: task.id,
+    workspaceRevision: 0,
+    path: "rename-dst.txt",
+    compare,
+  });
+  expect(renameDiff.text).toContain("rename from rename-src.txt");
+  expect(renameDiff.text).toContain("rename to rename-dst.txt");
+});
+
+test("invalid, option-like, control-char, and non-commit refs are rejected cleanly over RPC", async () => {
+  const api = await server.rpc();
+  const { task } = await worktreeTask(api);
+  const blobSha = runGit(task.workspacePath, "rev-parse", "HEAD:README.md").trim();
+
+  for (const badRef of ["-n", "--help", "--output=/tmp/pwn", "main\0", "no-such-ref", blobSha]) {
+    await expect(
+      api.changes.files({ id: task.id, compare: { kind: "branch", baseRef: badRef } }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      api.changes.diff({
+        taskId: task.id,
+        workspaceRevision: 0,
+        path: "README.md",
+        compare: { kind: "refs", baseRef: badRef, headRef: "HEAD" },
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  }
+
+  // Empty string is rejected at schema validation before hitting git.
+  await expect(
+    api.changes.files({ id: task.id, compare: { kind: "branch", baseRef: "" } }),
+  ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+});
+
+test("custom compare requests never mutate changes.watch cache or clear dirty state", async () => {
+  const api = await server.rpc();
+  const { task } = await worktreeTask(api);
+
+  // Prime the default cache via changes.watch.
+  const watch = await api.changes.watch();
+  try {
+    const initial = z
+      .array(TaskChanges)
+      .parse((await within(watch.next(), "initial watch")).value)
+      .find((each) => each.taskId === task.id);
+    expect(initial?.base.label).toBe("main");
+    expect(initial?.files.map((f) => f.path)).toContain("src/committed.ts");
+
+    // Run custom uncommitted `files` and `diff` reads; these must NOT replace the cached default snapshot.
+    const uncommitted = await api.changes.files({
+      id: task.id,
+      compare: { kind: "uncommitted" },
+    });
+    expect(uncommitted.base.label).toBe("HEAD");
+    expect(uncommitted.files.map((f) => f.path)).not.toContain("src/committed.ts");
+
+    await api.changes.diff({
+      taskId: task.id,
+      workspaceRevision: 0,
+      path: "README.md",
+      compare: { kind: "uncommitted" },
+    });
+
+    // A second watch subscriber reads straight from #cache — it must still see the default `main` snapshot.
+    const secondWatch = await api.changes.watch();
+    try {
+      const cached = z
+        .array(TaskChanges)
+        .parse((await within(secondWatch.next(), "second watch")).value)
+        .find((each) => each.taskId === task.id);
+      expect(cached?.base.label).toBe("main");
+      expect(cached?.files.map((f) => f.path)).toContain("src/committed.ts");
+    } finally {
+      await secondWatch.return?.();
+    }
+
+    // Now mark the task dirty via `changes.stage`, then run a custom compare BEFORE checking the watch.
+    // The custom compare must NOT clear `#dirty`, so the watch still recomputes and yields the update.
+    writeFiles(task.workspacePath, { "after-dirty.txt": "fresh\n" });
+    await api.changes.stage({
+      id: task.id,
+      workspaceRevision: 0,
+      paths: ["after-dirty.txt"],
+      staged: true,
+    });
+    await api.changes.files({ id: task.id, compare: { kind: "uncommitted" } });
+    await api.changes.diff({
+      taskId: task.id,
+      workspaceRevision: 0,
+      path: "after-dirty.txt",
+      compare: { kind: "uncommitted" },
+    });
+
+    const updated = z
+      .array(TaskChanges)
+      .parse((await within(watch.next(), "watch after dirty + custom compare")).value)
+      .find((each) => each.taskId === task.id);
+    expect(updated?.base.label).toBe("main");
+    expect(updated?.files.map((f) => f.path)).toContain("after-dirty.txt");
+    expect(updated?.files.map((f) => f.path)).toContain("src/committed.ts");
+  } finally {
+    await watch.return?.();
+  }
+});
+
+test("changes.refs returns currentBranch, defaultBase, local, and remote branches and enforces workspaceRevision", async () => {
+  const api = await server.rpc();
+  const { project, repo } = await addProject(server);
+
+  // Set up a local bare remote so `origin/main` is populated and `origin/HEAD` is excluded.
+  const bare = join(server.scratchDir, "remote.git");
+  runGit(server.scratchDir, "init", "--bare", bare);
+  runGit(repo, "remote", "add", "origin", bare);
+  runGit(repo, "push", "-u", "origin", "main");
+  runGit(repo, "remote", "set-head", "origin", "main");
+
+  const task = await api.tasks.create({
+    projectId: project.id,
+    title: "Refs listing",
+    workspace: { type: "new-branch", branch: "feat/list-refs" },
+  });
+
+  const refs = await api.changes.refs({
+    taskId: task.id,
+    workspaceRevision: task.workspaceRevision,
+  });
+  expect(refs.currentBranch).toBe("feat/list-refs");
+  expect(refs.defaultBase).toBe("main");
+  expect(refs.local).toContain("main");
+  expect(refs.local).toContain("feat/list-refs");
+  expect(refs.remote).toContain("origin/main");
+  expect(refs.remote).not.toContain("origin/HEAD");
+
+  // Stale workspaceRevision is refused with WORKSPACE_CHANGED.
+  await expect(
+    api.changes.refs({ taskId: task.id, workspaceRevision: task.workspaceRevision + 1 }),
+  ).rejects.toMatchObject({ code: "WORKSPACE_CHANGED" });
+});
+
+test("changes.refs returns currentBranch: null and local: [] on an unborn HEAD", async () => {
+  const api = await server.rpc();
+  const repo = join(server.scratchDir, "unborn-repo");
+  mkdirSync(repo, { recursive: true });
+  runGit(repo, "init", "-b", "main");
+
+  const project = await api.projects.add({ path: repo });
+  const task = await api.tasks.create({
+    projectId: project.id,
+    title: "Unborn HEAD",
+    workspace: { type: "main-worktree" },
+  });
+
+  const refs = await api.changes.refs({
+    taskId: task.id,
+    workspaceRevision: task.workspaceRevision,
+  });
+  expect(refs.currentBranch).toBeNull();
+  expect(refs.local).toEqual([]);
+  expect(refs.remote).toEqual([]);
+});
+
+test("refs compare diffs a deleted file using baseCommit blob size even if recreated in the working tree", async () => {
+  const api = await server.rpc();
+  const { project, repo } = await addProject(server);
+  const originalContent = "line one\nline two\n";
+  writeFiles(repo, { "obsolete.txt": originalContent });
+  runGit(repo, "add", "obsolete.txt");
+  runGit(repo, "commit", "-m", "add obsolete file");
+
+  const task = await api.tasks.create({
+    projectId: project.id,
+    title: "Refs deleted file",
+    workspace: { type: "new-branch" },
+  });
+
+  runGit(task.workspacePath, "rm", "obsolete.txt");
+  runGit(task.workspacePath, "commit", "-m", "delete obsolete file");
+  const headBranch = runGit(task.workspacePath, "branch", "--show-current").trim();
+
+  // Recreate the same path in the working tree with completely different content and length;
+  // `refs` mode must still return the commit-to-commit deletion patch and baseCommit blob size.
+  writeFiles(task.workspacePath, {
+    "obsolete.txt": "recreated in worktree with much longer text\n",
+  });
+
+  const compare = { kind: "refs" as const, baseRef: "main", headRef: headBranch };
+  const snapshot = await api.changes.files({ id: task.id, compare });
+  expect(snapshot.files).toMatchObject([{ path: "obsolete.txt", status: "D" }]);
+
+  const diff = await api.changes.diff({
+    taskId: task.id,
+    workspaceRevision: task.workspaceRevision,
+    path: "obsolete.txt",
+    compare,
+  });
+  expect(diff.binary).toBe(false);
+  expect(diff.size).toBe(Buffer.byteLength(originalContent));
+  expect(diff.text).toContain("deleted file mode");
+  expect(diff.text).toContain("-line one");
+  expect(diff.text).toContain("-line two");
+  expect(diff.text).not.toContain("recreated in worktree");
 });

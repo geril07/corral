@@ -248,6 +248,53 @@ export const ChangeFile = z.object({
 });
 export type ChangeFile = z.infer<typeof ChangeFile>;
 
+/** A user-supplied Git ref (branch, tag, or commit) for custom diff comparisons. */
+const ChangesRef = z.string().trim().min(1).max(512);
+
+/**
+ * Custom comparison target for `changes.files` and `changes.diff`.
+ * Omitting it preserves the default task comparison (worktree merge-base vs default base, or HEAD).
+ */
+export const ChangesCompare = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("uncommitted") }),
+  z.object({ kind: z.literal("branch"), baseRef: ChangesRef.optional() }),
+  z.object({ kind: z.literal("refs"), baseRef: ChangesRef, headRef: ChangesRef }),
+]);
+export type ChangesCompare = z.infer<typeof ChangesCompare>;
+
+export const ChangesFilesInput = z.object({
+  id: TaskId,
+  compare: ChangesCompare.optional(),
+});
+export type ChangesFilesInput = z.infer<typeof ChangesFilesInput>;
+
+export const ChangesDiffInput = z.object({
+  taskId: TaskId,
+  workspaceRevision: WorkspaceRevision,
+  path: z.string().min(1),
+  compare: ChangesCompare.optional(),
+});
+export type ChangesDiffInput = z.infer<typeof ChangesDiffInput>;
+
+export const ChangesRefsInput = z.object({
+  taskId: TaskId,
+  workspaceRevision: WorkspaceRevision,
+});
+export type ChangesRefsInput = z.infer<typeof ChangesRefsInput>;
+
+/** Refs available in a task's Git repository for the diff comparison picker. */
+export const ChangesRefsOutput = z.object({
+  /** Branch checked out in the task's workspace, or `null` when HEAD is detached or unborn. */
+  currentBranch: z.string().nullable(),
+  /** Project's configured default base branch, or `null` when unavailable. */
+  defaultBase: z.string().nullable(),
+  /** Local branch names (`main`, `feature/x`). */
+  local: z.array(z.string()),
+  /** Remote-tracking branch names (`origin/main`), excluding symbolic `.../HEAD`. */
+  remote: z.array(z.string()),
+});
+export type ChangesRefsOutput = z.infer<typeof ChangesRefsOutput>;
+
 /** What a task's changes are compared with. The server computes it on every read; nothing stores it. */
 export const ChangesBase = z.object({
   /** The commit compared against; `null` when the repository has no commit yet. */
@@ -1938,8 +1985,8 @@ export const contract = {
      * a base branch that is gone falls back to `HEAD` and says so in `base.fallback`.
      */
     files: authenticated
-      .errors(taskNotFound)
-      .input(z.object({ id: TaskId }))
+      .errors({ ...taskNotFound, ...badRequest })
+      .input(ChangesFilesInput)
       .output(TaskChanges),
     /**
      * One file's unified diff under the task's base, capped at 512 KiB and cut at a line boundary;
@@ -1950,12 +1997,19 @@ export const contract = {
         ...taskNotFound,
         ...gitFailed,
         ...workspaceChanged,
+        ...badRequest,
         CHANGES_FILE_UNKNOWN: { data: z.object({ path: z.string() }) },
       })
-      .input(
-        z.object({ taskId: TaskId, workspaceRevision: WorkspaceRevision, path: z.string().min(1) }),
-      )
+      .input(ChangesDiffInput)
       .output(ChangeDiff),
+    /**
+     * Checked-out branch, configured default base, and local/remote branches of a task's Git
+     * repository for populating the diff comparison picker. Refused for non-Git scratch tasks.
+     */
+    refs: authenticated
+      .errors({ ...taskNotFound, ...gitFailed, ...workspaceChanged })
+      .input(ChangesRefsInput)
+      .output(ChangesRefsOutput),
     /**
      * The branch, base, push remote and staged paths of one task: the read the commit, push and
      * pull-request controls open with, so their confirmations name a remote and a branch the

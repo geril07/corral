@@ -1,7 +1,72 @@
 import { lstat, open, readlink } from "node:fs/promises";
 import { join } from "node:path";
-import type { ChangeDiff, ChangeFile, ChangeStatus, ChangesBase } from "@corral/protocol/rpc";
-import { gitRead } from "./git.ts";
+import type {
+  ChangeDiff,
+  ChangeFile,
+  ChangesBase,
+  ChangesCompare,
+  ChangeStatus,
+} from "@corral/protocol/rpc";
+import { GitError, gitRead } from "./git.ts";
+
+/** A user-supplied comparison ref was malformed, unsafe, or did not resolve to a commit. */
+export class InvalidGitRefError extends Error {
+  readonly ref: string;
+
+  constructor(ref: string, message: string) {
+    super(message);
+    this.ref = ref;
+  }
+}
+
+const MAX_REF_LENGTH = 512;
+// oxlint-disable-next-line no-control-regex -- rejecting NUL and control characters is the invariant
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const COMMIT_SHA_RE = /^[0-9a-f]{40,64}$/i;
+
+/** Rejects empty refs, control/NUL characters, and leading `-` option injection before git runs. */
+export function validateGitRef(raw: string): string {
+  if (CONTROL_CHAR_RE.test(raw)) {
+    throw new InvalidGitRefError(raw, "invalid git ref: control characters are not allowed");
+  }
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    throw new InvalidGitRefError(raw, "invalid git ref: ref must not be empty");
+  }
+  if (trimmed.length > MAX_REF_LENGTH) {
+    throw new InvalidGitRefError(
+      trimmed,
+      `invalid git ref: ref exceeds ${MAX_REF_LENGTH} characters`,
+    );
+  }
+  if (trimmed.startsWith("-")) {
+    throw new InvalidGitRefError(trimmed, `invalid git ref '${trimmed}': must not start with '-'`);
+  }
+  return trimmed;
+}
+
+/**
+ * Validates and resolves a user-supplied ref to a canonical full commit SHA via `gitRead`.
+ * Non-commits (missing refs, blob/tree SHAs) throw `InvalidGitRefError` without leaking raw git stderr.
+ */
+export async function resolveCommitRef(workspace: string, rawRef: string): Promise<string> {
+  const ref = validateGitRef(rawRef);
+  let sha: string;
+  try {
+    sha = (
+      await gitRead(workspace, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`])
+    ).trim();
+  } catch (error) {
+    if (error instanceof GitError) {
+      throw new InvalidGitRefError(ref, `unknown commit ref '${ref}'`);
+    }
+    throw error;
+  }
+  if (!COMMIT_SHA_RE.test(sha)) {
+    throw new InvalidGitRefError(ref, `unknown commit ref '${ref}'`);
+  }
+  return sha;
+}
 
 /**
  * The most changed files one task's read model lists. Past this a repository's diff is not a tab
@@ -217,6 +282,12 @@ export function capDiff(text: string): { text: string; truncated: boolean } {
   };
 }
 
+async function resolveHead(workspace: string): Promise<string> {
+  return gitRead(workspace, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+    .then((output) => output.trim())
+    .catch(() => "");
+}
+
 /**
  * What a task is compared with: the merge base with the project's default base branch for a
  * worktree task, `HEAD` for a task in the main working tree (its uncommitted changes are the
@@ -227,9 +298,7 @@ export async function resolveBase(
   workspace: string,
   options: { worktree: boolean; defaultBaseBranch: string },
 ): Promise<ChangesBase> {
-  const head = await gitRead(workspace, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-    .then((output) => output.trim())
-    .catch(() => "");
+  const head = await resolveHead(workspace);
   if (head === "") return { commit: null, label: "no commits yet", fallback: null };
   if (!options.worktree) return { commit: head, label: "HEAD", fallback: null };
   const branch = options.defaultBaseBranch;
@@ -256,16 +325,118 @@ export async function resolveBase(
 }
 
 /**
- * A task's changed files under `base`: the diff against it, plus the files git does not track yet.
+ * Resolves the comparison endpoints for default or explicit `compare` requests.
+ * `headCommit` is non-null only in `refs` mode, signaling strictly commit-to-commit reads.
+ */
+async function resolveComparison(
+  workspace: string,
+  options: { worktree: boolean; defaultBaseBranch: string; compare?: ChangesCompare | undefined },
+): Promise<{ base: ChangesBase; headCommit: string | null }> {
+  const { compare } = options;
+  if (compare === undefined) {
+    return { base: await resolveBase(workspace, options), headCommit: null };
+  }
+  if (compare.kind === "uncommitted") {
+    const head = await resolveHead(workspace);
+    if (head === "") {
+      return { base: { commit: null, label: "no commits yet", fallback: null }, headCommit: null };
+    }
+    return { base: { commit: head, label: "HEAD", fallback: null }, headCommit: null };
+  }
+  if (compare.kind === "branch") {
+    if (compare.baseRef === undefined) {
+      return {
+        base: await resolveBase(workspace, {
+          worktree: true,
+          defaultBaseBranch: options.defaultBaseBranch,
+        }),
+        headCommit: null,
+      };
+    }
+    const ref = validateGitRef(compare.baseRef);
+    const baseSha = await resolveCommitRef(workspace, ref);
+    const head = await resolveHead(workspace);
+    if (head === "") {
+      return { base: { commit: null, label: "no commits yet", fallback: null }, headCommit: null };
+    }
+    const mergeBase = await gitRead(workspace, ["merge-base", head, baseSha])
+      .then((output) => output.trim())
+      .catch(() => "");
+    if (mergeBase !== "") {
+      return { base: { commit: mergeBase, label: ref, fallback: null }, headCommit: null };
+    }
+    return {
+      base: {
+        commit: head,
+        label: "HEAD",
+        fallback: `the base ref '${ref}' has no merge base with HEAD; compared with HEAD`,
+      },
+      headCommit: null,
+    };
+  }
+  const baseRef = validateGitRef(compare.baseRef);
+  const headRef = validateGitRef(compare.headRef);
+  const [baseSha, headSha] = await Promise.all([
+    resolveCommitRef(workspace, baseRef),
+    resolveCommitRef(workspace, headRef),
+  ]);
+  const mergeBase = await gitRead(workspace, ["merge-base", baseSha, headSha])
+    .then((output) => output.trim())
+    .catch(() => "");
+  if (mergeBase !== "") {
+    return {
+      base: { commit: mergeBase, label: `${baseRef}...${headRef}`, fallback: null },
+      headCommit: headSha,
+    };
+  }
+  // Disjoint histories have no common ancestor; diff directly from baseSha to headSha.
+  return {
+    base: {
+      commit: baseSha,
+      label: `${baseRef}..${headRef}`,
+      fallback: `'${baseRef}' and '${headRef}' have no merge base; compared '${baseRef}' directly with '${headRef}'`,
+    },
+    headCommit: headSha,
+  };
+}
+
+/**
+ * A task's changed files under `base`: the diff against it, plus the files git does not track yet
+ * (except in `refs` mode, which compares strictly commit-to-commit and skips `git status`).
  * The list is capped before any untracked content is read, so a workspace with a million untracked
  * files costs one `git status`, not a million reads; `truncated` says the list was capped.
  */
 export async function readChanges(
   workspace: string,
-  options: { worktree: boolean; defaultBaseBranch: string },
-): Promise<{ base: ChangesBase; files: ChangeFile[]; truncated: boolean }> {
-  const base = await resolveBase(workspace, options);
-  const tracked = base.commit === null ? [] : await trackedChanges(workspace, base.commit);
+  options: { worktree: boolean; defaultBaseBranch: string; compare?: ChangesCompare | undefined },
+): Promise<{
+  base: ChangesBase;
+  files: ChangeFile[];
+  truncated: boolean;
+  headCommit: string | null;
+}> {
+  const { base, headCommit } = await resolveComparison(workspace, options);
+  if (headCommit !== null) {
+    // Commit-to-commit mode never inspects the working tree or untracked files.
+    const tracked =
+      base.commit === null ? [] : await trackedChanges(workspace, base.commit, headCommit);
+    return {
+      base,
+      files: tracked.slice(0, MAX_CHANGED_FILES),
+      truncated: tracked.length > MAX_CHANGED_FILES,
+      headCommit,
+    };
+  }
+  let tracked: ChangeFile[];
+  if (base.commit !== null) {
+    tracked = await trackedChanges(workspace, base.commit);
+  } else {
+    // Unborn HEAD: diff index/worktree against the empty tree so staged files are included too.
+    const emptyTree = await gitRead(workspace, ["hash-object", "-t", "tree", "/dev/null"])
+      .then((output) => output.trim())
+      .catch(() => "");
+    tracked = emptyTree === "" ? [] : await trackedChanges(workspace, emptyTree);
+  }
   const listing = await gitRead(workspace, [
     "status",
     "--porcelain",
@@ -290,18 +461,110 @@ export async function readChanges(
     // oxlint-disable-next-line no-await-in-loop -- one file at a time keeps the reads bounded
     files.push(await describeUntracked(join(workspace, path), path));
   }
-  return { base, files, truncated: paths.length > MAX_CHANGED_FILES };
+  return { base, files, truncated: paths.length > MAX_CHANGED_FILES, headCommit: null };
 }
 
-/** The tracked part of a task's changes; two git calls because `--name-status` and `--numstat` do not combine under `-z`. */
-async function trackedChanges(workspace: string, commit: string): Promise<ChangeFile[]> {
+/**
+ * Lightweight single-path lookup for custom-compare `changes.diff` calls: resolves the comparison
+ * target and inspects only `path` without reading unrelated untracked files in the workspace.
+ */
+export async function readSingleChangeFile(
+  workspace: string,
+  path: string,
+  options: { worktree: boolean; defaultBaseBranch: string; compare?: ChangesCompare | undefined },
+): Promise<{
+  base: ChangesBase;
+  file: ChangeFile | undefined;
+  headCommit: string | null;
+}> {
+  const { base, headCommit } = await resolveComparison(workspace, options);
+  if (path === "") return { base, file: undefined, headCommit };
+  if (headCommit !== null) {
+    const file =
+      base.commit === null
+        ? undefined
+        : await singleTrackedChange(workspace, path, base.commit, headCommit);
+    return { base, file, headCommit };
+  }
+  let listing: string;
+  try {
+    listing = await gitRead(workspace, [
+      "status",
+      "--porcelain",
+      "-z",
+      "--untracked-files=all",
+      "--",
+      path,
+    ]);
+  } catch (error) {
+    if (error instanceof GitError && error.message.includes("outside repository")) {
+      return { base, file: undefined, headCommit: null };
+    }
+    throw error;
+  }
+  // Matches `readChanges`: an untracked worktree entry takes precedence over a tracked entry at
+  // the same path (`git rm --cached` then edit), and only `path` itself is ever read from disk.
+  if (untrackedPaths(listing).includes(path)) {
+    return {
+      base,
+      file: await describeUntracked(join(workspace, path), path),
+      headCommit: null,
+    };
+  }
+  let compareBase = base.commit;
+  if (compareBase === null) {
+    // Unborn HEAD: diff index/worktree against the empty tree so staged files are included too.
+    compareBase = await gitRead(workspace, ["hash-object", "-t", "tree", "/dev/null"])
+      .then((output) => output.trim())
+      .catch(() => "");
+    if (compareBase === "") return { base, file: undefined, headCommit: null };
+  }
+  const file = await singleTrackedChange(workspace, path, compareBase);
+  return { base, file, headCommit: null };
+}
+
+/**
+ * Finds one tracked `ChangeFile` by its post-change `path`. `--name-status` runs across the tree
+ * so `-M` rename detection sees both sides; `--numstat` is scoped to just the matched path(s).
+ */
+async function singleTrackedChange(
+  workspace: string,
+  path: string,
+  baseCommit: string,
+  headCommit?: string | null,
+): Promise<ChangeFile | undefined> {
+  const rangeArgs = headCommit != null ? [baseCommit, headCommit] : [baseCommit];
   const common = [
     "diff",
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
     "--find-renames",
-    commit,
+    ...rangeArgs,
+    "-z",
+  ];
+  const names = parseNameStatus(await gitRead(workspace, [...common, "--name-status"]));
+  const matched = names.find((each) => each.path === path);
+  if (matched === undefined) return undefined;
+  const paths = matched.oldPath === null ? [matched.path] : [matched.oldPath, matched.path];
+  const counts = parseNumstat(await gitRead(workspace, [...common, "--numstat", "--", ...paths]));
+  return mergeChangedFiles([matched], counts)[0];
+}
+
+/** The tracked part of a task's changes; two git calls because `--name-status` and `--numstat` do not combine under `-z`. */
+async function trackedChanges(
+  workspace: string,
+  baseCommit: string,
+  headCommit?: string | null,
+): Promise<ChangeFile[]> {
+  const rangeArgs = headCommit != null ? [baseCommit, headCommit] : [baseCommit];
+  const common = [
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--find-renames",
+    ...rangeArgs,
     "-z",
   ];
   const names = parseNameStatus(await gitRead(workspace, [...common, "--name-status"]));
@@ -393,16 +656,48 @@ async function describeUntracked(full: string, path: string): Promise<ChangeFile
 }
 
 /**
- * One file's unified diff under `base`. An untracked addition is patched from its own bytes (a
- * symlink from its target, never from what it points at); a binary file has no text and reports
- * its size instead; a file that cannot be read says why instead of disappearing; everything is
- * capped at `MAX_DIFF_CHARACTERS`.
+ * One file's unified diff under `base` (and `headCommit` for commit-to-commit `refs` mode).
+ * In working-tree modes, an untracked addition is patched from its own bytes (a symlink from its
+ * target, never from what it points at). In `refs` mode, the working tree is never touched: blob
+ * sizes come from commit trees via `git cat-file -s` and diffs are read strictly between commits.
  */
 export async function readFileDiff(
   workspace: string,
   base: ChangesBase,
   file: ChangeFile,
+  headCommit?: string | null,
 ): Promise<ChangeDiff> {
+  if (headCommit != null) {
+    const size = await commitTreeFileSize(workspace, base.commit, headCommit, file);
+    if (file.binary) {
+      return { path: file.path, text: null, binary: true, size, truncated: false, note: null };
+    }
+    if (base.commit === null) {
+      return { path: file.path, text: null, binary: false, size, truncated: false, note: null };
+    }
+    const paths = file.oldPath === null ? [file.path] : [file.oldPath, file.path];
+    const patch = await gitRead(workspace, [
+      "diff",
+      "--no-color",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--find-renames",
+      "--unified=3",
+      base.commit,
+      headCommit,
+      "--",
+      ...paths,
+    ]);
+    const capped = capDiff(patch);
+    return {
+      path: file.path,
+      text: capped.text,
+      binary: false,
+      size,
+      truncated: capped.truncated,
+      note: null,
+    };
+  }
   const size = await fileSize(workspace, base, file);
   if (file.binary) {
     return { path: file.path, text: null, binary: true, size, truncated: false, note: null };
@@ -462,6 +757,43 @@ export async function readFileDiff(
   };
 }
 
+/** Blob size of `path` in `commit` via `git cat-file -s`; never touches the working tree. */
+async function blobSizeInCommit(
+  workspace: string,
+  commit: string,
+  path: string,
+): Promise<number | null> {
+  const object = await gitRead(workspace, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    "--end-of-options",
+    `${commit}:${path}`,
+  ])
+    .then((output) => output.trim())
+    .catch(() => "");
+  if (object === "") return null;
+  return gitRead(workspace, ["cat-file", "-s", object])
+    .then((output) => {
+      const parsed = Number.parseInt(output.trim(), 10);
+      return Number.isNaN(parsed) ? null : parsed;
+    })
+    .catch(() => null);
+}
+
+/** File size for commit-to-commit `refs` mode: head commit tree first, else base commit tree. */
+async function commitTreeFileSize(
+  workspace: string,
+  baseCommit: string | null,
+  headCommit: string,
+  file: ChangeFile,
+): Promise<number | null> {
+  const headSize = await blobSizeInCommit(workspace, headCommit, file.path);
+  if (headSize !== null) return headSize;
+  if (baseCommit === null) return null;
+  return blobSizeInCommit(workspace, baseCommit, file.oldPath ?? file.path);
+}
+
 /** The file's size in the worktree (a symlink's own, not its target's), else in the base commit. */
 async function fileSize(
   workspace: string,
@@ -474,18 +806,7 @@ async function fileSize(
     // Deleted files have no worktree entry; a binary one in the base still has a size to show.
   }
   if (base.commit === null) return null;
-  const object = await gitRead(workspace, [
-    "rev-parse",
-    "--verify",
-    "--quiet",
-    `${base.commit}:${file.oldPath ?? file.path}`,
-  ])
-    .then((output) => output.trim())
-    .catch(() => "");
-  if (object === "") return null;
-  return gitRead(workspace, ["cat-file", "-s", object])
-    .then((output) => Number.parseInt(output.trim(), 10) || null)
-    .catch(() => null);
+  return blobSizeInCommit(workspace, base.commit, file.oldPath ?? file.path);
 }
 
 /**

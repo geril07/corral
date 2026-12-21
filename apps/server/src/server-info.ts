@@ -23,6 +23,8 @@ export const SERVER_FEATURES: readonly string[] = [
   "sessions.import.v1",
   "files.search.v1",
   "files.readText.v1",
+  "changes.compare.v1",
+  "changes.refs.v1",
   COMPOSER_COMMANDS,
   COMPOSER_INLINE_ATTACHMENTS,
   COMPOSER_REVIEW_COMMENTS,

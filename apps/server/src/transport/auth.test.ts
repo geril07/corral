@@ -89,6 +89,8 @@ test("server.info reports the server identity and the owner principal", async ()
     "sessions.import.v1",
     "files.search.v1",
     "files.readText.v1",
+    "changes.compare.v1",
+    "changes.refs.v1",
     "composer.commands.v1",
     "composer.inlineAttachments.v1",
     "composer.reviewComments.v1",
@@ -109,6 +111,9 @@ test("a read-only principal reads and is refused every write", async () => {
       expect(projects).toEqual([]);
       break;
     }
+    await expect(
+      client.api.changes.refs({ taskId: "missing", workspaceRevision: 0 }),
+    ).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
     await expect(
       client.api.tasks.create({
         projectId: null,

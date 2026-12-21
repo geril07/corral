@@ -21,7 +21,7 @@ export async function findMainWorkingTree(path: string): Promise<string> {
 
 /** Checked-out branch of the working tree at `path`; undefined when HEAD is detached. */
 export async function currentBranch(path: string): Promise<string | undefined> {
-  const branch = (await git(path, ["branch", "--show-current"])).trim();
+  const branch = (await gitRead(path, ["branch", "--show-current"])).trim();
   return branch === "" ? undefined : branch;
 }
 
@@ -50,7 +50,7 @@ export async function checkedOutBranches(repo: string): Promise<Map<string, stri
 }
 
 export async function listBranches(repo: string): Promise<Branches> {
-  const out = await git(repo, [
+  const out = await gitRead(repo, [
     "for-each-ref",
     "--format=%(refname)",
     "refs/heads",

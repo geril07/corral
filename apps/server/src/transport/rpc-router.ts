@@ -81,6 +81,7 @@ import {
   ImportUnsupportedError,
   ImportWorktreeInUseError,
 } from "../imports/errors.ts";
+import { InvalidGitRefError } from "../git/diff.ts";
 import { GitError } from "../git/git.ts";
 import {
   InvalidIssueUrlError,
@@ -252,6 +253,7 @@ const RPC_REQUIRED_SCOPES = {
   "changes.watch": "read",
   "changes.files": "read",
   "changes.diff": "read",
+  "changes.refs": "read",
   "changes.finish": "read",
   "changes.stage": "write",
   "changes.commit": "write",
@@ -1460,22 +1462,39 @@ export function createRpcRouter({
       watch: os.changes.watch.handler(({ signal }) => changes.watch(signal)),
       files: os.changes.files.handler(({ input, errors }) =>
         translating(
-          () => changes.files(input.id),
+          () => changes.files(input.id, input.compare),
           (error) => {
             if (error instanceof TaskNotFoundError)
               return errors.TASK_NOT_FOUND({ data: { id: error.id } });
+            if (error instanceof InvalidGitRefError)
+              return errors.BAD_REQUEST({ data: { message: error.message } });
             return undefined;
           },
         ),
       ),
       diff: os.changes.diff.handler(({ input, errors }) =>
         translating(
-          () => changes.diff(input.taskId, input.path, input.workspaceRevision),
+          () => changes.diff(input.taskId, input.path, input.workspaceRevision, input.compare),
           (error) => {
             if (error instanceof TaskNotFoundError)
               return errors.TASK_NOT_FOUND({ data: { id: error.id } });
+            if (error instanceof InvalidGitRefError)
+              return errors.BAD_REQUEST({ data: { message: error.message } });
             if (error instanceof ChangeFileUnknownError)
               return errors.CHANGES_FILE_UNKNOWN({ data: { path: error.path } });
+            if (error instanceof WorkspaceChangedError) return errors.WORKSPACE_CHANGED();
+            if (error instanceof GitError)
+              return errors.GIT_FAILED({ data: { message: error.message } });
+            return undefined;
+          },
+        ),
+      ),
+      refs: os.changes.refs.handler(({ input, errors }) =>
+        translating(
+          () => changes.refs(input.taskId, input.workspaceRevision),
+          (error) => {
+            if (error instanceof TaskNotFoundError)
+              return errors.TASK_NOT_FOUND({ data: { id: error.id } });
             if (error instanceof WorkspaceChangedError) return errors.WORKSPACE_CHANGED();
             if (error instanceof GitError)
               return errors.GIT_FAILED({ data: { message: error.message } });

@@ -1,6 +1,8 @@
 import type {
   ChangeDiff,
+  ChangesCompare,
   ChangesFinish,
+  ChangesRefsOutput,
   ChangesRemote,
   IssueProvider,
   Project,
@@ -11,7 +13,13 @@ import type {
 import { workspaceMissingMessage } from "@corral/protocol/workspace";
 import { workspaceExists } from "../files/file-access.ts";
 import { GitError } from "../git/git.ts";
-import { readChanges, readFileDiff } from "../git/diff.ts";
+import {
+  InvalidGitRefError,
+  readChanges,
+  readFileDiff,
+  readSingleChangeFile,
+} from "../git/diff.ts";
+import { currentBranch, listBranches } from "../git/repository.ts";
 import {
   checkedOutBranch,
   listRemotes,
@@ -106,19 +114,43 @@ export class ChangesService {
   /**
    * One task's changes, recomputed now: what a client asks for when the tab becomes current or
    * the window regains focus, because the watch cannot see an edit made outside Corral.
+   *
+   * When an explicit `compare` is provided, bypasses `#refreshFiles`, `#cache`, and `#dirty` so
+   * `changes.watch` stays completely isolated from custom comparisons.
    */
-  async files(taskId: string): Promise<TaskChanges> {
-    return this.#refreshFiles(this.#task(taskId));
+  async files(taskId: string, compare?: ChangesCompare): Promise<TaskChanges> {
+    const task = this.#task(taskId);
+    if (compare !== undefined) return this.#snapshot(task, compare);
+    return this.#refreshFiles(task);
   }
 
   /**
-   * One changed file's unified diff under the task's current base. The cached snapshot is reused
-   * when it is current, so clicking through files reads one diff, not the whole workspace again;
-   * a dirty task (an agent tool call) or a task never read is recomputed first.
+   * One changed file's unified diff under the task's current base or an explicit `compare`.
+   * For default comparisons, the cached snapshot is reused when it is current. When `compare` is
+   * provided, `#cache` and `#dirty` are never touched so `changes.watch` stays isolated.
    */
-  async diff(taskId: string, path: string, workspaceRevision: number): Promise<ChangeDiff> {
+  async diff(
+    taskId: string,
+    path: string,
+    workspaceRevision: number,
+    compare?: ChangesCompare,
+  ): Promise<ChangeDiff> {
     const task = this.#gitTask(taskId);
     if (task.workspaceRevision !== workspaceRevision) throw new WorkspaceChangedError();
+    if (compare !== undefined) {
+      const project = this.#projects.get(task.projectId);
+      if (project === undefined) throw new GitError("the task's project is gone");
+      if (!(await workspaceExists(task.workspacePath))) {
+        throw new GitError(workspaceMissingMessage(task.workspacePath));
+      }
+      const { base, file, headCommit } = await readSingleChangeFile(task.workspacePath, path, {
+        worktree: task.workspacePath !== project.path,
+        defaultBaseBranch: project.defaultBaseBranch,
+        compare,
+      });
+      if (file === undefined) throw new ChangeFileUnknownError(path);
+      return readFileDiff(task.workspacePath, base, file, headCommit);
+    }
     const cached = this.#cache.get(task.id);
     const snapshot =
       cached?.workspaceRevision === task.workspaceRevision && !this.#dirty.has(task.id)
@@ -127,6 +159,32 @@ export class ChangesService {
     const file = snapshot.files.find((each) => each.path === path);
     if (file === undefined) throw new ChangeFileUnknownError(path);
     return readFileDiff(task.workspacePath, snapshot.base, file);
+  }
+
+  /**
+   * Read-only listing of checked-out branch, configured default base, and local/remote branches
+   * for a task's Git workspace. Refused for non-Git scratch tasks and stale workspace revisions.
+   */
+  async refs(taskId: string, workspaceRevision: number): Promise<ChangesRefsOutput> {
+    const task = this.#gitTask(taskId);
+    if (task.workspaceRevision !== workspaceRevision) throw new WorkspaceChangedError();
+    if (!(await workspaceExists(task.workspacePath))) {
+      throw new GitError(workspaceMissingMessage(task.workspacePath));
+    }
+    const [branch, branches] = await Promise.all([
+      currentBranch(task.workspacePath),
+      listBranches(task.workspacePath),
+    ]);
+    const defaultBase = this.#projects.get(task.projectId)?.defaultBaseBranch ?? null;
+    // On an unborn HEAD, `git branch --show-current` reports the unborn name while `for-each-ref`
+    // omits it because no commit exists yet; surface `null` so the UI never receives an unresolvable ref.
+    const resolvedCurrent = branch !== undefined && branches.local.includes(branch) ? branch : null;
+    return {
+      currentBranch: resolvedCurrent,
+      defaultBase,
+      local: branches.local,
+      remote: branches.remote,
+    };
   }
 
   /**
@@ -423,7 +481,7 @@ export class ChangesService {
   }
 
   /** One task's read model; a workspace that cannot be read is a snapshot with the reason, not an error. */
-  async #snapshot(task: Task): Promise<TaskChanges> {
+  async #snapshot(task: Task, compare?: ChangesCompare): Promise<TaskChanges> {
     if (task.projectId === null) return failed(task, SCRATCH_GIT_UNAVAILABLE);
     const project: Project | undefined = this.#projects.get(task.projectId);
     if (project === undefined) {
@@ -437,6 +495,7 @@ export class ChangesService {
       const { base, files, truncated } = await readChanges(task.workspacePath, {
         worktree: task.workspacePath !== project.path,
         defaultBaseBranch: project.defaultBaseBranch,
+        compare,
       });
       return {
         taskId: task.id,
@@ -449,6 +508,7 @@ export class ChangesService {
         error: null,
       };
     } catch (error) {
+      if (error instanceof InvalidGitRefError) throw error;
       // The directory can disappear between the preflight above and git's first read; that window
       // still names the state instead of surfacing git's `no such directory`.
       if (!(await workspaceExists(task.workspacePath))) {

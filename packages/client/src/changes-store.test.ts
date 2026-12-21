@@ -178,3 +178,90 @@ test("a refresh answer replaces only its own task, and the diff call reaches the
     vi.restoreAllMocks();
   }
 });
+
+test("the store supports custom compare files/diff without mutating byTask and fetches refs", async () => {
+  const client = await server.connected();
+  const { api } = client.connection;
+  const project = await api.projects.add({ path: server.repo() });
+  const task = await api.tasks.create({
+    projectId: project.id,
+    title: "Compare & Refs",
+    workspace: { type: "new-branch", branch: "feat/client-compare" },
+  });
+
+  writeFileSync(join(task.workspacePath, "committed.txt"), "in commit\n");
+  runGit(task.workspacePath, "add", "committed.txt");
+  runGit(task.workspacePath, "commit", "-m", "add committed file");
+  writeFileSync(join(task.workspacePath, "working.txt"), "uncommitted\n");
+
+  await client.changes.refresh(task.id);
+  const defaultSnapshot = client.changes.getSnapshot().byTask.get(task.id);
+  expect(defaultSnapshot?.base.label).toBe("main");
+  expect(defaultSnapshot?.files.map((f) => f.path)).toEqual(["committed.txt", "working.txt"]);
+
+  const uncommitted = await client.changes.files(task.id, { kind: "uncommitted" });
+  expect(uncommitted.base.label).toBe("HEAD");
+  expect(uncommitted.files.map((f) => f.path)).toEqual(["working.txt"]);
+
+  // Watched default snapshot in `byTask` must remain untouched by custom comparisons.
+  expect(
+    client.changes
+      .getSnapshot()
+      .byTask.get(task.id)
+      ?.files.map((f) => f.path),
+  ).toEqual(["committed.txt", "working.txt"]);
+
+  const diff = await client.changes.diff(task.id, "working.txt", { kind: "uncommitted" });
+  expect(diff.text).toContain("+uncommitted");
+
+  const refs = await client.changes.refs(task.id);
+  expect(refs.currentBranch).toBe("feat/client-compare");
+  expect(refs.defaultBase).toBe("main");
+  expect(refs.local).toContain("main");
+  expect(refs.local).toContain("feat/client-compare");
+});
+
+test("diff with an explicit workspaceRevision passes it straight to source without calling files or mutating byTask", async () => {
+  const state = new Store<ConnectionState>({ status: "connected" });
+  const filesSpy = vi.fn<ChangesSource["files"]>(async () => {
+    throw new Error("source.files should not be called when workspaceRevision is provided");
+  });
+  const diffSpy = vi.fn<ChangesSource["diff"]>(async (input) => ({
+    path: input.path,
+    text: "diff --git a/a.txt b/a.txt\n+hi\n",
+    binary: false,
+    size: 3,
+    truncated: false,
+    note: null,
+  }));
+  const source: ChangesSource = {
+    state,
+    watch: async () =>
+      (async function* () {
+        // Keep the watch open without yielding any entry for `task-1`.
+        yield [] as readonly TaskChanges[];
+      })(),
+    files: filesSpy,
+    diff: diffSpy,
+  };
+  const store = createChangesStore(source);
+  try {
+    await eventually(() => expect(store.getSnapshot().loaded).toBe(true));
+    expect(store.getSnapshot().byTask.size).toBe(0);
+
+    const compare = { kind: "uncommitted" as const };
+    const result = await store.diff("task-1", "a.txt", compare, 7);
+
+    expect(result.text).toContain("+hi");
+    expect(filesSpy).not.toHaveBeenCalled();
+    expect(diffSpy).toHaveBeenCalledWith({
+      taskId: "task-1",
+      path: "a.txt",
+      workspaceRevision: 7,
+      compare,
+    });
+    expect(store.getSnapshot().byTask.size).toBe(0);
+  } finally {
+    store.close();
+  }
+});
