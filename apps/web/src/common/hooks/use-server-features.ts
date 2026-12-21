@@ -7,6 +7,7 @@ const NOOP_SUBSCRIBE = () => () => undefined;
 
 interface FeatureEntry {
   readonly connection: ConnectionState;
+  readonly api: CorralClient["connection"]["api"];
   readonly promise: Promise<readonly string[]>;
 }
 
@@ -22,36 +23,40 @@ export function useServerFeatures(client: CorralClient | undefined): readonly st
     () => client?.connection.state.getSnapshot() ?? NO_CONNECTION,
     () => client?.connection.state.getSnapshot() ?? NO_CONNECTION,
   );
+  const api = client?.connection.api;
   const [resolved, setResolved] = useState<{
     readonly connection: ConnectionState;
+    readonly api: CorralClient["connection"]["api"];
     readonly features: readonly string[];
   }>();
   useEffect(() => {
-    if (client === undefined || connection.status !== "connected") return undefined;
+    if (client === undefined || api === undefined || connection.status !== "connected") {
+      return undefined;
+    }
     let cancelled = false;
     let entry = featureCache.get(client);
-    if (entry === undefined || entry.connection !== connection) {
-      const promise = client.connection.api.server.info().then(
+    if (entry === undefined || entry.connection !== connection || entry.api !== api) {
+      const promise = api.server.info().then(
         (info) => info.features,
         (error: unknown) => {
           if (featureCache.get(client)?.promise === promise) featureCache.delete(client);
           throw error;
         },
       );
-      entry = { connection, promise };
+      entry = { connection, api, promise };
       featureCache.set(client, entry);
     }
     entry.promise.then(
       (features) => {
-        if (!cancelled) setResolved({ connection, features });
+        if (!cancelled) setResolved({ connection, api, features });
       },
       () => undefined,
     );
     return () => {
       cancelled = true;
     };
-  }, [client, connection]);
-  return resolved !== undefined && resolved.connection === connection
+  }, [client, api, connection]);
+  return resolved !== undefined && resolved.connection === connection && resolved.api === api
     ? resolved.features
     : undefined;
 }

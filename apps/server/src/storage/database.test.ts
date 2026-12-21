@@ -17,8 +17,8 @@ afterEach(() => rm(dataDir, { recursive: true, force: true }));
 
 test("a new database initializes the baseline schema and survives being opened again with its data", () => {
   const first = openDatabase(join(dataDir, "nested", "data"));
-  expect(MIGRATIONS).toHaveLength(15);
-  expect(schemaVersion(first)).toBe(15);
+  expect(MIGRATIONS).toHaveLength(16);
+  expect(schemaVersion(first)).toBe(16);
   expect(
     first
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -83,7 +83,7 @@ test("a new database initializes the baseline schema and survives being opened a
 
   const second = openDatabase(join(dataDir, "nested", "data"));
   expect(second.prepare("SELECT id FROM projects").all()).toEqual([{ id: "p" }]);
-  expect(schemaVersion(second)).toBe(15);
+  expect(schemaVersion(second)).toBe(16);
   second.close();
 });
 
@@ -291,7 +291,7 @@ test("the chat-only migration drops terminal agent sessions, keeps their tasks a
 test("the terminal-unification migration deletes legacy shell sessions and keeps chat sessions and tasks", () => {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
-  migrate(db, MIGRATIONS.slice(0, -1));
+  migrate(db, MIGRATIONS.slice(0, 14));
   db.exec(`
     INSERT INTO tasks (id, title, workspace_path, owns_worktree, state, created_at)
       VALUES ('t1', 'task with shell and chat', '/work/t1', 0, 'active', 1);

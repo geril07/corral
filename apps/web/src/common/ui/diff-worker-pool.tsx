@@ -4,8 +4,6 @@ import {
   type WorkerInitializationRenderOptions,
   type WorkerPoolOptions,
 } from "@pierre/diffs/worker";
-// oxlint-disable-next-line import/default -- Vite's ?worker module default-exports the worker constructor.
-import DiffsWorker from "@pierre/diffs/worker/worker.js?worker";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useDarkTheme } from "./diff-theme.ts";
 
@@ -23,7 +21,8 @@ function poolSize(): number {
 }
 
 const POOL_OPTIONS: WorkerPoolOptions = {
-  workerFactory: () => new DiffsWorker(),
+  workerFactory: () =>
+    new Worker(new URL("@pierre/diffs/worker/worker.js", import.meta.url), { type: "module" }),
   poolSize: poolSize(),
   totalASTLRUCacheSize: TOTAL_AST_LRU_CACHE_SIZE,
 };
