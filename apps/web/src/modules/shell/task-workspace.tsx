@@ -6,6 +6,8 @@ import { sessionLabels } from "@corral/client/session-labels";
 import {
   COMPOSER_INLINE_ATTACHMENTS,
   COMPOSER_REVIEW_COMMENTS,
+  MAX_REVIEW_COMMENTS_PER_MESSAGE,
+  type ReviewCommentRecord,
 } from "@corral/protocol/composer-context";
 import type { ClientConfig, LaunchProfile } from "@corral/protocol/config";
 import type { FileScope, Session, Task, TerminalInfo, TerminalSize } from "@corral/protocol/rpc";
@@ -41,6 +43,7 @@ import {
   chatFeedback,
   chatTranscriptStore,
   draftLeftAfterSend,
+  insertReviewCommentReference,
   prepareReviewCommentsPayload,
   reconcileTranscriptMemory,
   removeReviewCommentReferences,
@@ -61,7 +64,12 @@ import {
 } from "../chat/index.ts";
 import {
   FileViewer,
+  reconcileReviewCommentsForFile,
+  truncateReviewCommentContext,
+  truncateReviewCommentExcerpt,
+  truncateReviewCommentText,
   type FileReveal,
+  type FileReviewCommentsProps,
   type OpenFileTarget,
   type ReviewFeedbackBarProps,
 } from "../files/index.ts";
@@ -284,6 +292,72 @@ export function useTaskWorkspace({
         );
       }),
     [chatDrafts],
+  );
+
+  const addReviewComment = useCallback(
+    (record: ReviewCommentRecord): boolean => {
+      if (primarySessionId === undefined) return false;
+      const existing = reviewCommentsStore.get(primarySessionId);
+      const isUpdate = existing.some((entry) => entry.id === record.id);
+      if (!isUpdate && existing.length >= MAX_REVIEW_COMMENTS_PER_MESSAGE) {
+        toast.add({
+          title: `Maximum of ${MAX_REVIEW_COMMENTS_PER_MESSAGE} review comments per message reached.`,
+          type: "error",
+          priority: "high",
+        });
+        return false;
+      }
+      const bounded: ReviewCommentRecord = {
+        ...record,
+        comment: truncateReviewCommentText(record.comment),
+        excerpt: truncateReviewCommentExcerpt(record.excerpt),
+        ...(record.contextBefore === undefined
+          ? {}
+          : { contextBefore: truncateReviewCommentContext(record.contextBefore, "end") }),
+        ...(record.contextAfter === undefined
+          ? {}
+          : { contextAfter: truncateReviewCommentContext(record.contextAfter, "start") }),
+      };
+      reviewCommentsStore.add(primarySessionId, bounded);
+      chatDrafts.change(primarySessionId, (current) =>
+        insertReviewCommentReference(current, bounded),
+      );
+      return true;
+    },
+    [chatDrafts, primarySessionId],
+  );
+
+  const editReviewComment = useCallback(
+    (id: string, nextComment: string) => {
+      if (primarySessionId === undefined) return;
+      const boundedComment = truncateReviewCommentText(nextComment);
+      reviewCommentsStore.update(primarySessionId, id, (current) => ({
+        ...current,
+        comment: boundedComment,
+      }));
+    },
+    [primarySessionId],
+  );
+
+  const deleteReviewComment = useCallback(
+    (id: string) => {
+      if (primarySessionId === undefined) return;
+      reviewCommentsStore.remove(primarySessionId, id);
+    },
+    [primarySessionId],
+  );
+
+  const reconcileFileComments = useCallback(
+    (filePath: string, fileText: string, truncated?: boolean) => {
+      if (primarySessionId === undefined) return;
+      const current = reviewCommentsStore.get(primarySessionId);
+      const result = reconcileReviewCommentsForFile(current, filePath, fileText, { truncated });
+      if (!result.changed) return;
+      for (const updated of result.updates) {
+        reviewCommentsStore.update(primarySessionId, updated.id, () => updated);
+      }
+    },
+    [primarySessionId],
   );
 
   const focusSessionComposer = useCallback((sessionId: string) => {
@@ -1446,6 +1520,19 @@ export function useTaskWorkspace({
         fileReveals !== undefined && fileReveals.taskId === task?.id
           ? fileReveals.byTab.get(id)
           : undefined;
+      const fileReviewComments: FileReviewCommentsProps | undefined =
+        primarySessionId === undefined
+          ? undefined
+          : {
+              comments: primaryReviewComments.filter(
+                (record) => record.path === path && record.source !== "diff",
+              ),
+              onAdd: addReviewComment,
+              onEdit: editReviewComment,
+              onDelete: deleteReviewComment,
+              onReconcile: (fileText, truncated) =>
+                reconcileFileComments(path, fileText, truncated),
+            };
       return (
         <FileViewer
           key={`${task?.id ?? ""}:${id}`}
@@ -1459,6 +1546,7 @@ export function useTaskWorkspace({
           onOpenEditor={(targetPath) => void openFileInEditor(scope, targetPath)}
           onClose={() => void tabActions.close(id)}
           feedback={primaryFeedback}
+          reviewComments={fileReviewComments}
         />
       );
     }

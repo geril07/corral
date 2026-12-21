@@ -12,6 +12,9 @@ export const CORRAL_CONTEXT_PROTOCOL = "corral-context:";
 export const CORRAL_CONTEXT_HREF_PREFIX = `${CORRAL_CONTEXT_PROTOCOL}//v1/`;
 
 export const MAX_REVIEW_COMMENTS_PER_MESSAGE = 50;
+export const MAX_REVIEW_COMMENT_TEXT = 16_384;
+export const MAX_REVIEW_COMMENT_EXCERPT = 65_536;
+export const MAX_REVIEW_COMMENT_CONTEXT = 8_192;
 
 export const ReviewCommentSource = z.enum(["file", "markdown-preview", "diff"]);
 export type ReviewCommentSource = z.infer<typeof ReviewCommentSource>;
@@ -33,14 +36,14 @@ export const ReviewCommentRecord = z
     source: ReviewCommentSource,
     scope: ReviewCommentScope,
     section: z.string().max(256),
-    comment: z.string().max(16_384),
-    excerpt: z.string().max(65_536),
+    comment: z.string().max(MAX_REVIEW_COMMENT_TEXT),
+    excerpt: z.string().max(MAX_REVIEW_COMMENT_EXCERPT),
     fenceLanguage: z.string().max(64),
     startLine: z.number().int().positive().optional(),
     endLine: z.number().int().positive().optional(),
     diffSide: ReviewCommentDiffSide.optional(),
-    contextBefore: z.string().max(8_192).optional(),
-    contextAfter: z.string().max(8_192).optional(),
+    contextBefore: z.string().max(MAX_REVIEW_COMMENT_CONTEXT).optional(),
+    contextAfter: z.string().max(MAX_REVIEW_COMMENT_CONTEXT).optional(),
     outdated: z.boolean().optional(),
   })
   .refine(

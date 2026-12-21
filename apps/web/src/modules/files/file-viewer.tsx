@@ -1,5 +1,6 @@
 import type { CorralClient } from "@corral/client/corral-client";
 import { describeError } from "@corral/client/rpc-errors";
+import type { ReviewCommentRecord } from "@corral/protocol/composer-context";
 import type { FileMedia, FileScope, FileText } from "@corral/protocol/rpc";
 import {
   createContext,
@@ -26,11 +27,14 @@ import {
   IconButton,
   LinkAnchor,
   Markdown,
+  MarkdownSelectionReview,
   MediaPreview,
   Spinner,
   toast,
+  type FileSourceLineRange,
   type MarkdownAnchorProps,
   type MarkdownLinks,
+  type MarkdownSelectionInfo,
 } from "../../common/ui/index.ts";
 import {
   PREVIEW_UNOWNED_HREF,
@@ -38,6 +42,14 @@ import {
   parsePreviewFileLinkHref,
   resolveMarkdownLink,
 } from "./markdown-links.ts";
+import {
+  createReviewCommentId,
+  extractLineSlice,
+  extractSurroundingContext,
+  fenceLanguageForPath,
+  truncateReviewCommentExcerpt,
+  truncateReviewCommentText,
+} from "./review-comment-reconcile.ts";
 import { ReviewFeedbackBar, type ReviewFeedbackBarProps } from "./review-feedback-bar.tsx";
 
 /** A line to reveal once: state kept in memory, never serialized with the layout. */
@@ -52,6 +64,14 @@ export interface OpenFileTarget {
   readonly endLine?: number | undefined;
   readonly sessionId?: string | undefined;
   readonly alternate?: boolean | undefined;
+}
+
+export interface FileReviewCommentsProps {
+  readonly comments: readonly ReviewCommentRecord[];
+  readonly onAdd: (record: ReviewCommentRecord) => boolean | void;
+  readonly onEdit: (id: string, comment: string) => void;
+  readonly onDelete: (id: string) => void;
+  readonly onReconcile?: ((fileText: string, truncated?: boolean) => void) | undefined;
 }
 
 export interface FileViewerProps {
@@ -69,6 +89,8 @@ export interface FileViewerProps {
   onClose: () => void;
   /** Optional hidden-composer feedback cluster shown when the primary chat draft has review comments. */
   feedback?: ReviewFeedbackBarProps | undefined;
+  /** Optional interactive Quote/Comment bindings for this file (omitted when no primary chat exists). */
+  reviewComments?: FileReviewCommentsProps | undefined;
 }
 
 type ViewerBody =
@@ -213,11 +235,14 @@ export function FileViewer({
   onOpenEditor,
   onClose,
   feedback,
+  reviewComments,
 }: FileViewerProps) {
   const scopeRef = useRef(scope);
+  const reconcileRef = useRef(reviewComments?.onReconcile);
   useLayoutEffect(() => {
     scopeRef.current = scope;
-  }, [scope]);
+    reconcileRef.current = reviewComments?.onReconcile;
+  }, [reviewComments?.onReconcile, scope]);
   const currentScopeKey = scopeKey(scope);
   const serverFeatures = useServerFeatures(client);
   const canReadText = serverFeatures?.includes(FILE_READ_TEXT_FEATURE);
@@ -235,6 +260,7 @@ export function FileViewer({
   const copiedTimer = useRef<number | undefined>(undefined);
   const activeObjectUrl = useRef<string | undefined>(undefined);
   const surfaceRef = useRef<HTMLDivElement>(null);
+  const markdownSurfaceRef = useRef<HTMLDivElement>(null);
   const scrollPositions = useRef<Record<MarkdownMode, number>>({ preview: 0, source: 0 });
 
   const replaceBody = useCallback((next: ViewerBody, nextObjectUrl?: string) => {
@@ -318,6 +344,7 @@ export function FileViewer({
           return;
         }
         replaceBody({ status: "text", file });
+        reconcileRef.current?.(file.text, file.truncated);
       } catch (error) {
         if (!cancelled) {
           replaceBody({ status: "error", title: describeError(error) || "Unable to read file" });
@@ -402,6 +429,98 @@ export function FileViewer({
     [path],
   );
 
+  const fileText = body.status === "text" ? (body.file.text ?? "") : "";
+  const canComment = reviewComments !== undefined && body.status === "text";
+
+  const handleQuoteLines = useCallback(
+    (range: FileSourceLineRange) => {
+      if (reviewComments === undefined) return false;
+      const slice = extractLineSlice(fileText, range.startLine, range.endLine);
+      return (
+        reviewComments.onAdd({
+          id: createReviewCommentId(),
+          path,
+          source: "file",
+          scope: "selection",
+          section: "File excerpt",
+          comment: "",
+          excerpt: slice.excerpt,
+          fenceLanguage: fenceLanguageForPath(path),
+          startLine: slice.startLine,
+          endLine: slice.endLine,
+          ...(slice.contextBefore === undefined ? {} : { contextBefore: slice.contextBefore }),
+          ...(slice.contextAfter === undefined ? {} : { contextAfter: slice.contextAfter }),
+        }) !== false
+      );
+    },
+    [fileText, path, reviewComments],
+  );
+
+  const handleAddSourceComment = useCallback(
+    (range: FileSourceLineRange, comment: string) => {
+      if (reviewComments === undefined) return false;
+      const slice = extractLineSlice(fileText, range.startLine, range.endLine);
+      return (
+        reviewComments.onAdd({
+          id: createReviewCommentId(),
+          path,
+          source: "file",
+          scope: "selection",
+          section: "File comment",
+          comment: truncateReviewCommentText(comment.trim()),
+          excerpt: slice.excerpt,
+          fenceLanguage: fenceLanguageForPath(path),
+          startLine: slice.startLine,
+          endLine: slice.endLine,
+          ...(slice.contextBefore === undefined ? {} : { contextBefore: slice.contextBefore }),
+          ...(slice.contextAfter === undefined ? {} : { contextAfter: slice.contextAfter }),
+        }) !== false
+      );
+    },
+    [fileText, path, reviewComments],
+  );
+
+  const handleMarkdownSelection = useCallback(
+    (selection: MarkdownSelectionInfo, comment: string) => {
+      if (reviewComments === undefined) return false;
+      const surrounding =
+        selection.startLine === undefined
+          ? {}
+          : extractSurroundingContext(
+              fileText,
+              selection.startLine,
+              selection.endLine ?? selection.startLine,
+            );
+      return (
+        reviewComments.onAdd({
+          id: createReviewCommentId(),
+          path,
+          source: "markdown-preview",
+          scope: "selection",
+          section: "Markdown preview",
+          comment: truncateReviewCommentText(comment.trim()),
+          excerpt: truncateReviewCommentExcerpt(selection.text),
+          fenceLanguage: "",
+          ...(selection.startLine === undefined ? {} : { startLine: selection.startLine }),
+          ...(selection.endLine === undefined ? {} : { endLine: selection.endLine }),
+          ...surrounding,
+        }) !== false
+      );
+    },
+    [fileText, path, reviewComments],
+  );
+
+  const handleQuoteMarkdown = useCallback(
+    (selection: MarkdownSelectionInfo) => handleMarkdownSelection(selection, ""),
+    [handleMarkdownSelection],
+  );
+
+  const handleCommentMarkdown = useCallback(
+    (selection: MarkdownSelectionInfo, comment: string) =>
+      handleMarkdownSelection(selection, comment),
+    [handleMarkdownSelection],
+  );
+
   const showText = body.status === "text";
   const markdownPreview = markdown && effectiveMarkdownMode === "preview";
   const showWrap = showText && !markdownPreview;
@@ -460,11 +579,23 @@ export function FileViewer({
   } else if (markdownPreview) {
     content = (
       <div className="file-viewer-surface" ref={surfaceRef}>
-        <div className="file-viewer-markdown">
+        <div className="file-viewer-markdown" ref={markdownSurfaceRef}>
           <FileMarkdownLinkContext value={markdownLinkValue}>
-            <Markdown text={body.file.text ?? ""} streaming={false} links={markdownLinks} />
+            <Markdown
+              text={body.file.text ?? ""}
+              streaming={false}
+              links={markdownLinks}
+              sourceLines
+            />
           </FileMarkdownLinkContext>
         </div>
+        <MarkdownSelectionReview
+          scope={markdownSurfaceRef}
+          scrollContainer={surfaceRef}
+          enabled={canComment}
+          onQuote={handleQuoteMarkdown}
+          onComment={handleCommentMarkdown}
+        />
       </div>
     );
   } else {
@@ -477,6 +608,12 @@ export function FileViewer({
           reveal={reveal}
           onRevealed={handleRevealShown}
           scrollContainer={surfaceRef}
+          canComment={canComment}
+          comments={reviewComments?.comments}
+          onQuoteLines={handleQuoteLines}
+          onAddComment={handleAddSourceComment}
+          onEditComment={reviewComments?.onEdit}
+          onDeleteComment={reviewComments?.onDelete}
         />
       </div>
     );

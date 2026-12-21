@@ -59,6 +59,19 @@ export {
   type ReviewCommentChipProps,
   type ReviewCommentDetailsProps,
 } from "./review-comment-chip.tsx";
+export {
+  ReviewCommentDraftCard,
+  ReviewCommentInlineCard,
+  SelectionQuoteCommentToolbar,
+  type ReviewCommentDraftCardProps,
+  type ReviewCommentInlineCardProps,
+  type SelectionQuoteCommentToolbarProps,
+} from "./review-comment-inline.tsx";
+export {
+  MarkdownSelectionReview,
+  resolveMarkdownSelectionLines,
+  type MarkdownSelectionInfo,
+} from "./markdown-selection-review.tsx";
 export { FileTypeIcon, type FileTypeIconSize } from "./file-type-icon.tsx";
 export { Textarea } from "./textarea.tsx";
 export {
@@ -91,7 +104,7 @@ export {
 } from "./popover.tsx";
 export { Markdown, type MarkdownAnchorProps, type MarkdownLinks } from "./streamdown.tsx";
 export { DiffView, FileView } from "./diff-view.tsx";
-export { FileSource, type FileRevealTarget } from "./file-source.tsx";
+export { FileSource, type FileRevealTarget, type FileSourceLineRange } from "./file-source.tsx";
 export { Kbd } from "./kbd.tsx";
 export { ContentLane, MeasuredBox, VirtualWindow } from "./layout.tsx";
 export { RowMenu } from "./row-menu.tsx";

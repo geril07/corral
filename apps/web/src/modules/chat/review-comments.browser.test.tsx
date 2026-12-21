@@ -437,7 +437,7 @@ test("FileViewer feedback bar copies without clearing, exits maximize on Go to c
     const sessionId = task.primarySessionId!;
 
     // Seed pending review comment for the primary session + open FileViewer in maximized companion group.
-    reviewCommentsStore.add(sessionId, QUOTE_RECORD);
+    reviewCommentsStore.add(sessionId, { ...QUOTE_RECORD, startLine: 3, endLine: 3 });
     window.localStorage.setItem(
       `corral.task-tabs.${task.id}`,
       JSON.stringify({
@@ -484,7 +484,7 @@ test("FileViewer feedback bar copies without clearing, exits maximize on Go to c
 
     // Verify the sent message appears in the transcript with the review comment chip.
     await expect
-      .element(page.getByRole("button", { name: "File excerpt, app.ts · L5–8" }))
+      .element(page.getByRole("button", { name: "File excerpt, app.ts · L3" }))
       .toBeVisible();
 
     // 4. Rewind ("Edit from here") restores the review comment back into reviewCommentsStore & composer!

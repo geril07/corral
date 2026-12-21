@@ -11,6 +11,7 @@ import {
 import {
   CodeBlock,
   defaultComponents,
+  defaultRehypePlugins,
   defaultRemarkPlugins,
   Streamdown,
   useIsCodeFenceIncomplete,
@@ -123,15 +124,89 @@ function codeComponents(current: StreamdownComponents | undefined): StreamdownCo
   return { ...current, code: MarkdownCode } as unknown as StreamdownComponents;
 }
 
+const SOURCE_LINE_TAGS = new Set([
+  "p",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "li",
+  "blockquote",
+  "pre",
+  "table",
+  "tr",
+]);
+
+interface HastNode {
+  type?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  position?: {
+    start?: { line?: number };
+    end?: { line?: number };
+  };
+  children?: HastNode[];
+}
+
+function stampSourceLines(node: HastNode): void {
+  if (node.type === "element" && typeof node.tagName === "string") {
+    const startLine = node.position?.start?.line;
+    if (typeof startLine === "number" && Number.isInteger(startLine) && startLine > 0) {
+      const endLine =
+        typeof node.position?.end?.line === "number" &&
+        Number.isInteger(node.position.end.line) &&
+        node.position.end.line >= startLine
+          ? node.position.end.line
+          : startLine;
+      if (SOURCE_LINE_TAGS.has(node.tagName)) {
+        node.properties ??= {};
+        node.properties["data-source-line-start"] = String(startLine);
+        node.properties["data-source-line-end"] = String(endLine);
+      }
+      // Streamdown's default `pre` drops props and `MarkdownCode` strips `node`; attach the full
+      // fenced-block line span onto its child `code` so `CodeBlock` forwards it onto
+      // `[data-streamdown="code-block-body"]`.
+      if (node.tagName === "pre" && Array.isArray(node.children)) {
+        for (const child of node.children) {
+          if (child.type === "element" && child.tagName === "code") {
+            child.properties ??= {};
+            child.properties["data-source-line-start"] = String(startLine);
+            child.properties["data-source-line-end"] = String(endLine);
+          }
+        }
+      }
+    }
+  }
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      stampSourceLines(child);
+    }
+  }
+}
+
+/** Stable named rehype plugin (Streamdown caches unified processors by `fn.name`). */
+function rehypeSourceLines() {
+  return (tree: HastNode) => {
+    stampSourceLines(tree);
+  };
+}
+
+const SOURCE_LINE_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypeSourceLines];
+
 /** Chat owns link handling; Streamdown still parses GFM before local paths are resolved. */
 export function Markdown({
   text,
   streaming,
   links,
+  sourceLines = false,
 }: {
   text: string;
   streaming: boolean;
   links?: MarkdownLinks;
+  /** Stamps 1-based `data-source-line-start/end` on rendered blocks, table rows, and code blocks. */
+  sourceLines?: boolean | undefined;
 }) {
   const anchor = links?.anchor;
   const remarkPlugins = useMemo(
@@ -161,6 +236,7 @@ export function Markdown({
         plugins={{ code: pierreCodePlugin }}
         shikiTheme={[MARKDOWN_THEMES[0], MARKDOWN_THEMES[1]]}
         remarkPlugins={remarkPlugins}
+        {...(sourceLines ? { rehypePlugins: SOURCE_LINE_REHYPE_PLUGINS } : {})}
         components={components}
       >
         {text}
