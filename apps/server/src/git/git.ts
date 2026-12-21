@@ -19,6 +19,10 @@ export interface GitOptions {
   timeoutMs?: number;
   /** Test seam; the default is 64 MiB, past which git's output is not one reply. */
   maxOutputBytes?: number;
+  /** Written to stdin before it closes, for commands that read `--stdin` / `--body-file -`. */
+  stdin?: string;
+  /** Non-zero exit codes that are an answer rather than a refusal (`check-ignore` exits 1 for none). */
+  acceptExitCodes?: readonly number[];
 }
 
 /**
@@ -39,8 +43,13 @@ export async function git(cwd: string, args: string[], options: GitOptions = {})
       timeoutMs,
       maxBufferBytes: maxBuffer,
       signal: undefined,
+      ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
     });
-    if (result.exitCode === 0) return result.stdout;
+    if (
+      result.exitCode === 0 ||
+      (result.exitCode !== null && options.acceptExitCodes?.includes(result.exitCode) === true)
+    )
+      return result.stdout;
     throw new GitError(
       result.stderr.trim() ||
         `git ${args[0]} failed with exit code ${result.exitCode ?? result.signal ?? "unknown"}`,

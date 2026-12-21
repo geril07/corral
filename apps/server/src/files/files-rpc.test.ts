@@ -5,6 +5,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { addTask } from "../../test/project-fixture.ts";
+import { FILE_LIST_MAX_ENTRIES } from "./files-service.ts";
 import { useServer, within } from "../../test/server-fixture.ts";
 
 const server = useServer();
@@ -512,6 +513,199 @@ test("readText trims a split multi-byte UTF-8 character at the 1 MiB cap when th
   expect(result.size).toBe(full.byteLength);
   expect(result.text).toBe("a".repeat(1024 * 1024 - 1));
   expect(result.text?.includes("\uFFFD")).toBe(false);
+});
+
+test("list reads root and nested directories, sorted directories-first with .git hidden", async () => {
+  const { api, repo, task } = await localTask();
+  mkdirSync(join(repo, "src", "nested"), { recursive: true });
+  writeFileSync(join(repo, "src", "Zeta.ts"), "export {};\n");
+  writeFileSync(join(repo, "src", "alpha.ts"), "export {};\n");
+  mkdirSync(join(repo, "Docs"), { recursive: true });
+  writeFileSync(join(repo, "root-b.txt"), "b\n");
+  writeFileSync(join(repo, "Root-a.txt"), "a\n");
+  const scope = { taskId: task.id, workspaceRevision: task.workspaceRevision };
+
+  const root = await api.files.list({ scope });
+  expect(root.path).toBe("");
+  expect(root.truncated).toBe(false);
+  const names = root.entries.map((entry) => entry.name);
+  expect(names).not.toContain(".git");
+  const firstFile = root.entries.findIndex((entry) => entry.kind === "file");
+  expect(root.entries.slice(0, firstFile).every((entry) => entry.kind === "directory")).toBe(true);
+  expect(names.indexOf("Docs")).toBeLessThan(names.indexOf("src"));
+  expect(names.indexOf("Root-a.txt")).toBeLessThan(names.indexOf("root-b.txt"));
+  expect(root.entries.find((entry) => entry.name === "src")).toMatchObject({
+    path: "src",
+    kind: "directory",
+    ignored: false,
+  });
+  expect(root.entries.find((entry) => entry.name === "shot.png")).toMatchObject({
+    path: "shot.png",
+    kind: "file",
+    ignored: false,
+  });
+
+  const nested = await api.files.list({ scope, path: "src" });
+  expect(nested.path).toBe("src");
+  expect(nested.entries.map((entry) => entry.path)).toEqual([
+    "src/nested",
+    "src/alpha.ts",
+    "src/app.ts",
+    "src/Zeta.ts",
+  ]);
+
+  const fresh = await api.files.list({
+    scope: {
+      sessionId: (await api.sessions.start({ taskId: task.id, kind: "pi", size: SIZE })).id,
+    },
+  });
+  expect(fresh.entries.some((entry) => entry.name === "src")).toBe(true);
+});
+
+test("list marks gitignored entries in one batch and stays clean for a non-git scratch workspace", async () => {
+  const { api, repo, task } = await localTask();
+  writeFileSync(join(repo, ".gitignore"), "ignored.txt\nignored-dir/\n");
+  writeFileSync(join(repo, "ignored.txt"), "ignored\n");
+  mkdirSync(join(repo, "ignored-dir"), { recursive: true });
+  writeFileSync(join(repo, "ignored-dir", "inside.txt"), "ignored\n");
+  writeFileSync(join(repo, "normal.txt"), "normal\n");
+  const scope = { taskId: task.id, workspaceRevision: task.workspaceRevision };
+
+  const listed = await api.files.list({ scope });
+  const byName = new Map(listed.entries.map((entry) => [entry.name, entry]));
+  expect(byName.get("ignored.txt")).toMatchObject({ kind: "file", ignored: true });
+  expect(byName.get("ignored-dir")).toMatchObject({ kind: "directory", ignored: true });
+  expect(byName.get("normal.txt")).toMatchObject({ kind: "file", ignored: false });
+  expect(byName.get("src")).toMatchObject({ kind: "directory", ignored: false });
+
+  // A directory with no ignored entries still exits 1 from check-ignore: an answer, not a failure.
+  const noMatches = await api.files.list({ scope, path: "src" });
+  expect(noMatches.entries.map((entry) => [entry.name, entry.ignored])).toEqual([
+    ["app.ts", false],
+  ]);
+
+  const scratch = await api.tasks.create({
+    projectId: null,
+    title: "Scratch list",
+    workspace: { type: "scratch" },
+  });
+  mkdirSync(join(scratch.workspacePath, "src"), { recursive: true });
+  mkdirSync(join(scratch.workspacePath, ".git"), { recursive: true });
+  writeFileSync(join(scratch.workspacePath, "src", "app.ts"), "export {};\n");
+  const scratchList = await api.files.list({
+    scope: { taskId: scratch.id, workspaceRevision: 0 },
+  });
+  expect(scratchList.entries.map((entry) => [entry.name, entry.ignored])).toEqual([["src", false]]);
+});
+
+test("list refuses traversal, absolute paths, non-directories and skips escaping symlinks", async () => {
+  const { api, repo, task } = await localTask();
+  const scope = { taskId: task.id, workspaceRevision: task.workspaceRevision };
+  const outside = join(server.scratchDir, "list-outside");
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(outside, "secret.txt"), "secret\n");
+  symlinkSync(join(outside, "secret.txt"), join(repo, "escape-file.txt"));
+  symlinkSync(outside, join(repo, "escape-dir"));
+  symlinkSync(join(repo, "src", "app.ts"), join(repo, "alias.ts"));
+  symlinkSync(join(repo, "missing-target.ts"), join(repo, "dangling.ts"));
+  symlinkSync(outside, join(repo, "src", "escape-inside.txt"));
+  symlinkSync(join(repo, "src"), join(repo, "alias-dir"));
+
+  const root = await api.files.list({ scope });
+  expect(root.entries.map((entry) => entry.name)).toContain("alias.ts");
+  expect(root.entries.find((entry) => entry.name === "alias.ts")).toMatchObject({
+    path: "alias.ts",
+    kind: "file",
+  });
+  expect(root.entries.map((entry) => entry.name)).not.toContain("escape-file.txt");
+  expect(root.entries.map((entry) => entry.name)).not.toContain("escape-dir");
+  expect(root.entries.map((entry) => entry.name)).not.toContain("dangling.ts");
+  expect(root.entries.find((entry) => entry.name === "alias-dir")).toMatchObject({
+    path: "alias-dir",
+    kind: "directory",
+  });
+  const aliasListing = await api.files.list({ scope, path: "alias-dir" });
+  expect(aliasListing.path).toBe("alias-dir");
+  expect(aliasListing.entries.find((entry) => entry.name === "app.ts")).toMatchObject({
+    path: "alias-dir/app.ts",
+    kind: "file",
+  });
+
+  await expect(api.files.list({ scope, path: "../outside" })).rejects.toMatchObject({
+    code: "FILE_OUTSIDE_WORKSPACE",
+  });
+  await expect(api.files.list({ scope, path: "src/../../outside" })).rejects.toMatchObject({
+    code: "FILE_OUTSIDE_WORKSPACE",
+  });
+  await expect(api.files.list({ scope, path: join(repo, "src") })).rejects.toMatchObject({
+    code: "FILE_OUTSIDE_WORKSPACE",
+  });
+  await expect(api.files.list({ scope, path: "/etc" })).rejects.toMatchObject({
+    code: "FILE_OUTSIDE_WORKSPACE",
+  });
+  await expect(api.files.list({ scope, path: "src/app.ts" })).rejects.toMatchObject({
+    code: "FILE_NOT_FOUND",
+  });
+  await expect(api.files.list({ scope, path: "src/missing" })).rejects.toMatchObject({
+    code: "FILE_NOT_FOUND",
+  });
+  await expect(
+    api.files.list({
+      scope: { taskId: task.id, workspaceRevision: task.workspaceRevision + 1 },
+    }),
+  ).rejects.toMatchObject({ code: "WORKSPACE_CHANGED" });
+  await expect(api.files.list({ scope: { sessionId: "missing-session" } })).rejects.toMatchObject({
+    code: "SESSION_NOT_FOUND",
+  });
+});
+
+test("list refuses escaping symlinked directories and preserves gitignore marks under in-workspace aliases", async () => {
+  const { api, repo, task } = await localTask();
+  writeFileSync(join(repo, ".gitignore"), "src/ignored-inside.txt\nsrc/ignored-dir/\n");
+  writeFileSync(join(repo, "src", "ignored-inside.txt"), "ignored\n");
+  mkdirSync(join(repo, "src", "ignored-dir"), { recursive: true });
+  writeFileSync(join(repo, "src", "ignored-dir", "nested.txt"), "ignored\n");
+  symlinkSync(join(repo, "src"), join(repo, "alias-dir"));
+  const outside = join(server.scratchDir, "list-escape-dir");
+  mkdirSync(outside, { recursive: true });
+  symlinkSync(outside, join(repo, "escape-dir"));
+  const scope = { taskId: task.id, workspaceRevision: task.workspaceRevision };
+
+  const listed = await api.files.list({ scope, path: "alias-dir" });
+  expect(listed.path).toBe("alias-dir");
+  const byName = new Map(listed.entries.map((entry) => [entry.name, entry]));
+  expect(byName.get("ignored-inside.txt")).toMatchObject({
+    path: "alias-dir/ignored-inside.txt",
+    kind: "file",
+    ignored: true,
+  });
+  expect(byName.get("ignored-dir")).toMatchObject({
+    path: "alias-dir/ignored-dir",
+    kind: "directory",
+    ignored: true,
+  });
+  expect(byName.get("app.ts")).toMatchObject({ path: "alias-dir/app.ts", ignored: false });
+
+  await expect(api.files.list({ scope, path: "escape-dir" })).rejects.toMatchObject({
+    code: "FILE_OUTSIDE_WORKSPACE",
+  });
+});
+
+test("list caps one directory and sets truncated", async () => {
+  const { api, repo, task } = await localTask();
+  mkdirSync(join(repo, "many"), { recursive: true });
+  for (let index = 0; index < FILE_LIST_MAX_ENTRIES + 1; index += 1) {
+    writeFileSync(join(repo, "many", `${String(index).padStart(4, "0")}.txt`), "x\n");
+  }
+  const listed = await api.files.list({
+    scope: { taskId: task.id, workspaceRevision: task.workspaceRevision },
+    path: "many",
+  });
+  expect(listed.path).toBe("many");
+  expect(listed.truncated).toBe(true);
+  expect(listed.entries).toHaveLength(FILE_LIST_MAX_ENTRIES);
+  expect(listed.entries[0]).toMatchObject({ name: "0000.txt", path: "many/0000.txt" });
+  expect(listed.entries.at(-1)).toMatchObject({ name: "1999.txt" });
 });
 
 test("an invalid editor.command drops only itself and is reported", async () => {

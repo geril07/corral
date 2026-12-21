@@ -4,7 +4,7 @@ import { labelPathsByBasename } from "../../common/lib/file-labels.ts";
 import { recordOf } from "./json-record.ts";
 
 /** A device-local layout; the server owns the sessions, not their presentation. */
-export type TaskTabKind = "session" | "changes" | "file" | "terminal" | "subagent";
+export type TaskTabKind = "session" | "changes" | "files" | "file" | "terminal" | "subagent";
 export type TaskTabGroup = "main" | "companion";
 
 /** The narrowest a group gets; a strip with one tab still fits, and the split stays free. */
@@ -18,6 +18,8 @@ export interface TaskTab {
   sessionId?: string;
   /** `file` only. */
   path?: string;
+  /** `file` only: single-click preview tab replaced by the next preview open; absent when pinned. */
+  preview?: boolean;
   /** `terminal` only: an in-memory terminal owned by this task. */
   terminalId?: string;
   /** `subagent` only: the child conversation of `sessionId` this tab shows. */
@@ -48,6 +50,7 @@ export function fileTabId(path: string, sessionId?: string): string {
 export function tabId(tab: TaskTab): string {
   if (tab.kind === "session") return `session:${tab.sessionId ?? ""}`;
   if (tab.kind === "changes") return "changes";
+  if (tab.kind === "files") return "files";
   if (tab.kind === "terminal") return `terminal:${tab.terminalId ?? ""}`;
   if (tab.kind === "subagent") return `subagent:${tab.sessionId ?? ""}:${tab.subagentId ?? ""}`;
   return fileTabId(tab.path ?? "", tab.kind === "file" ? tab.sessionId : undefined);
@@ -70,7 +73,9 @@ export function fileTargetGroup(
 
 /**
  * Opens a file tab once per canonical path and scope. An existing tab is focused where it lives;
- * an explicit alternate target moves it into that group instead of duplicating it.
+ * an explicit alternate target moves it into that group instead of duplicating it. An existing
+ * preview tab is pinned by the explicit open, while a new path always opens its own pinned tab
+ * instead of replacing an unrelated preview.
  */
 export function openFileTabLayout(
   layout: TaskTabLayout,
@@ -84,7 +89,82 @@ export function openFileTabLayout(
     ...(file.sessionId === undefined || file.sessionId === "" ? {} : { sessionId: file.sessionId }),
     group,
   };
-  return openReusableTabLayout(layout, candidate, group, options);
+  const id = tabId(candidate);
+  const existing = layout.tabs.find((tab) => tabId(tab) === id);
+  if (existing !== undefined) {
+    const pinned = existing.preview === true ? pinFileTabLayout(layout, id) : layout;
+    if (options.moveExisting === true && existing.group !== group)
+      return moveTab(pinned, id, group);
+    return selectTab(pinned, id);
+  }
+  return addTab(layout, candidate);
+}
+
+/**
+ * Opens a file in the reusable single-click preview slot. A pinned tab for the same canonical
+ * path wins and is only focused; an existing preview tab in the target group is updated in place
+ * (or created there when the group has none). An alternate preview moves an existing tab.
+ */
+export function previewFileTabLayout(
+  layout: TaskTabLayout,
+  file: { path: string; sessionId?: string | undefined },
+  group: TaskTabGroup,
+  options: { moveExisting?: boolean } = {},
+): TaskTabLayout {
+  const candidate: TaskTab = {
+    kind: "file",
+    path: file.path,
+    ...(file.sessionId === undefined || file.sessionId === "" ? {} : { sessionId: file.sessionId }),
+    preview: true,
+    group,
+  };
+  const id = tabId(candidate);
+  const existing = layout.tabs.find((tab) => tabId(tab) === id);
+  if (existing !== undefined) {
+    if (options.moveExisting === true && existing.group !== group)
+      return moveTab(layout, id, group);
+    return selectTab(layout, id);
+  }
+  const preview = previewTabInGroup(layout, group);
+  if (preview !== undefined) return replacePreviewTab(layout, tabId(preview), candidate);
+  return addTab(layout, candidate);
+}
+
+/** Pins a preview tab in place; a pinned or non-file tab is returned unchanged. */
+export function pinFileTabLayout(layout: TaskTabLayout, id: string): TaskTabLayout {
+  const index = layout.tabs.findIndex((tab) => tabId(tab) === id);
+  const tab = layout.tabs[index];
+  if (tab === undefined || tab.kind !== "file" || tab.preview !== true) return layout;
+  const { preview: _preview, ...pinned } = tab;
+  const tabs = [...layout.tabs];
+  tabs[index] = pinned;
+  return { ...layout, tabs };
+}
+
+function previewTabInGroup(layout: TaskTabLayout, group: TaskTabGroup): TaskTab | undefined {
+  return layout.tabs.find(
+    (tab) => tab.kind === "file" && tab.group === group && tab.preview === true,
+  );
+}
+
+function replacePreviewTab(
+  layout: TaskTabLayout,
+  oldId: string,
+  candidate: TaskTab,
+): TaskTabLayout {
+  const index = layout.tabs.findIndex((tab) => tabId(tab) === oldId);
+  const old = layout.tabs[index];
+  if (old === undefined) return addTab(layout, candidate);
+  const newId = tabId(candidate);
+  const tabs = [...layout.tabs];
+  tabs[index] = { ...candidate, group: old.group };
+  return {
+    ...layout,
+    tabs,
+    active: { ...layout.active, [old.group]: newId },
+    focused: old.group,
+    expanded: layout.expanded === null ? null : old.group,
+  };
 }
 
 /** Opens or focuses a subagent conversation tab with the same reuse and alternate-group rules. */
@@ -117,6 +197,16 @@ export function openChangesTabLayout(
   options: { moveExisting?: boolean } = {},
 ): TaskTabLayout {
   const candidate: TaskTab = { kind: "changes", group };
+  return openReusableTabLayout(layout, candidate, group, options);
+}
+
+/** Opens or focuses the task's singleton File Explorer (`files`) tab. */
+export function openFilesTabLayout(
+  layout: TaskTabLayout,
+  group: TaskTabGroup,
+  options: { moveExisting?: boolean } = {},
+): TaskTabLayout {
+  const candidate: TaskTab = { kind: "files", group };
   return openReusableTabLayout(layout, candidate, group, options);
 }
 
@@ -460,7 +550,11 @@ export function moveTab(
   const targetTabs = tabsInGroup({ tabs: remaining }, target);
   const at = Math.max(0, Math.min(index ?? targetTabs.length, targetTabs.length));
   const inTarget = [...targetTabs];
-  inTarget.splice(at, 0, { ...tab, group: target });
+  const moved =
+    tab.kind === "file" && tab.preview === true && tab.group !== target
+      ? (({ preview: _preview, ...pinned }) => ({ ...pinned, group: target }))(tab)
+      : { ...tab, group: target };
+  inTarget.splice(at, 0, moved);
   const other: TaskTabGroup = target === "main" ? "companion" : "main";
   const otherTabs = tabsInGroup({ tabs: remaining }, other);
   const tabs = target === "main" ? [...inTarget, ...otherTabs] : [...otherTabs, ...inTarget];
@@ -542,6 +636,7 @@ interface StoredTab {
   kind: TaskTabKind;
   sessionId?: string;
   path?: string;
+  preview?: boolean;
   terminalId?: string;
   subagentId?: string;
   title?: string;
@@ -564,6 +659,7 @@ function storedTab(tab: TaskTab, order: number): StoredTab {
     kind: tab.kind,
     ...(tab.sessionId === undefined ? {} : { sessionId: tab.sessionId }),
     ...(tab.path === undefined ? {} : { path: tab.path }),
+    ...(tab.kind === "file" && tab.preview === true ? { preview: true } : {}),
     ...(tab.terminalId === undefined ? {} : { terminalId: tab.terminalId }),
     ...(tab.subagentId === undefined ? {} : { subagentId: tab.subagentId }),
     ...(tab.title === undefined ? {} : { title: tab.title }),
@@ -600,6 +696,7 @@ function asGroup(value: unknown): TaskTabGroup | undefined {
 function asKind(value: unknown): TaskTabKind | undefined {
   return value === "session" ||
     value === "changes" ||
+    value === "files" ||
     value === "file" ||
     value === "terminal" ||
     value === "subagent"
@@ -627,6 +724,7 @@ function readStoredTab(value: unknown): ReadTab | undefined {
     return undefined;
   const sessionId = record["sessionId"];
   const path = record["path"];
+  const preview = record["preview"];
   const terminalId = record["terminalId"];
   const subagentId = record["subagentId"];
   const title = record["title"];
@@ -655,6 +753,7 @@ function readStoredTab(value: unknown): ReadTab | undefined {
       group,
       ...(typeof sessionId === "string" && sessionId !== "" ? { sessionId } : {}),
       ...(typeof path === "string" ? { path } : {}),
+      ...(kind === "file" && preview === true ? { preview: true } : {}),
       ...(typeof terminalId === "string" ? { terminalId } : {}),
       ...(typeof subagentId === "string" ? { subagentId } : {}),
       ...(typeof title === "string" && title !== "" ? { title } : {}),

@@ -1194,6 +1194,32 @@ export const FileSearchOutput = z.object({
   truncated: z.boolean(),
 });
 export type FileSearchOutput = z.infer<typeof FileSearchOutput>;
+
+/** The directory a `files.list` call lists: `path` relative to the scoped workspace, omitted for its root. */
+export const FilesListInput = z.object({
+  scope: FileScope,
+  path: z.string().max(FILE_PATH_MAX).optional(),
+});
+export type FilesListInput = z.infer<typeof FilesListInput>;
+
+/** One direct child of a listed workspace directory. */
+export const FileListEntry = z.object({
+  name: z.string().min(1),
+  /** Workspace-relative, `/`-separated. */
+  path: z.string().min(1),
+  kind: z.enum(["file", "directory"]),
+  /** Ignored by Git in a repository; always false where Git is unavailable or not a repository. */
+  ignored: z.boolean(),
+});
+export type FileListEntry = z.infer<typeof FileListEntry>;
+
+/** One directory listing: its canonical workspace-relative path and sorted direct children. */
+export const FilesListOutput = z.object({
+  path: z.string(),
+  entries: z.array(FileListEntry),
+  truncated: z.boolean(),
+});
+export type FilesListOutput = z.infer<typeof FilesListOutput>;
 /** Input the wire schema accepts but a handler still refuses; `message` is shown to the user. */
 const badRequest = { BAD_REQUEST: { data: z.object({ message: z.string() }) } };
 /** The recorded native conversation of an imported session is gone. */
@@ -2185,6 +2211,21 @@ export const contract = {
       })
       .input(z.object({ scope: FileScope, path: z.string().min(1) }))
       .output(FileText),
+    /**
+     * Lists one workspace directory lazily: direct children sorted directories-first,
+     * workspace-confined, `.git` hidden and Git-ignored entries marked. Symlinks are resolved and
+     * excluded when broken or leaving the workspace. Capability-gated by `files.list.v1`.
+     */
+    list: authenticated
+      .errors({
+        ...taskNotFound,
+        ...sessionNotFound,
+        ...workspaceChanged,
+        ...badRequest,
+        ...fileErrors,
+      })
+      .input(FilesListInput)
+      .output(FilesListOutput),
     /**
      * Opens a workspace file in the user's editor: `editor.command`, else `$VISUAL`, else
      * `$EDITOR`, run as a terminal in the file's source workspace (a terminal editor needs a PTY). A

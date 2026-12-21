@@ -1,3 +1,4 @@
+export { FileExplorer, FILES_LIST_FEATURE, type FileExplorerProps } from "./file-explorer.tsx";
 export {
   FileViewer,
   formatBytes,

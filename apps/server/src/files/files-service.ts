@@ -1,6 +1,7 @@
 import {
   FILE_PREVIEW_LIMITS,
   type FileBytes,
+  type FileListEntry,
   type FileMedia,
   type FileResolution,
   type FileScope,
@@ -8,11 +9,15 @@ import {
   type FileSearchScope,
   type FileTarget,
   type FileText,
+  type FilesListOutput,
   type Project,
   type Task,
   type TerminalSize,
 } from "@corral/protocol/rpc";
 import { isExecutable } from "../agents/executable-lookup.ts";
+import { gitRead } from "../git/git.ts";
+import { readdir, realpath, stat } from "node:fs/promises";
+import { join, relative, sep } from "node:path";
 import { SessionNotFoundError } from "../sessions/errors.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { WorkspaceChangedError } from "../tasks/errors.ts";
@@ -22,13 +27,24 @@ import {
   EditorNotFoundError,
   EditorUnsetError,
   FileIsDirectoryError,
+  FileNotFoundError,
   FileOutsideWorkspaceError,
   FileTooLargeError,
   FileTypeUnsupportedError,
+  FileUnreadableError,
 } from "./errors.ts";
-import { resolveWorkspaceEntry, type WorkspaceEntry } from "./file-access.ts";
+import {
+  ioErrorCode,
+  isInside,
+  resolveWorkspaceDirectory,
+  resolveWorkspaceEntry,
+  type WorkspaceEntry,
+} from "./file-access.ts";
 import { readVerifiedBytes, readVerifiedPrefix } from "./verified-read.ts";
 import { WorkspaceFileSearch, type WorkspaceFileSearchOptions } from "./workspace-file-search.ts";
+
+/** The most entries one `files.list` reply names; a larger directory sets `truncated`. */
+export const FILE_LIST_MAX_ENTRIES = 2000;
 
 /** Full text reads stop here; `files.read` keeps its media-only preview bounds. */
 export const FILE_TEXT_MAX_BYTES = 1024 * 1024;
@@ -85,6 +101,38 @@ function target(entry: WorkspaceEntry): FileTarget {
     mime: entry.mime ?? null,
     previewable: previewable(entry.kind, entry.media, entry.size),
   };
+}
+
+function compareListEntries(left: FileListEntry, right: FileListEntry): number {
+  if (left.kind !== right.kind) return left.kind === "directory" ? -1 : 1;
+  const insensitive = left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
+  if (insensitive !== 0) return insensitive;
+  const sensitive = left.name.localeCompare(right.name);
+  if (sensitive !== 0) return sensitive;
+  return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
+}
+
+/**
+ * One batched `git check-ignore` for the entire directory; an absent Git, a non-repository
+ * workspace or a refusal leaves every entry unmarked rather than failing the listing.
+ */
+async function gitIgnoredPaths(
+  workspace: string,
+  paths: readonly string[],
+): Promise<ReadonlySet<string>> {
+  if (paths.length === 0) return new Set();
+  try {
+    const output = await gitRead(workspace, ["check-ignore", "--stdin", "-z"], {
+      stdin: `${paths.join("\0")}\0`,
+      acceptExitCodes: [1],
+      // `gitRead` sets literal pathspecs for exact-file reads; check-ignore rejects literal
+      // pathspec magic, and its stdin names are already exact paths.
+      env: { GIT_LITERAL_PATHSPECS: "0" },
+    });
+    return new Set(output.split("\0").filter((path) => path.length > 0));
+  } catch {
+    return new Set();
+  }
 }
 
 /**
@@ -225,6 +273,79 @@ export class FilesService {
       lineCount: textLineCount(text),
       text,
       mtimeMs: prefix.mtimeMs,
+    };
+  }
+
+  /**
+   * Lists one workspace directory's direct children. Symlinks are resolved before inclusion and
+   * broken or escaping ones are left out entirely, so a listing never names a path outside the
+   * workspace. Git-ignored entries are marked with one batched check-ignore per directory.
+   */
+  async list(scope: FileScope, path?: string): Promise<FilesListOutput> {
+    const workspace = this.#root(scope);
+    const requested = path ?? "";
+    const directory = await resolveWorkspaceDirectory(workspace, requested);
+    let base: string;
+    try {
+      base = await realpath(workspace);
+    } catch {
+      throw new FileUnreadableError(requested);
+    }
+    let dirents;
+    try {
+      dirents = await readdir(directory.absolutePath, { withFileTypes: true });
+    } catch (error) {
+      const code = ioErrorCode(error);
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        throw new FileNotFoundError(directory.relativePath);
+      }
+      throw new FileUnreadableError(directory.relativePath);
+    }
+    const collected: FileListEntry[] = [];
+    for (const dirent of dirents) {
+      // `.git` stays hidden whether a directory (checkout) or a file (linked worktree pointer).
+      if (dirent.name === ".git") continue;
+      const childPath =
+        directory.relativePath === "" ? dirent.name : `${directory.relativePath}/${dirent.name}`;
+      let kind: FileListEntry["kind"] | undefined;
+      if (dirent.isSymbolicLink()) {
+        let resolved: string;
+        try {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- one symlink target check per entry
+          resolved = await realpath(join(directory.absolutePath, dirent.name));
+        } catch {
+          continue;
+        }
+        if (!isInside(base, resolved)) continue;
+        let info;
+        try {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- one symlink target check per entry
+          info = await stat(resolved);
+        } catch {
+          continue;
+        }
+        if (info.isDirectory()) kind = "directory";
+        else if (info.isFile()) kind = "file";
+        else continue;
+      } else if (dirent.isDirectory()) kind = "directory";
+      else if (dirent.isFile()) kind = "file";
+      else continue;
+      collected.push({ name: dirent.name, path: childPath, kind, ignored: false });
+    }
+    collected.sort(compareListEntries);
+    const truncated = collected.length > FILE_LIST_MAX_ENTRIES;
+    const bounded = truncated ? collected.slice(0, FILE_LIST_MAX_ENTRIES) : collected;
+    // `git check-ignore` resolves paths in the real workspace, so a listing reached through an
+    // in-workspace symlinked directory must query its real workspace-relative children.
+    const realDir = relative(base, directory.absolutePath).split(sep).join("/");
+    const realPathOf = (entry: FileListEntry) =>
+      realDir === "" ? entry.name : `${realDir}/${entry.name}`;
+    const ignored = await gitIgnoredPaths(workspace, bounded.map(realPathOf));
+    for (const entry of bounded) entry.ignored = ignored.has(realPathOf(entry));
+    return {
+      path: directory.relativePath,
+      entries: bounded,
+      truncated,
     };
   }
 

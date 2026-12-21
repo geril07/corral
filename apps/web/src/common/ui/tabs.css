@@ -214,6 +214,10 @@
     font-weight: 530;
   }
 
+  .visual-tab-label[data-preview="true"] {
+    font-style: italic;
+  }
+
   /* Close and a session's status share the trailing 20 px slot; close is hover/focus only. */
   .visual-tab-close {
     position: absolute;

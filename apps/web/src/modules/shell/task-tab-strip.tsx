@@ -26,6 +26,7 @@ export function TaskTabStrip({
   onToggleGroup,
   onSelect,
   onClose,
+  onPin,
 }: {
   group: TaskTabGroup;
   position: "top" | "bottom";
@@ -36,6 +37,7 @@ export function TaskTabStrip({
   onToggleGroup: () => void;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
+  onPin?: ((id: string) => void) | undefined;
 }) {
   return (
     <VisualTabStrip
@@ -44,6 +46,7 @@ export function TaskTabStrip({
       position={position}
       onSelect={onSelect}
       onClose={onClose}
+      onPin={onPin}
       dragGroup={group}
       add={add}
       actions={

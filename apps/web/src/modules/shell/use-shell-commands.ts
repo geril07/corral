@@ -241,6 +241,11 @@ export function useShellCommands(
             taskActionAvailability?.["open-changes"] ??
             actionAvailability(false, "Select a task first.")
           );
+        case "open-files":
+          return (
+            taskActionAvailability?.["open-files"] ??
+            actionAvailability(false, "Select a task first.")
+          );
         case "next-task": {
           const next = stepActive(taskOrder, selected?.id, 1);
           return actionAvailability(

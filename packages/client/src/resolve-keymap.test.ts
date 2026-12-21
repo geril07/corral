@@ -84,6 +84,14 @@ test("the open-changes action has the provisional prefix + g default", () => {
   expect(resolve().bindings["open-changes"]).toBe("g");
 });
 
+test("the open-files action has the provisional prefix + shift+e default", () => {
+  const keymap = resolve({ bindings: { "open-files": "y" }, direct: {} });
+  expect(keymap.problems).toEqual([]);
+  expect(keymap.bindings["open-files"]).toBe("y");
+  expect(DEFAULT_BINDINGS["open-files"]).toBe("shift+e");
+  expect(resolve().bindings["open-files"]).toBe("shift+e");
+});
+
 test("null and the empty string unbind the action", () => {
   const keymap = resolve({
     bindings: { "new-task": null, "close-tab": "" },

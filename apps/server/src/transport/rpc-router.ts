@@ -264,6 +264,7 @@ const RPC_REQUIRED_SCOPES = {
   "files.search": "read",
   "files.read": "read",
   "files.readText": "read",
+  "files.list": "read",
   "files.openEditor": "write",
   "terminals.list": "read",
   "terminals.create": "terminal:write",
@@ -1573,6 +1574,12 @@ export function createRpcRouter({
       readText: os.files.readText.handler(({ input, errors }) =>
         translating(
           () => files.readText(input.scope, input.path),
+          (error) => localFileError(error, errors),
+        ),
+      ),
+      list: os.files.list.handler(({ input, errors }) =>
+        translating(
+          () => files.list(input.scope, input.path),
           (error) => localFileError(error, errors),
         ),
       ),

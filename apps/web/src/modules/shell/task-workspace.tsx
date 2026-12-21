@@ -27,6 +27,7 @@ import {
   type ReactNode,
 } from "react";
 import { variantChoiceOf } from "../../common/chat-variants.ts";
+import { serializeComposerFileLink } from "../../common/composer-inline-tokens.ts";
 import { useServerFeatures } from "../../common/hooks/use-server-features.ts";
 import { copyText } from "../../common/lib/clipboard.ts";
 import { ADD_SESSION_SELECTOR, requestAreaFocus } from "../../common/focus/index.ts";
@@ -63,6 +64,7 @@ import {
   type SubagentOpenOptions,
 } from "../chat/index.ts";
 import {
+  FileExplorer,
   FileViewer,
   reconcileReviewCommentsForFile,
   truncateReviewCommentContext,
@@ -95,7 +97,10 @@ import {
   fileTargetGroup,
   openChangesTabLayout,
   openFileTabLayout,
+  openFilesTabLayout,
   openSubagentTabLayout,
+  pinFileTabLayout,
+  previewFileTabLayout,
   retitleTab,
   tabId,
   tabNumber,
@@ -720,10 +725,29 @@ export function useTaskWorkspace({
           options.alternate === true,
         );
         const existing = current.tabs.find((tab) => tabId(tab) === id);
+        if (options.preview === true) {
+          targetGroup =
+            existing !== undefined && options.alternate !== true ? existing.group : group;
+          return previewFileTabLayout(
+            current,
+            {
+              path,
+              ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+            },
+            group,
+            { moveExisting: options.alternate === true },
+          );
+        }
         targetGroup = existing !== undefined && options.alternate !== true ? existing.group : group;
-        return openFileTabLayout(current, { path, sessionId: options.sessionId }, group, {
-          moveExisting: options.alternate === true,
-        });
+        return openFileTabLayout(
+          current,
+          {
+            path,
+            ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+          },
+          group,
+          { moveExisting: options.alternate === true },
+        );
       });
       if (options.line === undefined) {
         setFileReveal(id, undefined);
@@ -738,6 +762,15 @@ export function useTaskWorkspace({
       if (taskIdRef.current === owner.id) focusPane(targetGroup, id);
     },
     [changeFor, focusPane, setFileReveal, task],
+  );
+
+  const pinFileTab = useCallback(
+    (id: string) => {
+      if (task === undefined) return;
+      const owner = { id: task.id, primarySessionId: task.primarySessionId };
+      changeFor(owner, (current) => pinFileTabLayout(current, id));
+    },
+    [changeFor, task],
   );
 
   const openChangesTab = useCallback(
@@ -765,6 +798,38 @@ export function useTaskWorkspace({
       if (taskIdRef.current === owner.id) focusPane(targetGroup, "changes");
     },
     [changeFor, focusPane, task],
+  );
+
+  const openFilesTab = useCallback(
+    (options: { alternate?: boolean | undefined } = {}) => {
+      if (task === undefined) return;
+      const owner = { id: task.id, primarySessionId: task.primarySessionId };
+      let targetGroup: TaskTabGroup = "main";
+      changeFor(owner, (current) => {
+        const group = fileTargetGroup(
+          current.focused,
+          openLocationRef.current,
+          options.alternate === true,
+        );
+        const existing = current.tabs.find((tab) => tabId(tab) === "files");
+        targetGroup = existing !== undefined && options.alternate !== true ? existing.group : group;
+        return openFilesTabLayout(current, group, { moveExisting: options.alternate === true });
+      });
+      if (taskIdRef.current === owner.id) focusPane(targetGroup, "files");
+    },
+    [changeFor, focusPane, task],
+  );
+
+  const addFileToChat = useCallback(
+    (path: string) => {
+      if (primarySessionId === undefined) return;
+      const mention = `${serializeComposerFileLink(path)} `;
+      chatDrafts.change(primarySessionId, (current) => {
+        if (current === "") return mention;
+        return `${current}${/\s$/.test(current) ? "" : " "}${mention}`;
+      });
+    },
+    [chatDrafts, primarySessionId],
   );
 
   // A chat link belongs to the session whose conversation wrote it: preview, read and the editor
@@ -1159,6 +1224,7 @@ export function useTaskWorkspace({
       selectSessionNumber: tabActions.selectNumber,
       findFile: () => setDialog({ kind: "find-file" }),
       openChanges: () => openChangesTab(),
+      openFiles: () => openFilesTab(),
     },
   });
 
@@ -1276,6 +1342,30 @@ export function useTaskWorkspace({
           },
         ];
       }
+      if (tab.kind === "files") {
+        return [
+          {
+            id,
+            kind: "files" as const,
+            label: "Files",
+            menuLabel: "Files actions",
+            tooltip: task?.workspacePath,
+            selected: layout.active[group] === id,
+            canClose: true,
+            paneId,
+            menu: (
+              <>
+                <DropdownMenuItem
+                  onClick={() => tabActions.moveTo(id, group === "main" ? "companion" : "main")}
+                >
+                  Move to other group
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void tabActions.close(id)}>Close</DropdownMenuItem>
+              </>
+            ),
+          },
+        ];
+      }
       if (tab.kind === "changes") {
         const watchedChanges = task === undefined ? undefined : changesState.byTask.get(task.id);
         const fallback =
@@ -1321,12 +1411,16 @@ export function useTaskWorkspace({
           menuLabel: `File actions for ${label}`,
           tooltip: path,
           filePath: path,
+          preview: tab.preview === true,
           number: tabNumber(layout, id),
           selected: layout.active[group] === id,
           canClose: true,
           paneId,
           menu: (
             <>
+              {tab.preview === true && (
+                <DropdownMenuItem onClick={() => pinFileTab(id)}>Keep open</DropdownMenuItem>
+              )}
               <DropdownMenuItem
                 onClick={() => {
                   if (scope !== undefined) void openFileInEditor(scope, path);
@@ -1374,6 +1468,7 @@ export function useTaskWorkspace({
         onToggleGroup={() => tabActions.toggleGroup(group)}
         onSelect={tabActions.select}
         onClose={(id) => void tabActions.close(id)}
+        onPin={pinFileTab}
       />
     );
   };
@@ -1673,6 +1768,25 @@ export function useTaskWorkspace({
           onUpdateReviewComment={editReviewComment}
           onDeleteReviewComment={deleteReviewComment}
           onReconcileDiffComments={reconcileDiffComments}
+        />
+      );
+    }
+    if (selected?.kind === "files") {
+      if (task === undefined) return null;
+      const scope: FileScope = {
+        taskId: task.id,
+        workspaceRevision: task.workspaceRevision,
+      };
+      return (
+        <FileExplorer
+          key={`${task.id}:${task.workspaceRevision}:files`}
+          client={client}
+          scope={scope}
+          openLocation={appearance.openLocation}
+          onOpenFile={(path, options) => openFileTab(path, options)}
+          onOpenEditor={(path) => void openFileInEditor(scope, path)}
+          onCopyPath={copyFilePath}
+          onAddToChat={primarySessionId === undefined ? undefined : addFileToChat}
         />
       );
     }

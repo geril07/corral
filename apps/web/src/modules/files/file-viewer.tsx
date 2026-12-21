@@ -64,6 +64,8 @@ export interface OpenFileTarget {
   readonly endLine?: number | undefined;
   readonly sessionId?: string | undefined;
   readonly alternate?: boolean | undefined;
+  /** Opens in the reusable single-click preview slot rather than pinning a regular tab. */
+  readonly preview?: boolean | undefined;
 }
 
 export interface FileReviewCommentsProps {

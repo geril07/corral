@@ -126,7 +126,16 @@ export {
   placeholderFileDiff,
   type DiffPatchParseResult,
 } from "./diff-patch.ts";
-export { FileTree, type FileTreeProps } from "./file-tree.tsx";
+export {
+  DirectoryTree,
+  FileResultList,
+  FileTree,
+  type DirectoryTreeEntry,
+  type DirectoryTreeListing,
+  type DirectoryTreeProps,
+  type FileResultListProps,
+  type FileTreeProps,
+} from "./file-tree.tsx";
 export {
   buildFileTree,
   collectFolderPaths,

@@ -35,7 +35,7 @@ import { RowMenu } from "./row-menu.tsx";
 import { VisualResizeHandle } from "./visual-shell.tsx";
 
 /** The tab's kind decides its glyph and whether it carries a number. */
-export type VisualTabKind = "session" | "changes" | "file" | "terminal" | "draft";
+export type VisualTabKind = "session" | "changes" | "files" | "file" | "terminal" | "draft";
 
 export interface VisualTabItem {
   id: string;
@@ -55,6 +55,8 @@ export interface VisualTabItem {
   tooltip?: string | undefined;
   /** The file whose `FileTypeIcon` a file tab draws. */
   filePath?: string | undefined;
+  /** A reusable single-click preview tab: its label is italic and double-click pins it. */
+  preview?: boolean | undefined;
   /** The pane this tab controls; both groups use one pane per group. */
   paneId: string;
   /** Secondary actions for a session tab; rendered by the owning module. */
@@ -265,6 +267,7 @@ export function VisualWorkspaceGroups({
 
 const GLYPH: Readonly<Record<Exclude<VisualTabKind, "session" | "file">, IconName>> = {
   changes: "diff",
+  files: "files",
   terminal: "terminal",
   draft: "task",
 };
@@ -291,10 +294,12 @@ function TabButton({
   item,
   onSelect,
   onStep,
+  onPin,
 }: {
   item: VisualTabItem;
   onSelect: (id: string) => void;
   onStep: (id: string, step: "next" | "previous" | "first" | "last") => void;
+  onPin?: ((id: string) => void) | undefined;
 }) {
   // Only a label the strip had to clip earns a hint: a full one would just repeat itself. A caller
   // that has a fuller identity (a file's relative path) supplies a tooltip for every state.
@@ -314,6 +319,9 @@ function TabButton({
         tabIndex={item.selected ? 0 : -1}
         data-tab-id={item.id}
         onClick={() => onSelect(item.id)}
+        onDoubleClick={
+          item.preview === true && onPin !== undefined ? () => onPin(item.id) : undefined
+        }
         onKeyDown={(event) => {
           const step = (
             {
@@ -336,7 +344,11 @@ function TabButton({
         <span className="visual-tab-glyph" aria-hidden="true">
           <TabGlyph item={item} />
         </span>
-        <span ref={observe} className="visual-tab-label">
+        <span
+          ref={observe}
+          className="visual-tab-label"
+          data-preview={item.preview === true ? "true" : undefined}
+        >
           {item.label}
         </span>
       </button>
@@ -360,6 +372,7 @@ export function VisualTabStrip({
   actions,
   dragGroup,
   position = "top",
+  onPin,
 }: {
   label: string;
   items: readonly VisualTabItem[];
@@ -369,6 +382,7 @@ export function VisualTabStrip({
   actions?: ReactNode;
   dragGroup?: VisualTabGroup;
   position?: "top" | "bottom";
+  onPin?: ((id: string) => void) | undefined;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ start: false, end: false });
@@ -455,6 +469,7 @@ export function VisualTabStrip({
                       onSelect={onSelect}
                       onClose={onClose}
                       onStep={step}
+                      onPin={onPin}
                     />
                   </div>
                 ))
@@ -472,6 +487,7 @@ export function VisualTabStrip({
                       onSelect={onSelect}
                       onClose={onClose}
                       onStep={step}
+                      onPin={onPin}
                     />
                   ))}
                 </SortableContext>
@@ -506,20 +522,21 @@ interface TabCellProps {
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onStep: (id: string, step: "next" | "previous" | "first" | "last") => void;
+  onPin?: ((id: string) => void) | undefined;
 }
 
-function TabCell({ item, menuSide, onSelect, onClose, onStep }: TabCellProps) {
+function TabCell({ item, menuSide, onSelect, onClose, onStep, onPin }: TabCellProps) {
   return (
     <>
       {item.menu === undefined ? (
-        <TabButton item={item} onSelect={onSelect} onStep={onStep} />
+        <TabButton item={item} onSelect={onSelect} onStep={onStep} onPin={onPin} />
       ) : (
         <RowMenu
           label={item.menuLabel ?? item.label}
           side={menuSide}
           trigger={
             <span className="visual-tab-trigger">
-              <TabButton item={item} onSelect={onSelect} onStep={onStep} />
+              <TabButton item={item} onSelect={onSelect} onStep={onStep} onPin={onPin} />
             </span>
           }
         >

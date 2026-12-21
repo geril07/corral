@@ -11,8 +11,11 @@ import {
   moveTab,
   openChangesTabLayout,
   openFileTabLayout,
+  openFilesTabLayout,
   openSubagentTabLayout,
   parseLayout,
+  pinFileTabLayout,
+  previewFileTabLayout,
   reconcileLayout,
   selectTab,
   serializeLayout,
@@ -540,6 +543,134 @@ describe("file tabs", () => {
     expect(nested.get("x")).toBe("a/x/index.ts");
     expect(nested.get("y")).toBe("b/x/index.ts");
     expect(nested.get("r")).toBe("index.ts");
+  });
+});
+
+describe("the singleton files tab", () => {
+  test("opens once per task, focuses where it lives and moves only on alternate", () => {
+    let l = openFilesTabLayout(layout(), "companion");
+    expect(ids(l)).toContain("files");
+    expect(tabId({ kind: "files", group: "main" })).toBe("files");
+    expect(l.active.companion).toBe("files");
+    expect(l.focused).toBe("companion");
+
+    const again = openFilesTabLayout(l, "main");
+    expect(again.tabs.filter((tab) => tab.kind === "files")).toHaveLength(1);
+    expect(again.active.companion).toBe("files");
+
+    const moved = openFilesTabLayout(l, "main", { moveExisting: true });
+    expect(tabsInGroup(moved, "companion")).toEqual([]);
+    expect(tabsInGroup(moved, "main").map(tabId)).toContain("files");
+    expect(moved.active.main).toBe("files");
+
+    const closed = closeTab(moved, "files", "s1");
+    expect(ids(closed)).not.toContain("files");
+    expect(parseLayout(serializeLayout(closed))).toEqual(closed);
+  });
+});
+
+describe("file preview tabs", () => {
+  test("single-click replaces the preview slot and keeps pinned tabs", () => {
+    let l = previewFileTabLayout(layout(), { path: "src/a.ts" }, "companion");
+    expect(tabsInGroup(l, "companion").map(tabId)).toEqual(["file:src/a.ts"]);
+    expect(l.tabs.find((tab) => tabId(tab) === "file:src/a.ts")).toMatchObject({ preview: true });
+    expect(l.active.companion).toBe("file:src/a.ts");
+
+    l = previewFileTabLayout(l, { path: "src/b.ts" }, "companion");
+    expect(tabsInGroup(l, "companion").map(tabId)).toEqual(["file:src/b.ts"]);
+    expect(l.tabs.find((tab) => tabId(tab) === "file:src/b.ts")).toMatchObject({
+      preview: true,
+    });
+    expect(l.active.companion).toBe("file:src/b.ts");
+
+    // Pinning via explicit open of the same preview keeps its position and clears the preview flag.
+    l = openFileTabLayout(l, { path: "src/b.ts" }, "companion");
+    expect(tabsInGroup(l, "companion").map(tabId)).toEqual(["file:src/b.ts"]);
+    expect(l.tabs.find((tab) => tabId(tab) === "file:src/b.ts")?.preview).toBeUndefined();
+
+    // A preview slot remains when another file is explicitly opened, and the new path is pinned.
+    l = previewFileTabLayout(l, { path: "src/c.ts" }, "companion");
+    expect(tabsInGroup(l, "companion").map(tabId)).toEqual(["file:src/b.ts", "file:src/c.ts"]);
+    l = openFileTabLayout(l, { path: "src/d.ts" }, "companion");
+    expect(tabsInGroup(l, "companion").map(tabId)).toEqual([
+      "file:src/b.ts",
+      "file:src/c.ts",
+      "file:src/d.ts",
+    ]);
+    expect(l.tabs.find((tab) => tabId(tab) === "file:src/c.ts")?.preview).toBe(true);
+    expect(l.tabs.find((tab) => tabId(tab) === "file:src/d.ts")?.preview).toBeUndefined();
+    expect(l.active.companion).toBe("file:src/d.ts");
+  });
+
+  test("an alternate preview click moves an already-open tab to the alternate group", () => {
+    let l = openFileTabLayout(layout(), { path: "src/a.ts" }, "companion");
+    l = previewFileTabLayout(l, { path: "src/a.ts" }, "main");
+    expect(tabsInGroup(l, "companion").map(tabId)).toEqual(["file:src/a.ts"]);
+
+    l = previewFileTabLayout(l, { path: "src/a.ts" }, "main", { moveExisting: true });
+    expect(tabsInGroup(l, "companion")).toEqual([]);
+    expect(tabsInGroup(l, "main").map(tabId)).toEqual([
+      "session:s1",
+      "session:s2",
+      "session:s3",
+      "file:src/a.ts",
+    ]);
+    expect(l.active.main).toBe("file:src/a.ts");
+    expect(l.focused).toBe("main");
+  });
+
+  test("moving a preview tab to another group pins it so a group never holds two previews", () => {
+    let l = previewFileTabLayout(layout(), { path: "src/a.ts" }, "companion");
+    l = moveTab(l, "file:src/a.ts", "main");
+    const moved = l.tabs.find((tab) => tabId(tab) === "file:src/a.ts");
+    expect(moved).toMatchObject({ kind: "file", path: "src/a.ts", group: "main" });
+    expect(moved?.preview).toBeUndefined();
+
+    // Reordering inside its own group leaves the preview slot marked.
+    const same = moveTab(
+      previewFileTabLayout(layout(), { path: "src/b.ts" }, "main"),
+      "file:src/b.ts",
+      "main",
+      0,
+    );
+    expect(same.tabs.find((tab) => tabId(tab) === "file:src/b.ts")?.preview).toBe(true);
+  });
+
+  test("single-click focuses an already pinned tab without demoting it or duplicating it", () => {
+    let l = openFileTabLayout(layout(), { path: "src/a.ts" }, "companion");
+    l = previewFileTabLayout(l, { path: "src/b.ts" }, "companion");
+    expect(tabsInGroup(l, "companion").map(tabId)).toEqual(["file:src/a.ts", "file:src/b.ts"]);
+
+    l = previewFileTabLayout(l, { path: "src/a.ts" }, "main");
+    expect(tabsInGroup(l, "companion").map(tabId)).toEqual(["file:src/a.ts", "file:src/b.ts"]);
+    expect(l.active.companion).toBe("file:src/a.ts");
+    expect(l.tabs.find((tab) => tabId(tab) === "file:src/a.ts")?.preview).toBeUndefined();
+    expect(l.tabs.find((tab) => tabId(tab) === "file:src/b.ts")?.preview).toBe(true);
+  });
+
+  test("pinning updates preview in place and round-trips through the stored layout", () => {
+    let l = previewFileTabLayout(layout(), { path: "src/a.ts" }, "companion");
+    expect(parseLayout(serializeLayout(l))).toEqual(l);
+    l = pinFileTabLayout(l, "file:src/a.ts");
+    expect(l.tabs.find((tab) => tabId(tab) === "file:src/a.ts")?.preview).toBeUndefined();
+    expect(pinFileTabLayout(l, "file:src/a.ts")).toBe(l);
+    expect(parseLayout(serializeLayout(l))).toEqual(l);
+
+    // An existing preview from a stored record is read; explicit open pins it.
+    const stored = JSON.stringify({
+      version: 2,
+      tabs: [{ kind: "file", path: "src/a.ts", preview: true, group: "companion", order: 0 }],
+      active: { companion: "file:src/a.ts" },
+      focused: "companion",
+      expanded: null,
+      companionWidth: 600,
+    });
+    expect(parseLayout(stored)?.tabs[0]).toMatchObject({ preview: true });
+    expect(
+      openFileTabLayout(parseLayout(stored)!, { path: "src/a.ts" }, "companion"),
+    ).toMatchObject({
+      tabs: [{ kind: "file", path: "src/a.ts", group: "companion" }],
+    });
   });
 });
 

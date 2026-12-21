@@ -1,0 +1,78 @@
+@layer components {
+  .file-explorer {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--canvas);
+  }
+
+  .file-explorer-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    min-width: 0;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .file-explorer-search {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .file-explorer-search > input {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .file-explorer-search > input::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  .file-explorer-search-state {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+  }
+
+  .file-explorer-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .file-explorer-state {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 0;
+    padding: 24px;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    line-height: 16px;
+    text-align: center;
+  }
+
+  .file-explorer-state-title {
+    color: var(--foreground);
+    font-size: 0.8125rem;
+    line-height: 20px;
+    font-weight: 530;
+  }
+}

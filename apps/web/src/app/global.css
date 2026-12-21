@@ -24,6 +24,7 @@
 @import "../common/ui/palette.css";
 @import "../modules/chat/chat.css";
 @import "../modules/files/file-viewer.css";
+@import "../modules/files/file-explorer.css";
 @import "../modules/changes/diff-viewer.css";
 @import "../modules/tasks/task-composer.css";
 @import "../modules/settings/settings.css";

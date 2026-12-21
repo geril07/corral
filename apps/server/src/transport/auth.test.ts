@@ -89,6 +89,7 @@ test("server.info reports the server identity and the owner principal", async ()
     "sessions.import.v1",
     "files.search.v1",
     "files.readText.v1",
+    "files.list.v1",
     "changes.compare.v1",
     "changes.refs.v1",
     "composer.commands.v1",

@@ -143,3 +143,61 @@ export async function resolveWorkspaceEntry(
     mime: media?.mime,
   };
 }
+
+/**
+ * Resolves a workspace-relative directory for `files.list`. The empty path is the workspace root
+ * itself; an absolute path is refused as outside (the caller names a workspace-relative path),
+ * and symlinks are resolved before the same inode-free containment check as `resolveWorkspaceEntry`.
+ * A target that exists but is not a directory is a not-found refusal for the directory listing.
+ */
+export async function resolveWorkspaceDirectory(
+  workspacePath: string,
+  requested: string,
+): Promise<WorkspaceEntry> {
+  if (requested.includes("\0")) throw new FileNotFoundError(requested);
+  if (isAbsolute(requested)) throw new FileOutsideWorkspaceError(requested);
+  let base: string;
+  try {
+    base = await realpath(workspacePath);
+  } catch (error) {
+    throw ioErrorCode(error) === "ENOENT"
+      ? new FileNotFoundError(workspacePath)
+      : new FileUnreadableError(workspacePath);
+  }
+  const candidate = requested === "" ? base : resolve(base, requested);
+  let absolutePath: string;
+  try {
+    absolutePath = await realpath(candidate);
+  } catch (error) {
+    const code = ioErrorCode(error);
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") {
+      if (!isInside(base, candidate)) throw new FileOutsideWorkspaceError(requested);
+      throw new FileNotFoundError(requested);
+    }
+    throw new FileUnreadableError(requested);
+  }
+  if (!isInside(base, absolutePath)) throw new FileOutsideWorkspaceError(requested);
+  // Keep the workspace-relative spelling the caller traversed (a symlinked directory is listed
+  // under its own name), while `absolutePath` is the confinement-checked real directory.
+  const relativePath =
+    requested === "" ? "" : relative(base, resolve(base, requested)).split(sep).join("/");
+  let info;
+  try {
+    info = await stat(absolutePath);
+  } catch (error) {
+    if (ioErrorCode(error) === "ENOENT") throw new FileNotFoundError(requested);
+    throw new FileUnreadableError(requested);
+  }
+  if (!info.isDirectory()) throw new FileNotFoundError(requested);
+  return {
+    absolutePath,
+    relativePath,
+    name: relativePath === "" ? basename(base) : (relativePath.split("/").pop() ?? base),
+    kind: "directory",
+    size: 0,
+    dev: info.dev,
+    ino: info.ino,
+    media: undefined,
+    mime: undefined,
+  };
+}
