@@ -89,7 +89,21 @@ export function DiffWorkerPoolProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (pool === undefined) return;
-    void pool.setRenderOptions({ theme }).catch(() => undefined);
+    let cancelled = false;
+    void (async () => {
+      const current = pool.getDiffRenderOptions();
+      if (current.theme === theme) return;
+      // Worker startup resolves themes for the initial theme; wait for it before changing
+      // options so a worker never receives a render theme it has not seeded.
+      await pool.initialize();
+      if (cancelled) return;
+      const latest = pool.getDiffRenderOptions();
+      if (latest.theme === theme) return;
+      await pool.setRenderOptions({ ...latest, theme });
+    })().catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, [pool, theme]);
 
   if (pool === undefined) return <>{children}</>;

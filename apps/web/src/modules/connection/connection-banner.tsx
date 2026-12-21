@@ -37,9 +37,22 @@ export function ConnectionBanner({
   graceMs = RECONNECT_GRACE_MS,
 }: ConnectionBannerProps) {
   const visible = useBannerVisible(state, graceMs);
+  if (!visible || state.status === "connected") return null;
+  return <ConnectionBannerNotice state={state} onOpenDetails={onOpenDetails} onRetry={onRetry} />;
+}
+
+/** Mounted only while a banner is showing, so a connected shell runs no 1 Hz timer. */
+function ConnectionBannerNotice({
+  state,
+  onOpenDetails,
+  onRetry,
+}: {
+  state: Exclude<ConnectionState, { status: "connected" }>;
+  onOpenDetails: (opener: HTMLElement) => void;
+  onRetry: () => void;
+}) {
   // Ticks the displayed attempt's elapsed time only; the live region below keeps no timer.
   const now = useNow(1000);
-  if (!visible || state.status === "connected") return null;
   const content = describe(state, now);
   return (
     <div

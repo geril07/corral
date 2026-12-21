@@ -135,6 +135,41 @@ test("opens the Diff tab, renders the sticky file header, copies the path and op
   await expect.poll(() => shadowText()).toContain("export const answer = 43;");
 });
 
+test("theme changes resolve both diff worker themes without worker errors", async () => {
+  const wasDark = document.documentElement.classList.contains("dark");
+  const errors: string[] = [];
+  const errorSpy = vi.spyOn(console, "error").mockImplementation((...args) => {
+    errors.push(args.map((arg) => String(arg)).join(" "));
+  });
+  document.documentElement.classList.remove("dark");
+  try {
+    const seeded = await seedTask({
+      files: { "src/theme.ts": "export const theme = 'light';\n" },
+      changes: { "src/theme.ts": "export const theme = 'dark';\n" },
+    });
+    await openDiff(seeded);
+    await expect.poll(() => shadowText()).toContain("export const theme = 'dark';");
+    await expect
+      .poll(() => document.querySelector("diffs-container")?.shadowRoot?.innerHTML ?? "")
+      .toContain("color-scheme: light");
+
+    document.documentElement.classList.add("dark");
+    await expect
+      .poll(() => document.querySelector("diffs-container")?.shadowRoot?.innerHTML ?? "")
+      .toContain("color-scheme: dark");
+
+    document.documentElement.classList.remove("dark");
+    await expect
+      .poll(() => document.querySelector("diffs-container")?.shadowRoot?.innerHTML ?? "")
+      .toContain("color-scheme: light");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(errors.filter((text) => /has not been resolved|Worker error/.test(text))).toEqual([]);
+  } finally {
+    errorSpy.mockRestore();
+    document.documentElement.classList.toggle("dark", wasDark);
+  }
+});
+
 test("comparison modes switch with refs combobox search and empty state", async () => {
   const seeded = await seedTask({
     files: { "src/app.ts": "export const answer = 42;\n" },

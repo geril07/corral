@@ -22,7 +22,7 @@ import {
 import { DisclosureIcon, Icon } from "./icon.tsx";
 import { FileTypeIcon } from "./file-type-icon.tsx";
 import { IconButton } from "./icon-button.tsx";
-import { RowMenu } from "./row-menu.tsx";
+import { AnchoredRowMenu, type RowMenuAnchor } from "./row-menu.tsx";
 import { Spinner } from "./spinner.tsx";
 import { Button } from "./button.tsx";
 
@@ -52,6 +52,142 @@ function rowId(node: FlatFileTreeRow["node"]): string {
   return node.id;
 }
 
+function anchorForContextMenu(event: MouseEvent): RowMenuAnchor {
+  const target = event.currentTarget;
+  if (event.clientX === 0 && event.clientY === 0 && target instanceof Element) return target;
+  const x = event.clientX;
+  const y = event.clientY;
+  return { getBoundingClientRect: () => DOMRect.fromRect({ x, y, width: 0, height: 0 }) };
+}
+
+interface FileTreeFileRowProps<T extends FileTreeEntry> {
+  node: FileTreeFileNode<T>;
+  depth: number;
+  selected: boolean;
+  active: boolean;
+  onFocusRow: (id: string) => void;
+  onClickEntry: (entry: T) => void;
+  registerRow: (id: string, element: HTMLButtonElement | null) => void;
+  onContextMenu?: ((entry: T, anchor: RowMenuAnchor) => void) | undefined;
+}
+
+function FileTreeFileRowInner<T extends FileTreeEntry>({
+  node,
+  depth,
+  selected,
+  active,
+  onFocusRow,
+  onClickEntry,
+  registerRow,
+  onContextMenu,
+}: FileTreeFileRowProps<T>) {
+  const { entry } = node;
+  const status = statusGlyph(entry.status);
+  return (
+    <button
+      ref={(element) => registerRow(node.id, element)}
+      type="button"
+      role="treeitem"
+      aria-selected={selected}
+      aria-label={entry.path}
+      tabIndex={active ? 0 : -1}
+      data-file-tree-id={node.id}
+      className={cn(
+        "flex h-7 w-full min-w-0 items-center gap-1.5 pe-2 text-left text-xs outline-hidden select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        selected
+          ? "bg-layer-03 text-foreground"
+          : "text-muted-foreground hover:bg-hover hover:text-foreground",
+      )}
+      style={{ paddingInlineStart: 8 + depth * 12 }}
+      onFocus={() => onFocusRow(node.id)}
+      onClick={() => {
+        onFocusRow(node.id);
+        onClickEntry(entry);
+      }}
+      onContextMenu={
+        onContextMenu === undefined
+          ? undefined
+          : (event) => {
+              event.preventDefault();
+              event.currentTarget.focus();
+              onContextMenu(entry, anchorForContextMenu(event));
+            }
+      }
+    >
+      <span
+        className={cn(
+          "w-3 shrink-0 text-center font-mono text-xs font-label",
+          STATUS_TONE[status] ?? "text-muted-foreground",
+        )}
+        aria-hidden="true"
+      >
+        {status}
+      </span>
+      <FileTypeIcon path={entry.path} size="row" />
+      <span className="min-w-0 flex-1 truncate">{node.name}</span>
+      {(entry.additions !== undefined || entry.deletions !== undefined) && (
+        <span className="shrink-0 font-mono text-xs tabular-nums" aria-hidden="true">
+          {entry.additions !== undefined && (
+            <span className="text-status-done">+{entry.additions}</span>
+          )}
+          {entry.additions !== undefined && entry.deletions !== undefined && " "}
+          {entry.deletions !== undefined && (
+            <span className="text-destructive">-{entry.deletions}</span>
+          )}
+        </span>
+      )}
+    </button>
+  );
+}
+
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- memo erases the generic call signature while keeping the same component at runtime.
+const FileTreeFileRow = memo(FileTreeFileRowInner) as typeof FileTreeFileRowInner;
+
+interface FileTreeFolderRowProps<T extends FileTreeEntry> {
+  node: FileTreeFolderNode<T>;
+  depth: number;
+  open: boolean;
+  active: boolean;
+  onFocusRow: (id: string) => void;
+  onToggleFolder: (path: string) => void;
+  registerRow: (id: string, element: HTMLButtonElement | null) => void;
+}
+
+function FileTreeFolderRowInner<T extends FileTreeEntry>({
+  node,
+  depth,
+  open,
+  active,
+  onFocusRow,
+  onToggleFolder,
+  registerRow,
+}: FileTreeFolderRowProps<T>) {
+  return (
+    <button
+      ref={(element) => registerRow(node.id, element)}
+      type="button"
+      role="treeitem"
+      aria-expanded={open}
+      tabIndex={active ? 0 : -1}
+      data-file-tree-id={node.id}
+      className="flex h-7 w-full min-w-0 items-center gap-1.5 pe-2 text-left text-xs text-muted-foreground outline-hidden select-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      style={{ paddingInlineStart: 8 + depth * 12 }}
+      onFocus={() => onFocusRow(node.id)}
+      onClick={() => {
+        onFocusRow(node.id);
+        onToggleFolder(node.path);
+      }}
+    >
+      <DisclosureIcon open={open} size="row" />
+      <Icon name="folder" size="row" />
+      <span className="min-w-0 flex-1 truncate">{node.name}</span>
+    </button>
+  );
+}
+
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- memo erases the generic call signature while keeping the same component at runtime.
+const FileTreeFolderRow = memo(FileTreeFolderRowInner) as typeof FileTreeFolderRowInner;
+
 /**
  * A lightweight changed-files tree: directory hierarchy, compact rows with change status and
  * line counts, keyboard navigation, folder collapse and optional per-file context menus.
@@ -70,6 +206,10 @@ function FileTreeView<T extends FileTreeEntry = FileTreeEntry>({
   const [activeIdState, setActiveIdState] = useState<string | undefined>(selectedId);
   const [syncedSelectedId, setSyncedSelectedId] = useState<string | undefined>(selectedId);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const [menuState, setMenuState] = useState<{
+    entry: T;
+    anchor: RowMenuAnchor;
+  } | null>(null);
 
   const visibleRows = useMemo(() => flattenFileTree(tree, collapsed), [tree, collapsed]);
   const allCollapsed = folders.length > 0 && folders.every((path) => collapsed.has(path));
@@ -86,9 +226,36 @@ function FileTreeView<T extends FileTreeEntry = FileTreeEntry>({
           ? undefined
           : rowId(visibleRows[0].node);
 
-  const focusRow = useCallback((id: string) => {
-    setActiveIdState(id);
-    requestAnimationFrame(() => rowRefs.current.get(id)?.focus());
+  const setActiveId = useCallback((id: string) => {
+    setActiveIdState((current) => (current === id ? current : id));
+  }, []);
+
+  const focusRow = useCallback(
+    (id: string) => {
+      setActiveId(id);
+      requestAnimationFrame(() => rowRefs.current.get(id)?.focus());
+    },
+    [setActiveId],
+  );
+
+  const registerRow = useCallback((id: string, element: HTMLButtonElement | null) => {
+    if (element === null) rowRefs.current.delete(id);
+    else rowRefs.current.set(id, element);
+  }, []);
+
+  const selectEntry = useCallback(
+    (entry: T) => {
+      onSelect?.(entry);
+    },
+    [onSelect],
+  );
+
+  const openFileMenu = useCallback((entry: T, anchor: RowMenuAnchor) => {
+    setMenuState({ entry, anchor });
+  }, []);
+
+  const closeMenu = useCallback(() => {
+    setMenuState(null);
   }, []);
 
   const toggleFolder = useCallback((path: string) => {
@@ -155,98 +322,6 @@ function FileTreeView<T extends FileTreeEntry = FileTreeEntry>({
     }
   };
 
-  const fileRow = (node: FileTreeFileNode<T>, row: FlatFileTreeRow<T>) => {
-    const { entry } = node;
-    const status = statusGlyph(entry.status);
-    const selected = selectedPath === entry.path;
-    const button = (
-      <button
-        key={node.id}
-        ref={(element) => {
-          if (element === null) rowRefs.current.delete(node.id);
-          else rowRefs.current.set(node.id, element);
-        }}
-        type="button"
-        role="treeitem"
-        aria-selected={selected}
-        aria-label={entry.path}
-        tabIndex={activeId === node.id ? 0 : -1}
-        data-file-tree-id={node.id}
-        className={cn(
-          "flex h-7 w-full min-w-0 items-center gap-1.5 pe-2 text-left text-xs outline-hidden select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-          selected
-            ? "bg-layer-03 text-foreground"
-            : "text-muted-foreground hover:bg-hover hover:text-foreground",
-        )}
-        style={{ paddingInlineStart: 8 + row.depth * 12 }}
-        onFocus={() => setActiveIdState(node.id)}
-        onClick={() => {
-          setActiveIdState(node.id);
-          onSelect?.(entry);
-        }}
-      >
-        <span
-          className={cn(
-            "w-3 shrink-0 text-center font-mono text-xs font-label",
-            STATUS_TONE[status] ?? "text-muted-foreground",
-          )}
-          aria-hidden="true"
-        >
-          {status}
-        </span>
-        <FileTypeIcon path={entry.path} size="row" />
-        <span className="min-w-0 flex-1 truncate">{node.name}</span>
-        {(entry.additions !== undefined || entry.deletions !== undefined) && (
-          <span className="shrink-0 font-mono text-xs tabular-nums" aria-hidden="true">
-            {entry.additions !== undefined && (
-              <span className="text-status-done">+{entry.additions}</span>
-            )}
-            {entry.additions !== undefined && entry.deletions !== undefined && " "}
-            {entry.deletions !== undefined && (
-              <span className="text-destructive">-{entry.deletions}</span>
-            )}
-          </span>
-        )}
-      </button>
-    );
-    return renderMenu === undefined ? (
-      button
-    ) : (
-      <RowMenu key={node.id} label={`File actions for ${entry.path}`} trigger={button}>
-        {renderMenu(entry)}
-      </RowMenu>
-    );
-  };
-
-  const folderRow = (node: FileTreeFolderNode<T>, row: FlatFileTreeRow<T>) => {
-    const open = !collapsed.has(node.path);
-    return (
-      <button
-        key={node.id}
-        ref={(element) => {
-          if (element === null) rowRefs.current.delete(node.id);
-          else rowRefs.current.set(node.id, element);
-        }}
-        type="button"
-        role="treeitem"
-        aria-expanded={open}
-        tabIndex={activeId === node.id ? 0 : -1}
-        data-file-tree-id={node.id}
-        className="flex h-7 w-full min-w-0 items-center gap-1.5 pe-2 text-left text-xs text-muted-foreground outline-hidden select-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        style={{ paddingInlineStart: 8 + row.depth * 12 }}
-        onFocus={() => setActiveIdState(node.id)}
-        onClick={() => {
-          setActiveIdState(node.id);
-          toggleFolder(node.path);
-        }}
-      >
-        <DisclosureIcon open={open} size="row" />
-        <Icon name="folder" size="row" />
-        <span className="min-w-0 flex-1 truncate">{node.name}</span>
-      </button>
-    );
-  };
-
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col bg-canvas">
       <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-2">
@@ -269,9 +344,41 @@ function FileTreeView<T extends FileTreeEntry = FileTreeEntry>({
         onKeyDown={onKeyDown}
       >
         {visibleRows.map((row) =>
-          row.node.kind === "folder" ? folderRow(row.node, row) : fileRow(row.node, row),
+          row.node.kind === "folder" ? (
+            <FileTreeFolderRow
+              key={row.node.id}
+              node={row.node}
+              depth={row.depth}
+              open={!collapsed.has(row.node.path)}
+              active={activeId === row.node.id}
+              onFocusRow={setActiveId}
+              onToggleFolder={toggleFolder}
+              registerRow={registerRow}
+            />
+          ) : (
+            <FileTreeFileRow
+              key={row.node.id}
+              node={row.node}
+              depth={row.depth}
+              selected={selectedPath === row.node.entry.path}
+              active={activeId === row.node.id}
+              onFocusRow={setActiveId}
+              onClickEntry={selectEntry}
+              registerRow={registerRow}
+              onContextMenu={renderMenu === undefined ? undefined : openFileMenu}
+            />
+          ),
         )}
       </div>
+      {menuState !== null && renderMenu !== undefined && (
+        <AnchoredRowMenu
+          anchor={menuState.anchor}
+          label={`File actions for ${menuState.entry.path}`}
+          onClose={closeMenu}
+        >
+          {renderMenu(menuState.entry)}
+        </AnchoredRowMenu>
+      )}
     </div>
   );
 }
@@ -387,50 +494,183 @@ export function FileResultList({
   onPinFile,
   renderFileMenu,
 }: FileResultListProps) {
+  const [menuState, setMenuState] = useState<{
+    entry: DirectoryTreeEntry;
+    anchor: RowMenuAnchor;
+  } | null>(null);
+  const openFileMenu = useCallback((entry: DirectoryTreeEntry, anchor: RowMenuAnchor) => {
+    setMenuState({ entry, anchor });
+  }, []);
+  const closeMenu = useCallback(() => {
+    setMenuState(null);
+  }, []);
   return (
-    <div role="list" aria-label={label} className="min-h-0 flex-1 overflow-auto py-1">
-      {entries.map((entry) => {
-        const row = (
-          <button
-            key={entry.path}
-            type="button"
-            aria-label={entry.path}
-            className="flex h-7 w-full min-w-0 items-center gap-1.5 px-2 text-left text-xs text-muted-foreground outline-hidden select-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-            onMouseDown={(event: MouseEvent<HTMLButtonElement>) => {
-              if (event.button === 1) event.preventDefault();
-            }}
-            onAuxClick={(event: MouseEvent<HTMLButtonElement>) => {
-              if (event.button !== 1) return;
-              event.preventDefault();
-              onActivateFile(entry, "alternate");
-            }}
-            onClick={(event: MouseEvent<HTMLButtonElement>) => {
-              if (event.button !== 0) return;
-              const activation = activationFromMouse(event);
-              if (activation === undefined) return;
-              onActivateFile(entry, activation);
-            }}
-            onDoubleClick={() => onPinFile(entry)}
-          >
-            <FileTypeIcon path={entry.path} size="row" />
-            <span className="min-w-0 flex-1 truncate">{entry.path}</span>
-          </button>
-        );
-        return (
+    <>
+      <div role="list" aria-label={label} className="min-h-0 flex-1 overflow-auto py-1">
+        {entries.map((entry) => (
           <div role="listitem" key={entry.path}>
-            {renderFileMenu === undefined ? (
-              row
-            ) : (
-              <RowMenu label={`File actions for ${entry.path}`} trigger={row}>
-                {renderFileMenu(entry)}
-              </RowMenu>
-            )}
+            <button
+              type="button"
+              aria-label={entry.path}
+              className="flex h-7 w-full min-w-0 items-center gap-1.5 px-2 text-left text-xs text-muted-foreground outline-hidden select-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              onMouseDown={(event: MouseEvent<HTMLButtonElement>) => {
+                if (event.button === 1) event.preventDefault();
+              }}
+              onAuxClick={(event: MouseEvent<HTMLButtonElement>) => {
+                if (event.button !== 1) return;
+                event.preventDefault();
+                onActivateFile(entry, "alternate");
+              }}
+              onClick={(event: MouseEvent<HTMLButtonElement>) => {
+                if (event.button !== 0) return;
+                const activation = activationFromMouse(event);
+                if (activation === undefined) return;
+                onActivateFile(entry, activation);
+              }}
+              onContextMenu={
+                renderFileMenu === undefined
+                  ? undefined
+                  : (event) => {
+                      event.preventDefault();
+                      event.currentTarget.focus();
+                      openFileMenu(entry, anchorForContextMenu(event));
+                    }
+              }
+              onDoubleClick={() => onPinFile(entry)}
+            >
+              <FileTypeIcon path={entry.path} size="row" />
+              <span className="min-w-0 flex-1 truncate">{entry.path}</span>
+            </button>
           </div>
-        );
-      })}
-    </div>
+        ))}
+      </div>
+      {menuState !== null && renderFileMenu !== undefined && (
+        <AnchoredRowMenu
+          anchor={menuState.anchor}
+          label={`File actions for ${menuState.entry.path}`}
+          onClose={closeMenu}
+        >
+          {renderFileMenu(menuState.entry)}
+        </AnchoredRowMenu>
+      )}
+    </>
   );
 }
+
+interface DirectoryEntryRowProps {
+  entry: DirectoryTreeEntry;
+  depth: number;
+  active: boolean;
+  open: boolean;
+  loading: boolean;
+  selected: boolean;
+  onFocusRow: (id: string) => void;
+  onRegisterRow: (id: string, element: HTMLButtonElement | null) => void;
+  onToggle: (entry: DirectoryTreeEntry) => void;
+  onActivateFile: (entry: DirectoryTreeEntry, activation: LinkActivation) => void;
+  onPinFile: (entry: DirectoryTreeEntry) => void;
+  onContextMenu?: ((entry: DirectoryTreeEntry, anchor: RowMenuAnchor) => void) | undefined;
+}
+
+function DirectoryEntryRowInner({
+  entry,
+  depth,
+  active,
+  open,
+  loading,
+  selected,
+  onFocusRow,
+  onRegisterRow,
+  onToggle,
+  onActivateFile,
+  onPinFile,
+  onContextMenu,
+}: DirectoryEntryRowProps) {
+  const isDirectory = entry.kind === "directory";
+  const id = directoryRowId(entry);
+  const commonClass = cn(
+    "flex h-7 w-full min-w-0 items-center gap-1.5 pe-2 text-left text-xs outline-hidden select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+    selected
+      ? "bg-layer-03 text-foreground"
+      : entry.ignored
+        ? "text-faint hover:bg-hover"
+        : "text-muted-foreground hover:bg-hover hover:text-foreground",
+  );
+  const contextMenuHandler =
+    onContextMenu === undefined
+      ? undefined
+      : (event: MouseEvent<HTMLButtonElement>) => {
+          event.preventDefault();
+          event.currentTarget.focus();
+          onContextMenu(entry, anchorForContextMenu(event));
+        };
+  if (isDirectory) {
+    return (
+      <button
+        ref={(element) => onRegisterRow(id, element)}
+        type="button"
+        role="treeitem"
+        aria-expanded={open}
+        aria-busy={loading ? "true" : undefined}
+        tabIndex={active ? 0 : -1}
+        data-directory-tree-id={id}
+        className={commonClass}
+        style={{ paddingInlineStart: 8 + depth * 12 }}
+        onFocus={() => onFocusRow(id)}
+        onClick={() => {
+          onFocusRow(id);
+          onToggle(entry);
+        }}
+        onContextMenu={contextMenuHandler}
+      >
+        <DisclosureIcon open={open} size="row" />
+        <Icon name="folder" size="row" />
+        <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+        {loading && <Spinner />}
+      </button>
+    );
+  }
+  return (
+    <button
+      ref={(element) => onRegisterRow(id, element)}
+      type="button"
+      role="treeitem"
+      aria-label={entry.path}
+      aria-selected={selected}
+      tabIndex={active ? 0 : -1}
+      data-directory-tree-id={id}
+      className={commonClass}
+      style={{ paddingInlineStart: 8 + depth * 12 + 16 }}
+      onFocus={() => onFocusRow(id)}
+      onMouseDown={(event: MouseEvent<HTMLButtonElement>) => {
+        if (event.button === 1) event.preventDefault();
+      }}
+      onAuxClick={(event: MouseEvent<HTMLButtonElement>) => {
+        if (event.button !== 1) return;
+        event.preventDefault();
+        onFocusRow(id);
+        onActivateFile(entry, "alternate");
+      }}
+      onClick={(event: MouseEvent<HTMLButtonElement>) => {
+        if (event.button !== 0) return;
+        const activation = activationFromMouse(event);
+        if (activation === undefined) return;
+        onFocusRow(id);
+        onActivateFile(entry, activation);
+      }}
+      onDoubleClick={() => {
+        onFocusRow(id);
+        onPinFile(entry);
+      }}
+      onContextMenu={contextMenuHandler}
+    >
+      <FileTypeIcon path={entry.path} size="row" />
+      <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+    </button>
+  );
+}
+
+const DirectoryEntryRow = memo(DirectoryEntryRowInner);
 
 /**
  * A lazy workspace directory tree: each expanded folder shows its own loading or error/retry
@@ -465,14 +705,42 @@ export function DirectoryTree({
   );
   const [activeIdState, setActiveIdState] = useState<string | undefined>(undefined);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const [menuState, setMenuState] = useState<{
+    entry: DirectoryTreeEntry;
+    anchor: RowMenuAnchor;
+  } | null>(null);
   const activeId =
     activeIdState !== undefined && entryRows.some((row) => row.id === activeIdState)
       ? activeIdState
       : entryRows[0]?.id;
 
-  const focusRow = useCallback((id: string) => {
-    setActiveIdState(id);
-    requestAnimationFrame(() => rowRefs.current.get(id)?.focus());
+  const setActiveId = useCallback((id: string) => {
+    setActiveIdState((current) => (current === id ? current : id));
+  }, []);
+
+  const focusRow = useCallback(
+    (id: string) => {
+      setActiveId(id);
+      requestAnimationFrame(() => rowRefs.current.get(id)?.focus());
+    },
+    [setActiveId],
+  );
+
+  const registerRow = useCallback((id: string, element: HTMLButtonElement | null) => {
+    if (element === null) rowRefs.current.delete(id);
+    else rowRefs.current.set(id, element);
+  }, []);
+
+  const openFileMenu = useCallback((entry: DirectoryTreeEntry, anchor: RowMenuAnchor) => {
+    setMenuState({ entry, anchor });
+  }, []);
+
+  const openDirectoryMenu = useCallback((entry: DirectoryTreeEntry, anchor: RowMenuAnchor) => {
+    setMenuState({ entry, anchor });
+  }, []);
+
+  const closeMenu = useCallback(() => {
+    setMenuState(null);
   }, []);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -559,107 +827,6 @@ export function DirectoryTree({
     }
   };
 
-  const entryButton = (entry: DirectoryTreeEntry, depth: number) => {
-    const isDirectory = entry.kind === "directory";
-    const open = isDirectory && expanded.has(entry.path);
-    const listing = isDirectory ? listings.get(entry.path) : undefined;
-    const loading = isDirectory && open && (listing === undefined || listing.status === "loading");
-    const selected = !isDirectory && selectedPath === entry.path;
-    const id = directoryRowId(entry);
-    const commonClass = cn(
-      "flex h-7 w-full min-w-0 items-center gap-1.5 pe-2 text-left text-xs outline-hidden select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-      selected
-        ? "bg-layer-03 text-foreground"
-        : entry.ignored
-          ? "text-faint hover:bg-hover"
-          : "text-muted-foreground hover:bg-hover hover:text-foreground",
-    );
-    if (isDirectory) {
-      const button = (
-        <button
-          key={id}
-          ref={(element) => {
-            if (element === null) rowRefs.current.delete(id);
-            else rowRefs.current.set(id, element);
-          }}
-          type="button"
-          role="treeitem"
-          aria-expanded={open}
-          aria-busy={loading ? "true" : undefined}
-          tabIndex={activeId === id ? 0 : -1}
-          data-directory-tree-id={id}
-          className={commonClass}
-          style={{ paddingInlineStart: 8 + depth * 12 }}
-          onFocus={() => setActiveIdState(id)}
-          onClick={() => {
-            setActiveIdState(id);
-            onToggle(entry);
-          }}
-        >
-          <DisclosureIcon open={open} size="row" />
-          <Icon name="folder" size="row" />
-          <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-          {loading && <Spinner />}
-        </button>
-      );
-      return renderDirectoryMenu === undefined ? (
-        button
-      ) : (
-        <RowMenu key={id} label={`Directory actions for ${entry.path}`} trigger={button}>
-          {renderDirectoryMenu(entry)}
-        </RowMenu>
-      );
-    }
-    const button = (
-      <button
-        key={id}
-        ref={(element) => {
-          if (element === null) rowRefs.current.delete(id);
-          else rowRefs.current.set(id, element);
-        }}
-        type="button"
-        role="treeitem"
-        aria-label={entry.path}
-        aria-selected={selected}
-        tabIndex={activeId === id ? 0 : -1}
-        data-directory-tree-id={id}
-        className={commonClass}
-        style={{ paddingInlineStart: 8 + depth * 12 + 16 }}
-        onFocus={() => setActiveIdState(id)}
-        onMouseDown={(event: MouseEvent<HTMLButtonElement>) => {
-          if (event.button === 1) event.preventDefault();
-        }}
-        onAuxClick={(event: MouseEvent<HTMLButtonElement>) => {
-          if (event.button !== 1) return;
-          event.preventDefault();
-          setActiveIdState(id);
-          onActivateFile(entry, "alternate");
-        }}
-        onClick={(event: MouseEvent<HTMLButtonElement>) => {
-          if (event.button !== 0) return;
-          const activation = activationFromMouse(event);
-          if (activation === undefined) return;
-          setActiveIdState(id);
-          onActivateFile(entry, activation);
-        }}
-        onDoubleClick={() => {
-          setActiveIdState(id);
-          onPinFile(entry);
-        }}
-      >
-        <FileTypeIcon path={entry.path} size="row" />
-        <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-      </button>
-    );
-    return renderFileMenu === undefined ? (
-      button
-    ) : (
-      <RowMenu key={id} label={`File actions for ${entry.path}`} trigger={button}>
-        {renderFileMenu(entry)}
-      </RowMenu>
-    );
-  };
-
   if (root === undefined || root.status === "loading") {
     return (
       <div
@@ -683,6 +850,31 @@ export function DirectoryTree({
         </Button>
       </div>
     );
+  }
+  let menu: ReactNode = null;
+  if (menuState !== null) {
+    const { entry, anchor } = menuState;
+    if (entry.kind === "directory" && renderDirectoryMenu !== undefined) {
+      menu = (
+        <AnchoredRowMenu
+          anchor={anchor}
+          label={`Directory actions for ${entry.path}`}
+          onClose={closeMenu}
+        >
+          {renderDirectoryMenu(entry)}
+        </AnchoredRowMenu>
+      );
+    } else if (entry.kind === "file" && renderFileMenu !== undefined) {
+      menu = (
+        <AnchoredRowMenu
+          anchor={anchor}
+          label={`File actions for ${entry.path}`}
+          onClose={closeMenu}
+        >
+          {renderFileMenu(entry)}
+        </AnchoredRowMenu>
+      );
+    }
   }
   return (
     <div
@@ -722,8 +914,40 @@ export function DirectoryTree({
             </div>
           );
         }
-        return entryButton(row.entry, row.depth);
+        const { entry, depth } = row;
+        const isDirectory = entry.kind === "directory";
+        const id = directoryRowId(entry);
+        const open = isDirectory && expanded.has(entry.path);
+        const listing = isDirectory ? listings.get(entry.path) : undefined;
+        const loading =
+          isDirectory && open && (listing === undefined || listing.status === "loading");
+        return (
+          <DirectoryEntryRow
+            key={id}
+            entry={entry}
+            depth={depth}
+            active={activeId === id}
+            open={open}
+            loading={loading}
+            selected={!isDirectory && selectedPath === entry.path}
+            onFocusRow={setActiveId}
+            onRegisterRow={registerRow}
+            onToggle={onToggle}
+            onActivateFile={onActivateFile}
+            onPinFile={onPinFile}
+            onContextMenu={
+              isDirectory
+                ? renderDirectoryMenu === undefined
+                  ? undefined
+                  : openDirectoryMenu
+                : renderFileMenu === undefined
+                  ? undefined
+                  : openFileMenu
+            }
+          />
+        );
       })}
+      {menu}
     </div>
   );
 }

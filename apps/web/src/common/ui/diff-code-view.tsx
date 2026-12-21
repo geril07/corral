@@ -12,6 +12,7 @@ export type { CodeViewLineSelection, DiffLineAnnotation, SelectedLineRange } fro
 import { CodeView, type CodeViewHandle, type CodeViewItem } from "@pierre/diffs/react";
 import {
   Fragment,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -32,7 +33,7 @@ import { DiffWorkerPoolProvider } from "./diff-worker-pool.tsx";
 import { placeholderFileDiff, type DiffPatchParseResult } from "./diff-patch.ts";
 import { useDarkTheme } from "./diff-theme.ts";
 import { DropdownMenuItem } from "./dropdown-menu.tsx";
-import { Hint } from "./hint.tsx";
+import { Hint, HintGroup } from "./hint.tsx";
 import { Icon } from "./icon.tsx";
 import { IconButton } from "./icon-button.tsx";
 import { MediaPreview } from "./media-preview.tsx";
@@ -788,6 +789,9 @@ export function DiffCodeView({
     [expanded, onToggleCollapse],
   );
 
+  const hasOpenEditor = onOpenEditor !== undefined;
+  const canAddFileComment = reviewingEnabled && onAddFileComment !== undefined;
+
   const items = useMemo(() => {
     const nextVersions = new Map<
       string,
@@ -878,6 +882,9 @@ export function DiffCodeView({
         file.additions,
         file.deletions,
         file.partial === true ? "partial" : "",
+        openLocation,
+        hasOpenEditor ? "editor" : "",
+        canAddFileComment ? "comment" : "",
         annotationRevision ?? "",
         annotations === undefined ? "" : String(itemAnnotations.length),
         reviewSignature,
@@ -918,34 +925,30 @@ export function DiffCodeView({
     versionCache,
     commentsByPath,
     draft,
+    openLocation,
+    hasOpenEditor,
+    canAddFileComment,
   ]);
 
-  const renderCustomHeader = useCallback(
-    (item: CodeViewItem<unknown>) => {
-      const file = filesByPath.get(item.id);
-      if (file === undefined) return null;
-      return (
-        <DiffFileHeader
-          file={file}
-          expanded={expanded.has(file.path)}
-          reloadEpoch={reloadEpoch}
-          scrollRoot={scrollRef}
-          openLocation={openLocation}
-          onToggleCollapse={() => onToggleCollapse(file.path)}
-          onRequestPatch={() => onRequestPatch(file.path)}
-          onNearViewportChange={onNearViewportChange}
-          onRetry={() => onRetryFile(file.path)}
-          onOpenFile={(options) => onOpenFile(file.path, options)}
-          onOpenEditor={onOpenEditor === undefined ? undefined : () => onOpenEditor(file.path)}
-          onAddFileComment={
-            reviewingEnabled && onAddFileComment !== undefined
-              ? () => openFileDraft(file.path)
-              : undefined
-          }
-        />
-      );
-    },
-    [
+  // The header portals read the latest file and collapse state from this ref so the render
+  // callback identity stays stable; each item's version bumps when its own header data changes.
+  const headerInputsRef = useRef({
+    filesByPath,
+    expanded,
+    reloadEpoch,
+    openLocation,
+    onToggleCollapse,
+    onRequestPatch,
+    onNearViewportChange,
+    onRetryFile,
+    onOpenFile,
+    onOpenEditor,
+    openFileDraft,
+    reviewingEnabled,
+    onAddFileComment,
+  });
+  useLayoutEffect(() => {
+    headerInputsRef.current = {
       filesByPath,
       expanded,
       reloadEpoch,
@@ -956,9 +959,77 @@ export function DiffCodeView({
       onRetryFile,
       onOpenFile,
       onOpenEditor,
-      onAddFileComment,
-      reviewingEnabled,
       openFileDraft,
+      reviewingEnabled,
+      onAddFileComment,
+    };
+  });
+
+  const toggleCollapseForPath = useCallback((path: string) => {
+    headerInputsRef.current.onToggleCollapse(path);
+  }, []);
+  const requestPatchForPath = useCallback((path: string) => {
+    headerInputsRef.current.onRequestPatch(path);
+  }, []);
+  const reportNearViewport = useCallback((path: string, near: boolean) => {
+    headerInputsRef.current.onNearViewportChange?.(path, near);
+  }, []);
+  const retryFileForPath = useCallback((path: string) => {
+    headerInputsRef.current.onRetryFile(path);
+  }, []);
+  const openFileForPath = useCallback(
+    (path: string, options?: { alternate?: boolean | undefined }) => {
+      void headerInputsRef.current.onOpenFile(path, options);
+    },
+    [],
+  );
+  const openEditorForPath = useCallback((path: string) => {
+    headerInputsRef.current.onOpenEditor?.(path);
+  }, []);
+  const addFileCommentForPath = useCallback((path: string) => {
+    headerInputsRef.current.openFileDraft(path);
+  }, []);
+
+  const renderCustomHeader = useCallback(
+    (item: CodeViewItem<unknown>) => {
+      const current = headerInputsRef.current;
+      const file = current.filesByPath.get(item.id);
+      if (file === undefined) return null;
+      return (
+        <DiffFileHeader
+          path={file.path}
+          status={file.status}
+          additions={file.additions}
+          deletions={file.deletions}
+          truncated={isTruncated(file)}
+          patchStatus={file.patch.status}
+          patchEpoch={file.patchEpoch}
+          expanded={current.expanded.has(file.path)}
+          reloadEpoch={current.reloadEpoch}
+          scrollRoot={scrollRef}
+          openLocation={current.openLocation}
+          onToggleCollapse={toggleCollapseForPath}
+          onRequestPatch={requestPatchForPath}
+          onNearViewportChange={reportNearViewport}
+          onRetry={retryFileForPath}
+          onOpenFile={openFileForPath}
+          onOpenEditor={current.onOpenEditor === undefined ? undefined : openEditorForPath}
+          onAddFileComment={
+            current.reviewingEnabled && current.onAddFileComment !== undefined
+              ? addFileCommentForPath
+              : undefined
+          }
+        />
+      );
+    },
+    [
+      toggleCollapseForPath,
+      requestPatchForPath,
+      reportNearViewport,
+      retryFileForPath,
+      openFileForPath,
+      openEditorForPath,
+      addFileCommentForPath,
     ],
   );
 
@@ -1125,57 +1196,59 @@ export function DiffCodeView({
 
   return (
     <DiffWorkerPoolProvider>
-      <div ref={rootRef} className="relative min-h-0 min-w-0 flex-1">
-        <CodeView
-          ref={codeViewRef}
-          containerRef={scrollRef}
-          className="diff-code-view-surface h-full min-h-0 min-w-0 overflow-auto bg-canvas"
-          style={DIFF_METRICS}
-          items={items}
-          options={options}
-          renderCustomHeader={renderCustomHeader}
-          renderAnnotation={renderAnnotation}
-          {...(topRenderGutterUtility === undefined
-            ? {}
-            : { renderGutterUtility: topRenderGutterUtility })}
-          {...(reviewingEnabled
-            ? { selectedLines: internalSelectedLines }
-            : selectedLines === undefined
+      <HintGroup>
+        <div ref={rootRef} className="relative min-h-0 min-w-0 flex-1">
+          <CodeView
+            ref={codeViewRef}
+            containerRef={scrollRef}
+            className="diff-code-view-surface h-full min-h-0 min-w-0 overflow-auto bg-canvas"
+            style={DIFF_METRICS}
+            items={items}
+            options={options}
+            renderCustomHeader={renderCustomHeader}
+            renderAnnotation={renderAnnotation}
+            {...(topRenderGutterUtility === undefined
               ? {}
-              : { selectedLines })}
-          {...(onSelectedLinesChange === undefined ? {} : { onSelectedLinesChange })}
-        />
-        {reviewingEnabled && lineSelection !== null && draft === null && toolbarRect !== null && (
-          <SelectionQuoteCommentToolbar
-            rect={toolbarRect}
-            isIgnoredTarget={isToolbarIgnoredTarget}
-            onQuote={() => {
-              const current = lineSelection;
-              if (current === null) return;
-              const accepted = externalCallbacksRef.current.onQuoteLines?.(
-                current.path,
-                { startLine: current.startLine, endLine: current.endLine },
-                current.diffSide,
-              );
-              if (accepted === false) return;
-              clearSelection();
-            }}
-            onComment={() => {
-              const current = lineSelection;
-              if (current === null) return;
-              setDraft({
-                kind: "line",
-                path: current.path,
-                startLine: current.startLine,
-                endLine: current.endLine,
-                diffSide: current.diffSide,
-              });
-              setToolbarRect(null);
-            }}
-            onDismiss={clearSelection}
+              : { renderGutterUtility: topRenderGutterUtility })}
+            {...(reviewingEnabled
+              ? { selectedLines: internalSelectedLines }
+              : selectedLines === undefined
+                ? {}
+                : { selectedLines })}
+            {...(onSelectedLinesChange === undefined ? {} : { onSelectedLinesChange })}
           />
-        )}
-      </div>
+          {reviewingEnabled && lineSelection !== null && draft === null && toolbarRect !== null && (
+            <SelectionQuoteCommentToolbar
+              rect={toolbarRect}
+              isIgnoredTarget={isToolbarIgnoredTarget}
+              onQuote={() => {
+                const current = lineSelection;
+                if (current === null) return;
+                const accepted = externalCallbacksRef.current.onQuoteLines?.(
+                  current.path,
+                  { startLine: current.startLine, endLine: current.endLine },
+                  current.diffSide,
+                );
+                if (accepted === false) return;
+                clearSelection();
+              }}
+              onComment={() => {
+                const current = lineSelection;
+                if (current === null) return;
+                setDraft({
+                  kind: "line",
+                  path: current.path,
+                  startLine: current.startLine,
+                  endLine: current.endLine,
+                  diffSide: current.diffSide,
+                });
+                setToolbarRect(null);
+              }}
+              onDismiss={clearSelection}
+            />
+          )}
+        </div>
+      </HintGroup>
     </DiffWorkerPoolProvider>
   );
 }
@@ -1196,8 +1269,14 @@ const STATUS_TONE: Readonly<Record<string, string>> = {
   "?": "text-faint",
 };
 
-function DiffFileHeader({
-  file,
+const DiffFileHeader = memo(function DiffFileHeader({
+  path,
+  status: fileStatus,
+  additions,
+  deletions,
+  truncated,
+  patchStatus,
+  patchEpoch,
   expanded,
   reloadEpoch,
   scrollRoot,
@@ -1210,25 +1289,50 @@ function DiffFileHeader({
   onOpenEditor,
   onAddFileComment,
 }: {
-  file: DiffCodeViewFile;
+  path: string;
+  status: DiffCodeViewFile["status"];
+  additions: number;
+  deletions: number;
+  truncated: boolean;
+  patchStatus: DiffCodeViewFile["patch"]["status"];
+  patchEpoch: number;
   expanded: boolean;
   reloadEpoch: number;
   scrollRoot: RefObject<HTMLDivElement | null>;
   openLocation: "beside" | "current";
-  onToggleCollapse: () => void;
-  onRequestPatch: () => void;
+  onToggleCollapse: (path: string) => void;
+  onRequestPatch: (path: string) => void;
   onNearViewportChange?: ((path: string, near: boolean) => void) | undefined;
-  onRetry: () => void;
-  onOpenFile: (options?: { alternate?: boolean | undefined }) => void;
-  onOpenEditor?: (() => void) | undefined;
-  onAddFileComment?: (() => void) | undefined;
+  onRetry: (path: string) => void;
+  onOpenFile: (path: string, options?: { alternate?: boolean | undefined }) => void | Promise<void>;
+  onOpenEditor?: ((path: string) => void) | undefined;
+  onAddFileComment?: ((path: string) => void) | undefined;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const [near, setNear] = useState(false);
   const nearRef = useRef(false);
+  const latestRef = useRef({
+    path,
+    expanded,
+    patchStatus,
+    patchEpoch,
+    reloadEpoch,
+    onRequestPatch,
+  });
   const onNearViewportChangeRef = useRef(onNearViewportChange);
   const [copied, setCopied] = useState(false);
   const copiedTimer = useRef<number | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    latestRef.current = {
+      path,
+      expanded,
+      patchStatus,
+      patchEpoch,
+      reloadEpoch,
+      onRequestPatch,
+    };
+    onNearViewportChangeRef.current = onNearViewportChange;
+  });
 
   useEffect(
     () => () => {
@@ -1237,26 +1341,28 @@ function DiffFileHeader({
     [],
   );
 
-  useEffect(() => {
-    onNearViewportChangeRef.current = onNearViewportChange;
-  }, [onNearViewportChange]);
+  const maybeRequestPatch = useCallback(() => {
+    const current = latestRef.current;
+    if (!current.expanded || !nearRef.current) return;
+    if (current.patchStatus === "idle" || current.patchEpoch !== current.reloadEpoch) {
+      current.onRequestPatch(current.path);
+    }
+  }, []);
 
   useEffect(() => {
     const releaseNear = () => {
       if (!nearRef.current) return;
       nearRef.current = false;
-      onNearViewportChangeRef.current?.(file.path, false);
+      onNearViewportChangeRef.current?.(path, false);
     };
     const reportNear = (isNear: boolean) => {
       if (nearRef.current === isNear) return;
       nearRef.current = isNear;
-      onNearViewportChangeRef.current?.(file.path, isNear);
-      setNear(isNear);
+      onNearViewportChangeRef.current?.(path, isNear);
+      if (isNear) maybeRequestPatch();
     };
     if (!expanded) {
       releaseNear();
-      // oxlint-disable-next-line react/set-state-in-effect -- a collapsed file stops observing visibility until expanded.
-      setNear(false);
       return undefined;
     }
     const node = rootRef.current;
@@ -1277,15 +1383,15 @@ function DiffFileHeader({
       observer.disconnect();
       releaseNear();
     };
-  }, [expanded, file.path, scrollRoot]);
+  }, [expanded, maybeRequestPatch, path, scrollRoot]);
 
   useEffect(() => {
-    if (!expanded || !near) return;
-    if (file.patch.status === "idle" || file.patchEpoch !== reloadEpoch) onRequestPatch();
-  }, [expanded, near, file.patch.status, file.patchEpoch, reloadEpoch, onRequestPatch]);
+    if (!expanded || !nearRef.current) return;
+    if (patchStatus === "idle" || patchEpoch !== reloadEpoch) onRequestPatch(path);
+  }, [expanded, patchStatus, patchEpoch, reloadEpoch, onRequestPatch, path]);
 
   const copyPath = () => {
-    void copyText(file.path, "Copied").then((outcome) => {
+    void copyText(path, "Copied").then((outcome) => {
       if (outcome.outcome === "refused") {
         toast.add({ title: outcome.message, type: "error", priority: "high" });
         return;
@@ -1297,7 +1403,7 @@ function DiffFileHeader({
   };
 
   const copyPathWithToast = () => {
-    void copyText(file.path, "Path copied").then((outcome) => {
+    void copyText(path, "Path copied").then((outcome) => {
       const failed = outcome.outcome === "refused";
       toast.add({
         title: outcome.message,
@@ -1316,19 +1422,18 @@ function DiffFileHeader({
   }) => {
     const activation = activationFromMouse(event);
     if (activation === undefined) return;
-    if (activation === "editor") onOpenEditor?.();
-    else onOpenFile(activation === "alternate" ? { alternate: true } : undefined);
+    if (activation === "editor") onOpenEditor?.(path);
+    else void onOpenFile(path, activation === "alternate" ? { alternate: true } : undefined);
   };
 
-  const status = statusGlyph(file.status);
-  const truncated = isTruncated(file);
-  const retry = file.patch.status === "error";
+  const status = statusGlyph(fileStatus);
+  const retry = patchStatus === "error";
 
   return (
     <div
       ref={rootRef}
       data-diff-file-header="true"
-      data-diff-path={file.path}
+      data-diff-path={path}
       className="sticky top-0 z-10 flex h-8 min-w-0 items-center gap-1 border-b border-border bg-canvas ps-1 pe-1.5"
       onClick={(event) => {
         if (
@@ -1344,7 +1449,7 @@ function DiffFileHeader({
         ) {
           return;
         }
-        onToggleCollapse();
+        onToggleCollapse(path);
       }}
     >
       <IconButton
@@ -1354,7 +1459,7 @@ function DiffFileHeader({
         data-diff-header-action="true"
         onClick={(event) => {
           event.stopPropagation();
-          onToggleCollapse();
+          onToggleCollapse(path);
         }}
       />
       <span
@@ -1367,13 +1472,13 @@ function DiffFileHeader({
         {status}
       </span>
       <RowMenu
-        label={`File actions for ${file.path}`}
+        label={`File actions for ${path}`}
         trigger={
           <button
             type="button"
             data-diff-header-action="true"
             className="min-w-0 shrink truncate rounded-sm text-left font-mono text-xs text-foreground outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-            title={file.path}
+            title={path}
             onClick={(event) => {
               event.stopPropagation();
               activatePath(event);
@@ -1382,29 +1487,32 @@ function DiffFileHeader({
               if (event.button !== 1) return;
               event.preventDefault();
               event.stopPropagation();
-              onOpenFile({ alternate: true });
+              void onOpenFile(path, { alternate: true });
             }}
           >
-            {file.path}
+            {path}
           </button>
         }
-      >
-        <DropdownMenuItem onClick={() => onOpenFile()}>Open</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => onOpenFile({ alternate: true })}>
-          {openLocation === "current" ? "Open to side" : "Open in this group"}
-        </DropdownMenuItem>
-        {onOpenEditor !== undefined && (
-          <DropdownMenuItem onClick={onOpenEditor}>Open in editor</DropdownMenuItem>
+        renderMenu={() => (
+          <>
+            <DropdownMenuItem onClick={() => void onOpenFile(path)}>Open</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => void onOpenFile(path, { alternate: true })}>
+              {openLocation === "current" ? "Open to side" : "Open in this group"}
+            </DropdownMenuItem>
+            {onOpenEditor !== undefined && (
+              <DropdownMenuItem onClick={() => onOpenEditor(path)}>Open in editor</DropdownMenuItem>
+            )}
+            <DropdownMenuItem onClick={copyPathWithToast}>Copy relative path</DropdownMenuItem>
+          </>
         )}
-        <DropdownMenuItem onClick={copyPathWithToast}>Copy relative path</DropdownMenuItem>
-      </RowMenu>
+      />
       <span className="min-w-0 flex-1" aria-hidden="true" />
       <span
         className="diff-file-header-counts shrink-0 font-mono text-xs tabular-nums"
         aria-hidden="true"
       >
-        <span className="text-status-done">+{file.additions}</span>{" "}
-        <span className="text-destructive">-{file.deletions}</span>
+        <span className="text-status-done">+{additions}</span>{" "}
+        <span className="text-destructive">-{deletions}</span>
       </span>
       {onAddFileComment !== undefined && (
         <IconButton
@@ -1414,7 +1522,7 @@ function DiffFileHeader({
           data-diff-header-action="true"
           onClick={(event) => {
             event.stopPropagation();
-            onAddFileComment();
+            onAddFileComment(path);
           }}
         />
       )}
@@ -1436,7 +1544,7 @@ function DiffFileHeader({
           data-diff-header-action="true"
           onClick={(event) => {
             event.stopPropagation();
-            onRetry();
+            onRetry(path);
           }}
         />
       ) : truncated ? (
@@ -1453,7 +1561,7 @@ function DiffFileHeader({
       ) : null}
     </div>
   );
-}
+});
 
 function DiffSpecialBody({
   file,
