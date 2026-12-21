@@ -35,7 +35,7 @@ import { RowMenu } from "./row-menu.tsx";
 import { VisualResizeHandle } from "./visual-shell.tsx";
 
 /** The tab's kind decides its glyph and whether it carries a number. */
-export type VisualTabKind = "session" | "file" | "terminal" | "draft";
+export type VisualTabKind = "session" | "changes" | "file" | "terminal" | "draft";
 
 export interface VisualTabItem {
   id: string;
@@ -264,6 +264,7 @@ export function VisualWorkspaceGroups({
 }
 
 const GLYPH: Readonly<Record<Exclude<VisualTabKind, "session" | "file">, IconName>> = {
+  changes: "diff",
   terminal: "terminal",
   draft: "task",
 };
@@ -276,12 +277,14 @@ function TabGlyph({ item }: { item: VisualTabItem }) {
       <FileTypeIcon path={item.filePath} size="chrome" />
     );
   }
-  if (item.kind !== "session") return <Icon name={GLYPH[item.kind]} />;
-  return item.agentKind === undefined ? (
-    <Icon name="terminal" />
-  ) : (
-    <AgentIcon kind={item.agentKind} />
-  );
+  if (item.kind === "session") {
+    return item.agentKind === undefined ? (
+      <Icon name="terminal" />
+    ) : (
+      <AgentIcon kind={item.agentKind} />
+    );
+  }
+  return <Icon name={GLYPH[item.kind]} />;
 }
 
 function TabButton({

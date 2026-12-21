@@ -9,6 +9,7 @@ import {
   fileTabLabels,
   fileTargetGroup,
   moveTab,
+  openChangesTabLayout,
   openFileTabLayout,
   openSubagentTabLayout,
   parseLayout,
@@ -375,7 +376,7 @@ describe("the device-local record", () => {
     expect(reloaded.active.main).toBe("session:s1");
   });
 
-  test("reads a record that still carries a changes tab without it", () => {
+  test("reads a record that carries the singleton changes tab", () => {
     const stored = JSON.stringify({
       version: 2,
       tabs: [
@@ -389,16 +390,18 @@ describe("the device-local record", () => {
       seenSessions: ["s1"],
     });
     expect(parseLayout(stored)).toEqual({
-      tabs: [{ kind: "session", sessionId: "s1", group: "main" }],
-      active: { main: "session:s1" },
+      tabs: [
+        { kind: "session", sessionId: "s1", group: "main" },
+        { kind: "changes", group: "companion" },
+      ],
+      active: { main: "session:s1", companion: "changes" },
       focused: "main",
       expanded: null,
       companionWidth: 600,
     });
     const reloaded = reconcileLayout(parseLayout(stored), task("s1"), SESSIONS);
-    expect(tabsInGroup(reloaded, "companion")).toEqual([]);
-    expect(reloaded.expanded).toBeNull();
-    expect(reloaded.active.main).toBe("session:s1");
+    expect(tabsInGroup(reloaded, "companion").map(tabId)).toEqual(["changes"]);
+    expect(reloaded.active.companion).toBe("changes");
   });
 
   test("drops a version 1 record instead of partly reading it", () => {
@@ -537,6 +540,29 @@ describe("file tabs", () => {
     expect(nested.get("x")).toBe("a/x/index.ts");
     expect(nested.get("y")).toBe("b/x/index.ts");
     expect(nested.get("r")).toBe("index.ts");
+  });
+});
+
+describe("the singleton changes tab", () => {
+  test("opens once per task, focuses where it lives and moves only on alternate", () => {
+    let l = openChangesTabLayout(layout(), "companion");
+    expect(ids(l)).toContain("changes");
+    expect(tabId({ kind: "changes", group: "main" })).toBe("changes");
+    expect(l.active.companion).toBe("changes");
+    expect(l.focused).toBe("companion");
+
+    const again = openChangesTabLayout(l, "main");
+    expect(again.tabs.filter((tab) => tab.kind === "changes")).toHaveLength(1);
+    expect(again.active.companion).toBe("changes");
+
+    const moved = openChangesTabLayout(l, "main", { moveExisting: true });
+    expect(tabsInGroup(moved, "companion")).toEqual([]);
+    expect(tabsInGroup(moved, "main").map(tabId)).toContain("changes");
+    expect(moved.active.main).toBe("changes");
+
+    const closed = closeTab(moved, "changes", "s1");
+    expect(ids(closed)).not.toContain("changes");
+    expect(parseLayout(serializeLayout(closed))).toEqual(closed);
   });
 });
 

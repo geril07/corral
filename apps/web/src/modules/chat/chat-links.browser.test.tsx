@@ -885,3 +885,62 @@ test("a prose file link shows its path tooltip on hover and keyboard focus", asy
   await expect.element(link).toHaveFocus();
   await expect.element(page.getByRole("tooltip")).toHaveTextContent("src/app.ts:3");
 });
+
+test("a changed file offers Open diff in its file menu and runs the action", async () => {
+  const open = vi.fn<(path: string, line?: number, column?: number) => Promise<void>>(
+    async () => undefined,
+  );
+  const openFile = vi.fn<(path: string, options?: object) => void>();
+  const openDiff = vi.fn<(path: string) => void>();
+  const files: ChatFiles = {
+    resolve: async (paths) =>
+      paths.map((requested) => ({
+        status: "ok" as const,
+        target: {
+          requested,
+          path: requested,
+          name: "app.ts",
+          kind: "file" as const,
+          size: 100,
+          media: null,
+          mime: "text/plain",
+          previewable: false,
+        },
+      })),
+    read: async () => {
+      throw new Error("no reads here");
+    },
+    open,
+    openFile,
+    changedPaths: new Set(["src/app.ts"]),
+    openDiff,
+  };
+  await render(
+    <ToastProvider>
+      <LocalLinks files={files} texts={["See [app.ts](src/app.ts)."]}>
+        <AssistantMessageItem
+          answer={false}
+          item={{
+            kind: "assistant-message",
+            id: "a1",
+            text: "See [app.ts](src/app.ts).",
+            streaming: false,
+          }}
+        />
+      </LocalLinks>
+    </ToastProvider>,
+  );
+  const chip = page.getByRole("button", { name: "src/app.ts" });
+  await expect.element(chip).toBeVisible();
+  await userEvent.click(chip, { button: "right" });
+  const menu = page.getByRole("menu", { name: "File actions for src/app.ts" });
+  await expect.element(menu).toBeVisible();
+  expect(
+    menu
+      .getByRole("menuitem")
+      .elements()
+      .map((element) => element.textContent),
+  ).toEqual(["Open", "Open in this group", "Open diff", "Open in editor", "Copy relative path"]);
+  await menu.getByRole("menuitem", { name: "Open diff" }).click();
+  await vi.waitFor(() => expect(openDiff).toHaveBeenCalledWith("src/app.ts"));
+});

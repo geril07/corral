@@ -64,6 +64,10 @@ export interface ChatFiles {
   copyPath?: ((path: string) => void) | undefined;
   /** Device-local default group for file tabs; absent falls back to beside. */
   openLocation?: "beside" | "current" | undefined;
+  /** Changed file paths in the task's current diff, for the Open diff menu item. */
+  changedPaths?: ReadonlySet<string> | undefined;
+  /** Opens or focuses the task's Diff tab at this file. */
+  openDiff?: ((path: string) => void) | undefined;
 }
 
 interface LocalLinksState {
@@ -87,6 +91,10 @@ interface LocalLinksState {
   copyPath(path: string): void;
   /** A `blob:` URL of a previewable file's bytes, cached for the life of the lane. */
   media(path: string): Promise<string>;
+  /** Changed paths in the task's current diff. */
+  changedPaths: ReadonlySet<string> | undefined;
+  /** Opens or focuses the task's Diff tab at a changed file. */
+  openDiff: ((path: string) => void) | undefined;
 }
 
 const LocalLinksContext = createContext<LocalLinksState | undefined>(undefined);
@@ -255,8 +263,21 @@ export function LocalLinks({
       openEditor,
       copyPath,
       media,
+      changedPaths: files.changedPaths,
+      openDiff: files.openDiff,
     }),
-    [known, outside, unsupported, openLocation, openFile, openEditor, copyPath, media],
+    [
+      known,
+      outside,
+      unsupported,
+      openLocation,
+      openFile,
+      openEditor,
+      copyPath,
+      media,
+      files.changedPaths,
+      files.openDiff,
+    ],
   );
   return <LocalLinksContext value={value}>{children}</LocalLinksContext>;
 }
@@ -418,6 +439,9 @@ export function ResolvedFileLink({
       <DropdownMenuItem onClick={() => links.openFile(canonical, true)}>
         {links.openLocation === "current" ? "Open to side" : "Open in this group"}
       </DropdownMenuItem>
+      {links.openDiff !== undefined && links.changedPaths?.has(file.path) === true && (
+        <DropdownMenuItem onClick={() => links.openDiff?.(file.path)}>Open diff</DropdownMenuItem>
+      )}
       <DropdownMenuItem onClick={() => links.openEditor(canonical)}>
         Open in editor
       </DropdownMenuItem>

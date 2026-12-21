@@ -14,6 +14,7 @@ const IGNORED = [
 
 const WEB_MODULES = [
   "board",
+  "changes",
   "chat",
   "connection",
   "keymap",

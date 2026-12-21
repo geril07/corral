@@ -4,7 +4,7 @@ import { labelPathsByBasename } from "../../common/lib/file-labels.ts";
 import { recordOf } from "./json-record.ts";
 
 /** A device-local layout; the server owns the sessions, not their presentation. */
-export type TaskTabKind = "session" | "file" | "terminal" | "subagent";
+export type TaskTabKind = "session" | "changes" | "file" | "terminal" | "subagent";
 export type TaskTabGroup = "main" | "companion";
 
 /** The narrowest a group gets; a strip with one tab still fits, and the split stays free. */
@@ -47,6 +47,7 @@ export function fileTabId(path: string, sessionId?: string): string {
 
 export function tabId(tab: TaskTab): string {
   if (tab.kind === "session") return `session:${tab.sessionId ?? ""}`;
+  if (tab.kind === "changes") return "changes";
   if (tab.kind === "terminal") return `terminal:${tab.terminalId ?? ""}`;
   if (tab.kind === "subagent") return `subagent:${tab.sessionId ?? ""}:${tab.subagentId ?? ""}`;
   return fileTabId(tab.path ?? "", tab.kind === "file" ? tab.sessionId : undefined);
@@ -106,6 +107,16 @@ export function openSubagentTabLayout(
     ...(subagent.agentKind === undefined ? {} : { agentKind: subagent.agentKind }),
     group,
   };
+  return openReusableTabLayout(layout, candidate, group, options);
+}
+
+/** Opens or focuses the task's singleton changes (Diff) tab. */
+export function openChangesTabLayout(
+  layout: TaskTabLayout,
+  group: TaskTabGroup,
+  options: { moveExisting?: boolean } = {},
+): TaskTabLayout {
+  const candidate: TaskTab = { kind: "changes", group };
   return openReusableTabLayout(layout, candidate, group, options);
 }
 
@@ -587,7 +598,11 @@ function asGroup(value: unknown): TaskTabGroup | undefined {
 }
 
 function asKind(value: unknown): TaskTabKind | undefined {
-  return value === "session" || value === "file" || value === "terminal" || value === "subagent"
+  return value === "session" ||
+    value === "changes" ||
+    value === "file" ||
+    value === "terminal" ||
+    value === "subagent"
     ? value
     : undefined;
 }

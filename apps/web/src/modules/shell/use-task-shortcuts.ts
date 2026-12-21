@@ -32,6 +32,7 @@ const ACTIONS: readonly ActionId[] = [
   "change-reasoning",
   "rename-session",
   "find-file",
+  "open-changes",
   "session-1",
   "session-2",
   "session-3",
@@ -59,6 +60,7 @@ export interface TaskShortcutHandlers {
   renameSession: () => void;
   selectSessionNumber: (number: number) => void;
   findFile: () => void;
+  openChanges: () => void;
 }
 
 /** What the chords, the palette and a refused chord report about this task's actions. */
@@ -110,6 +112,7 @@ export function useTaskShortcuts({
       else if (action === "change-reasoning") handlers.changeReasoning();
       else if (action === "rename-session") handlers.renameSession();
       else if (action === "find-file") handlers.findFile();
+      else if (action === "open-changes") handlers.openChanges();
       else if (action.startsWith("session-")) {
         const number = Number(action.slice("session-".length));
         if (Number.isInteger(number)) handlers.selectSessionNumber(number);
@@ -174,6 +177,7 @@ export function useTaskShortcuts({
       "Select a session to rename.",
     ),
     "find-file": availabilityOf(hasTask, "Select a task first."),
+    "open-changes": availabilityOf(hasTask, "Select a task first."),
     "next-session": availabilityOf(
       layout !== undefined && stepTab(layout, focusGroup, 1) !== undefined,
       "This task has fewer than two sessions.",

@@ -661,7 +661,7 @@ test("a stored layout that still carries closed-tab history and seenSessions ope
   expect(sessionTabs().getByRole("tab").elements()).toHaveLength(2);
 });
 
-test("a stored layout that still carries a changes tab opens without it", async () => {
+test("a stored layout that still carries the changes tab opens it", async () => {
   const seeded = await seed();
   window.localStorage.setItem(
     `corral.task-tabs.${seeded.task.id}`,
@@ -682,9 +682,7 @@ test("a stored layout that still carries a changes tab opens without it", async 
   await open(seeded);
   await expect.element(sessionTab(/^Chat/)).toBeVisible();
   await expect.element(sessionTab(/^Chat/)).toHaveAttribute("aria-selected", "true");
-  // The removed view is not read back, and the empty half it occupied stays shut.
-  await expect.element(page.getByRole("tab", { name: "Changes" })).not.toBeInTheDocument();
-  await expect.element(companionTabs()).not.toBeInTheDocument();
+  await expect.element(companionTabs().getByRole("tab", { name: "Diff" })).toBeVisible();
   expect(sessionTabs().getByRole("tab").elements()).toHaveLength(2);
 });
 

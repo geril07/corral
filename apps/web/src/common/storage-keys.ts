@@ -14,6 +14,10 @@ export const DEVICE_GLOBAL_KEYS = {
   visualSidebarHidden: "corral.visual-sidebar-hidden",
   sidebarShelf: "corral.sidebar-shelf",
   sidebarSnoozedShelf: "corral.sidebar-snoozed-shelf",
+  diffLayout: "corral.diff-layout",
+  diffLineWrap: "corral.diff-line-wrap",
+  diffFileTree: "corral.diff-file-tree",
+  diffTreeWidth: "corral.diff-tree-width",
 } as const;
 
 export const SERVER_SCOPED_KEYS = {

@@ -73,6 +73,7 @@ import {
   type OpenFileTarget,
   type ReviewFeedbackBarProps,
 } from "../files/index.ts";
+import { DiffViewer, type DiffReveal } from "../changes/index.ts";
 import {
   actionAvailability as availabilityOf,
   bindingOf,
@@ -92,6 +93,7 @@ import {
   fileTabId,
   fileTabLabels,
   fileTargetGroup,
+  openChangesTabLayout,
   openFileTabLayout,
   openSubagentTabLayout,
   retitleTab,
@@ -110,6 +112,7 @@ const DEFAULT_SIZE: TerminalSize = { cols: 80, rows: 24 };
 const MAIN_PANE_ID = "task-main-pane";
 const COMPANION_PANE_ID = "task-companion-pane";
 const NEVER_SUBSCRIBE = () => () => {};
+const EMPTY_CHANGED_PATHS: ReadonlySet<string> = new Set();
 
 /**
  * Whether a running session is mid-turn. Prefers the live chat store snapshot when mounted; when
@@ -244,7 +247,19 @@ export function useTaskWorkspace({
   const [fileReveals, setFileReveals] = useState<
     { taskId: string | undefined; byTab: ReadonlyMap<string, FileReveal> } | undefined
   >(undefined);
+  const [changesReveal, setChangesReveal] = useState<
+    { taskId: string | undefined; value: DiffReveal | undefined } | undefined
+  >(undefined);
+  const [diffSummaryState, setDiffSummaryState] = useState<
+    { taskId: string | undefined; summary: string } | undefined
+  >(undefined);
   const revealCounter = useRef(0);
+  const clearChangesReveal = useCallback((revealId: DiffReveal["revealId"]) => {
+    setChangesReveal((current) => {
+      if (current === undefined || current.value?.revealId !== revealId) return current;
+      return { ...current, value: undefined };
+    });
+  }, []);
   const setFileReveal = useCallback((id: string, nextReveal: FileReveal | undefined) => {
     const ownerTask = taskIdRef.current;
     if (ownerTask === undefined) return;
@@ -278,6 +293,22 @@ export function useTaskWorkspace({
   const serverFeatures = useServerFeatures(client);
   const inlineAttachmentsEnabled = serverFeatures?.includes(COMPOSER_INLINE_ATTACHMENTS) === true;
   const reviewCommentsEnabled = serverFeatures?.includes(COMPOSER_REVIEW_COMMENTS) === true;
+  const changesState = useSyncExternalStore(client.changes.subscribe, client.changes.getSnapshot);
+  const changedPaths = useMemo(() => {
+    if (taskId === undefined) return EMPTY_CHANGED_PATHS;
+    const snapshot = changesState.byTask.get(taskId);
+    if (snapshot === undefined || snapshot.files.length === 0) return EMPTY_CHANGED_PATHS;
+    return new Set(snapshot.files.map((file) => file.path));
+  }, [changesState, taskId]);
+  const reportDiffSummary = useCallback((summary: string) => {
+    const currentTask = taskIdRef.current;
+    if (currentTask === undefined) return;
+    setDiffSummaryState((current) =>
+      current?.taskId === currentTask && current.summary === summary
+        ? current
+        : { taskId: currentTask, summary },
+    );
+  }, []);
   const primarySessionId = task?.primarySessionId ?? undefined;
   const primaryReviewComments = useSessionReviewComments(primarySessionId);
   const [sendingFeedback, setSendingFeedback] = useState(false);
@@ -669,6 +700,33 @@ export function useTaskWorkspace({
     [changeFor, focusPane, setFileReveal, task],
   );
 
+  const openChangesTab = useCallback(
+    (options: { path?: string | undefined; alternate?: boolean | undefined } = {}) => {
+      if (task === undefined) return;
+      const owner = { id: task.id, primarySessionId: task.primarySessionId };
+      let targetGroup: TaskTabGroup = "main";
+      changeFor(owner, (current) => {
+        const group = fileTargetGroup(
+          current.focused,
+          openLocationRef.current,
+          options.alternate === true,
+        );
+        const existing = current.tabs.find((tab) => tabId(tab) === "changes");
+        targetGroup = existing !== undefined && options.alternate !== true ? existing.group : group;
+        return openChangesTabLayout(current, group, { moveExisting: options.alternate === true });
+      });
+      if (options.path !== undefined) {
+        revealCounter.current += 1;
+        setChangesReveal({
+          taskId: owner.id,
+          value: { path: options.path, revealId: revealCounter.current },
+        });
+      }
+      if (taskIdRef.current === owner.id) focusPane(targetGroup, "changes");
+    },
+    [changeFor, focusPane, task],
+  );
+
   // A chat link belongs to the session whose conversation wrote it: preview, read and the editor
   // use that session's launch directory, never the task's current (possibly attached) checkout.
   // Any session can ask, because a subagent tab shows a child of a session that is not on screen.
@@ -708,14 +766,18 @@ export function useTaskWorkspace({
         },
         copyPath: copyFilePath,
         openLocation: appearance.openLocation,
+        changedPaths,
+        openDiff: (path) => openChangesTab({ path }),
       };
     },
     [
       appearance.openLocation,
       changeFor,
+      changedPaths,
       client,
       copyFilePath,
       markPendingTerminal,
+      openChangesTab,
       openFileTab,
       task,
     ],
@@ -1056,6 +1118,7 @@ export function useTaskWorkspace({
       },
       selectSessionNumber: tabActions.selectNumber,
       findFile: () => setDialog({ kind: "find-file" }),
+      openChanges: () => openChangesTab(),
     },
   });
 
@@ -1169,6 +1232,40 @@ export function useTaskWorkspace({
               <DropdownMenuItem onClick={() => renameTerminal(terminal, "menu")}>
                 Rename…
               </DropdownMenuItem>
+            ),
+          },
+        ];
+      }
+      if (tab.kind === "changes") {
+        const watchedChanges = task === undefined ? undefined : changesState.byTask.get(task.id);
+        const fallback =
+          watchedChanges?.base.label !== undefined && watchedChanges.base.label !== "unreadable"
+            ? `Branch vs ${watchedChanges.base.label}`
+            : undefined;
+        const summary =
+          diffSummaryState !== undefined && diffSummaryState.taskId === task?.id
+            ? diffSummaryState.summary
+            : fallback;
+        const tooltip = summary === undefined ? "Diff" : `Diff · ${summary}`;
+        return [
+          {
+            id,
+            kind: "changes" as const,
+            label: "Diff",
+            menuLabel: "Diff actions",
+            tooltip,
+            selected: layout.active[group] === id,
+            canClose: true,
+            paneId,
+            menu: (
+              <>
+                <DropdownMenuItem
+                  onClick={() => tabActions.moveTo(id, group === "main" ? "companion" : "main")}
+                >
+                  Move to other group
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void tabActions.close(id)}>Close</DropdownMenuItem>
+              </>
             ),
           },
         ];
@@ -1510,6 +1607,28 @@ export function useTaskWorkspace({
     }
     if (selected?.kind === "terminal") {
       return terminal === undefined ? null : terminalPane(terminal, group);
+    }
+    if (selected?.kind === "changes") {
+      if (task === undefined) return null;
+      const scope: FileScope = {
+        taskId: task.id,
+        workspaceRevision: task.workspaceRevision,
+      };
+      const diffReveal = changesReveal?.taskId === task.id ? changesReveal.value : undefined;
+      return (
+        <DiffViewer
+          key={`${task.id}:changes`}
+          client={client}
+          task={task}
+          openLocation={appearance.openLocation}
+          onOpenFile={(path, options) => openFileTab(path, options)}
+          onOpenEditor={(path) => void openFileInEditor(scope, path)}
+          feedback={primaryFeedback}
+          reveal={diffReveal}
+          onRevealShown={clearChangesReveal}
+          onComparisonSummary={reportDiffSummary}
+        />
+      );
     }
     if (selected?.kind === "file") {
       const path = selected.path ?? "";

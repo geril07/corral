@@ -104,6 +104,37 @@ export {
 } from "./popover.tsx";
 export { Markdown, type MarkdownAnchorProps, type MarkdownLinks } from "./streamdown.tsx";
 export { DiffView, FileView } from "./diff-view.tsx";
+export {
+  DiffCodeView,
+  formatByteSize,
+  type CodeViewLineSelection,
+  type DiffCodeViewFile,
+  type DiffCodeViewHandle,
+  type DiffCodeViewPatch,
+  type DiffCodeViewProps,
+  type DiffCodeViewReviewProps,
+  type DiffHoveredLine,
+  type DiffLineAnnotation,
+  type SelectedLineRange,
+} from "./diff-code-view.tsx";
+export { DiffWorkerPoolProvider } from "./diff-worker-pool.tsx";
+export {
+  compactPartialHunkOffsets,
+  parseDiffPatch,
+  placeholderFileDiff,
+  type DiffPatchParseResult,
+} from "./diff-patch.ts";
+export { FileTree, type FileTreeProps } from "./file-tree.tsx";
+export {
+  buildFileTree,
+  collectFolderPaths,
+  flattenFileTree,
+  type FileTreeEntry,
+  type FileTreeFileNode,
+  type FileTreeFolderNode,
+  type FileTreeNode,
+  type FlatFileTreeRow,
+} from "./file-tree-model.ts";
 export { FileSource, type FileRevealTarget, type FileSourceLineRange } from "./file-source.tsx";
 export { Kbd } from "./kbd.tsx";
 export { ContentLane, MeasuredBox, VirtualWindow } from "./layout.tsx";

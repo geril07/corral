@@ -117,6 +117,8 @@ export default defineConfig({
   // Relative asset paths so Electron can load the build from a file:// URL.
   base: "./",
   ...(proxy === undefined ? {} : { server: { proxy } }),
+  // The worker bundle is ES so the highlighters stay lazy chunks instead of one classic worker.
+  worker: { format: "es" },
   // New primitive entry points must be prebundled to avoid a test reload splitting React.
   optimizeDeps: {
     include: [
@@ -127,6 +129,10 @@ export default defineConfig({
       "@base-ui/react/context-menu",
       "@base-ui/react/popover",
       "@base-ui/react/toolbar",
+      "@pierre/diffs",
+      "@pierre/diffs/react",
+      "@pierre/diffs/worker",
+      "@pierre/diffs/worker/worker.js",
     ],
   },
   plugins: [

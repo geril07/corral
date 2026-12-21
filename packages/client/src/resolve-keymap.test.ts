@@ -76,6 +76,14 @@ test("retired session bindings are unknown actions and their chords can be reuse
   });
 });
 
+test("the open-changes action has the provisional prefix + g default", () => {
+  const keymap = resolve({ bindings: { "open-changes": "y" }, direct: {} });
+  expect(keymap.problems).toEqual([]);
+  expect(keymap.bindings["open-changes"]).toBe("y");
+  expect(DEFAULT_BINDINGS["open-changes"]).toBe("g");
+  expect(resolve().bindings["open-changes"]).toBe("g");
+});
+
 test("null and the empty string unbind the action", () => {
   const keymap = resolve({
     bindings: { "new-task": null, "close-tab": "" },
